@@ -20,6 +20,11 @@ import { createHash } from "node:crypto";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { PeerOrigin } from "../docs.ts";
 import { isThinkingLevel } from "../models.ts";
+import {
+    canonicalPeerDelegationValues,
+    type PeerDelegationPayload,
+    validatePeerDelegationPayload,
+} from "./delegation-codec.ts";
 import { DOMAIN_OPERATION_INTENT, encodeCanonicalFrame } from "./canonical.ts";
 import type { PeerCeiling, PeerPreset, PeerReach, PeerScope } from "./descriptor.ts";
 import {
@@ -60,6 +65,7 @@ const ALL_START_PAYLOAD_KEYS = new Set([
     "sandbox",
     "model",
     "message",
+    "delegation",
     "title",
     "thinking",
     "worktree",
@@ -70,6 +76,7 @@ const START_WIRE_BODY_KEYS = new Set([
     "sandbox",
     "model",
     "message",
+    "delegation",
     "title",
     "thinking",
     "worktree",
@@ -142,6 +149,7 @@ export interface PeerNormalStartPayload {
     readonly folder: string;
     readonly model: string;
     readonly message: string;
+    readonly delegation?: PeerDelegationPayload;
     readonly title?: string;
     readonly thinking?: ModelThinkingLevel;
     readonly worktree: boolean;
@@ -152,6 +160,7 @@ export interface PeerSandboxStartPayload {
     readonly sandbox: true;
     readonly model: string;
     readonly message: string;
+    readonly delegation?: PeerDelegationPayload;
     readonly title?: string;
     readonly thinking?: ModelThinkingLevel;
     readonly worktree: false;
@@ -657,6 +666,10 @@ export function validatePeerStartSandboxRequest(
 
     const model = validatePeerModelId(raw.model);
     const message = validateStartMessage(raw.message);
+    const delegation =
+        raw.delegation === undefined
+            ? undefined
+            : validatePeerDelegationPayload(raw.delegation, "handoff");
     const title = raw.title === undefined ? undefined : validateStartTitle(raw.title);
     let thinking: ModelThinkingLevel | undefined;
 
@@ -673,6 +686,7 @@ export function validatePeerStartSandboxRequest(
             sandbox: true as const,
             model,
             message,
+            ...(delegation === undefined ? {} : { delegation }),
             ...(title === undefined ? {} : { title }),
             ...(thinking === undefined ? {} : { thinking }),
             worktree: false as const,
@@ -685,6 +699,7 @@ export function validatePeerStartSandboxRequest(
         folder,
         model,
         message,
+        ...(delegation === undefined ? {} : { delegation }),
         ...(title === undefined ? {} : { title }),
         ...(thinking === undefined ? {} : { thinking }),
         worktree: raw.worktree ?? false,
@@ -710,6 +725,10 @@ export function validatePeerStartWireBody(
         model: raw.model,
         message: raw.message,
     };
+
+    if (raw.delegation !== undefined) {
+        payloadInput.delegation = raw.delegation;
+    }
 
     if (raw.folder !== undefined) {
         payloadInput.folder = raw.folder;
@@ -755,6 +774,10 @@ export function hashPeerStartIntent(
         isPeerSandboxStartPayload(payload),
     );
     const roleSuffix: readonly string[] = role === "agent" ? ["agent"] : [];
+    const delegationSuffix =
+        validPayload.delegation === undefined
+            ? []
+            : canonicalPeerDelegationValues(validPayload.delegation);
 
     if (isPeerSandboxStartPayload(validPayload)) {
         return sha256Hex(
@@ -770,6 +793,7 @@ export function hashPeerStartIntent(
                 false,
                 "sandbox",
                 ...roleSuffix,
+                ...delegationSuffix,
             ]),
         );
     }
@@ -786,6 +810,7 @@ export function hashPeerStartIntent(
             validPayload.thinking ?? null,
             validPayload.worktree,
             ...roleSuffix,
+            ...delegationSuffix,
         ]),
     );
 }

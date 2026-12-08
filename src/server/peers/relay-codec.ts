@@ -242,11 +242,12 @@ const RELAY_START_INPUT_KEYS = new Set([
     "sandbox",
     "model",
     "message",
+    "delegation",
     "title",
     "thinking",
     "worktree",
 ]);
-const RELAY_MESSAGE_INPUT_KEYS = new Set(["operationKey", "text", "mode"]);
+const RELAY_MESSAGE_INPUT_KEYS = new Set(["operationKey", "text", "mode", "delegation"]);
 const RELAY_STOP_INPUT_KEYS = new Set([
     "operationKey",
     "expectedSubmissionIds",
@@ -1000,6 +1001,7 @@ export function validateRelayStartInput(raw: unknown): PeerStartRequest {
         ...(raw.sandbox === undefined ? {} : { sandbox: raw.sandbox }),
         model: raw.model,
         message: raw.message,
+        ...(raw.delegation === undefined ? {} : { delegation: raw.delegation }),
         ...(raw.title === undefined ? {} : { title: raw.title }),
         ...(raw.thinking === undefined ? {} : { thinking: raw.thinking }),
         ...(raw.worktree === undefined ? {} : { worktree: raw.worktree }),
@@ -1021,6 +1023,7 @@ export function validateRelayMessageInput(sessionId: unknown, raw: unknown): Pee
     const payload: PeerMessagePayload = validatePeerMessagePayload({
         text: raw.text,
         ...(raw.mode === undefined ? {} : { mode: raw.mode }),
+        ...(raw.delegation === undefined ? {} : { delegation: raw.delegation }),
     });
 
     return Object.freeze({

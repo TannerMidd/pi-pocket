@@ -194,6 +194,7 @@ export {
     P1_PEER_SCOPES,
     PEER_SCOPES,
     parseUntrustedDescriptor,
+    PEER_CAPABILITY_AGENT_DELEGATION_V1,
     PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
     PEER_CAPABILITY_AGENT_READ_V1,
     PEER_CAPABILITY_AGENT_SESSIONS_V1,
@@ -223,6 +224,20 @@ export {
     type PresetCeilingOverrides,
     type UntrustedPeerDescriptor,
 } from "./descriptor.ts";
+export {
+    canonicalPeerDelegationValues,
+    toPeerDelegationFollowUpPayload,
+    toPeerDelegationHandoffPayload,
+    validatePeerDelegationPayload,
+    type PeerDelegationApprovedPlan,
+    type PeerDelegationChannel,
+    type PeerDelegationKind,
+    type PeerDelegationMessage,
+    type PeerDelegationOmittedInherited,
+    type PeerDelegationPayload,
+    type PeerDelegationPlanVia,
+    type PeerDelegationRole,
+} from "./delegation-codec.ts";
 export {
     assertNoForbiddenPeerHeaders,
     assertNoTransportDowngrade,

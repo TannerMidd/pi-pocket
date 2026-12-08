@@ -33,6 +33,7 @@ import type { PeerAuditOp } from "./audit.ts";
 import type { PeerApprovalDecision, PeerApprovalItem } from "./approvals.ts";
 import {
     parseUntrustedDescriptor,
+    PEER_CAPABILITY_AGENT_DELEGATION_V1,
     PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
     PEER_CAPABILITY_AGENT_READ_V1,
     PEER_CAPABILITY_AGENT_SESSIONS_V1,
@@ -65,10 +66,12 @@ import {
     MAX_PEER_CURSOR_LENGTH,
     MAX_PEER_DISCOVERY_RESPONSE_BYTES,
     MAX_PEER_EVENT_POLL_WAIT_MS,
+    MAX_PEER_MESSAGE_BODY_BYTES,
     MAX_PEER_MUTATION_RESPONSE_BYTES,
     MAX_PEER_RELAY_CACHE_ENTRIES,
     MAX_PEER_RETRY_AFTER_MS,
     MAX_PEER_SPEND_RESPONSE_BYTES,
+    MAX_PEER_START_BODY_BYTES,
     MAX_PEER_TRANSFER_BODY_BYTES,
     MAX_PEER_TRANSFER_RESPONSE_BYTES,
     MAX_PROBE_RESPONSE_BYTES,
@@ -2454,6 +2457,15 @@ export class PeerClient {
         options: PeerClientCallOptions = {},
     ): Promise<RelayedPeerStartResponse> {
         const validated = validateRelayStartInput(rawInput);
+
+        if (validated.payload.delegation !== undefined) {
+            throw new PeerProtocolError(
+                "ROLE_FORBIDDEN",
+                403,
+                "Structured delegation is only permitted for agent requests.",
+            );
+        }
+
         const intentHash = hashPeerMutationIntent(validated);
         const isSandbox = validated.payload.sandbox === true;
         const wireBody = Buffer.from(
@@ -2838,6 +2850,15 @@ export class PeerClient {
         options: PeerClientCallOptions = {},
     ): Promise<RelayedPeerMessageResponse> {
         const validated = validateRelayMessageInput(sessionId, rawInput);
+
+        if (validated.payload.delegation !== undefined) {
+            throw new PeerProtocolError(
+                "ROLE_FORBIDDEN",
+                403,
+                "Structured delegation is only permitted for agent requests.",
+            );
+        }
+
         const intentHash = hashPeerMutationIntent(validated);
         const wireBody = Buffer.from(
             JSON.stringify({
@@ -3559,12 +3580,14 @@ export class PeerClient {
         const validated = validateRelayStartInput(rawInput);
         const intentHash = hashPeerMutationIntent(validated, "agent");
         const isSandbox = validated.payload.sandbox === true;
+        const hasDelegation = validated.payload.delegation !== undefined;
         const wireBody = Buffer.from(
             JSON.stringify({
                 operationKey: validated.operationKey,
                 ...(isSandbox ? { sandbox: true } : { folder: validated.payload.folder }),
                 model: validated.payload.model,
                 message: validated.payload.message,
+                ...(hasDelegation ? { delegation: validated.payload.delegation } : {}),
                 ...(validated.payload.title === undefined
                     ? {}
                     : { title: validated.payload.title }),
@@ -3575,6 +3598,25 @@ export class PeerClient {
             }),
             "utf8",
         );
+
+        if (wireBody.byteLength > MAX_PEER_START_BODY_BYTES) {
+            throw new PeerProtocolError(
+                "SIZE_LIMIT",
+                413,
+                `Start request exceeds the ${MAX_PEER_START_BODY_BYTES}-byte limit.`,
+            );
+        }
+
+        const requiredCapabilities = [
+            PEER_CAPABILITY_SESSIONS_V1,
+            PEER_CAPABILITY_AGENT_SESSIONS_V1,
+            ...(isSandbox
+                ? [PEER_CAPABILITY_SANDBOX_ONLY_V1]
+                : validated.payload.worktree
+                  ? [PEER_CAPABILITY_WORKTREE_V1]
+                  : []),
+            ...(hasDelegation ? [PEER_CAPABILITY_AGENT_DELEGATION_V1] : []),
+        ];
         const result = await this.#executeSignedRelay({
             linkId,
             role: "agent",
@@ -3585,19 +3627,7 @@ export class PeerClient {
             query: "",
             rawBody: wireBody,
             requiredScope: "start",
-            requiredCapabilities: isSandbox
-                ? [
-                      PEER_CAPABILITY_SESSIONS_V1,
-                      PEER_CAPABILITY_AGENT_SESSIONS_V1,
-                      PEER_CAPABILITY_SANDBOX_ONLY_V1,
-                  ]
-                : validated.payload.worktree
-                  ? [
-                        PEER_CAPABILITY_SESSIONS_V1,
-                        PEER_CAPABILITY_AGENT_SESSIONS_V1,
-                        PEER_CAPABILITY_WORKTREE_V1,
-                    ]
-                  : [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_AGENT_SESSIONS_V1],
+            requiredCapabilities,
             maxResponseBytes: Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
             timeoutMs: options.timeoutMs ?? this.#actionTimeoutMs,
             signal: options.signal,
@@ -3713,14 +3743,25 @@ export class PeerClient {
     ): Promise<RelayedPeerMessageResponse> {
         const validated = validateRelayMessageInput(sessionId, rawInput);
         const intentHash = hashPeerMutationIntent(validated, "agent");
+        const hasDelegation = validated.payload.delegation !== undefined;
         const wireBody = Buffer.from(
             JSON.stringify({
                 operationKey: validated.operationKey,
                 text: validated.payload.text,
                 mode: validated.payload.mode,
+                ...(hasDelegation ? { delegation: validated.payload.delegation } : {}),
             }),
             "utf8",
         );
+
+        if (wireBody.byteLength > MAX_PEER_MESSAGE_BODY_BYTES) {
+            throw new PeerProtocolError(
+                "SIZE_LIMIT",
+                413,
+                `Message request exceeds the ${MAX_PEER_MESSAGE_BODY_BYTES}-byte limit.`,
+            );
+        }
+
         const result = await this.#executeSignedRelay({
             linkId,
             role: "agent",
@@ -3731,7 +3772,11 @@ export class PeerClient {
             query: "",
             rawBody: wireBody,
             requiredScope: "message",
-            requiredCapabilities: [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_AGENT_SESSIONS_V1],
+            requiredCapabilities: [
+                PEER_CAPABILITY_SESSIONS_V1,
+                PEER_CAPABILITY_AGENT_SESSIONS_V1,
+                ...(hasDelegation ? [PEER_CAPABILITY_AGENT_DELEGATION_V1] : []),
+            ],
             maxResponseBytes: Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
             timeoutMs: options.timeoutMs ?? this.#actionTimeoutMs,
             signal: options.signal,

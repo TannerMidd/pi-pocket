@@ -61,6 +61,7 @@ export const PEER_CAPABILITY_EVENTS_V1 = "peer.events.v1";
 export const PEER_CAPABILITY_SPEND_V1 = "peer.spend.v1";
 
 /** Optional P2 capability names (advertised ONLY once implemented end-to-end). */
+export const PEER_CAPABILITY_AGENT_DELEGATION_V1 = "peer.agent.delegation.v1";
 export const PEER_CAPABILITY_AGENT_READ_V1 = "peer.agent.read.v1";
 export const PEER_CAPABILITY_AGENT_SESSIONS_V1 = "peer.agent.sessions.v1";
 export const PEER_CAPABILITY_AGENT_ORCHESTRATE_V1 = "peer.agent.orchestrate.v1";
@@ -70,6 +71,7 @@ export const PEER_CAPABILITY_TRANSFER_V1 = "peer.transfer.v1";
 
 /** Capabilities implemented and locally supported in the current build. */
 export const DEFAULT_LOCAL_PEER_CAPABILITIES: readonly string[] = Object.freeze([
+    PEER_CAPABILITY_AGENT_DELEGATION_V1,
     PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
     PEER_CAPABILITY_AGENT_READ_V1,
     PEER_CAPABILITY_AGENT_SESSIONS_V1,

@@ -744,7 +744,12 @@ describe("Combined Remote Machines + Delegation intersections", () => {
             assert.match(workerPrompt, /<peer-agent-message/);
             assert.match(workerPrompt, /Owner asks to check repo/);
             assert.match(workerPrompt, /Execute approved stage A on repo/);
-            assert.match(workerPrompt, /‹approved-plan plan="p1" slot="slot-a"/);
+            assert.match(workerPrompt, /<human-request /);
+            assert.match(workerPrompt, /<\/human-request>/);
+            assert.match(workerPrompt, /<approved-plan plan="p1" slot="slot-a"/);
+            assert.match(workerPrompt, /<\/approved-plan>/);
+            assert.match(workerPrompt, /<agent-notes>/);
+            assert.match(workerPrompt, /<\/agent-notes>/);
 
             // Wait for slot-a to settle finished.
             await until(async () => {

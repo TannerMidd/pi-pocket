@@ -1673,6 +1673,8 @@ export type PeerWorkerCallRecord = {
         /** Whether this Team stop currently holds a `suppressedStopSubmissionIds` reservation. */
         suppressReport?: boolean;
     };
+    /** Whether the reserved `start`/`message` wire call carries structured `delegation` (pinned across retries). */
+    useDelegation?: boolean;
     status: "pending" | "completed";
     createdAt: number;
     updatedAt: number;

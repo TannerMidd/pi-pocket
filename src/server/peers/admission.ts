@@ -1017,6 +1017,19 @@ export class PeerMutationAdmission {
     ): Promise<PeerAdmissionOutcome<PeerMutationResultFor<R>>> {
         const validatedCaller = this.#validateCallerPreTx(caller);
         const request = validatePeerMutationRequest(rawRequest) as R;
+
+        if (
+            (request.op === "start" || request.op === "message") &&
+            request.payload.delegation !== undefined &&
+            validatedCaller.role !== "agent"
+        ) {
+            fail(
+                "ROLE_FORBIDDEN",
+                403,
+                "Structured delegation is only permitted for agent requests.",
+            );
+        }
+
         const parsedKey = parsePeerOperationKey(request.operationKey);
         const durableKey = derivePeerOperationKey(
             validatedCaller.callerPeerId,
@@ -1183,6 +1196,15 @@ export class PeerMutationAdmission {
         }
 
         const request: PeerStartRequest = validated;
+
+        if (request.payload.delegation !== undefined && validatedCaller.role !== "agent") {
+            fail(
+                "ROLE_FORBIDDEN",
+                403,
+                "Structured delegation is only permitted for agent requests.",
+            );
+        }
+
         const parsedKey = parsePeerOperationKey(request.operationKey);
         const durableKey = derivePeerOperationKey(
             validatedCaller.callerPeerId,
@@ -1417,6 +1439,15 @@ export class PeerMutationAdmission {
         }
 
         const request: PeerStartRequest = validated;
+
+        if (request.payload.delegation !== undefined && validatedCaller.role !== "agent") {
+            fail(
+                "ROLE_FORBIDDEN",
+                403,
+                "Structured delegation is only permitted for agent requests.",
+            );
+        }
+
         const parsedKey = parsePeerOperationKey(request.operationKey);
         const durableKey = derivePeerOperationKey(
             validatedCaller.callerPeerId,
@@ -1571,6 +1602,15 @@ export class PeerMutationAdmission {
         }
 
         const request: PeerStartRequest = validated;
+
+        if (request.payload.delegation !== undefined && validatedCaller.role !== "agent") {
+            fail(
+                "ROLE_FORBIDDEN",
+                403,
+                "Structured delegation is only permitted for agent requests.",
+            );
+        }
+
         const parsedKey = parsePeerOperationKey(request.operationKey);
         const durableKey = derivePeerOperationKey(
             validatedCaller.callerPeerId,

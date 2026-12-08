@@ -41,7 +41,7 @@ import {
 } from "../docs.ts";
 import { NOTE_ENTRY } from "../entry-format.ts";
 import { describe } from "../errors.ts";
-import { attribute, defang, quoted } from "../fence.ts";
+import { attribute, defang, INVISIBLE_CLASS, quoted } from "../fence.ts";
 import { PIP_NAME, REPORT_HEAD } from "../pip.ts";
 import { clientKey, requestFor } from "../requests.ts";
 import { fetchLatestAssistantEntryBounded, MAX_MACHINE_NAME_LENGTH } from "./agent-read.ts";
@@ -252,13 +252,17 @@ function truncateCodePoints(
     return { text: chars.slice(0, maxChars).join(""), truncated: true };
 }
 
+const REPORT_STRUCTURAL_OPEN_TAG = new RegExp(
+    "<(?=[\\s" +
+        INVISIBLE_CLASS +
+        "]*(?:peer-worker-report|peer-message|peer-agent-message|linked-session-message|session-output|file|pocket-context|human-request|human-update|human-request-context|approved-plan|agent-notes|stage-handoff|helper-task|verified-owner-message|relay-message|subagent-report)\\b)",
+    "giu",
+);
+
 function defangReportBody(raw: string): string {
     return defang(raw)
-        .replace(
-            /<(?=(?:peer-worker-report\b|peer-message\b|peer-agent-message\b|linked-session-message\b|session-output\b|file\b|pocket-context\b))/gi,
-            "‹",
-        )
-        .replace(/^(\s*)\[(?=(?:from:|via\s|report\]))/gim, "$1\uFF3B");
+        .replace(REPORT_STRUCTURAL_OPEN_TAG, "‹")
+        .replace(/^(\s*)\[(?=(?:from:|via\s|ref:|report\]))/gim, "$1\uFF3B");
 }
 
 function describeStopBy(stopBy: PeerRunStopBy | undefined, machine: string): string {

@@ -64,8 +64,16 @@ import type {
     PeerAgentStopResult,
     PeerOwnedWorkerListItem,
 } from "./peers/agent-sessions.ts";
+import {
+    toPeerDelegationFollowUpPayload,
+    toPeerDelegationHandoffPayload,
+} from "./peers/delegation-codec.ts";
 import { validatePeerOrigin } from "./peers/fence.ts";
-import { PeerProtocolError } from "./peers/limits.ts";
+import {
+    FORBIDDEN_PEER_TEXT,
+    MAX_PEER_START_TITLE_LENGTH,
+    PeerProtocolError,
+} from "./peers/limits.ts";
 import { type DelegationCardData, STAMPED_INPUT, UPLOAD_INPUT } from "./entry-format.ts";
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
@@ -1781,11 +1789,17 @@ export class LinkedSessions implements LinkedSessionsApi {
             rawHandoff.notes?.split("\n")[0] ??
             rawHandoff.messages[0]?.text.split("\n")[0] ??
             "Remote worker";
-        const effectiveTitle = (request.title ?? defaultTitleSource)
-            .replace(/\s+/g, " ")
-            .replace(INVISIBLE, "")
-            .trim()
-            .slice(0, MAX_TITLE);
+        const effectiveTitle = [
+            ...(request.title ?? defaultTitleSource)
+                .toWellFormed()
+                .replace(new RegExp(FORBIDDEN_PEER_TEXT.source, "gu"), " ")
+                .replace(/\s+/g, " ")
+                .replace(INVISIBLE, "")
+                .trim(),
+        ]
+            .slice(0, Math.min(MAX_TITLE, MAX_PEER_START_TITLE_LENGTH))
+            .join("")
+            .trim();
 
         let started: PeerAgentStartResult;
 
@@ -1797,6 +1811,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                     ...(effectiveFolder === undefined ? {} : { folder: effectiveFolder }),
                     ...(effectiveTitle === "" ? {} : { title: effectiveTitle }),
                     message: finalized.envelope,
+                    delegation: toPeerDelegationHandoffPayload(finalized),
                     ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
                     ...(effectiveThinking === undefined ? {} : { thinking: effectiveThinking }),
                     ...(effectiveWorktree === undefined ? {} : { worktree: effectiveWorktree }),
@@ -1937,6 +1952,7 @@ export class LinkedSessions implements LinkedSessionsApi {
                     ...(request.on === undefined ? {} : { on: request.on }),
                     to: request.to,
                     message: followUp.envelope,
+                    delegation: toPeerDelegationFollowUpPayload(followUp),
                     ...(request.steer === undefined ? {} : { steer: request.steer }),
                     surface: "team",
                     signal,

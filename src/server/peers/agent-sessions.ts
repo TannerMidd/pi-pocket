@@ -54,11 +54,18 @@ import {
     resolveOutgoingPeerMachine,
     sliceSafely,
 } from "./agent-read.ts";
-import { encodeCanonicalFrame } from "./canonical.ts";
+import { type CanonicalValue, encodeCanonicalFrame } from "./canonical.ts";
+import {
+    canonicalPeerDelegationValues,
+    type PeerDelegationPayload,
+    validatePeerDelegationPayload,
+} from "./delegation-codec.ts";
 import { type PeerId, peerIdsEqual } from "./identity.ts";
 import {
     FORBIDDEN_PEER_TEXT,
+    MAX_PEER_MESSAGE_BODY_BYTES,
     MAX_PEER_MUTATION_MESSAGE_BYTES,
+    MAX_PEER_START_BODY_BYTES,
     MAX_PEER_START_TITLE_LENGTH,
     MAX_SPEND_USD_LIMIT,
     PeerProtocolError,
@@ -68,6 +75,7 @@ import {
 } from "./limits.ts";
 import {
     negotiatePeerCapabilities,
+    PEER_CAPABILITY_AGENT_DELEGATION_V1,
     PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
     PEER_CAPABILITY_EVENTS_V1,
 } from "./descriptor.ts";
@@ -131,6 +139,7 @@ export interface PeerAgentStartRequest {
     readonly folder?: string;
     readonly title?: string;
     readonly message: string;
+    readonly delegation?: PeerDelegationPayload;
     readonly model?: string;
     readonly thinking?: string;
     readonly worktree?: boolean;
@@ -163,6 +172,7 @@ export interface PeerAgentSendRequest {
     readonly on?: string;
     readonly to: string;
     readonly message: string;
+    readonly delegation?: PeerDelegationPayload;
     readonly steer?: boolean;
     readonly report?: boolean;
     readonly surface: PeerAgentReadSurface;
@@ -294,8 +304,29 @@ function derivePeerOpKeyId(
     ).slice(0, 48);
 }
 
-function hashAgentCallIntent(fields: readonly (string | number | boolean | null)[]): string {
+function hashAgentCallIntent(fields: readonly CanonicalValue[]): string {
     return sha256Hex(encodeCanonicalFrame(DOMAIN_AGENT_CALL_INTENT, ["agent", ...fields]));
+}
+
+const COMPACT_DELEGATION_FALLBACK_TEXT = "Structured delegation attached.";
+const WIRE_BODY_HEADROOM_BYTES = 2_048;
+
+function wireTextForDelegation(
+    message: string,
+    delegation: PeerDelegationPayload | undefined,
+    maxBodyBytes: number,
+): string {
+    if (delegation === undefined) {
+        return message;
+    }
+
+    const combinedBytes = Buffer.byteLength(JSON.stringify({ message, delegation }), "utf8");
+
+    if (combinedBytes <= maxBodyBytes - WIRE_BODY_HEADROOM_BYTES) {
+        return message;
+    }
+
+    return COMPACT_DELEGATION_FALLBACK_TEXT;
 }
 
 function validateAgentMessageText(raw: unknown, label: string): string {
@@ -908,6 +939,32 @@ export class PeerAgentSessionsService {
         }).agent.canWorktree;
     }
 
+    #canDelegationLink(linkId: string): boolean {
+        const service = this.#app.peerService();
+        const link = service?.getOutgoingLink(linkId);
+
+        if (
+            link === undefined ||
+            link.agentsEnabled !== true ||
+            link.ceiling.allowAgents !== true
+        ) {
+            return false;
+        }
+
+        let remoteCapabilities: readonly string[] | null = null;
+
+        try {
+            remoteCapabilities = this.#app.peerClient().linkStatus(linkId).capabilities;
+        } catch {
+            return false;
+        }
+
+        return (
+            remoteCapabilities !== null &&
+            remoteCapabilities.includes(PEER_CAPABILITY_AGENT_DELEGATION_V1)
+        );
+    }
+
     #canFollowLink(linkId: string): boolean {
         const service = this.#app.peerService();
         const link = service?.getOutgoingLink(linkId);
@@ -1510,6 +1567,12 @@ export class PeerAgentSessionsService {
             }
         }
 
+        const validatedDelegation =
+            request.delegation === undefined
+                ? undefined
+                : validatePeerDelegationPayload(request.delegation, "handoff");
+        const canSendDelegation =
+            validatedDelegation !== undefined && this.#canDelegationLink(preGrant.linkId);
         const service = this.#app.peerService()!;
         const localPeerId = service.publicIdentity().id;
         const callToken = deriveCallToken(sourceConversationId, request.surface, validKey);
@@ -1527,6 +1590,9 @@ export class PeerAgentSessionsService {
             title ?? null,
             thinking ?? null,
             worktree,
+            ...(validatedDelegation === undefined
+                ? []
+                : canonicalPeerDelegationValues(validatedDelegation)),
         ]);
 
         // 4. Commit 1 on A: atomically check replay / conflict or persist durable pending receipt & opKey.
@@ -1562,6 +1628,7 @@ export class PeerAgentSessionsService {
                     fresh: false,
                     operationKey: existing.operationKey,
                     proxyAddress: existing.proxyAddress,
+                    useDelegation: existing.useDelegation === true,
                 };
             }
 
@@ -1622,12 +1689,19 @@ export class PeerAgentSessionsService {
                 operationKey,
                 intentHash,
                 proxyAddress,
+                ...(validatedDelegation === undefined ? {} : { useDelegation: canSendDelegation }),
                 status: "pending",
                 createdAt: now,
                 updatedAt: now,
             };
 
-            return { kind: "send" as const, fresh: true, operationKey, proxyAddress };
+            return {
+                kind: "send" as const,
+                fresh: true,
+                operationKey,
+                proxyAddress,
+                useDelegation: canSendDelegation,
+            };
         }, context);
 
         if (reserved.kind === "replayed") {
@@ -1655,6 +1729,12 @@ export class PeerAgentSessionsService {
         }
 
         // 5. Execute typed signed `role: "agent"` POST /peer/v1/sessions on B with durable operationKey.
+        const wireDelegation = reserved.useDelegation ? validatedDelegation : undefined;
+        const wireMessage = wireTextForDelegation(
+            message,
+            wireDelegation,
+            MAX_PEER_START_BODY_BYTES,
+        );
         let relayed: Awaited<
             ReturnType<ReturnType<PocketApp["peerClient"]>["startSessionAsAgent"]>
         >;
@@ -1666,7 +1746,8 @@ export class PeerAgentSessionsService {
                     operationKey: reserved.operationKey,
                     ...(sandboxOnly ? { sandbox: true as const } : { folder, worktree }),
                     model,
-                    message,
+                    message: wireMessage,
+                    ...(wireDelegation === undefined ? {} : { delegation: wireDelegation }),
                     ...(title === undefined ? {} : { title }),
                     ...(thinking === undefined ? {} : { thinking }),
                 },
@@ -1857,6 +1938,12 @@ export class PeerAgentSessionsService {
                 signal: request.signal,
             },
         );
+        const validatedDelegation =
+            request.delegation === undefined
+                ? undefined
+                : validatePeerDelegationPayload(request.delegation, "followUp");
+        const canSendDelegation =
+            validatedDelegation !== undefined && this.#canDelegationLink(preGrant.linkId);
         const service = this.#app.peerService()!;
         const localPeerId = service.publicIdentity().id;
         const callToken = deriveCallToken(sourceConversationId, request.surface, validKey);
@@ -1871,6 +1958,9 @@ export class PeerAgentSessionsService {
             proxy.remoteSessionId,
             message,
             mode,
+            ...(validatedDelegation === undefined
+                ? []
+                : canonicalPeerDelegationValues(validatedDelegation)),
         ]);
 
         const reserved = await this.#reserveTargetedCall(
@@ -1887,6 +1977,7 @@ export class PeerAgentSessionsService {
                 intentHash,
                 localPeerId,
                 callKey: validKey,
+                ...(validatedDelegation === undefined ? {} : { useDelegation: canSendDelegation }),
             },
             request.onBeforeFreshCall,
         );
@@ -1914,6 +2005,12 @@ export class PeerAgentSessionsService {
             );
         }
 
+        const wireDelegation = reserved.useDelegation === true ? validatedDelegation : undefined;
+        const wireText = wireTextForDelegation(
+            message,
+            wireDelegation,
+            MAX_PEER_MESSAGE_BODY_BYTES,
+        );
         let relayed: Awaited<ReturnType<ReturnType<PocketApp["peerClient"]>["sendMessageAsAgent"]>>;
 
         try {
@@ -1922,8 +2019,9 @@ export class PeerAgentSessionsService {
                 proxy.remoteSessionId,
                 {
                     operationKey: reserved.operationKey,
-                    text: message,
+                    text: wireText,
                     mode,
+                    ...(wireDelegation === undefined ? {} : { delegation: wireDelegation }),
                 },
                 { signal: request.signal },
             );
@@ -3065,6 +3163,7 @@ export class PeerAgentSessionsService {
                 readonly requireControlledRun: boolean;
             };
             readonly suppressStopSubmissionIds?: readonly string[];
+            readonly useDelegation?: boolean;
         },
         onBeforeFreshCall?: () => void,
     ): Promise<
@@ -3073,6 +3172,7 @@ export class PeerAgentSessionsService {
               readonly kind: "send";
               readonly fresh: boolean;
               readonly operationKey: string;
+              readonly useDelegation?: boolean;
               readonly stopIntent?: {
                   readonly expectedSubmissionIds: readonly string[];
                   readonly requireControlledRun: boolean;
@@ -3153,6 +3253,9 @@ export class PeerAgentSessionsService {
                     kind: "send" as const,
                     fresh: false,
                     operationKey: existing.operationKey,
+                    ...(existing.useDelegation === undefined
+                        ? {}
+                        : { useDelegation: existing.useDelegation }),
                     ...(existing.stopIntent === undefined
                         ? {}
                         : {
@@ -3219,6 +3322,9 @@ export class PeerAgentSessionsService {
                 proxyAddress: input.proxyAddress,
                 remoteSessionId: input.remoteSessionId,
                 ...(savedStopIntent === undefined ? {} : { stopIntent: savedStopIntent }),
+                ...(input.useDelegation === undefined
+                    ? {}
+                    : { useDelegation: input.useDelegation }),
                 status: "pending",
                 createdAt: now,
                 updatedAt: now,
@@ -3248,6 +3354,9 @@ export class PeerAgentSessionsService {
                 kind: "send" as const,
                 fresh: true,
                 operationKey,
+                ...(input.useDelegation === undefined
+                    ? {}
+                    : { useDelegation: input.useDelegation }),
                 ...(savedStopIntent === undefined ? {} : { stopIntent: savedStopIntent }),
             };
         }, context);

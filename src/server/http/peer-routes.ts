@@ -557,11 +557,12 @@ const HTTP_START_BODY_KEYS = new Set([
     "sandbox",
     "model",
     "message",
+    "delegation",
     "title",
     "thinking",
     "worktree",
 ]);
-const HTTP_MESSAGE_BODY_KEYS = new Set(["operationKey", "text", "mode"]);
+const HTTP_MESSAGE_BODY_KEYS = new Set(["operationKey", "text", "mode", "delegation"]);
 const HTTP_STOP_BODY_KEYS = new Set([
     "operationKey",
     "expectedSubmissionIds",
@@ -607,6 +608,7 @@ function parseStartHttpRequest(rawBody: Uint8Array): PeerStartRequest {
             ...(body.sandbox === undefined ? {} : { sandbox: body.sandbox }),
             model: body.model,
             message: body.message,
+            ...(body.delegation === undefined ? {} : { delegation: body.delegation }),
             ...(body.title === undefined ? {} : { title: body.title }),
             ...(body.thinking === undefined ? {} : { thinking: body.thinking }),
             ...(body.worktree === undefined ? {} : { worktree: body.worktree }),
@@ -634,6 +636,7 @@ function parseMessageHttpRequest(rawBody: Uint8Array, sessionId: number): PeerMe
         payload: {
             text: body.text,
             ...(body.mode === undefined ? {} : { mode: body.mode }),
+            ...(body.delegation === undefined ? {} : { delegation: body.delegation }),
         },
     });
 

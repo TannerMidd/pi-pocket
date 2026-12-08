@@ -23,6 +23,11 @@ import type {
     PeerStopReceiptResult,
 } from "../docs.ts";
 import { isThinkingLevel } from "../models.ts";
+import {
+    canonicalPeerDelegationValues,
+    type PeerDelegationPayload,
+    validatePeerDelegationPayload,
+} from "./delegation-codec.ts";
 import { isSafePeerWorktreeBranch } from "./fence.ts";
 import { hashPeerStartIntent, validatePeerStartSandboxedFlag } from "./sandbox-policy.ts";
 import {
@@ -64,11 +69,12 @@ const START_PAYLOAD_KEYS = new Set([
     "sandbox",
     "model",
     "message",
+    "delegation",
     "title",
     "thinking",
     "worktree",
 ]);
-const MESSAGE_PAYLOAD_KEYS = new Set(["text", "mode"]);
+const MESSAGE_PAYLOAD_KEYS = new Set(["text", "mode", "delegation"]);
 const STOP_PAYLOAD_KEYS = new Set(["expectedSubmissionIds", "requireControlledRun"]);
 const ARCHIVE_PAYLOAD_KEYS = new Set(["archived"]);
 
@@ -103,6 +109,7 @@ export interface PeerStartPayload {
     readonly sandbox?: true;
     readonly model: string;
     readonly message: string;
+    readonly delegation?: PeerDelegationPayload;
     readonly title?: string;
     readonly thinking?: ModelThinkingLevel;
     readonly worktree: boolean;
@@ -112,6 +119,7 @@ export interface PeerStartPayload {
 export interface PeerMessagePayload {
     readonly text: string;
     readonly mode: "steer" | "followUp";
+    readonly delegation?: PeerDelegationPayload;
 }
 
 /**
@@ -342,6 +350,10 @@ export function validatePeerStartPayload(value: unknown): PeerStartPayload {
     const folder = sandbox ? undefined : validatePeerDisplayName(value.folder, "Folder label");
     const model = validatePeerModelId(value.model);
     const message = validateMutationMessage(value.message, "Start message");
+    const delegation =
+        value.delegation === undefined
+            ? undefined
+            : validatePeerDelegationPayload(value.delegation, "handoff");
     const title = value.title === undefined ? undefined : validateStartTitle(value.title);
     let thinking: ModelThinkingLevel | undefined;
 
@@ -358,6 +370,7 @@ export function validatePeerStartPayload(value: unknown): PeerStartPayload {
             sandbox: true as const,
             model,
             message,
+            ...(delegation === undefined ? {} : { delegation }),
             ...(title === undefined ? {} : { title }),
             ...(thinking === undefined ? {} : { thinking }),
             worktree: false,
@@ -368,6 +381,7 @@ export function validatePeerStartPayload(value: unknown): PeerStartPayload {
         folder: folder!,
         model,
         message,
+        ...(delegation === undefined ? {} : { delegation }),
         ...(title === undefined ? {} : { title }),
         ...(thinking === undefined ? {} : { thinking }),
         worktree: value.worktree ?? false,
@@ -393,7 +407,16 @@ export function validatePeerMessagePayload(value: unknown): PeerMessagePayload {
         );
     }
 
-    return Object.freeze({ text, mode });
+    const delegation =
+        value.delegation === undefined
+            ? undefined
+            : validatePeerDelegationPayload(value.delegation, "followUp");
+
+    return Object.freeze({
+        text,
+        mode,
+        ...(delegation === undefined ? {} : { delegation }),
+    });
 }
 
 /** Strictly validate a `stop` payload: empty or bound to exact controlled submission IDs. */
@@ -582,6 +605,9 @@ export function hashPeerMutationIntent(
                       sandbox: true,
                       model: valid.payload.model,
                       message: valid.payload.message,
+                      ...(valid.payload.delegation === undefined
+                          ? {}
+                          : { delegation: valid.payload.delegation }),
                       ...(valid.payload.title === undefined ? {} : { title: valid.payload.title }),
                       ...(valid.payload.thinking === undefined
                           ? {}
@@ -592,6 +618,9 @@ export function hashPeerMutationIntent(
                       folder: valid.payload.folder!,
                       model: valid.payload.model,
                       message: valid.payload.message,
+                      ...(valid.payload.delegation === undefined
+                          ? {}
+                          : { delegation: valid.payload.delegation }),
                       ...(valid.payload.title === undefined ? {} : { title: valid.payload.title }),
                       ...(valid.payload.thinking === undefined
                           ? {}
@@ -603,6 +632,11 @@ export function hashPeerMutationIntent(
     }
 
     if (valid.op === "message") {
+        const delegationSuffix =
+            valid.payload.delegation === undefined
+                ? []
+                : canonicalPeerDelegationValues(valid.payload.delegation);
+
         return sha256Hex(
             encodeCanonicalFrame(DOMAIN_OPERATION_INTENT, [
                 "message",
@@ -611,6 +645,7 @@ export function hashPeerMutationIntent(
                 valid.payload.text,
                 valid.payload.mode,
                 ...roleSuffix,
+                ...delegationSuffix,
             ]),
         );
     }

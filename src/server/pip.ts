@@ -67,7 +67,15 @@ import type {
     PeerAgentStopResult,
     PeerOwnedWorkerListItem,
 } from "./peers/agent-sessions.ts";
-import { PeerProtocolError } from "./peers/limits.ts";
+import {
+    toPeerDelegationFollowUpPayload,
+    toPeerDelegationHandoffPayload,
+} from "./peers/delegation-codec.ts";
+import {
+    FORBIDDEN_PEER_TEXT,
+    MAX_PEER_START_TITLE_LENGTH,
+    PeerProtocolError,
+} from "./peers/limits.ts";
 import { type ClientEntry, projectEntry, snippet } from "./projection.ts";
 import type { RepoWatchRequest, RepoWatchView } from "./repo-watches.ts";
 import { clientKey, requestFor } from "./requests.ts";
@@ -1128,11 +1136,24 @@ export class Pip {
             rawHandoff.approvedSlot === undefined
                 ? request.worktree
                 : rawHandoff.approvedSlot.worktree;
-        const derivedTitle =
+        const rawDerivedTitle =
             request.title ??
             rawHandoff.approvedPlan?.title ??
             rawHandoff.notes?.split("\n")[0]?.trim() ??
             rawHandoff.messages[0]?.text.split("\n")[0]?.trim();
+        const derivedTitle =
+            rawDerivedTitle === undefined
+                ? undefined
+                : [
+                      ...rawDerivedTitle
+                          .toWellFormed()
+                          .replace(new RegExp(FORBIDDEN_PEER_TEXT.source, "gu"), " ")
+                          .replace(/\s+/g, " ")
+                          .trim(),
+                  ]
+                      .slice(0, MAX_PEER_START_TITLE_LENGTH)
+                      .join("")
+                      .trim();
 
         let started: PeerAgentStartResult;
 
@@ -1146,6 +1167,7 @@ export class Pip {
                         ? {}
                         : { title: derivedTitle }),
                     message: finalized.envelope,
+                    delegation: toPeerDelegationHandoffPayload(finalized),
                     ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
                     ...(effectiveThinking === undefined ? {} : { thinking: effectiveThinking }),
                     ...(effectiveWorktree === undefined ? {} : { worktree: effectiveWorktree }),
@@ -1287,6 +1309,7 @@ export class Pip {
                     ...(request.on === undefined ? {} : { on: request.on }),
                     to: request.handle,
                     message: followUp.envelope,
+                    delegation: toPeerDelegationFollowUpPayload(followUp),
                     ...(request.steer === undefined ? {} : { steer: request.steer }),
                     ...(request.report === undefined ? {} : { report: request.report }),
                     surface: "pip",
