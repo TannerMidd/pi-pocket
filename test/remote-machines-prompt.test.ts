@@ -233,9 +233,10 @@ test("total instruction budget keeps the nearest files and displays the parent f
     writeFileSync(join(child, "AGENTS.md"), "CHILD_RULE".padStart(32 * 1024, "c"));
 
     const prompt = createRemotePromptSection({
-        registry: {
-            getSync: () => ({ enabled: true, name: "Box", id: "box", platform: { home: outer } }),
-        },
+        machinesSnapshot: () =>
+            new Map([
+                ["box", { enabled: true, name: "Box", id: "box", platform: { home: outer } }],
+            ]),
         provider: { env: () => new NodeExecutionEnv({ cwd: child }) },
         cleanText: (text: string) => text,
         redact: (text: string) => text,
