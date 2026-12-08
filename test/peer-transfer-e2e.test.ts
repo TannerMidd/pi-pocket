@@ -1185,4 +1185,490 @@ describe("peer session transfer E2E (two disposable loopback servers)", () => {
 
         assert.equal(aSnap?.items[String(normalSession)]?.archived, undefined);
     });
+
+    test("live-owner revocation across preview, confirm-prepare, post-B-commit archive, and response delivery", async () => {
+        const makeDeferred = <T = void>() => {
+            let resolve!: (value: T | PromiseLike<T>) => void;
+            const promise = new Promise<T>((res) => {
+                resolve = res;
+            });
+
+            return { promise, resolve };
+        };
+
+        const bag = makeBag();
+
+        activeBags.push(bag);
+
+        const { repoA, repoB } = createSharedSyntheticRepos(bag);
+        let bIngressTransferCalls = 0;
+        const a = await startDisposableServer(bag, {
+            name: "Pocket A OwnerRevoke",
+            cwd: repoA,
+        });
+        const b = await startDisposableServer(bag, {
+            name: "Pocket B OwnerRevoke",
+            cwd: repoB,
+            peerIngress: {
+                beforeMutation: async (op: PeerAuditOp) => {
+                    if (op === "peer.sessions.transfer") {
+                        bIngressTransferCalls += 1;
+                    }
+                },
+            },
+        });
+        const { linkId } = await pairConfirmProbe(a, b, {
+            folderPath: repoB,
+            allowTransfer: true,
+            allowWorktree: true,
+        });
+        const privateSentinel = "PRIVATE_OWNER_PREVIEW_CONTENT_XYZ";
+        const session1 = await createIdleLocalSessionWithHistory(a.app, repoA, "Revoke preview", [
+            { role: "user", text: privateSentinel },
+            { role: "assistant", text: "Ack private context." },
+        ]);
+        const origOnOwnerChange = a.app.config.onOwnerChange.bind(a.app.config);
+        const origCommit = a.app.harness.commit.bind(a.app.harness);
+        const client = a.app.peerClient();
+        const origTransferSession = client.transferSession.bind(client);
+        let activeOwnerListeners = 0;
+
+        a.app.config.onOwnerChange = (listener) => {
+            activeOwnerListeners += 1;
+
+            const unsub = origOnOwnerChange(listener);
+            let removed = false;
+
+            return () => {
+                if (!removed) {
+                    removed = true;
+                    activeOwnerListeners -= 1;
+                }
+
+                unsub();
+            };
+        };
+
+        try {
+            // 1. Preview route: pause during DB scan, rotate owner token -> static 401 denial,
+            //    zero private preview content leaked, listeners disposed, source untouched.
+            const previewPaused = makeDeferred<void>();
+            const previewGate = makeDeferred<void>();
+            let pausedPreviewOnce = false;
+
+            a.app.harness.commit = (async (fn: (tx: unknown) => Promise<unknown>, ctx: unknown) => {
+                return origCommit(async (tx) => {
+                    const wrappedTx = new Proxy(tx as object, {
+                        get(target, prop, receiver) {
+                            if (prop === "scanEntries" && !pausedPreviewOnce) {
+                                return async (...innerArgs: unknown[]) => {
+                                    pausedPreviewOnce = true;
+
+                                    const page = await Reflect.apply(
+                                        (target as { scanEntries: (...args: unknown[]) => unknown })
+                                            .scanEntries,
+                                        target,
+                                        innerArgs,
+                                    );
+
+                                    previewPaused.resolve();
+                                    await previewGate.promise;
+
+                                    return page;
+                                };
+                            }
+
+                            const value = Reflect.get(target, prop, receiver);
+
+                            return typeof value === "function" ? value.bind(target) : value;
+                        },
+                    });
+
+                    return fn(wrappedTx);
+                }, ctx as never);
+            }) as typeof a.app.harness.commit;
+
+            try {
+                const previewPromise = apiJson(
+                    a.url,
+                    a.app.config.ownerToken,
+                    "POST",
+                    `/api/peers/outgoing/${linkId}/transfer/preview`,
+                    {
+                        sessionId: session1,
+                        folder: "repo",
+                        model: ALLOWED_MODEL,
+                        includeGit: false,
+                    },
+                );
+
+                await previewPaused.promise;
+                assert.ok(activeOwnerListeners >= 1);
+
+                a.app.config.rotateOwnerToken();
+                previewGate.resolve();
+
+                const previewRes = await previewPromise;
+                const serialized = JSON.stringify(previewRes.data);
+
+                assert.equal(previewRes.status, 401, serialized);
+                assert.equal(serialized.includes(privateSentinel), false);
+                assert.equal(previewRes.data.confirmationHash, undefined);
+                assert.equal(previewRes.data.anchor, undefined);
+                assert.equal(previewRes.data.included, undefined);
+                assert.deepEqual(previewRes.data, { error: "Sign in again." });
+                assert.equal(activeOwnerListeners, 0);
+            } finally {
+                a.app.harness.commit = origCommit;
+                previewGate.resolve();
+            }
+
+            // 2. Confirm Case 1: revoke owner during preparation BEFORE destination dispatch ->
+            //    static 401 denial, 0 destination dispatches, source untouched.
+            const validPreview1 = await apiJson(
+                a.url,
+                a.app.config.ownerToken,
+                "POST",
+                `/api/peers/outgoing/${linkId}/transfer/preview`,
+                {
+                    sessionId: session1,
+                    folder: "repo",
+                    model: ALLOWED_MODEL,
+                    includeGit: false,
+                },
+            );
+
+            assert.equal(validPreview1.status, 200, JSON.stringify(validPreview1.data));
+            assert.equal(activeOwnerListeners, 0);
+
+            const confirmPreparePaused = makeDeferred<void>();
+            const confirmPrepareGate = makeDeferred<void>();
+            let pausedConfirmPrepareOnce = false;
+            let clientTransferCalls = 0;
+
+            bIngressTransferCalls = 0;
+
+            client.transferSession = async (...args) => {
+                clientTransferCalls += 1;
+
+                return origTransferSession(...args);
+            };
+
+            a.app.harness.commit = (async (fn: (tx: unknown) => Promise<unknown>, ctx: unknown) => {
+                return origCommit(async (tx) => {
+                    const wrappedTx = new Proxy(tx as object, {
+                        get(target, prop, receiver) {
+                            if (prop === "scanEntries" && !pausedConfirmPrepareOnce) {
+                                return async (...innerArgs: unknown[]) => {
+                                    pausedConfirmPrepareOnce = true;
+
+                                    const page = await Reflect.apply(
+                                        (target as { scanEntries: (...args: unknown[]) => unknown })
+                                            .scanEntries,
+                                        target,
+                                        innerArgs,
+                                    );
+
+                                    confirmPreparePaused.resolve();
+                                    await confirmPrepareGate.promise;
+
+                                    return page;
+                                };
+                            }
+
+                            const value = Reflect.get(target, prop, receiver);
+
+                            return typeof value === "function" ? value.bind(target) : value;
+                        },
+                    });
+
+                    return fn(wrappedTx);
+                }, ctx as never);
+            }) as typeof a.app.harness.commit;
+
+            try {
+                const confirmPromise = apiJson(
+                    a.url,
+                    a.app.config.ownerToken,
+                    "POST",
+                    `/api/peers/outgoing/${linkId}/transfer/confirm`,
+                    {
+                        sessionId: session1,
+                        folder: "repo",
+                        model: ALLOWED_MODEL,
+                        includeGit: false,
+                        confirmationHash: validPreview1.data.confirmationHash,
+                        operationKey: formatPeerOperationKey(Date.now(), "revoke-prepare-0001"),
+                        archiveSource: true,
+                    },
+                );
+
+                await confirmPreparePaused.promise;
+                assert.ok(activeOwnerListeners >= 1);
+
+                a.app.config.rotateOwnerToken();
+                confirmPrepareGate.resolve();
+
+                const confirmRes = await confirmPromise;
+
+                assert.equal(confirmRes.status, 401, JSON.stringify(confirmRes.data));
+                assert.equal(confirmRes.data.remoteSessionId, undefined);
+                assert.equal(confirmRes.data.openOnMachine, undefined);
+                assert.deepEqual(confirmRes.data, { error: "Sign in again." });
+                assert.equal(clientTransferCalls, 0);
+                assert.equal(bIngressTransferCalls, 0);
+                assert.equal(activeOwnerListeners, 0);
+            } finally {
+                a.app.harness.commit = origCommit;
+                client.transferSession = origTransferSession;
+                confirmPrepareGate.resolve();
+            }
+
+            const aSnapAfterCase1 = await a.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
+
+            assert.equal(aSnapAfterCase1?.items[String(session1)]?.archived, undefined);
+
+            // 3. Confirm Case 2a: revoke owner AFTER B commits and BEFORE source archive & response ->
+            //    B's committed session is NOT undone, A's source is NOT archived, response suppressed with static 401.
+            const validPreview2 = await apiJson(
+                a.url,
+                a.app.config.ownerToken,
+                "POST",
+                `/api/peers/outgoing/${linkId}/transfer/preview`,
+                {
+                    sessionId: session1,
+                    folder: "repo",
+                    model: ALLOWED_MODEL,
+                    includeGit: false,
+                },
+            );
+
+            assert.equal(validPreview2.status, 200, JSON.stringify(validPreview2.data));
+
+            let committedRemoteIdCase2a: number | undefined;
+
+            client.transferSession = async (...args) => {
+                const transferred = await origTransferSession(...args);
+
+                committedRemoteIdCase2a = transferred.sessionId;
+                // Rotate owner right after B has genuinely committed & replied, before A archives or replies.
+                a.app.config.rotateOwnerToken();
+
+                return transferred;
+            };
+
+            try {
+                const confirmCase2a = await apiJson(
+                    a.url,
+                    a.app.config.ownerToken,
+                    "POST",
+                    `/api/peers/outgoing/${linkId}/transfer/confirm`,
+                    {
+                        sessionId: session1,
+                        folder: "repo",
+                        model: ALLOWED_MODEL,
+                        includeGit: false,
+                        confirmationHash: validPreview2.data.confirmationHash,
+                        operationKey: formatPeerOperationKey(Date.now(), "revoke-post-b-0001"),
+                        archiveSource: true,
+                    },
+                );
+
+                assert.equal(confirmCase2a.status, 401, JSON.stringify(confirmCase2a.data));
+                assert.equal(confirmCase2a.data.remoteSessionId, undefined);
+                assert.equal(confirmCase2a.data.openOnMachine, undefined);
+                assert.equal(confirmCase2a.data.ok, undefined);
+                assert.deepEqual(confirmCase2a.data, { error: "Sign in again." });
+                assert.equal(activeOwnerListeners, 0);
+            } finally {
+                client.transferSession = origTransferSession;
+            }
+
+            assert.ok(committedRemoteIdCase2a !== undefined && committedRemoteIdCase2a >= 1);
+
+            const bSnapCase2a = await b.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
+            const bMetaCase2a = bSnapCase2a?.items[String(committedRemoteIdCase2a)];
+
+            assert.ok(
+                bMetaCase2a !== undefined,
+                "B's already-committed session must not be undone",
+            );
+            assert.notEqual(bMetaCase2a.archived, true);
+
+            const aSnapCase2a = await a.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
+
+            assert.equal(aSnapCase2a?.items[String(session1)]?.archived, undefined);
+
+            // 4. Confirm Case 2b: revoke owner INSIDE archive pre-commit tx after B commits ->
+            //    B's session stays intact, A's archive tx aborts without mutating source, static 401 response.
+            const session2 = await createIdleLocalSessionWithHistory(
+                a.app,
+                repoA,
+                "Revoke archive tx",
+                [{ role: "user", text: "Pause during archive commit." }],
+            );
+            const validPreview3 = await apiJson(
+                a.url,
+                a.app.config.ownerToken,
+                "POST",
+                `/api/peers/outgoing/${linkId}/transfer/preview`,
+                {
+                    sessionId: session2,
+                    folder: "repo",
+                    model: ALLOWED_MODEL,
+                    includeGit: false,
+                },
+            );
+
+            assert.equal(validPreview3.status, 200, JSON.stringify(validPreview3.data));
+
+            const archiveTxPaused = makeDeferred<void>();
+            const archiveTxGate = makeDeferred<void>();
+            let committedRemoteIdCase2b: number | undefined;
+            let transferCompleted = false;
+            let pausedArchiveOnce = false;
+
+            client.transferSession = async (...args) => {
+                const transferred = await origTransferSession(...args);
+
+                committedRemoteIdCase2b = transferred.sessionId;
+                transferCompleted = true;
+
+                return transferred;
+            };
+
+            a.app.harness.commit = (async (fn: (tx: unknown) => Promise<unknown>, ctx: unknown) => {
+                return origCommit(async (tx) => {
+                    const wrappedTx = new Proxy(tx as object, {
+                        get(target, prop, receiver) {
+                            if (
+                                prop === "latestEntryId" &&
+                                transferCompleted &&
+                                !pausedArchiveOnce
+                            ) {
+                                return async (...innerArgs: unknown[]) => {
+                                    pausedArchiveOnce = true;
+
+                                    const value = await Reflect.apply(
+                                        (
+                                            target as {
+                                                latestEntryId: (...args: unknown[]) => unknown;
+                                            }
+                                        ).latestEntryId,
+                                        target,
+                                        innerArgs,
+                                    );
+
+                                    archiveTxPaused.resolve();
+                                    await archiveTxGate.promise;
+
+                                    return value;
+                                };
+                            }
+
+                            const value = Reflect.get(target, prop, receiver);
+
+                            return typeof value === "function" ? value.bind(target) : value;
+                        },
+                    });
+
+                    return fn(wrappedTx);
+                }, ctx as never);
+            }) as typeof a.app.harness.commit;
+
+            try {
+                const confirmCase2bPromise = apiJson(
+                    a.url,
+                    a.app.config.ownerToken,
+                    "POST",
+                    `/api/peers/outgoing/${linkId}/transfer/confirm`,
+                    {
+                        sessionId: session2,
+                        folder: "repo",
+                        model: ALLOWED_MODEL,
+                        includeGit: false,
+                        confirmationHash: validPreview3.data.confirmationHash,
+                        operationKey: formatPeerOperationKey(Date.now(), "revoke-archive-tx-001"),
+                        archiveSource: true,
+                    },
+                );
+
+                await archiveTxPaused.promise;
+                assert.ok(activeOwnerListeners >= 1);
+
+                a.app.config.rotateOwnerToken();
+                archiveTxGate.resolve();
+
+                const confirmCase2b = await confirmCase2bPromise;
+
+                assert.equal(confirmCase2b.status, 401, JSON.stringify(confirmCase2b.data));
+                assert.equal(confirmCase2b.data.remoteSessionId, undefined);
+                assert.equal(confirmCase2b.data.openOnMachine, undefined);
+                assert.deepEqual(confirmCase2b.data, { error: "Sign in again." });
+                assert.equal(activeOwnerListeners, 0);
+            } finally {
+                a.app.harness.commit = origCommit;
+                client.transferSession = origTransferSession;
+                archiveTxGate.resolve();
+            }
+
+            assert.ok(committedRemoteIdCase2b !== undefined && committedRemoteIdCase2b >= 1);
+
+            const bSnapCase2b = await b.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
+            const bMetaCase2b = bSnapCase2b?.items[String(committedRemoteIdCase2b)];
+
+            assert.ok(bMetaCase2b !== undefined);
+            assert.notEqual(bMetaCase2b.archived, true);
+
+            const aSnapCase2b = await a.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
+
+            assert.equal(aSnapCase2b?.items[String(session2)]?.archived, undefined);
+
+            // 5. Existing live-owner flow (preview + confirm + archiveSource) stays completely intact
+            //    with the newly rotated owner token!
+            const okPreview = await apiJson(
+                a.url,
+                a.app.config.ownerToken,
+                "POST",
+                `/api/peers/outgoing/${linkId}/transfer/preview`,
+                {
+                    sessionId: session2,
+                    folder: "repo",
+                    model: ALLOWED_MODEL,
+                    includeGit: false,
+                },
+            );
+
+            assert.equal(okPreview.status, 200, JSON.stringify(okPreview.data));
+
+            const okConfirm = await apiJson(
+                a.url,
+                a.app.config.ownerToken,
+                "POST",
+                `/api/peers/outgoing/${linkId}/transfer/confirm`,
+                {
+                    sessionId: session2,
+                    folder: "repo",
+                    model: ALLOWED_MODEL,
+                    includeGit: false,
+                    confirmationHash: okPreview.data.confirmationHash,
+                    operationKey: formatPeerOperationKey(Date.now(), "ok-after-rotations-01"),
+                    archiveSource: true,
+                },
+            );
+
+            assert.equal(okConfirm.status, 201, JSON.stringify(okConfirm.data));
+            assert.equal(okConfirm.data.ok, true);
+            assert.equal(okConfirm.data.sourceArchived, true);
+            assert.equal(activeOwnerListeners, 0);
+
+            const aSnapAfterOk = await a.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
+
+            assert.equal(aSnapAfterOk?.items[String(session2)]?.archived, true);
+        } finally {
+            a.app.config.onOwnerChange = origOnOwnerChange;
+            a.app.harness.commit = origCommit;
+            client.transferSession = origTransferSession;
+        }
+    });
 });

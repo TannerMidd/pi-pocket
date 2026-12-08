@@ -2200,4 +2200,354 @@ describe("peer transfer-source (read-only preview and bounded export)", () => {
             await until(() => !app.isBusy(busyDriftSid), "busy drift session idle after release");
         }
     });
+
+    test("11. preparePeerTransferSource aborts promptly on mid-flight owner rotation/revocation and disposes listeners", async () => {
+        const makeDeferred = <T = void>() => {
+            let resolve!: (value: T | PromiseLike<T>) => void;
+            const promise = new Promise<T>((res) => {
+                resolve = res;
+            });
+
+            return { promise, resolve };
+        };
+
+        const { app, dir, linkId } = await openTestApp();
+        const plainDir = join(dir, "plain-owner-revoked");
+
+        mkdirSync(plainDir, { recursive: true });
+
+        const sid = await newSession(app, plainDir);
+        const sessionId = Number(sid);
+        const privateSentinel = "PRIVATE_TRANSCRIPT_SENTINEL_11A";
+
+        await app.harness.commit(async (tx) => {
+            await tx.appendEntry(UserEntry, sid, {
+                model: [{ role: "user", content: privateSentinel, timestamp: 1000 }],
+            } as never);
+        }, context);
+
+        const origOnOwnerChange = app.config.onOwnerChange.bind(app.config);
+        let activeOwnerListeners = 0;
+
+        app.config.onOwnerChange = (listener) => {
+            activeOwnerListeners += 1;
+
+            const unsub = origOnOwnerChange(listener);
+            let removed = false;
+
+            return () => {
+                if (!removed) {
+                    removed = true;
+                    activeOwnerListeners -= 1;
+                }
+
+                unsub();
+            };
+        };
+
+        const origUserById = app.config.userById.bind(app.config);
+
+        try {
+            // 11a. Owner token rotates mid-DB-scan -> aborts promptly BEFORE scan gate releases.
+            const liveOwner = owner(app);
+            const scanReached = makeDeferred<void>();
+            const scanGate = makeDeferred<void>();
+            const externalController = new AbortController();
+
+            try {
+                const preparePromise = preparePeerTransferSource(app, {
+                    user: liveOwner,
+                    sessionId,
+                    targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
+                    signal: externalController.signal,
+                    onScanPage: async () => {
+                        scanReached.resolve();
+                        await scanGate.promise;
+                    },
+                });
+
+                await scanReached.promise;
+                assert.equal(activeOwnerListeners, 1);
+
+                app.config.rotateOwnerToken();
+
+                const err = await expectTransferError(preparePromise, "OWNER_REQUIRED", 403);
+
+                assert.equal(err.message.includes(privateSentinel), false);
+                assert.equal(activeOwnerListeners, 0);
+            } finally {
+                scanGate.resolve();
+                externalController.abort();
+            }
+
+            // 11b. Owner access changes mid-scan without onOwnerChange -> post-DB recheck refuses.
+            const freshOwner = owner(app);
+            const scanReached2 = makeDeferred<void>();
+            const scanGate2 = makeDeferred<void>();
+            let returnScopedOwner = false;
+
+            app.config.userById = (id: string) => {
+                const found = origUserById(id);
+
+                if (returnScopedOwner && found !== undefined && id === freshOwner.id) {
+                    return { ...found, sessions: [String(sessionId)] };
+                }
+
+                return found;
+            };
+
+            try {
+                const preparePromise2 = preparePeerTransferSource(app, {
+                    user: freshOwner,
+                    sessionId,
+                    targetLinkId: linkId,
+                    destination: DEFAULT_DESTINATION,
+                    onScanPage: async () => {
+                        scanReached2.resolve();
+                        await scanGate2.promise;
+                    },
+                });
+
+                await scanReached2.promise;
+                assert.equal(activeOwnerListeners, 1);
+                returnScopedOwner = true;
+                scanGate2.resolve();
+
+                const err2 = await expectTransferError(preparePromise2, "OWNER_REQUIRED", 403);
+
+                assert.equal(err2.message.includes(privateSentinel), false);
+                assert.equal(activeOwnerListeners, 0);
+            } finally {
+                returnScopedOwner = false;
+                scanGate2.resolve();
+            }
+
+            // Source session remains completely untouched.
+            const snap = await app.harness.snapshot(SessionsDoc, context);
+
+            assert.equal(snap?.items[String(sessionId)]?.archived, undefined);
+        } finally {
+            app.config.onOwnerChange = origOnOwnerChange;
+            app.config.userById = origUserById;
+        }
+    });
+
+    test("12. archiveTransferredSourceSession refuses owner rotation/revocation before commit without archiving source", async () => {
+        const makeDeferred = <T = void>() => {
+            let resolve!: (value: T | PromiseLike<T>) => void;
+            const promise = new Promise<T>((res) => {
+                resolve = res;
+            });
+
+            return { promise, resolve };
+        };
+
+        const { app, dir, linkId } = await openTestApp();
+        const plainDir = join(dir, "plain-archive-revoked");
+
+        mkdirSync(plainDir, { recursive: true });
+
+        const sid = await newSession(app, plainDir);
+        const sessionId = Number(sid);
+        const initialOwner = owner(app);
+        const preview = await preparePeerTransferSource(app, {
+            user: initialOwner,
+            sessionId,
+            targetLinkId: linkId,
+            destination: DEFAULT_DESTINATION,
+        });
+        const origOnOwnerChange = app.config.onOwnerChange.bind(app.config);
+        const origUserById = app.config.userById.bind(app.config);
+        const origCommit = app.harness.commit.bind(app.harness);
+        const origSnapshot = app.harness.snapshot.bind(app.harness);
+        let activeOwnerListeners = 0;
+
+        app.config.onOwnerChange = (listener) => {
+            activeOwnerListeners += 1;
+
+            const unsub = origOnOwnerChange(listener);
+            let removed = false;
+
+            return () => {
+                if (!removed) {
+                    removed = true;
+                    activeOwnerListeners -= 1;
+                }
+
+                unsub();
+            };
+        };
+
+        try {
+            // 12a. Owner rotates while pre-commit snapshot is paused -> refuses & leaves unarchived.
+            const snapPaused = makeDeferred<void>();
+            const snapGate = makeDeferred<void>();
+            let pausedOnce = false;
+
+            app.harness.snapshot = (async (...args: unknown[]) => {
+                if (!pausedOnce) {
+                    pausedOnce = true;
+                    snapPaused.resolve();
+                    await snapGate.promise;
+                }
+
+                return Reflect.apply(origSnapshot, app.harness, args);
+            }) as typeof app.harness.snapshot;
+
+            try {
+                const archivePromise = archiveTransferredSourceSession(app, {
+                    user: owner(app),
+                    sessionId,
+                    expectedAnchor: preview.anchor,
+                });
+
+                await snapPaused.promise;
+                assert.equal(activeOwnerListeners, 1);
+
+                app.config.rotateOwnerToken();
+                snapGate.resolve();
+
+                await expectTransferError(archivePromise, "OWNER_REQUIRED", 403);
+                assert.equal(activeOwnerListeners, 0);
+            } finally {
+                app.harness.snapshot = origSnapshot;
+                snapGate.resolve();
+            }
+
+            assert.notEqual(
+                (await app.harness.snapshot(SessionsDoc, context))?.items[String(sessionId)]
+                    ?.archived,
+                true,
+            );
+
+            // 12b. Owner rotates INSIDE commit tx right before meta.archived = true -> aborts tx!
+            const txPaused = makeDeferred<void>();
+            const txGate = makeDeferred<void>();
+
+            app.harness.commit = (async (fn: (tx: unknown) => Promise<unknown>, ctx: unknown) => {
+                return origCommit(async (tx) => {
+                    const wrappedTx = new Proxy(tx as object, {
+                        get(target, prop, receiver) {
+                            if (prop === "latestEntryId") {
+                                return async (...innerArgs: unknown[]) => {
+                                    const value = await Reflect.apply(
+                                        (target as { latestEntryId: (...a: unknown[]) => unknown })
+                                            .latestEntryId,
+                                        target,
+                                        innerArgs,
+                                    );
+
+                                    txPaused.resolve();
+                                    await txGate.promise;
+
+                                    return value;
+                                };
+                            }
+
+                            const value = Reflect.get(target, prop, receiver);
+
+                            return typeof value === "function" ? value.bind(target) : value;
+                        },
+                    });
+
+                    return fn(wrappedTx);
+                }, ctx as never);
+            }) as typeof app.harness.commit;
+
+            try {
+                const archivePromise2 = archiveTransferredSourceSession(app, {
+                    user: owner(app),
+                    sessionId,
+                    expectedAnchor: preview.anchor,
+                });
+
+                await txPaused.promise;
+                assert.equal(activeOwnerListeners, 1);
+
+                app.config.rotateOwnerToken();
+                txGate.resolve();
+
+                await expectTransferError(archivePromise2, "OWNER_REQUIRED", 403);
+                assert.equal(activeOwnerListeners, 0);
+            } finally {
+                app.harness.commit = origCommit;
+                txGate.resolve();
+            }
+
+            assert.notEqual(
+                (await app.harness.snapshot(SessionsDoc, context))?.items[String(sessionId)]
+                    ?.archived,
+                true,
+            );
+
+            // 12c. Owner removed from config inside commit tx without onOwnerChange -> aborts tx!
+            const txPaused3 = makeDeferred<void>();
+            const txGate3 = makeDeferred<void>();
+            let hideOwner = false;
+
+            app.config.userById = (id: string) => (hideOwner ? undefined : origUserById(id));
+            app.harness.commit = (async (fn: (tx: unknown) => Promise<unknown>, ctx: unknown) => {
+                return origCommit(async (tx) => {
+                    const wrappedTx = new Proxy(tx as object, {
+                        get(target, prop, receiver) {
+                            if (prop === "latestEntryId") {
+                                return async (...innerArgs: unknown[]) => {
+                                    const value = await Reflect.apply(
+                                        (target as { latestEntryId: (...a: unknown[]) => unknown })
+                                            .latestEntryId,
+                                        target,
+                                        innerArgs,
+                                    );
+
+                                    txPaused3.resolve();
+                                    await txGate3.promise;
+
+                                    return value;
+                                };
+                            }
+
+                            const value = Reflect.get(target, prop, receiver);
+
+                            return typeof value === "function" ? value.bind(target) : value;
+                        },
+                    });
+
+                    return fn(wrappedTx);
+                }, ctx as never);
+            }) as typeof app.harness.commit;
+
+            try {
+                const archivePromise3 = archiveTransferredSourceSession(app, {
+                    user: owner(app),
+                    sessionId,
+                    expectedAnchor: preview.anchor,
+                });
+
+                await txPaused3.promise;
+                assert.equal(activeOwnerListeners, 1);
+                hideOwner = true;
+                txGate3.resolve();
+
+                await expectTransferError(archivePromise3, "OWNER_REQUIRED", 403);
+                assert.equal(activeOwnerListeners, 0);
+            } finally {
+                hideOwner = false;
+                app.config.userById = origUserById;
+                app.harness.commit = origCommit;
+                txGate3.resolve();
+            }
+
+            assert.notEqual(
+                (await app.harness.snapshot(SessionsDoc, context))?.items[String(sessionId)]
+                    ?.archived,
+                true,
+            );
+        } finally {
+            app.config.onOwnerChange = origOnOwnerChange;
+            app.config.userById = origUserById;
+            app.harness.commit = origCommit;
+            app.harness.snapshot = origSnapshot;
+        }
+    });
 });

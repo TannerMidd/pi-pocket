@@ -246,7 +246,7 @@ export interface PreparePeerTransferSourceInput {
     readonly destination: PeerTransferDestinationChoice;
     readonly bounds?: PeerTransferSourceBounds;
     readonly signal?: AbortSignal;
-    readonly onScanPage?: (info: PeerTransferScanPageInfo) => void;
+    readonly onScanPage?: (info: PeerTransferScanPageInfo) => void | Promise<void>;
 }
 
 export interface PeerTransferSourceInfo {
@@ -521,7 +521,44 @@ function validateDestinationChoice(raw: unknown): PeerTransferDestinationChoice 
     });
 }
 
-function assertLiveUnscopedOwner(app: PocketApp, user: User | undefined): void {
+interface AdmittedOwnerIdentity {
+    readonly id: string;
+    readonly tokenHash: string;
+}
+
+interface OwnerAwareGuard {
+    readonly signal: AbortSignal;
+    readonly isOwnerRevoked: () => boolean;
+    readonly assertLive: () => void;
+    readonly dispose: () => void;
+}
+
+function ownerRequiredError(): PeerTransferSourceError {
+    return new PeerTransferSourceError(
+        "OWNER_REQUIRED",
+        403,
+        "Only a live unscoped owner may preview or export a session for transfer.",
+    );
+}
+
+function isAdmittedOwnerStillLive(app: PocketApp, admitted: AdmittedOwnerIdentity): boolean {
+    const live = app.config.userById(admitted.id);
+
+    return (
+        live !== undefined &&
+        live.role === "owner" &&
+        live.sessions === undefined &&
+        live.tokenHash === admitted.tokenHash
+    );
+}
+
+function assertAdmittedOwnerStillLive(app: PocketApp, admitted: AdmittedOwnerIdentity): void {
+    if (!isAdmittedOwnerStillLive(app, admitted)) {
+        throw ownerRequiredError();
+    }
+}
+
+function admitLiveUnscopedOwner(app: PocketApp, user: User | undefined): AdmittedOwnerIdentity {
     if (
         user === undefined ||
         typeof user !== "object" ||
@@ -529,29 +566,114 @@ function assertLiveUnscopedOwner(app: PocketApp, user: User | undefined): void {
         typeof user.id !== "string" ||
         user.id === "" ||
         user.role !== "owner" ||
-        user.sessions !== undefined
+        user.sessions !== undefined ||
+        typeof user.tokenHash !== "string" ||
+        user.tokenHash === ""
     ) {
-        throw new PeerTransferSourceError(
-            "OWNER_REQUIRED",
-            403,
-            "Only a live unscoped owner may preview or export a session for transfer.",
-        );
+        throw ownerRequiredError();
     }
 
-    const live = app.config.userById(user.id);
+    const admitted: AdmittedOwnerIdentity = {
+        id: user.id,
+        tokenHash: user.tokenHash,
+    };
 
-    if (
-        live === undefined ||
-        live.role !== "owner" ||
-        live.sessions !== undefined ||
-        (typeof user.tokenHash === "string" && live.tokenHash !== user.tokenHash)
-    ) {
-        throw new PeerTransferSourceError(
-            "OWNER_REQUIRED",
-            403,
-            "Only a live unscoped owner may preview or export a session for transfer.",
-        );
+    assertAdmittedOwnerStillLive(app, admitted);
+
+    return admitted;
+}
+
+function createOwnerAwareGuard(
+    app: PocketApp,
+    admitted: AdmittedOwnerIdentity,
+    externalSignal: AbortSignal | undefined,
+): OwnerAwareGuard {
+    const controller = new AbortController();
+    let ownerRevoked = false;
+    let disposed = false;
+
+    const abortForOwnerChange = (): void => {
+        ownerRevoked = true;
+
+        if (!controller.signal.aborted) {
+            controller.abort(ownerRequiredError());
+        }
+    };
+
+    const abortForExternalSignal = (): void => {
+        if (!controller.signal.aborted) {
+            controller.abort(externalSignal?.reason);
+        }
+    };
+
+    const unsubOwner = app.config.onOwnerChange(abortForOwnerChange);
+
+    if (externalSignal !== undefined) {
+        if (externalSignal.aborted) {
+            abortForExternalSignal();
+        } else {
+            externalSignal.addEventListener("abort", abortForExternalSignal, { once: true });
+        }
     }
+
+    const dispose = (): void => {
+        if (disposed) {
+            return;
+        }
+
+        disposed = true;
+        unsubOwner();
+        externalSignal?.removeEventListener("abort", abortForExternalSignal);
+    };
+
+    if (!isAdmittedOwnerStillLive(app, admitted)) {
+        dispose();
+
+        throw ownerRequiredError();
+    }
+
+    return {
+        signal: controller.signal,
+        isOwnerRevoked: () => ownerRevoked || !isAdmittedOwnerStillLive(app, admitted),
+        assertLive: () => {
+            if (ownerRevoked || !isAdmittedOwnerStillLive(app, admitted)) {
+                throw ownerRequiredError();
+            }
+        },
+        dispose,
+    };
+}
+
+function awaitWithSignal<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+    if (signal === undefined) {
+        return promise;
+    }
+
+    if (signal.aborted) {
+        promise.catch(() => {});
+
+        return Promise.reject(signal.reason);
+    }
+
+    return new Promise<T>((resolve, reject) => {
+        const onAbort = (): void => {
+            promise.catch(() => {});
+            reject(signal.reason);
+        };
+
+        signal.addEventListener("abort", onAbort, { once: true });
+
+        promise.then(
+            (value) => {
+                signal.removeEventListener("abort", onAbort);
+                resolve(value);
+            },
+            (error) => {
+                signal.removeEventListener("abort", onAbort);
+                reject(error);
+            },
+        );
+    });
 }
 
 function resolveTargetLink(
@@ -968,7 +1090,7 @@ async function readAtomicIdleSnapshot(
     bounds: ResolvedBounds,
     redact: (text: string) => string,
     signal: AbortSignal | undefined,
-    onScanPage: ((info: PeerTransferScanPageInfo) => void) | undefined,
+    onScanPage: ((info: PeerTransferScanPageInfo) => void | Promise<void>) | undefined,
 ): Promise<AtomicConversationSnapshot> {
     const cid = sessionId as unknown as ConversationId;
     const subject = app.peerSessionSubject(cid);
@@ -1167,12 +1289,21 @@ async function readAtomicIdleSnapshot(
                     }
                 }
 
-                onScanPage?.({
-                    pageIndex,
-                    pageItems: page.items.length,
-                    totalScanned: rawScannedEntries,
-                    totalScanBytes: rawScannedBytes,
-                });
+                if (onScanPage !== undefined) {
+                    await awaitWithSignal(
+                        Promise.resolve().then(() =>
+                            onScanPage({
+                                pageIndex,
+                                pageItems: page.items.length,
+                                totalScanned: rawScannedEntries,
+                                totalScanBytes: rawScannedBytes,
+                            }),
+                        ),
+                        signal,
+                    );
+                    signal?.throwIfAborted();
+                }
+
                 pageIndex += 1;
 
                 if (stoppedMidPage) {
@@ -1575,28 +1706,38 @@ function findAncestorDotGitSync(canonicalDir: string): string | undefined {
     return undefined;
 }
 
-async function disableGitDriverFlags(repoRoot: string): Promise<string[]> {
+async function disableGitDriverFlags(
+    repoRoot: string,
+    signal: AbortSignal | undefined,
+): Promise<string[]> {
+    signal?.throwIfAborted();
+
     let out: string;
 
     try {
-        out = await git(
-            repoRoot,
-            [
-                "config",
-                "--includes",
-                "--name-only",
-                "--null",
-                "--get-regexp",
-                DRIVER_CONFIG_KEY_REGEX,
-            ],
-            {
-                hardened: true,
-                maxBuffer: MAX_DRIVER_CONFIG_BYTES,
-                timeoutMs: DRIVER_CONFIG_TIMEOUT_MS,
-                rejectStderr: true,
-            },
+        out = await awaitWithSignal(
+            git(
+                repoRoot,
+                [
+                    "config",
+                    "--includes",
+                    "--name-only",
+                    "--null",
+                    "--get-regexp",
+                    DRIVER_CONFIG_KEY_REGEX,
+                ],
+                {
+                    hardened: true,
+                    maxBuffer: MAX_DRIVER_CONFIG_BYTES,
+                    timeoutMs: DRIVER_CONFIG_TIMEOUT_MS,
+                    rejectStderr: true,
+                },
+            ),
+            signal,
         );
     } catch (error) {
+        signal?.throwIfAborted();
+
         if (error instanceof GitError && error.exitCode === 1 && error.quiet) {
             return [];
         }
@@ -1879,16 +2020,19 @@ async function inspectSourceGitState(
         }
     }
 
-    const driverFlags = await disableGitDriverFlags(canonicalCwd);
+    const driverFlags = await disableGitDriverFlags(canonicalCwd, signal);
 
     signal?.throwIfAborted();
 
     const runHardened = (args: readonly string[], maxBuffer = MAX_GIT_RAW_DIFF_BYTES) =>
-        git(canonicalCwd, [...driverFlags, ...args], {
-            hardened: true,
-            timeoutMs: GIT_INSPECT_TIMEOUT_MS,
-            maxBuffer,
-        });
+        awaitWithSignal(
+            git(canonicalCwd, [...driverFlags, ...args], {
+                hardened: true,
+                timeoutMs: GIT_INSPECT_TIMEOUT_MS,
+                maxBuffer,
+            }),
+            signal,
+        );
 
     let headSha: string;
     let rawBranch: string;
@@ -1897,6 +2041,8 @@ async function inspectSourceGitState(
         headSha = (await runHardened(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).trim();
         rawBranch = (await runHardened(["symbolic-ref", "--quiet", "--short", "HEAD"])).trim();
     } catch {
+        signal?.throwIfAborted();
+
         throw new PeerTransferSourceError(
             "GIT_UNSUPPORTED",
             400,
@@ -1942,6 +2088,8 @@ async function inspectSourceGitState(
             MAX_GIT_STATUS_BYTES,
         );
     } catch (error) {
+        signal?.throwIfAborted();
+
         if (error instanceof GitError && /maxBuffer/i.test(error.message)) {
             throw new PeerTransferSourceError(
                 "GIT_LIMIT_EXCEEDED",
@@ -2024,6 +2172,8 @@ async function inspectSourceGitState(
             runHardened(["diff", "--cached", "--numstat", "-z", ...DIFF_SAFE_FLAGS, "HEAD"]),
         ]);
     } catch (error) {
+        signal?.throwIfAborted();
+
         if (error instanceof GitError && /maxBuffer/i.test(error.message)) {
             throw new PeerTransferSourceError(
                 "GIT_LIMIT_EXCEEDED",
@@ -2066,6 +2216,8 @@ async function inspectSourceGitState(
                 bounds.maxGitDiffBytes + 64 * 1024,
             );
         } catch (error) {
+            signal?.throwIfAborted();
+
             if (error instanceof GitError && /maxBuffer/i.test(error.message)) {
                 throw new PeerTransferSourceError(
                     "GIT_LIMIT_EXCEEDED",
@@ -2081,6 +2233,8 @@ async function inspectSourceGitState(
             );
         }
     }
+
+    signal?.throwIfAborted();
 
     const diffBytes = Buffer.byteLength(diffPatch, "utf8");
 
@@ -2188,19 +2342,24 @@ async function inspectSourceGitAnchor(
     let driverFlags: string[];
 
     try {
-        driverFlags = await disableGitDriverFlags(canonicalCwd);
+        driverFlags = await disableGitDriverFlags(canonicalCwd, signal);
     } catch {
+        signal?.throwIfAborted();
+
         return { ok: false, reason: "Source Git driver configuration could not be verified." };
     }
 
     signal?.throwIfAborted();
 
     const runHardened = (args: readonly string[], maxBuffer = MAX_GIT_RAW_DIFF_BYTES) =>
-        git(canonicalCwd, [...driverFlags, ...args], {
-            hardened: true,
-            timeoutMs: GIT_INSPECT_TIMEOUT_MS,
-            maxBuffer,
-        });
+        awaitWithSignal(
+            git(canonicalCwd, [...driverFlags, ...args], {
+                hardened: true,
+                timeoutMs: GIT_INSPECT_TIMEOUT_MS,
+                maxBuffer,
+            }),
+            signal,
+        );
 
     try {
         const headSha = (
@@ -2232,11 +2391,11 @@ async function inspectSourceGitAnchor(
         );
         const statusHash = computeGitStatusHash(headSha, branch, statusRaw, diffPatch);
 
+        signal?.throwIfAborted();
+
         return { ok: true, headSha, statusHash };
     } catch (error) {
-        if (signal?.aborted) {
-            throw error;
-        }
+        signal?.throwIfAborted();
 
         return { ok: false, reason: "Source Git working tree could not be verified." };
     }
@@ -2320,7 +2479,7 @@ export async function preparePeerTransferSource(
     app: PocketApp,
     input: PreparePeerTransferSourceInput,
 ): Promise<PeerTransferSourcePreview> {
-    assertLiveUnscopedOwner(app, input.user);
+    const admittedOwner = admitLiveUnscopedOwner(app, input.user);
 
     if (
         typeof input.sessionId !== "number" ||
@@ -2337,131 +2496,154 @@ export async function preparePeerTransferSource(
     const destination = validateDestinationChoice(input.destination);
     const bounds = resolveBounds(input.bounds);
     const { target, linkAllowWorktree } = resolveTargetLink(app, input.targetLinkId, destination);
+    const ownerGuard = createOwnerAwareGuard(app, admittedOwner, input.signal);
 
-    input.signal?.throwIfAborted();
+    try {
+        ownerGuard.assertLive();
+        ownerGuard.signal.throwIfAborted();
 
-    // Ensure core secrets (owner token, auth.json, push.json, secret extension settings) are loaded.
-    app.secrets.sync();
+        // Ensure core secrets (owner token, auth.json, push.json, secret extension settings) are loaded.
+        app.secrets.sync();
 
-    const redact = (text: string) => app.hidden.replace(text, input.sessionId);
-    const atomic = await readAtomicIdleSnapshot(
-        app,
-        input.sessionId,
-        bounds,
-        redact,
-        input.signal,
-        input.onScanPage,
-    );
-    const canonicalCwd = resolveCanonicalLocalCwd(atomic.meta.cwd);
-    const redactedRawTitle = redact(atomic.meta.title ?? "New session");
-
-    assertNoLikelySecret(redactedRawTitle, "session title");
-
-    const title = sanitizePeerOneLine(redactedRawTitle, MAX_TRANSFER_TITLE_LENGTH) || "New session";
-
-    assertNoLikelySecret(title, "session title");
-
-    const transcript = buildPortableTranscript(atomic.rawEntriesDesc, redact, bounds);
-    let gitState: GitInspectionResult;
-
-    if (!destination.includeGit) {
-        gitState = { snapshot: null, statusHash: null };
-    } else {
-        gitState = await inspectSourceGitState(
+        const redact = (text: string) => app.hidden.replace(text, input.sessionId);
+        const atomic = await readAtomicIdleSnapshot(
             app,
             input.sessionId,
-            canonicalCwd,
             bounds,
-            input.signal,
+            redact,
+            ownerGuard.signal,
+            input.onScanPage,
         );
 
-        if (gitState.snapshot !== null && !linkAllowWorktree) {
-            throw new PeerTransferSourceError(
-                "GIT_WORKTREE_GRANT_REQUIRED",
-                403,
-                "Target peer link must grant git worktree permission (allowWorktree) to transfer Git repository state.",
+        ownerGuard.assertLive();
+        ownerGuard.signal.throwIfAborted();
+
+        const canonicalCwd = resolveCanonicalLocalCwd(atomic.meta.cwd);
+        const redactedRawTitle = redact(atomic.meta.title ?? "New session");
+
+        assertNoLikelySecret(redactedRawTitle, "session title");
+
+        const title =
+            sanitizePeerOneLine(redactedRawTitle, MAX_TRANSFER_TITLE_LENGTH) || "New session";
+
+        assertNoLikelySecret(title, "session title");
+
+        const transcript = buildPortableTranscript(atomic.rawEntriesDesc, redact, bounds);
+        let gitState: GitInspectionResult;
+
+        if (!destination.includeGit) {
+            gitState = { snapshot: null, statusHash: null };
+        } else {
+            gitState = await inspectSourceGitState(
+                app,
+                input.sessionId,
+                canonicalCwd,
+                bounds,
+                ownerGuard.signal,
             );
+
+            ownerGuard.assertLive();
+            ownerGuard.signal.throwIfAborted();
+
+            if (gitState.snapshot !== null && !linkAllowWorktree) {
+                throw new PeerTransferSourceError(
+                    "GIT_WORKTREE_GRANT_REQUIRED",
+                    403,
+                    "Target peer link must grant git worktree permission (allowWorktree) to transfer Git repository state.",
+                );
+            }
         }
+
+        ownerGuard.assertLive();
+        ownerGuard.signal.throwIfAborted();
+
+        const source: PeerTransferSourceInfo = Object.freeze({
+            sessionId: input.sessionId,
+            title,
+            createdAt: atomic.meta.createdAt,
+            updatedAt: atomic.meta.updatedAt,
+        });
+        const anchor: PeerTransferSourceAnchor = Object.freeze({
+            lastEntryId: atomic.lastEntryId,
+            oldestScannedEntryId: atomic.oldestScannedEntryId,
+            scannedEntryCount: atomic.scannedEntryCount,
+            historyWindowTruncated: atomic.historyWindowTruncated,
+            metaUpdatedAt: atomic.meta.updatedAt,
+            gitHeadSha: gitState.snapshot?.headSha ?? null,
+            gitStatusHash: gitState.statusHash,
+        });
+        const exportPayload: PeerTransferExportPayload = Object.freeze({
+            version: TRANSFER_EXPORT_VERSION,
+            title,
+            entries: transcript.entries,
+            git: gitState.snapshot,
+        });
+        const confirmationHash = computePeerTransferConfirmationHash({
+            source,
+            target,
+            destination,
+            anchor,
+            exportPayload,
+        });
+        const includedGit: PeerTransferIncludedGitSummary | null =
+            gitState.snapshot === null
+                ? null
+                : Object.freeze({
+                      headSha: gitState.snapshot.headSha,
+                      branch: gitState.snapshot.branch,
+                      changedFileCount: gitState.snapshot.changedFiles.length,
+                      changedFiles: gitState.snapshot.changedFiles,
+                      diffBytes: gitState.snapshot.diffBytes,
+                  });
+        const included: PeerTransferIncludedSummary = Object.freeze({
+            title,
+            entryCount: transcript.entries.length,
+            scannedEntryCount: atomic.scannedEntryCount,
+            recentWindowOnly: atomic.historyWindowTruncated,
+            truncatedOlderEntries: transcript.counts.olderPortableEntries,
+            transcriptBytes: transcript.transcriptBytes,
+            git: includedGit,
+        });
+        const excludedCarriers: string[] = [...ALWAYS_EXCLUDED_CARRIERS];
+
+        if (atomic.historyWindowTruncated) {
+            excludedCarriers.push("older_unscanned_history");
+        }
+
+        if (transcript.counts.olderPortableEntries > 0) {
+            excludedCarriers.push("older_transcript_entries");
+        }
+
+        if (!destination.includeGit) {
+            excludedCarriers.push("git_state_excluded_by_choice");
+        } else if (gitState.snapshot === null) {
+            excludedCarriers.push("git_state_not_a_repository");
+        }
+
+        const excluded: PeerTransferExcludedSummary = Object.freeze({
+            carriers: Object.freeze(excludedCarriers),
+            counts: transcript.counts,
+        });
+
+        ownerGuard.assertLive();
+
+        return Object.freeze({
+            source,
+            target,
+            destination,
+            anchor,
+            confirmationHash,
+            included,
+            excluded,
+            exportPayload,
+        });
+    } catch (error) {
+        ownerGuard.assertLive();
+
+        throw error;
+    } finally {
+        ownerGuard.dispose();
     }
-
-    const source: PeerTransferSourceInfo = Object.freeze({
-        sessionId: input.sessionId,
-        title,
-        createdAt: atomic.meta.createdAt,
-        updatedAt: atomic.meta.updatedAt,
-    });
-    const anchor: PeerTransferSourceAnchor = Object.freeze({
-        lastEntryId: atomic.lastEntryId,
-        oldestScannedEntryId: atomic.oldestScannedEntryId,
-        scannedEntryCount: atomic.scannedEntryCount,
-        historyWindowTruncated: atomic.historyWindowTruncated,
-        metaUpdatedAt: atomic.meta.updatedAt,
-        gitHeadSha: gitState.snapshot?.headSha ?? null,
-        gitStatusHash: gitState.statusHash,
-    });
-    const exportPayload: PeerTransferExportPayload = Object.freeze({
-        version: TRANSFER_EXPORT_VERSION,
-        title,
-        entries: transcript.entries,
-        git: gitState.snapshot,
-    });
-    const confirmationHash = computePeerTransferConfirmationHash({
-        source,
-        target,
-        destination,
-        anchor,
-        exportPayload,
-    });
-    const includedGit: PeerTransferIncludedGitSummary | null =
-        gitState.snapshot === null
-            ? null
-            : Object.freeze({
-                  headSha: gitState.snapshot.headSha,
-                  branch: gitState.snapshot.branch,
-                  changedFileCount: gitState.snapshot.changedFiles.length,
-                  changedFiles: gitState.snapshot.changedFiles,
-                  diffBytes: gitState.snapshot.diffBytes,
-              });
-    const included: PeerTransferIncludedSummary = Object.freeze({
-        title,
-        entryCount: transcript.entries.length,
-        scannedEntryCount: atomic.scannedEntryCount,
-        recentWindowOnly: atomic.historyWindowTruncated,
-        truncatedOlderEntries: transcript.counts.olderPortableEntries,
-        transcriptBytes: transcript.transcriptBytes,
-        git: includedGit,
-    });
-    const excludedCarriers: string[] = [...ALWAYS_EXCLUDED_CARRIERS];
-
-    if (atomic.historyWindowTruncated) {
-        excludedCarriers.push("older_unscanned_history");
-    }
-
-    if (transcript.counts.olderPortableEntries > 0) {
-        excludedCarriers.push("older_transcript_entries");
-    }
-
-    if (!destination.includeGit) {
-        excludedCarriers.push("git_state_excluded_by_choice");
-    } else if (gitState.snapshot === null) {
-        excludedCarriers.push("git_state_not_a_repository");
-    }
-
-    const excluded: PeerTransferExcludedSummary = Object.freeze({
-        carriers: Object.freeze(excludedCarriers),
-        counts: transcript.counts,
-    });
-
-    return Object.freeze({
-        source,
-        target,
-        destination,
-        anchor,
-        confirmationHash,
-        included,
-        excluded,
-        exportPayload,
-    });
 }
 
 function validateExpectedAnchor(raw: unknown): PeerTransferSourceAnchor {
@@ -2566,7 +2748,7 @@ export async function archiveTransferredSourceSession(
     app: PocketApp,
     input: ArchiveTransferredSourceSessionInput,
 ): Promise<ArchiveTransferredSourceSessionResult> {
-    assertLiveUnscopedOwner(app, input.user);
+    const admittedOwner = admitLiveUnscopedOwner(app, input.user);
 
     if (
         typeof input.sessionId !== "number" ||
@@ -2581,195 +2763,234 @@ export async function archiveTransferredSourceSession(
     }
 
     const expectedAnchor = validateExpectedAnchor(input.expectedAnchor);
-
-    input.signal?.throwIfAborted();
-
-    const cid = input.sessionId as unknown as ConversationId;
-    const key = String(input.sessionId);
-    const readContext =
-        input.signal === undefined
-            ? BACKGROUND_CONTEXT
-            : withAbortSignal(input.signal, BACKGROUND_CONTEXT);
-    const subject = app.peerSessionSubject(cid);
-
-    if (subject.isSubagentOrInternal || app.parentOf(cid) !== undefined) {
-        return Object.freeze({
-            archived: false,
-            drifted: true,
-            reason: "Subagent or internal conversations cannot be archived as transferred sessions.",
-        });
-    }
-
-    if (subject.removed || !subject.exists) {
-        return Object.freeze({
-            archived: false,
-            drifted: true,
-            reason: "Source session no longer exists.",
-        });
-    }
-
-    if (subject.isPip || subject.isWorkspace || subject.peerOrigin !== undefined) {
-        return Object.freeze({
-            archived: false,
-            drifted: true,
-            reason: "Source session is no longer eligible.",
-        });
-    }
-
-    const [sessionsSnap, deletedSnap] = await Promise.all([
-        app.harness.snapshot(SessionsDoc, readContext),
-        app.harness.snapshot(DeletedDoc, readContext),
-    ]);
-
-    if (deletedSnap?.items[key] !== undefined) {
-        return Object.freeze({
-            archived: false,
-            drifted: true,
-            reason: "Source session has been removed.",
-        });
-    }
-
-    const preMeta = sessionsSnap?.items[key];
-
-    if (preMeta === undefined) {
-        return Object.freeze({
-            archived: false,
-            drifted: true,
-            reason: "Source session not found.",
-        });
-    }
-
-    if (
-        preMeta.pip !== undefined ||
-        workspaceScheme(preMeta.cwd) !== undefined ||
-        preMeta.peerSandbox !== undefined ||
-        hasPeerOriginLineage(sessionsSnap?.items ?? {}, key, preMeta)
-    ) {
-        return Object.freeze({
-            archived: false,
-            drifted: true,
-            reason: "Source session is no longer eligible.",
-        });
-    }
-
-    let canonicalCwd: string;
+    const ownerGuard = createOwnerAwareGuard(app, admittedOwner, input.signal);
 
     try {
-        canonicalCwd = resolveCanonicalLocalCwd(preMeta.cwd);
-    } catch {
-        return Object.freeze({
-            archived: false,
-            drifted: true,
-            reason: "Source session folder is no longer accessible.",
-        });
-    }
+        ownerGuard.assertLive();
+        ownerGuard.signal.throwIfAborted();
 
-    if (expectedAnchor.gitHeadSha !== null) {
-        const gitAnchor = await inspectSourceGitAnchor(canonicalCwd, input.signal);
+        const cid = input.sessionId as unknown as ConversationId;
+        const key = String(input.sessionId);
+        const readContext = withAbortSignal(ownerGuard.signal, BACKGROUND_CONTEXT);
+        const subject = app.peerSessionSubject(cid);
 
-        if (!gitAnchor.ok) {
+        if (subject.isSubagentOrInternal || app.parentOf(cid) !== undefined) {
             return Object.freeze({
                 archived: false,
                 drifted: true,
-                reason: gitAnchor.reason,
+                reason: "Subagent or internal conversations cannot be archived as transferred sessions.",
             });
         }
 
-        if (gitAnchor.headSha !== expectedAnchor.gitHeadSha) {
+        if (subject.removed || !subject.exists) {
             return Object.freeze({
                 archived: false,
                 drifted: true,
-                reason: "Source Git HEAD changed since transfer preview.",
+                reason: "Source session no longer exists.",
+            });
+        }
+
+        if (subject.isPip || subject.isWorkspace || subject.peerOrigin !== undefined) {
+            return Object.freeze({
+                archived: false,
+                drifted: true,
+                reason: "Source session is no longer eligible.",
+            });
+        }
+
+        const [sessionsSnap, deletedSnap] = await Promise.all([
+            app.harness.snapshot(SessionsDoc, readContext),
+            app.harness.snapshot(DeletedDoc, readContext),
+        ]);
+
+        ownerGuard.assertLive();
+        ownerGuard.signal.throwIfAborted();
+
+        if (deletedSnap?.items[key] !== undefined) {
+            return Object.freeze({
+                archived: false,
+                drifted: true,
+                reason: "Source session has been removed.",
+            });
+        }
+
+        const preMeta = sessionsSnap?.items[key];
+
+        if (preMeta === undefined) {
+            return Object.freeze({
+                archived: false,
+                drifted: true,
+                reason: "Source session not found.",
             });
         }
 
         if (
-            expectedAnchor.gitStatusHash === null ||
-            gitAnchor.statusHash !== expectedAnchor.gitStatusHash
+            preMeta.pip !== undefined ||
+            workspaceScheme(preMeta.cwd) !== undefined ||
+            preMeta.peerSandbox !== undefined ||
+            hasPeerOriginLineage(sessionsSnap?.items ?? {}, key, preMeta)
         ) {
             return Object.freeze({
                 archived: false,
                 drifted: true,
-                reason: "Source Git working tree changed since transfer preview.",
+                reason: "Source session is no longer eligible.",
             });
         }
-    }
 
-    try {
-        await app.harness.commit(async (tx) => {
-            const [sessionsDoc, deletedDoc] = await Promise.all([
-                tx.doc(SessionsDoc),
-                tx.doc(DeletedDoc),
-            ]);
+        let canonicalCwd: string;
 
-            if (deletedDoc.items[key] !== undefined) {
-                throw new ArchiveDriftSentinel("Source session has been removed.");
-            }
-
-            const meta = sessionsDoc.items[key];
-
-            if (meta === undefined) {
-                throw new ArchiveDriftSentinel("Source session not found.");
-            }
-
-            if (
-                meta.pip !== undefined ||
-                workspaceScheme(meta.cwd) !== undefined ||
-                meta.peerSandbox !== undefined ||
-                hasPeerOriginLineage(sessionsDoc.items, key, meta)
-            ) {
-                throw new ArchiveDriftSentinel("Source session is no longer eligible.");
-            }
-
-            if (meta.cwd !== preMeta.cwd) {
-                throw new ArchiveDriftSentinel(
-                    "Source session folder changed since transfer preview.",
-                );
-            }
-
-            if (meta.updatedAt !== expectedAnchor.metaUpdatedAt) {
-                throw new ArchiveDriftSentinel(
-                    "Source session metadata changed since transfer preview.",
-                );
-            }
-
-            const latestId = await tx.latestEntryId(cid);
-            const actualLastEntryId =
-                latestId === undefined ? null : (latestId as unknown as number);
-
-            if (actualLastEntryId !== expectedAnchor.lastEntryId) {
-                throw new ArchiveDriftSentinel(
-                    "Source session received new entries since transfer preview.",
-                );
-            }
-
-            try {
-                await assertSessionIdleInTx(app, tx, cid);
-            } catch (error) {
-                if (error instanceof PeerTransferSourceError && error.code === "SOURCE_NOT_IDLE") {
-                    throw new ArchiveDriftSentinel(error.message);
-                }
-
-                throw error;
-            }
-
-            // Archive ONLY — never delete the source session.
-            meta.archived = true;
-        }, readContext);
-    } catch (error) {
-        if (error instanceof ArchiveDriftSentinel) {
+        try {
+            canonicalCwd = resolveCanonicalLocalCwd(preMeta.cwd);
+        } catch {
             return Object.freeze({
                 archived: false,
                 drifted: true,
-                reason: error.reason,
+                reason: "Source session folder is no longer accessible.",
             });
         }
 
-        throw error;
-    }
+        if (expectedAnchor.gitHeadSha !== null) {
+            const gitAnchor = await inspectSourceGitAnchor(canonicalCwd, ownerGuard.signal);
 
-    return Object.freeze({
-        archived: true,
-        drifted: false,
-    });
+            ownerGuard.assertLive();
+            ownerGuard.signal.throwIfAborted();
+
+            if (!gitAnchor.ok) {
+                return Object.freeze({
+                    archived: false,
+                    drifted: true,
+                    reason: gitAnchor.reason,
+                });
+            }
+
+            if (gitAnchor.headSha !== expectedAnchor.gitHeadSha) {
+                return Object.freeze({
+                    archived: false,
+                    drifted: true,
+                    reason: "Source Git HEAD changed since transfer preview.",
+                });
+            }
+
+            if (
+                expectedAnchor.gitStatusHash === null ||
+                gitAnchor.statusHash !== expectedAnchor.gitStatusHash
+            ) {
+                return Object.freeze({
+                    archived: false,
+                    drifted: true,
+                    reason: "Source Git working tree changed since transfer preview.",
+                });
+            }
+        }
+
+        ownerGuard.assertLive();
+        ownerGuard.signal.throwIfAborted();
+
+        try {
+            await app.harness.commit(async (tx) => {
+                ownerGuard.assertLive();
+                ownerGuard.signal.throwIfAborted();
+
+                const [sessionsDoc, deletedDoc] = await Promise.all([
+                    tx.doc(SessionsDoc),
+                    tx.doc(DeletedDoc),
+                ]);
+
+                ownerGuard.assertLive();
+                ownerGuard.signal.throwIfAborted();
+
+                if (deletedDoc.items[key] !== undefined) {
+                    throw new ArchiveDriftSentinel("Source session has been removed.");
+                }
+
+                const meta = sessionsDoc.items[key];
+
+                if (meta === undefined) {
+                    throw new ArchiveDriftSentinel("Source session not found.");
+                }
+
+                if (
+                    meta.pip !== undefined ||
+                    workspaceScheme(meta.cwd) !== undefined ||
+                    meta.peerSandbox !== undefined ||
+                    hasPeerOriginLineage(sessionsDoc.items, key, meta)
+                ) {
+                    throw new ArchiveDriftSentinel("Source session is no longer eligible.");
+                }
+
+                if (meta.cwd !== preMeta.cwd) {
+                    throw new ArchiveDriftSentinel(
+                        "Source session folder changed since transfer preview.",
+                    );
+                }
+
+                if (meta.updatedAt !== expectedAnchor.metaUpdatedAt) {
+                    throw new ArchiveDriftSentinel(
+                        "Source session metadata changed since transfer preview.",
+                    );
+                }
+
+                const latestId = await tx.latestEntryId(cid);
+
+                ownerGuard.assertLive();
+                ownerGuard.signal.throwIfAborted();
+
+                const actualLastEntryId =
+                    latestId === undefined ? null : (latestId as unknown as number);
+
+                if (actualLastEntryId !== expectedAnchor.lastEntryId) {
+                    throw new ArchiveDriftSentinel(
+                        "Source session received new entries since transfer preview.",
+                    );
+                }
+
+                try {
+                    await assertSessionIdleInTx(app, tx, cid);
+                } catch (error) {
+                    ownerGuard.assertLive();
+
+                    if (
+                        error instanceof PeerTransferSourceError &&
+                        error.code === "SOURCE_NOT_IDLE"
+                    ) {
+                        throw new ArchiveDriftSentinel(error.message);
+                    }
+
+                    throw error;
+                }
+
+                // Final live-owner check immediately before mutating/committing SessionsDoc.
+                ownerGuard.assertLive();
+                ownerGuard.signal.throwIfAborted();
+
+                // Archive ONLY — never delete the source session.
+                meta.archived = true;
+            }, readContext);
+        } catch (error) {
+            ownerGuard.assertLive();
+
+            if (error instanceof ArchiveDriftSentinel) {
+                return Object.freeze({
+                    archived: false,
+                    drifted: true,
+                    reason: error.reason,
+                });
+            }
+
+            throw error;
+        }
+
+        ownerGuard.assertLive();
+
+        return Object.freeze({
+            archived: true,
+            drifted: false,
+        });
+    } catch (error) {
+        ownerGuard.assertLive();
+
+        throw error;
+    } finally {
+        ownerGuard.dispose();
+    }
 }

@@ -15,6 +15,8 @@
  */
 import { timingSafeEqual } from "node:crypto";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { PocketApp } from "../app.ts";
+import type { User } from "../config.ts";
 import { HttpError } from "../errors.ts";
 import { isThinkingLevel } from "../models.ts";
 import {
@@ -206,6 +208,92 @@ function isClientGone(route: ApiRequest, signal: AbortSignal): boolean {
     return signal.aborted && (route.response.destroyed || route.response.writableEnded);
 }
 
+interface TransferRequestScope {
+    readonly disconnectSignal: AbortSignal;
+    readonly signal: AbortSignal;
+    readonly isOwnerRevoked: () => boolean;
+    readonly assertLiveOwner: () => void;
+    readonly dispose: () => void;
+}
+
+function ownerRevokedHttpError(): HttpError {
+    return new HttpError(401, "Sign in again.");
+}
+
+function isLiveAdmittedOwner(app: PocketApp, admitted: User): boolean {
+    if (
+        admitted.role !== "owner" ||
+        admitted.sessions !== undefined ||
+        typeof admitted.tokenHash !== "string" ||
+        admitted.tokenHash === ""
+    ) {
+        return false;
+    }
+
+    const live = app.config.userById(admitted.id);
+
+    return (
+        live !== undefined &&
+        live.role === "owner" &&
+        live.sessions === undefined &&
+        live.tokenHash === admitted.tokenHash
+    );
+}
+
+function createTransferRequestScope(route: ApiRequest, admittedOwner: User): TransferRequestScope {
+    const disconnect = disconnectSignal(route.request, route.response);
+    const controller = new AbortController();
+    let ownerRevoked = false;
+    let disposed = false;
+
+    const abortForDisconnect = (): void => {
+        if (!controller.signal.aborted) {
+            controller.abort(disconnect.signal.reason);
+        }
+    };
+
+    const abortForOwnerChange = (): void => {
+        ownerRevoked = true;
+
+        if (!controller.signal.aborted) {
+            controller.abort(ownerRevokedHttpError());
+        }
+    };
+
+    if (disconnect.signal.aborted) {
+        abortForDisconnect();
+    } else {
+        disconnect.signal.addEventListener("abort", abortForDisconnect, { once: true });
+    }
+
+    const unsubOwner = route.app.config.onOwnerChange(abortForOwnerChange);
+
+    if (!isLiveAdmittedOwner(route.app, admittedOwner)) {
+        abortForOwnerChange();
+    }
+
+    return {
+        disconnectSignal: disconnect.signal,
+        signal: controller.signal,
+        isOwnerRevoked: () => ownerRevoked || !isLiveAdmittedOwner(route.app, admittedOwner),
+        assertLiveOwner: () => {
+            if (ownerRevoked || !isLiveAdmittedOwner(route.app, admittedOwner)) {
+                throw ownerRevokedHttpError();
+            }
+        },
+        dispose: () => {
+            if (disposed) {
+                return;
+            }
+
+            disposed = true;
+            unsubOwner();
+            disconnect.signal.removeEventListener("abort", abortForDisconnect);
+            disconnect.dispose();
+        },
+    };
+}
+
 /**
  * Handle `/api/peers/outgoing/*` human relay routes for the owner.
  * Returns `true` when matched and handled, or `false` to let management routes check remaining paths.
@@ -220,12 +308,22 @@ export async function peerRelayRoutes(
     if (
         route.user.role !== "owner" ||
         route.user.sessions !== undefined ||
+        typeof route.user.tokenHash !== "string" ||
+        route.user.tokenHash === "" ||
         liveOwner === undefined ||
         liveOwner.role !== "owner" ||
-        liveOwner.sessions !== undefined
+        liveOwner.sessions !== undefined ||
+        liveOwner.tokenHash !== route.user.tokenHash
     ) {
         throw new HttpError(403, "Only the owner can do that");
     }
+
+    // Snapshot admitted owner credentials synchronously before any await so in-place tokenHash
+    // rotation on the live config User record cannot mask an authority change.
+    const admittedOwner: User = Object.freeze({
+        ...route.user,
+        tokenHash: route.user.tokenHash,
+    });
 
     const { app, request, response, url } = route;
     const [first, second, third, fourth] = outgoingParts;
@@ -697,32 +795,41 @@ export async function peerRelayRoutes(
 
         // POST /api/peers/outgoing/:linkId/transfer/preview — read-only source preview & confirmationHash
         if (third === "preview") {
-            const body = await readJson<Record<string, unknown>>(request);
-            const { sessionId, destination } = parseTransferDestinationBody(
-                body,
-                TRANSFER_PREVIEW_BODY_KEYS,
-                "Transfer preview request",
-            );
-            const status = app.peerClient().linkStatus(linkId);
-
-            if (!status.actions.canTransfer) {
-                throw new PeerProtocolError(
-                    status.actions.capabilitiesKnown ? "SCOPE_FORBIDDEN" : "CAPABILITY_REQUIRED",
-                    403,
-                    "This peer link does not currently support confirmed session moves.",
-                );
-            }
-
-            const disconnect = disconnectSignal(request, response);
+            const transferScope = createTransferRequestScope(route, admittedOwner);
 
             try {
+                transferScope.assertLiveOwner();
+
+                const body = await readJson<Record<string, unknown>>(request);
+
+                transferScope.assertLiveOwner();
+
+                const { sessionId, destination } = parseTransferDestinationBody(
+                    body,
+                    TRANSFER_PREVIEW_BODY_KEYS,
+                    "Transfer preview request",
+                );
+                const status = app.peerClient().linkStatus(linkId);
+
+                if (!status.actions.canTransfer) {
+                    throw new PeerProtocolError(
+                        status.actions.capabilitiesKnown
+                            ? "SCOPE_FORBIDDEN"
+                            : "CAPABILITY_REQUIRED",
+                        403,
+                        "This peer link does not currently support confirmed session moves.",
+                    );
+                }
+
                 const preview = await preparePeerTransferSource(app, {
-                    user: route.user,
+                    user: admittedOwner,
                     sessionId,
                     targetLinkId: linkId,
                     destination,
-                    signal: disconnect.signal,
+                    signal: transferScope.signal,
                 });
+
+                transferScope.assertLiveOwner();
 
                 if (preview.exportPayload.git !== null && !status.actions.canTransferGit) {
                     throw new PeerProtocolError(
@@ -732,9 +839,11 @@ export async function peerRelayRoutes(
                     );
                 }
 
-                if (isClientGone(route, disconnect.signal)) {
+                if (isClientGone(route, transferScope.disconnectSignal)) {
                     return true;
                 }
+
+                transferScope.assertLiveOwner();
 
                 json(response, 200, {
                     source: preview.source,
@@ -748,55 +857,68 @@ export async function peerRelayRoutes(
 
                 return true;
             } catch (error) {
-                if (isClientGone(route, disconnect.signal)) {
+                if (isClientGone(route, transferScope.disconnectSignal)) {
                     return true;
+                }
+
+                if (transferScope.isOwnerRevoked()) {
+                    throw ownerRevokedHttpError();
                 }
 
                 throw error;
             } finally {
-                disconnect.dispose();
+                transferScope.dispose();
             }
         }
 
         // POST /api/peers/outgoing/:linkId/transfer/confirm — fresh drift check, signed send, optional drift-safe archive
         if (third === "confirm") {
-            const body = await readJson<Record<string, unknown>>(request);
-            const { raw, sessionId, destination } = parseTransferDestinationBody(
-                body,
-                TRANSFER_CONFIRM_BODY_KEYS,
-                "Transfer confirm request",
-            );
-            const confirmationHash = requireHex64(
-                typeof raw.confirmationHash === "string" ? raw.confirmationHash : undefined,
-                "confirmationHash",
-            );
-            const operationKey = parsePeerOperationKey(raw.operationKey).token;
-
-            if (raw.archiveSource !== undefined && typeof raw.archiveSource !== "boolean") {
-                throw new HttpError(400, "archiveSource must be a boolean.");
-            }
-
-            const archiveSource = raw.archiveSource === true;
-            const status = app.peerClient().linkStatus(linkId);
-
-            if (!status.actions.canTransfer) {
-                throw new PeerProtocolError(
-                    status.actions.capabilitiesKnown ? "SCOPE_FORBIDDEN" : "CAPABILITY_REQUIRED",
-                    403,
-                    "This peer link does not currently support confirmed session moves.",
-                );
-            }
-
-            const disconnect = disconnectSignal(request, response);
+            const transferScope = createTransferRequestScope(route, admittedOwner);
 
             try {
+                transferScope.assertLiveOwner();
+
+                const body = await readJson<Record<string, unknown>>(request);
+
+                transferScope.assertLiveOwner();
+
+                const { raw, sessionId, destination } = parseTransferDestinationBody(
+                    body,
+                    TRANSFER_CONFIRM_BODY_KEYS,
+                    "Transfer confirm request",
+                );
+                const confirmationHash = requireHex64(
+                    typeof raw.confirmationHash === "string" ? raw.confirmationHash : undefined,
+                    "confirmationHash",
+                );
+                const operationKey = parsePeerOperationKey(raw.operationKey).token;
+
+                if (raw.archiveSource !== undefined && typeof raw.archiveSource !== "boolean") {
+                    throw new HttpError(400, "archiveSource must be a boolean.");
+                }
+
+                const archiveSource = raw.archiveSource === true;
+                const status = app.peerClient().linkStatus(linkId);
+
+                if (!status.actions.canTransfer) {
+                    throw new PeerProtocolError(
+                        status.actions.capabilitiesKnown
+                            ? "SCOPE_FORBIDDEN"
+                            : "CAPABILITY_REQUIRED",
+                        403,
+                        "This peer link does not currently support confirmed session moves.",
+                    );
+                }
+
                 const fresh = await preparePeerTransferSource(app, {
-                    user: route.user,
+                    user: admittedOwner,
                     sessionId,
                     targetLinkId: linkId,
                     destination,
-                    signal: disconnect.signal,
+                    signal: transferScope.signal,
                 });
+
+                transferScope.assertLiveOwner();
 
                 if (fresh.exportPayload.git !== null && !status.actions.canTransferGit) {
                     throw new PeerProtocolError(
@@ -819,6 +941,9 @@ export async function peerRelayRoutes(
                     );
                 }
 
+                // Final live-owner check before signing/sending the transfer to peer B.
+                transferScope.assertLiveOwner();
+
                 const transferred = await app.peerClient().transferSession(
                     linkId,
                     {
@@ -830,8 +955,12 @@ export async function peerRelayRoutes(
                             : { thinking: destination.thinking }),
                         payload: fresh.exportPayload,
                     },
-                    { signal: disconnect.signal },
+                    { signal: transferScope.signal },
                 );
+
+                // Peer B has already committed: NEVER undo/rollback on B, but re-verify live owner
+                // before archiving the local source session or returning transfer details.
+                transferScope.assertLiveOwner();
 
                 let sourceArchived = false;
                 let sourceDriftDetected = false;
@@ -839,10 +968,10 @@ export async function peerRelayRoutes(
 
                 if (archiveSource) {
                     const archived = await archiveTransferredSourceSession(app, {
-                        user: route.user,
+                        user: admittedOwner,
                         sessionId,
                         expectedAnchor: fresh.anchor,
-                        signal: disconnect.signal,
+                        signal: transferScope.signal,
                     });
 
                     sourceArchived = archived.archived;
@@ -855,9 +984,11 @@ export async function peerRelayRoutes(
                     }
                 }
 
-                if (isClientGone(route, disconnect.signal)) {
+                if (isClientGone(route, transferScope.disconnectSignal)) {
                     return true;
                 }
+
+                transferScope.assertLiveOwner();
 
                 json(response, transferred.status === "replayed" ? 200 : 201, {
                     ok: true,
@@ -876,13 +1007,17 @@ export async function peerRelayRoutes(
 
                 return true;
             } catch (error) {
-                if (isClientGone(route, disconnect.signal)) {
+                if (isClientGone(route, transferScope.disconnectSignal)) {
                     return true;
+                }
+
+                if (transferScope.isOwnerRevoked()) {
+                    throw ownerRevokedHttpError();
                 }
 
                 throw error;
             } finally {
-                disconnect.dispose();
+                transferScope.dispose();
             }
         }
     }
