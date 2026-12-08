@@ -344,8 +344,16 @@ for (const mobile of [false, true]) {
 
         if (mobile) {
             await p.press("Escape");
-            await wait(p, ".family-context .lead-route");
         }
+
+        await wait(p, ".family-context .lead-route");
+        await wait(p, ".scroller .transcript");
+        // Wait for the returned session's server view sync before scrolling; otherwise its view update
+        // can arrive before the async scroll event and snap the transcript back to the bottom.
+        await until(
+            () => get<boolean>(p, `(await import('/view-cache.js')).viewSynced(${Number(proof)})`),
+            "proof view to sync before scrolling",
+        );
 
         const scrolled = await get<number>(
             p,
@@ -353,6 +361,11 @@ for (const mobile of [false, true]) {
         );
 
         assert.ok(scrolled > 0);
+        await until(
+            () =>
+                get<boolean>(p, "(await import('/store.js')).store.state.transcriptPlace !== null"),
+            "proof scroll position to be recorded",
+        );
         const message = "Update the plate register for " + device + ".";
 
         await say(app, branch, message);
@@ -370,7 +383,14 @@ for (const mobile of [false, true]) {
         assert.ok(await p.waitFor({ text: message }));
         assert.equal(await get(p, "document.querySelectorAll('.family-context button').length"), 2);
         await run(p, "history.back()");
-        await wait(p, ".scroller .transcript");
+        await until(
+            () =>
+                get<boolean>(
+                    p,
+                    "document.querySelector('.family-context .lead-route strong')?.textContent === 'South plates' && !!document.querySelector('.scroller .transcript')",
+                ),
+            "proof transcript to return",
+        );
         assert.equal(await get(p, "document.querySelector('.lead-unread')"), null);
         assert.equal(await get(p, "document.querySelector('.scroller').scrollTop"), scrolled);
 

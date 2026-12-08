@@ -40,6 +40,22 @@ export function createRedactor(host?: Pick<PocketHost, "redactHidden">): (text: 
 }
 
 /**
+ * Build a streaming safe-cut function backed by `host.redactHiddenSafe` (conversation 0 = global
+ * hidden values). Returns `undefined` when the host does not expose `redactHiddenSafe`.
+ */
+export function createRedactorSafe(
+    host?: Pick<PocketHost, "redactHiddenSafe">,
+): ((text: string) => number) | undefined {
+    if (typeof host?.redactHiddenSafe !== "function") {
+        return undefined;
+    }
+
+    const redactSafe = host.redactHiddenSafe;
+
+    return (text: string): number => redactSafe(text, 0 as unknown as ConversationId);
+}
+
+/**
  * Redact hidden values, strip terminal escape sequences and control characters, and cap length at
  * `MAX_REMOTE_ERROR_CHARS` (2,000 characters).
  */

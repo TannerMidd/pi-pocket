@@ -1065,6 +1065,8 @@ export interface PocketHost {
     ): Promise<string | undefined>;
     /** Internal: redact hidden owner values from text before sending to a classifier. */
     redactHidden?(text: string, conversationId: ConversationId): string;
+    /** Internal: character offset up to which `text` is safe to emit while streaming without splitting a hidden value. */
+    redactHiddenSafe?(text: string, conversationId: ConversationId): number;
     /**
      * Why work Pi would start in a conversation with nobody asking (a subagent's report, say) may not start now: the
      * spend limit its session or whoever pays there reached. Undefined when it may.

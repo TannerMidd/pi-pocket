@@ -190,6 +190,17 @@
     padding-right: 10px;
 }
 
+.rm-ssh-item > .rm-more-actions {
+    width: 100%;
+    padding-top: 6px;
+    border-top: 1px dashed var(--line);
+}
+
+.rm-more-toggle[aria-expanded="true"] {
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+}
+
 .rm-item.setting:last-child {
     border-bottom: 0;
 }
@@ -414,6 +425,20 @@
 
 .rm-ts-url {
     user-select: all;
+}
+
+.rm-preview-body {
+    margin: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-control);
+    background: var(--bg);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    max-width: 100%;
+    max-height: 320px;
+    overflow-y: auto;
 }
 
 @media (pointer: coarse) {

@@ -309,6 +309,48 @@ export function createMachinesApi(pocket) {
         testMachine(id, signal) {
             return pocket.api(`machines/${encodeURIComponent(id)}/test`, {}, opt("POST", signal));
         },
+        previewLoopbackPort(id, port, confirmed, request, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/loopback-preview`,
+                { port, confirmed, request },
+                opt("POST", signal),
+            );
+        },
+        openTerminal(id, body, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/terminal/open`,
+                body,
+                opt("POST", signal),
+            );
+        },
+        readTerminal(id, body, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/terminal/read`,
+                body,
+                opt("POST", signal),
+            );
+        },
+        sendTerminalInput(id, body, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/terminal/input`,
+                body,
+                opt("POST", signal),
+            );
+        },
+        resizeTerminal(id, body, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/terminal/resize`,
+                body,
+                opt("POST", signal),
+            );
+        },
+        closeTerminal(id, body, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/terminal/close`,
+                body,
+                opt("POST", signal),
+            );
+        },
         listFolders(id, path, signal) {
             const query =
                 typeof path === "string" && path !== "" ? `?path=${encodeURIComponent(path)}` : "";
@@ -376,6 +418,44 @@ export function createMachinesApi(pocket) {
                 `machines/${encodeURIComponent(id)}/mcp/${encodeURIComponent(serverId)}`,
                 undefined,
                 opt("DELETE", signal),
+            );
+        },
+        listDetachedJobs(id, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/jobs`,
+                undefined,
+                opt(undefined, signal),
+            );
+        },
+        addDetachedJob(id, body, signal) {
+            return pocket.api(`machines/${encodeURIComponent(id)}/jobs`, body, opt("POST", signal));
+        },
+        removeDetachedJob(id, jobId, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/jobs/${encodeURIComponent(jobId)}`,
+                undefined,
+                opt("DELETE", signal),
+            );
+        },
+        checkDetachedJobStatus(id, jobId, body, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/jobs/${encodeURIComponent(jobId)}/status`,
+                body,
+                opt("POST", signal),
+            );
+        },
+        startDetachedJob(id, jobId, body, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/jobs/${encodeURIComponent(jobId)}/start`,
+                body,
+                opt("POST", signal),
+            );
+        },
+        stopDetachedJob(id, jobId, body, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/jobs/${encodeURIComponent(jobId)}/stop`,
+                body,
+                opt("POST", signal),
             );
         },
     };
