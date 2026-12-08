@@ -24,6 +24,7 @@ import type {
 } from "../docs.ts";
 import { isThinkingLevel } from "../models.ts";
 import { isSafePeerWorktreeBranch } from "./fence.ts";
+import { hashPeerStartIntent, validatePeerStartSandboxedFlag } from "./sandbox-policy.ts";
 import {
     DOMAIN_OPERATION_INTENT,
     DOMAIN_OPERATION_KEY,
@@ -58,7 +59,15 @@ const CANONICAL_OPERATION_KEY_RE = new RegExp(
     `^(0|[1-9][0-9]{0,14})\\.([A-Za-z0-9_-]{${MIN_OPERATION_KEY_LENGTH},${MAX_OPERATION_KEY_ID_LENGTH}})$`,
 );
 
-const START_PAYLOAD_KEYS = new Set(["folder", "model", "message", "title", "thinking", "worktree"]);
+const START_PAYLOAD_KEYS = new Set([
+    "folder",
+    "sandbox",
+    "model",
+    "message",
+    "title",
+    "thinking",
+    "worktree",
+]);
 const MESSAGE_PAYLOAD_KEYS = new Set(["text", "mode"]);
 const STOP_PAYLOAD_KEYS = new Set(["expectedSubmissionIds", "requireControlledRun"]);
 const ARCHIVE_PAYLOAD_KEYS = new Set(["archived"]);
@@ -69,7 +78,13 @@ const POSITIVE_INT_STRING_RE = /^[1-9][0-9]{0,14}$/;
 const START_REQUEST_KEYS = new Set(["op", "operationKey", "payload"]);
 const TARGETED_REQUEST_KEYS = new Set(["op", "sessionId", "operationKey", "payload"]);
 
-const START_RESULT_KEYS = new Set(["op", "sessionId", "submissionId", "worktreeBranch"]);
+const START_RESULT_KEYS = new Set([
+    "op",
+    "sessionId",
+    "submissionId",
+    "worktreeBranch",
+    "sandboxed",
+]);
 const MESSAGE_RESULT_KEYS = new Set(["op", "sessionId", "submissionId"]);
 const STOP_RESULT_KEYS = new Set(["op", "sessionId", "stopped", "withdrawn"]);
 const ARCHIVE_RESULT_KEYS = new Set(["op", "sessionId", "archived", "repeating"]);
@@ -82,9 +97,10 @@ export interface ParsedPeerOperationKey {
     readonly id: string;
 }
 
-/** Strict bounded payload for `start`: validated owner-bound folder label and explicit model only. */
+/** Strict bounded payload for `start`: either validated host folder label OR `sandbox: true` (never both). */
 export interface PeerStartPayload {
-    readonly folder: string;
+    readonly folder?: string;
+    readonly sandbox?: true;
     readonly model: string;
     readonly message: string;
     readonly title?: string;
@@ -283,7 +299,7 @@ export function parsePeerOperationKey(value: unknown): ParsedPeerOperationKey {
     return Object.freeze({ token: value, issuedAtMs, id: match[2]! });
 }
 
-/** Strictly validate a `start` payload: exact keys, folder label, explicit model, no paths/files/URLs. */
+/** Strictly validate a `start` payload: exact keys, host folder OR `sandbox: true`, explicit model, no paths/files/URLs. */
 export function validatePeerStartPayload(value: unknown): PeerStartPayload {
     if (!isPlainRecord(value)) {
         throw new PeerProtocolError("INVALID_INPUT", 400, "Start payload must be an object.");
@@ -291,7 +307,39 @@ export function validatePeerStartPayload(value: unknown): PeerStartPayload {
 
     assertAllowedKeys(value, START_PAYLOAD_KEYS, "Start payload");
 
-    const folder = validatePeerDisplayName(value.folder, "Folder label");
+    if (value.sandbox !== undefined && value.sandbox !== true) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Start sandbox flag must be true when present.",
+        );
+    }
+
+    const sandbox = value.sandbox === true;
+
+    if (value.worktree !== undefined && typeof value.worktree !== "boolean") {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Start worktree must be a boolean.");
+    }
+
+    if (sandbox) {
+        if (value.folder !== undefined) {
+            throw new PeerProtocolError(
+                "FOLDER_FORBIDDEN",
+                403,
+                "Sandbox-only start requests cannot specify a host folder.",
+            );
+        }
+
+        if (value.worktree === true) {
+            throw new PeerProtocolError(
+                "FOLDER_FORBIDDEN",
+                403,
+                "Sandbox-only start requests cannot enable host git worktrees.",
+            );
+        }
+    }
+
+    const folder = sandbox ? undefined : validatePeerDisplayName(value.folder, "Folder label");
     const model = validatePeerModelId(value.model);
     const message = validateMutationMessage(value.message, "Start message");
     const title = value.title === undefined ? undefined : validateStartTitle(value.title);
@@ -305,12 +353,19 @@ export function validatePeerStartPayload(value: unknown): PeerStartPayload {
         thinking = value.thinking;
     }
 
-    if (value.worktree !== undefined && typeof value.worktree !== "boolean") {
-        throw new PeerProtocolError("INVALID_INPUT", 400, "Start worktree must be a boolean.");
+    if (sandbox) {
+        return Object.freeze({
+            sandbox: true as const,
+            model,
+            message,
+            ...(title === undefined ? {} : { title }),
+            ...(thinking === undefined ? {} : { thinking }),
+            worktree: false,
+        });
     }
 
     return Object.freeze({
-        folder,
+        folder: folder!,
         model,
         message,
         ...(title === undefined ? {} : { title }),
@@ -520,19 +575,30 @@ export function hashPeerMutationIntent(
     const roleSuffix: readonly string[] = role === "agent" ? ["agent"] : [];
 
     if (valid.op === "start") {
-        return sha256Hex(
-            encodeCanonicalFrame(DOMAIN_OPERATION_INTENT, [
-                "start",
-                null,
-                valid.operationKey,
-                valid.payload.folder,
-                valid.payload.model,
-                valid.payload.message,
-                valid.payload.title ?? null,
-                valid.payload.thinking ?? null,
-                valid.payload.worktree,
-                ...roleSuffix,
-            ]),
+        return hashPeerStartIntent(
+            valid.operationKey,
+            valid.payload.sandbox === true
+                ? {
+                      sandbox: true,
+                      model: valid.payload.model,
+                      message: valid.payload.message,
+                      ...(valid.payload.title === undefined ? {} : { title: valid.payload.title }),
+                      ...(valid.payload.thinking === undefined
+                          ? {}
+                          : { thinking: valid.payload.thinking }),
+                      worktree: false,
+                  }
+                : {
+                      folder: valid.payload.folder!,
+                      model: valid.payload.model,
+                      message: valid.payload.message,
+                      ...(valid.payload.title === undefined ? {} : { title: valid.payload.title }),
+                      ...(valid.payload.thinking === undefined
+                          ? {}
+                          : { thinking: valid.payload.thinking }),
+                      worktree: valid.payload.worktree,
+                  },
+            role,
         );
     }
 
@@ -631,11 +697,22 @@ export function validateCompactReceiptResult(
             worktreeBranch = raw.worktreeBranch;
         }
 
+        const sandboxed = validatePeerStartSandboxedFlag(raw.sandboxed);
+
+        if (sandboxed === true && worktreeBranch !== undefined) {
+            throw new PeerProtocolError(
+                "INVALID_INPUT",
+                400,
+                "Start receipt cannot combine sandboxed and worktreeBranch.",
+            );
+        }
+
         return {
             op: "start",
             sessionId,
             ...(submissionId === undefined ? {} : { submissionId }),
             ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
+            ...(sandboxed === true ? { sandboxed: true } : {}),
         };
     }
 

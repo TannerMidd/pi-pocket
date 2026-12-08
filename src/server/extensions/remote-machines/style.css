@@ -173,11 +173,21 @@
 .rm-ssh-item.setting {
     align-items: flex-start;
     flex-direction: column;
+    gap: 8px;
 }
 
 .rm-ssh-item > .rm-info {
     flex: 0 0 auto;
     width: 100%;
+}
+
+.rm-ssh-item > .rm-actions {
+    gap: 6px;
+}
+
+.rm-ssh-item > .rm-actions .button {
+    padding-left: 10px;
+    padding-right: 10px;
 }
 
 .rm-item.setting:last-child {
@@ -396,6 +406,14 @@
 .rm-submit-row {
     display: flex;
     justify-content: flex-end;
+}
+
+.rm-ts-card {
+    border-color: var(--warn);
+}
+
+.rm-ts-url {
+    user-select: all;
 }
 
 @media (pointer: coarse) {

@@ -853,6 +853,10 @@ async function resolveIncomingSubject(
         base.isWorkspace ||
         (metaCwd !== "" && app.workspaceScheme(metaCwd) !== undefined) ||
         (agentCwd !== "" && app.workspaceScheme(agentCwd) !== undefined);
+    const peerSandboxLinkId =
+        isWorkspace && !removed && !isSubagentOrInternal && !isPip
+            ? app.verifyPeerSandboxSessionBinding(sessionId, meta, { metaCwd, agentCwd })
+            : undefined;
 
     return Object.freeze({
         sessionId,
@@ -862,6 +866,7 @@ async function resolveIncomingSubject(
         isPip,
         isWorkspace,
         peerOrigin: meta?.peerOrigin,
+        ...(peerSandboxLinkId === undefined ? {} : { peerSandboxLinkId }),
     });
 }
 

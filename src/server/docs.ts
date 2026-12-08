@@ -49,6 +49,18 @@ export type PeerOrigin = {
     readonly principalId: string;
 };
 
+/**
+ * B-internal binding for a server-provisioned private offline Gondolin sandbox created under a
+ * B-selected `sandboxOnly` peer link. Never exposed on the wire or selectable by peer A.
+ */
+export type PeerSandboxBinding = {
+    readonly kind: "gondolin";
+    readonly sandboxId: string;
+    readonly linkId: string;
+    readonly operationKey: string;
+    readonly networkMode: "off";
+};
+
 export type SessionMeta = {
     title?: string;
     cwd: string;
@@ -58,6 +70,8 @@ export type SessionMeta = {
     archived?: boolean;
     /** Immutable peer provenance stamp; absent for ordinary local sessions. */
     peerOrigin?: PeerOrigin;
+    /** B-internal exact own-link sandbox binding for a sandbox-only peer session. */
+    peerSandbox?: PeerSandboxBinding;
     /** The session this one was forked from, and the last entry it inherited; no entry: forked before the first message. */
     forkedFrom?: { id: number; entryId?: number };
     /** Exact uploads on the inherited inputs or the input this fork was created to resend. */
@@ -1273,6 +1287,8 @@ export type PeerStartReceiptResult = {
     submissionId?: string;
     /** Safe B-controlled `pocket/...` branch name when started in a B-managed git worktree. */
     worktreeBranch?: string;
+    /** True when started in a B-provisioned private offline Gondolin sandbox (never exposes sandboxId). */
+    sandboxed?: true;
 };
 
 /** Compact message receipt payload (never stores message text or credentials). */
@@ -1298,11 +1314,24 @@ export type PeerArchiveReceiptResult = {
     repeating: number;
 };
 
+/** Compact transfer receipt payload (never stores transcript text, patches, or host paths). */
+export type PeerTransferReceiptResult = {
+    op: "transfer";
+    sessionId: number;
+    importedEntries: number;
+    /** Safe B-controlled `pocket/...` branch name when transferred with a B-managed git worktree. */
+    worktreeBranch?: string;
+};
+
+export type PeerAdmissionOp = PeerMutationOp | "transfer";
+
 export type PeerMutationReceiptResult =
     | PeerStartReceiptResult
     | PeerMessageReceiptResult
     | PeerStopReceiptResult
     | PeerArchiveReceiptResult;
+
+export type PeerAdmissionReceiptResult = PeerMutationReceiptResult | PeerTransferReceiptResult;
 
 /** Explicit durable recovery state for two-phase operations whose side effect spans commits. */
 export type PeerPendingRecovery =
@@ -1329,7 +1358,7 @@ export type PeerPendingRecovery =
 
 /** One durable peer mutation receipt keyed by `sha256(callerPeerId, linkId, canonicalOpKey)` inside `pocket.sqlite`. */
 export type PeerMutationReceipt = {
-    op: PeerMutationOp;
+    op: PeerAdmissionOp;
     /** Pinned caller role (`"person"` or `"agent"`); omitted on legacy M3 human receipts (defaults to `"person"`). */
     role?: "person" | "agent";
     targetSessionId: number | null;
@@ -1338,7 +1367,7 @@ export type PeerMutationReceipt = {
     intentHash: string;
     status: "pending" | "completed" | "cancelled";
     pending?: PeerPendingRecovery;
-    result?: PeerMutationReceiptResult;
+    result?: PeerAdmissionReceiptResult;
 };
 
 /** Durable running-session reservation / active slot tracked per peer link inside `pocket.sqlite`. */
@@ -1358,6 +1387,7 @@ export type PeerLinkAccounting = {
     messagesTotal: number;
     stopsTotal: number;
     archivesTotal: number;
+    transfersTotal?: number;
     lastAdmittedAtMs: number | null;
 };
 
@@ -1430,6 +1460,10 @@ export type PeerPendingStartInput = {
     worktreeBranch?: string;
     /** B-only pinned canonical git repository root for a worktree start. */
     worktreeSource?: string;
+    /** True when this start provisioned a B-internal offline Gondolin sandbox. */
+    sandbox?: boolean;
+    /** B-internal Gondolin sandbox identifier bound to this start operation. */
+    sandboxId?: string;
 };
 
 /**

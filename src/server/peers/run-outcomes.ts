@@ -36,7 +36,13 @@ import {
     SessionsDoc,
 } from "../docs.ts";
 import { requestPerson } from "../requests.ts";
-import { assertPeerScope, type PeerPrincipal } from "./fence.ts";
+import {
+    assertPeerScope,
+    createPeerPrincipal,
+    isForbiddenPeerWorkspace,
+    isOwnBoundPeerSandbox,
+    type PeerPrincipal,
+} from "./fence.ts";
 import {
     assertAllowedKeys,
     assertSafeNonNegativeInt,
@@ -509,7 +515,7 @@ export class PeerRunOutcomesJournal {
             if (
                 !subject.exists ||
                 subject.removed ||
-                subject.isWorkspace ||
+                isForbiddenPeerWorkspace(subject, meta.peerOrigin.linkId) ||
                 this.#app.isBusy(cid)
             ) {
                 continue;
@@ -519,6 +525,12 @@ export class PeerRunOutcomesJournal {
             const liveLink = this.#app.peerService()?.getIncomingLink(linkId);
 
             if (liveLink === undefined) {
+                continue;
+            }
+
+            if (
+                !this.#isEligibleOwnOriginSession(linkId, sessionId, createPeerPrincipal(liveLink))
+            ) {
                 continue;
             }
 
@@ -648,16 +660,34 @@ export class PeerRunOutcomesJournal {
         return this.#livePeerSpend.get(linkId)?.get(sessionId) ?? 0;
     }
 
-    #isEligibleOwnOriginSession(linkId: string, sessionId: number): boolean {
+    #isEligibleOwnOriginSession(
+        linkId: string,
+        sessionId: number,
+        principal?: PeerPrincipal,
+    ): boolean {
         const subject = this.#app.peerSessionSubject(sessionId as unknown as ConversationId);
 
         if (
             subject.isPip ||
-            subject.isWorkspace ||
+            isForbiddenPeerWorkspace(subject, linkId) ||
             subject.isSubagentOrInternal ||
             (subject.exists && !subject.removed && subject.peerOrigin?.linkId !== linkId)
         ) {
             return false;
+        }
+
+        const effectivePrincipal =
+            principal ??
+            (() => {
+                const liveLink = this.#app.peerService()?.getIncomingLink(linkId);
+
+                return liveLink === undefined ? undefined : createPeerPrincipal(liveLink);
+            })();
+
+        if (effectivePrincipal?.ceiling.sandboxOnly === true) {
+            if (!subject.exists || subject.removed || !isOwnBoundPeerSandbox(linkId, subject)) {
+                return false;
+            }
         }
 
         return true;
@@ -745,15 +775,7 @@ export class PeerRunOutcomesJournal {
             return undefined;
         }
 
-        const cid = input.sessionId as unknown as ConversationId;
-        const subject = this.#app.peerSessionSubject(cid);
-
-        if (
-            subject.isPip ||
-            subject.isWorkspace ||
-            subject.isSubagentOrInternal ||
-            (subject.exists && !subject.removed && subject.peerOrigin?.linkId !== input.linkId)
-        ) {
+        if (!this.#isEligibleOwnOriginSession(input.linkId, input.sessionId)) {
             return undefined;
         }
 
@@ -1025,8 +1047,8 @@ export class PeerRunOutcomesJournal {
                 continue;
             }
 
-            // Re-check live session fence: never emit workspace/PiP/foreign-origin events.
-            if (!this.#isEligibleOwnOriginSession(principal.linkId, item.sessionId)) {
+            // Re-check live session fence: never emit workspace/PiP/foreign-origin/pre-narrowing host events.
+            if (!this.#isEligibleOwnOriginSession(principal.linkId, item.sessionId, principal)) {
                 lastSeq = item.seq;
                 continue;
             }
@@ -1054,7 +1076,7 @@ export class PeerRunOutcomesJournal {
         }
 
         const { points: sessionSpend, deliveredPendingLive } = this.#collectSessionSpendPoints(
-            principal.linkId,
+            principal,
             snapshot,
             Math.max(0, maxBytes - approxBytes),
         );
@@ -1297,10 +1319,11 @@ export class PeerRunOutcomesJournal {
     }
 
     #collectSessionSpendPoints(
-        linkId: string,
+        principal: PeerPrincipal,
         journal: PeerLinkRunOutcomeJournal,
         remainingBytes: number,
     ): { readonly points: PeerSessionSpendPoint[]; readonly deliveredPendingLive: boolean } {
+        const linkId = principal.linkId;
         const merged = new Map<number, number>();
 
         const mergeSpend = (sid: number, spent: number) => {
@@ -1352,7 +1375,7 @@ export class PeerRunOutcomesJournal {
         }[] = [];
 
         for (const [sessionId, spendUsd] of merged) {
-            if (!this.#isEligibleOwnOriginSession(linkId, sessionId)) {
+            if (!this.#isEligibleOwnOriginSession(linkId, sessionId, principal)) {
                 continue;
             }
 

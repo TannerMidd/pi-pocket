@@ -1,7 +1,20 @@
 // The branch picker: the git branch this session's folder has checked out, and the others to switch to or make, in a
 // menu down from the branch in the top bar.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { actions, attempt, canSteer, closeSheet, notify, scoped, store } from "../store.js";
+import {
+    actions,
+    attempt,
+    canCreateOrTrackBranch,
+    canSteer,
+    canSwitchLocalBranch,
+    clearWorkspaceReadCaches,
+    closeSheet,
+    isRemoteWorkspace,
+    notify,
+    remoteWorkspaceGeneration,
+    scoped,
+    store,
+} from "../store.js";
 import { useDragToClose } from "../gestures.js";
 import {
     anchorStyle,
@@ -17,8 +30,23 @@ import {
 
 const coarsePointer = matchMedia("(pointer: coarse)").matches;
 
-/** The picker is for people who can steer, in a session whose folder is in a git repository. */
-export const branchAvailable = () => canSteer() && Boolean(store.state.view.branch);
+/**
+ * The picker is for people who can steer in a local git repository, or an eligible owner in a
+ * remote git repository (`workspaceRead.branches`).
+ */
+export const branchAvailable = () => {
+    const state = store.state;
+
+    if (!state.view.branch) {
+        return false;
+    }
+
+    if (isRemoteWorkspace(state)) {
+        return Boolean(state.view.workspaceRead?.branches);
+    }
+
+    return canSteer();
+};
 
 /** Where the picker opens: under the branch in the top bar (`popAnchor`), or above the message box without it. */
 const branchAnchor = () => popAnchor(".topbar button.title-branch") ?? popAnchor(".composer");
@@ -29,9 +57,19 @@ export const headLabel = (head) => head?.branch ?? head?.detached ?? "";
 /** A name typed for a new branch, as git takes one: spaces become dashes. */
 const asBranchName = (text) => text.trim().replace(/\s+/g, "-");
 
+function isUnknownOutcomeError(error) {
+    const status = error?.status;
+
+    return status === undefined || status === 0 || status >= 502;
+}
+
 /** Why this person cannot switch branches here now, or null when they can: the server's rules, said before a tap. */
 function whyNot() {
     const { view, me } = store.state;
+
+    if (isRemoteWorkspace() && !canSwitchLocalBranch()) {
+        return "Read-only in remote workspaces: switching or creating branches is not available yet.";
+    }
 
     if (!canSteer()) {
         return "Viewers can see the branch, not switch it.";
@@ -82,11 +120,15 @@ export function BranchPicker() {
     const [branches, setBranches] = useState(null);
     const [error, setError] = useState(null);
     const [switching, setSwitching] = useState(false);
+    const [remoteConfirm, setRemoteConfirm] = useState(null);
+    const [remoteUnknownError, setRemoteUnknownError] = useState(null);
+    const [refreshNonce, setRefreshNonce] = useState(0);
     const [picked, setPicked] = useState(0);
     const [anchor, setAnchor] = useState(branchAnchor);
     const box = useRef(null);
     const search = useRef(null);
     const list = useRef(null);
+    const confirmToken = useRef(0);
     // Arrows scroll the list to the row they reach; the mouse does not, or the list would run away under it.
     const keyed = useRef(false);
 
@@ -96,6 +138,11 @@ export function BranchPicker() {
         onClose: closeSheet,
         enabled: BOTTOM_SHEETS.matches,
     });
+    const remoteWorkspace = isRemoteWorkspace();
+    const canSwitch = canSwitchLocalBranch();
+    const canCreate = canCreateOrTrackBranch();
+    const readOnly = remoteWorkspace && !canSwitch;
+    const generation = remoteWorkspaceGeneration();
     const blocked = whyNot();
     const needle = query.trim().toLowerCase();
     const matches = (name) => needle === "" || name.toLowerCase().includes(needle);
@@ -105,8 +152,9 @@ export function BranchPicker() {
         .sort((a, b) => Number(b.current) - Number(a.current));
     const remote = (branches?.remote ?? []).filter((branch) => matches(branch.name));
     const name = asBranchName(query);
-    // A name typed that is no branch yet, here or as a remote one (which its own row switches to), can be made.
+    // A name typed that is no branch yet, here or as a remote one (which its own row switches to), can be made (local only).
     const make =
+        canCreate &&
         branches &&
         name !== "" &&
         !branches.local.some((branch) => branch.name === name) &&
@@ -138,8 +186,11 @@ export function BranchPicker() {
         };
     }, []);
     // Read each time the picker opens (one opened again while it was closing, or by `/branch name` while open, is the same
-    // picker) and when the branch changes while it is open.
+    // picker) and when the branch or room changes while it is open.
     const opened = store.state.sheet;
+    const conversationId = store.state.conversationId;
+    const cwd = view.agent?.cwd ?? view.conversation?.cwd ?? "";
+    const canBranches = branchAvailable();
     const head = JSON.stringify(view.branch);
 
     useEffect(() => {
@@ -147,18 +198,45 @@ export function BranchPicker() {
             return;
         }
 
+        if (!canBranches) {
+            setBranches(null);
+            closeSheet();
+
+            return;
+        }
+
         let live = true;
 
+        setBranches(null);
         setError(null);
+        setRemoteConfirm(null);
+        confirmToken.current += 1;
         actions.branches().then(
-            (each) => live && setBranches(each),
-            (failure) => live && setError(failure.message),
+            (each) => {
+                if (
+                    live &&
+                    store.state.conversationId === conversationId &&
+                    remoteWorkspaceGeneration() === generation &&
+                    branchAvailable()
+                ) {
+                    setBranches(each);
+                }
+            },
+            (failure) => {
+                if (live && store.state.conversationId === conversationId) {
+                    setError(failure.message);
+                }
+            },
         );
 
         return () => {
             live = false;
         };
-    }, [opened, head]);
+    }, [opened, head, conversationId, cwd, generation, canBranches, refreshNonce]);
+    useEffect(() => {
+        confirmToken.current += 1;
+        setRemoteConfirm(null);
+    }, [conversationId, cwd, generation, head, blocked, canSwitch]);
     useEffect(() => {
         if (opened?.type === "branch" && opened.query !== undefined) {
             setQuery(opened.query);
@@ -174,10 +252,114 @@ export function BranchPicker() {
         list.current?.querySelector(".pop-menu-row.on")?.scrollIntoView({ block: "nearest" });
     }, [active]);
 
+    const startRemoteBranchPreflight = (branchName) => {
+        const token = ++confirmToken.current;
+
+        setError(null);
+        setRemoteUnknownError(null);
+        setRemoteConfirm({ loading: true, name: branchName });
+        actions.switchBranchPreflight(branchName).then(
+            (preflight) => {
+                if (
+                    confirmToken.current !== token ||
+                    store.state.conversationId !== conversationId ||
+                    remoteWorkspaceGeneration() !== generation ||
+                    (store.state.view.agent?.cwd ?? store.state.view.conversation?.cwd ?? "") !==
+                        cwd
+                ) {
+                    return;
+                }
+
+                setRemoteConfirm({ loading: false, name: branchName, preflight });
+            },
+            (failure) => {
+                if (confirmToken.current !== token) {
+                    return;
+                }
+
+                setRemoteConfirm({
+                    loading: false,
+                    name: branchName,
+                    preflight: {
+                        supported: false,
+                        reason: failure?.message || "Could not verify remote branch state.",
+                    },
+                });
+            },
+        );
+    };
+
+    const dispatchRemoteSwitch = async () => {
+        const preflight = remoteConfirm?.preflight;
+
+        if (!preflight?.supported || !preflight.pin || switching) {
+            return;
+        }
+
+        const currentBlocked = whyNot();
+
+        if (currentBlocked) {
+            setRemoteConfirm(null);
+            notify("error", currentBlocked);
+
+            return;
+        }
+
+        setSwitching(true);
+        setError(null);
+        setRemoteUnknownError(null);
+
+        try {
+            const { branch } = await actions.switchBranch({
+                name: preflight.pin.branch,
+                confirm: preflight.pin,
+            });
+
+            if (store.state.conversationId !== conversationId) {
+                return;
+            }
+
+            setRemoteConfirm(null);
+            clearWorkspaceReadCaches(conversationId);
+            notify("info", `On ${branch} now.`);
+            closeSheet();
+        } catch (failure) {
+            if (store.state.conversationId !== conversationId) {
+                return;
+            }
+
+            setRemoteConfirm(null);
+
+            if (isUnknownOutcomeError(failure)) {
+                const message =
+                    "Connection dropped after sending the branch switch request. Refresh the branch list to verify which branch is checked out on the remote before trying again.";
+
+                setRemoteUnknownError(message);
+                notify("error", message);
+            } else {
+                const message = failure?.message || "Could not switch branches.";
+
+                setError(message);
+                notify("error", message);
+                setRefreshNonce((n) => n + 1);
+            }
+        } finally {
+            setSwitching(false);
+        }
+    };
+
     const pick = (row) => {
         if (row.kind === "local" && row.branch.current) {
             closeSheet();
 
+            return;
+        }
+
+        if (readOnly) {
+            return;
+        }
+
+        if (remoteWorkspace && row.kind !== "local") {
             return;
         }
 
@@ -192,6 +374,12 @@ export function BranchPicker() {
 
         if (blocked) {
             notify("error", blocked);
+
+            return;
+        }
+
+        if (remoteWorkspace) {
+            startRemoteBranchPreflight(row.branch.name);
 
             return;
         }
@@ -268,11 +456,12 @@ export function BranchPicker() {
 
     const row = (each, index, body) => {
         const isCurrent = each.kind === "local" && each.branch.current;
-        const rowDisabled = switching || (Boolean(blocked) && !isCurrent);
+        const remoteDisallowed = remoteWorkspace && each.kind !== "local";
+        const rowDisabled = switching || remoteDisallowed || (Boolean(blocked) && !isCurrent);
 
         return html`<button
             key=${each.key}
-            class=${`pop-menu-row ${index === active ? "on" : ""} ${each.branch?.worktree ? "elsewhere" : ""} ${Boolean(blocked) && !isCurrent ? "blocked" : ""}`}
+            class=${`pop-menu-row ${index === active ? "on" : ""} ${each.branch?.worktree ? "elsewhere" : ""} ${remoteDisallowed || (Boolean(blocked) && !isCurrent) ? "blocked" : ""}`}
             role="option"
             aria-selected=${isCurrent}
             disabled=${rowDisabled}
@@ -282,6 +471,8 @@ export function BranchPicker() {
             ${body}
         </button>`;
     };
+
+    const preflight = remoteConfirm?.preflight;
 
     return html`<div
         class="overlay pop-overlay"
@@ -316,7 +507,13 @@ export function BranchPicker() {
                 <${Icon} name="search" size=${15} />
                 <input
                     ref=${search}
-                    placeholder="Switch to or make a branch"
+                    placeholder=${
+                        canCreate
+                            ? "Switch to or make a branch"
+                            : canSwitch
+                              ? "Switch to a local branch"
+                              : "Filter branches"
+                    }
                     value=${query}
                     disabled=${switching}
                     autocapitalize="off"
@@ -331,6 +528,87 @@ export function BranchPicker() {
             ${
                 blocked &&
                 html`<div class="branch-blocked warn small" role="status">${blocked}</div>`
+            }
+            ${
+                remoteUnknownError &&
+                html`<div class="remote-confirm remote-confirm-notice" role="status">
+                    <p class="err small">${remoteUnknownError}</p>
+                    <div class="remote-confirm-actions">
+                        <button
+                            type="button"
+                            class="chip"
+                            onClick=${() => {
+                                setRemoteUnknownError(null);
+                                clearWorkspaceReadCaches(conversationId);
+                                setRefreshNonce((n) => n + 1);
+                            }}
+                        >
+                            Refresh branches
+                        </button>
+                    </div>
+                </div>`
+            }
+            ${
+                remoteWorkspace &&
+                remoteConfirm &&
+                html`<div class="remote-confirm" role="region" aria-label="Confirm remote branch switch">
+                    ${
+                        remoteConfirm.loading
+                            ? html`<p class="muted small">Checking remote branch state…</p>`
+                            : !preflight?.supported
+                              ? html`<p class="warn small">${preflight?.reason || "Cannot switch to this branch remotely."}</p>
+                                    <div class="remote-confirm-actions">
+                                        <button
+                                            type="button"
+                                            class="chip"
+                                            onClick=${() => {
+                                                confirmToken.current += 1;
+                                                setRemoteConfirm(null);
+                                            }}
+                                        >
+                                            Dismiss
+                                        </button>
+                                    </div>`
+                              : html`<p class="small">
+                                        Switch to existing local branch <span class="mono">${preflight.name}</span>
+                                        ${
+                                            preflight.targetCommit &&
+                                            html` (<span class="mono">${preflight.targetCommit.slice(0, 7)}</span>)`
+                                        }?
+                                    </p>
+                                    ${
+                                        preflight.targetSubject &&
+                                        html`<p class="muted small">${preflight.targetSubject}</p>`
+                                    }
+                                    ${
+                                        preflight.changedCount > 0 &&
+                                        html`<p class="warn small">
+                                            ${preflight.changedCount} uncommitted ${preflight.changedCount === 1 ? "file" : "files"} will be carried over; Git refuses if any would be overwritten.
+                                        </p>`
+                                    }
+                                    <div class="remote-confirm-actions">
+                                        <button
+                                            type="button"
+                                            class="chip danger"
+                                            disabled=${switching}
+                                            onClick=${dispatchRemoteSwitch}
+                                        >
+                                            ${switching ? "Switching…" : "Confirm switch"}
+                                        </button>
+                                        <button
+                                            type="button"
+                                            class="chip"
+                                            disabled=${switching}
+                                            onClick=${() => {
+                                                confirmToken.current += 1;
+                                                setRemoteConfirm(null);
+                                            }}
+                                        >
+                                            Cancel
+                                        </button>
+                                    </div>`
+                    }
+                </div>`
             }
             <div
                 class=${`pop-menu-list ${blocked ? "blocked" : ""}`}
@@ -348,14 +626,25 @@ export function BranchPicker() {
                 ${rows.flatMap((each, index) => [
                     each.kind === "remote" &&
                         rows[index - 1]?.kind !== "remote" &&
-                        html`<div class="pop-menu-label" key="remote">Remote</div>`,
+                        html`<div class="pop-menu-label" key="remote">
+                            ${remoteWorkspace ? "Remote (read-only)" : "Remote"}
+                        </div>`,
                     row(each, index, rowBody(each)),
                 ])}
             </div>
             ${
                 branches &&
-                ((!blocked && branches.changed > 0) || branches.more > 0) &&
+                ((!blocked && branches.changed > 0) ||
+                    branches.more > 0 ||
+                    (remoteWorkspace && canSwitch)) &&
                 html`<div class="pop-menu-foot small">
+                    ${
+                        remoteWorkspace &&
+                        canSwitch &&
+                        html`<p class="muted">
+                            Only switching to an existing local branch is available in remote workspaces.
+                        </p>`
+                    }
                     ${
                         !blocked &&
                         branches.changed > 0 &&

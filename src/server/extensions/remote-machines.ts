@@ -9,7 +9,13 @@ import {
 } from "@earendil-works/pi-durable";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
 import { parseAddress } from "./remote-machines/address.ts";
+import {
+    createRemoteMcpTool,
+    RemoteMcpManager,
+    SAFE_MCP_TOOL_NAME,
+} from "./remote-machines/mcp.ts";
 import { PocketList } from "./remote-machines/pockets.ts";
+import { MCP_SERVER_ID } from "./remote-machines/registry.ts";
 import { createRemotePromptSection } from "./remote-machines/prompt.ts";
 import { registerMachineRoutes, registerPocketRoutes } from "./remote-machines/routes.ts";
 import {
@@ -23,6 +29,38 @@ export const pocketApi = 2;
 export { createRemoteMachinesRuntime, type RemoteMachinesOptions, type RemoteMachinesRuntime };
 
 const AUDITED_TOOLS = new Set(["bash", "write", "edit"]);
+
+function safeRemoteMcpAuditSubject(args: unknown): string {
+    if (args === null || typeof args !== "object" || Array.isArray(args)) {
+        return "remote_mcp";
+    }
+
+    const record = args as Record<string, unknown>;
+    const action =
+        record.action === "list_servers" ||
+        record.action === "list_tools" ||
+        record.action === "call"
+            ? record.action
+            : undefined;
+    const server =
+        typeof record.server === "string" && MCP_SERVER_ID.test(record.server)
+            ? record.server
+            : undefined;
+    const tool =
+        typeof record.tool === "string" && SAFE_MCP_TOOL_NAME.test(record.tool)
+            ? record.tool
+            : undefined;
+
+    if (action === "call" && server !== undefined && tool !== undefined) {
+        return `remote_mcp call ${server}/${tool}`;
+    }
+
+    if (action === "list_tools" && server !== undefined) {
+        return `remote_mcp list_tools ${server}`;
+    }
+
+    return action === undefined ? "remote_mcp" : `remote_mcp ${action}`;
+}
 
 function extractResultError(result: ToolExecutionResult): string | undefined {
     const parts: string[] = [];
@@ -60,19 +98,52 @@ function createRemoteAuditHook(host: PocketHost, runtime: RemoteMachinesRuntime)
     return hook(ToolTask, {
         beforeTool: async (call, api, context) => {
             const knownCwd = host.cwdOf?.(api.conversationId);
+            const knownSsh =
+                (knownCwd !== undefined && knownCwd.startsWith("ssh://")) ||
+                host.isOwnerOnlyGuardConversation?.(api.conversationId) === true;
 
-            if (knownCwd !== undefined && knownCwd.startsWith("ssh://")) {
-                runtime.trackSession(Number(api.conversationId), knownCwd, undefined, Date.now());
-            }
-
-            if (call.name !== "bash") {
+            if (!knownSsh && call.name !== "bash" && call.name !== "remote_mcp") {
                 return undefined;
             }
 
             const agent = await api.snapshot(AgentDoc, api.conversationId, context);
             const cwd = agent?.cwd ?? knownCwd;
+            const isSsh = knownSsh || (cwd !== undefined && cwd.startsWith("ssh://"));
 
-            if (cwd === undefined || !cwd.startsWith("ssh://")) {
+            if (!isSsh) {
+                if (call.name === "remote_mcp") {
+                    return {
+                        block: 'Tool "remote_mcp" is only available in trusted owner-operated SSH sessions.',
+                    };
+                }
+
+                return undefined;
+            }
+
+            if (cwd !== undefined && cwd.startsWith("ssh://")) {
+                runtime.trackSession(Number(api.conversationId), cwd, undefined, Date.now());
+            }
+
+            if (typeof host.resolveSshToolAuthority === "function") {
+                const authority = await host.resolveSshToolAuthority(api.conversationId, context);
+
+                if (!authority.ok) {
+                    return { block: authority.reason };
+                }
+            } else {
+                const requester = host.requesterOf?.(api.conversationId);
+
+                if (
+                    requester === undefined ||
+                    host.canSteer?.(api.conversationId, requester) !== true
+                ) {
+                    return {
+                        block: "The person who requested this tool call can no longer steer this remote machine.",
+                    };
+                }
+            }
+
+            if (call.name !== "bash" || cwd === undefined || !cwd.startsWith("ssh://")) {
                 return undefined;
             }
 
@@ -98,12 +169,48 @@ function createRemoteAuditHook(host: PocketHost, runtime: RemoteMachinesRuntime)
             return undefined;
         },
         afterTool: async (call, result, api, context) => {
-            if (!AUDITED_TOOLS.has(call.name)) {
+            if (!AUDITED_TOOLS.has(call.name) && call.name !== "remote_mcp") {
                 return undefined;
             }
 
             const token = `${String(api.taskId)}:${call.id}`;
             const isBlocked = result.diagnostics?.some((diag) => diag.code === "blocked") === true;
+
+            if (call.name === "remote_mcp") {
+                if (!isBlocked) {
+                    return undefined;
+                }
+
+                const agent = await api.snapshot(AgentDoc, api.conversationId, context);
+                const cwd = agent?.cwd ?? host.cwdOf?.(api.conversationId);
+
+                if (cwd === undefined || !cwd.startsWith("ssh://")) {
+                    return undefined;
+                }
+
+                let parsed;
+
+                try {
+                    parsed = parseAddress(cwd);
+                } catch {
+                    return undefined;
+                }
+
+                const by = runtime.resolveActor(host.requesterOf?.(api.conversationId));
+                const error = extractResultError(result) ?? "Tool call blocked";
+
+                await runtime.audit.record({
+                    kind: "tool-blocked",
+                    machine: parsed.id,
+                    folder: parsed.path,
+                    conversation: Number(api.conversationId),
+                    ...(by === undefined ? {} : { by }),
+                    subject: safeRemoteMcpAuditSubject(call.arguments),
+                    error,
+                });
+
+                return undefined;
+            }
 
             if (call.name === "bash") {
                 runtime.execTracker.endBashTool(token, !isBlocked);
@@ -232,6 +339,25 @@ export default function createRemoteMachines(
         );
     } else {
         const runtime = createRemoteMachinesRuntime(host, options);
+        const mcpManager = new RemoteMcpManager(runtime, options?.mcpLimits);
+        const unsubscribeMcp = runtime.onMcpInvalidate((machineId, serverId, reason) => {
+            if (machineId === undefined) {
+                mcpManager.terminateActive(reason);
+            } else if (serverId === undefined) {
+                mcpManager.terminateMachine(machineId, reason);
+            } else {
+                mcpManager.terminateServer(machineId, serverId, reason);
+            }
+        });
+
+        const unsubscribeOwner =
+            typeof host.onOwnerAuthChanged === "function"
+                ? host.onOwnerAuthChanged(() => {
+                      mcpManager.terminateActive("Owner authorization changed.");
+                  })
+                : () => {};
+
+        const remoteMcpTool = createRemoteMcpTool(host, runtime, mcpManager);
         const unregisterProvider = host.registerWorkspaceProvider("ssh", runtime.provider);
         const disposeRoutes = registerMachineRoutes(web, runtime, {
             ...(options?.now === undefined ? {} : { now: options.now }),
@@ -282,6 +408,7 @@ export default function createRemoteMachines(
 
         extension = defineExtension({
             name: options?.extensionName ?? "pocket-remote-machines",
+            tools: [remoteMcpTool],
             sections: [prompt.section],
             hooks: [auditHook],
         });
@@ -290,11 +417,14 @@ export default function createRemoteMachines(
             unsubscribeCreated();
             unsubscribeArchived();
             unsubscribeRemoved();
+            unsubscribeOwner();
             prompt.clearCache();
             disposeRoutes();
             unregisterProvider();
 
             if (!host.closing()) {
+                unsubscribeMcp();
+                mcpManager.terminateAll("Remote machines extension unloaded.");
                 runtime.close(true);
             }
         });

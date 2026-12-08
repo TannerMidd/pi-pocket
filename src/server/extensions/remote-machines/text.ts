@@ -7,6 +7,7 @@
  */
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketHost } from "../../host.ts";
+import { scrubTailscaleCheckUrls } from "./tailscale-check.ts";
 
 /** Maximum character length of cleaned remote or `ssh` diagnostic text. */
 export const MAX_REMOTE_ERROR_CHARS = 2000;
@@ -52,6 +53,7 @@ export function cleanRemoteText(
     out = out.replace(TERMINAL_ESCAPES, "");
     out = out.replace(WHITESPACE_CONTROLS, " ");
     out = out.replace(REMAINING_CONTROLS, "");
+    out = scrubTailscaleCheckUrls(out);
 
     if (redact) {
         // Re-run redaction in case an escape sequence sat inside a hidden value.

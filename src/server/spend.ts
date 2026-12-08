@@ -27,7 +27,11 @@ import {
     SpendDoc,
 } from "./docs.ts";
 import { describe, HttpError } from "./errors.ts";
-import { isPeerPrincipalId, PEER_PRINCIPAL_PREFIX } from "./peers/fence.ts";
+import {
+    isForbiddenPeerWorkspace,
+    isPeerPrincipalId,
+    PEER_PRINCIPAL_PREFIX,
+} from "./peers/fence.ts";
 import { peerDisplayName } from "./peers/mutations.ts";
 import { usageCost } from "./projection.ts";
 import { requestPerson } from "./requests.ts";
@@ -659,7 +663,7 @@ export class Spend {
 
         if (
             subject.isPip ||
-            subject.isWorkspace ||
+            isForbiddenPeerWorkspace(subject, linkId) ||
             subject.isSubagentOrInternal ||
             subject.peerOrigin?.linkId !== linkId
         ) {

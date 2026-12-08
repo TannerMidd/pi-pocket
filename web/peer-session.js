@@ -662,6 +662,10 @@ export function PeerSessionView({ linkId, sessionId }) {
         storeSession?.actions?.canApprove === true ||
         group?.status?.actions?.canApprove === true;
     const effectiveCanApprove = linkCanApprove && isOwnOrigin;
+    const isSandboxed =
+        storeSession?.sandboxed === true ||
+        group?.status?.actions?.sandboxOnly === true ||
+        group?.ceiling?.sandboxOnly === true;
 
     canApproveRef.current = linkCanApprove;
     ownOriginRef.current = isOwnOrigin;
@@ -972,6 +976,12 @@ export function PeerSessionView({ linkId, sessionId }) {
                     <span class=${`peer-pill state-${storeSession?.status ?? "idle"}`}>
                         ${statusText}
                     </span>
+                    ${
+                        isSandboxed &&
+                        html`<span class="peer-pill state-ready" data-peer-sandboxed="true">
+                            Sandbox only
+                        </span>`
+                    }
                     ${
                         storeSession?.model &&
                         html`<span class="mono small muted">${storeSession.model}</span>`

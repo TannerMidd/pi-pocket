@@ -12,6 +12,7 @@ import type {
     Tx,
 } from "@earendil-works/pi-durable";
 import type { Browsers } from "./browser.ts";
+import type { PeerSandboxProvisioner } from "./extensions/gondolin/peer-sandbox.ts";
 import type { ClassifyRequest } from "./classify.ts";
 import type { Gallery } from "./gallery.ts";
 import type { Role, User } from "./config.ts";
@@ -43,6 +44,7 @@ import type { AppEventName, AppEvents } from "./app-events.ts";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { SettingField, SettingValue } from "./extension-settings.ts";
 import type { PeerRequestOp, PeerRequestRole } from "./requests.ts";
+import type { WorkspaceAccess, WorkspaceWriteCapabilities } from "./workspace-access.ts";
 import type { ApprovalTransition, PendingApprovalsApi } from "./pending-approvals.ts";
 import type { SurfaceComponentSpec } from "./surfaces/components.ts";
 import type { SurfacesRelayApi } from "./surfaces/relay.ts";
@@ -407,6 +409,8 @@ export interface ApprovalRequest {
     requestedBy?: string;
     /** Only the owner can allow this call; anyone who can steer can still decline it. */
     ownerOnly?: boolean;
+    /** Only the human owner can decide (allow or deny) this call (SSH Lancet Guard). */
+    ownerOnlyDecision?: boolean;
     /**
      * A question for a person instead of a call to allow (`host.ask`): what the card asks, and its fields. Only the
      * person Pi works for answers it; anyone who can steer can decline it. Its values go to the asker, never here.
@@ -819,6 +823,30 @@ export interface WorkspaceProvider {
      */
     maySteer?(cwd: string, user: { id: string; role: string }): boolean;
     /**
+     * Optional on-demand workspace access for Files, Changes, current branch, `@` suggestions, and
+     * explicitly opted-in owner-only Git write operations.
+     * Must return promptly without performing network I/O; return `undefined` when unavailable.
+     *
+     * Confinement is fail-closed owner-only by default: pathname-based checks provide best-effort
+     * filtering rather than a descriptor-anchored security sandbox, so core restricts remote
+     * `WorkspaceAccess` to the live account owner before invoking this hook or doing network I/O.
+     * @experimental @since 0.34.0
+     */
+    workspaceAccess?(cwd: string): WorkspaceAccess | undefined;
+    /**
+     * Optional synchronous declaration of which bounded write operations this provider opts into
+     * for `cwd` (never performs network I/O). Missing or falsy entries keep writes disabled.
+     * @experimental @since 0.34.0
+     */
+    workspaceWriteCapabilities?(cwd: string): WorkspaceWriteCapabilities | undefined;
+    /**
+     * Optional synchronous opaque machine/trust generation token for `cwd` (never performs network
+     * I/O). Must change whenever machine identity, target configuration, or host trust changes so
+     * core can invalidate caches and reject stale write confirmations behind the same `cwd`.
+     * @experimental @since 0.34.0
+     */
+    workspaceGeneration?(cwd: string): string | undefined;
+    /**
      * Optional cleanup called once during server shutdown, after the harness closes, so in-flight remote tool calls
      * resume as interrupted after a restart instead of failing with a closed connection. Bounded to 5 s.
      * @experimental @since 0.34.0
@@ -827,6 +855,23 @@ export interface WorkspaceProvider {
 }
 
 /** What the app gives its extensions. Extensions are reloaded on edit; the host is not. */
+/** Internal: positive live owner authority result for SSH tool execution. */
+export type SshToolAuthorityResult =
+    | {
+          readonly ok: true;
+          readonly ownerId: string;
+          readonly ownerName: string;
+          readonly ownerGeneration: string;
+          readonly providerToken: symbol;
+          readonly cwd: string;
+          readonly rootCwd: string;
+          readonly runTaskId: string;
+      }
+    | {
+          readonly ok: false;
+          readonly reason: string;
+      };
+
 export interface PocketHost {
     readonly guard: LancetGuard;
     readonly approvals: Approvals;
@@ -936,8 +981,21 @@ export interface PocketHost {
     roleOf(personId: string): Role | undefined;
     /** Internal: check the current steering access of the person recorded on deferred work. */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
+    /** Internal: verify positive live unscoped owner authority for an SSH tool call (never accepts missing/stale requesters). */
+    resolveSshToolAuthority?(
+        conversationId: ConversationId,
+        context?: Context,
+    ): Promise<SshToolAuthorityResult>;
+    /** Internal: subscribe to owner credential/authority changes (e.g. owner token rotation). */
+    onOwnerAuthChanged?(listener: () => void): () => void;
+    /** Internal: whether a conversation (or its root) is on an SSH workspace requiring owner-only Lancet Guard decisions. */
+    isOwnerOnlyGuardConversation?(conversationId: ConversationId): boolean;
+    /** Internal: notify core that a workspace boundary's steering or availability policy changed. */
+    workspacePolicyChanged?(boundary: string): Promise<void>;
     /** Internal: narrow `pocket-guard` predicate & ask registration for active peer turns; never widens `canSteer`. */
     readonly peerGuard?: PeerGuardHostApi;
+    /** Internal: narrow trusted Gondolin sandbox provisioner registered for B-selected sandbox-only peer links. */
+    registerPeerSandboxProvisioner?(provisioner: PeerSandboxProvisioner): () => void;
     /**
      * Listen to what happens in the app: sessions made, renamed, and archived, messages people send to Pi, and
      * runs that start and end. Returns how to stop; pass that to `web.onDispose`. PiP's conversations send none.

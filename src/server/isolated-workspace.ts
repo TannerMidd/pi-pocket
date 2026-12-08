@@ -49,9 +49,21 @@ function hasArtifactPath(args: Record<string, unknown>): boolean {
  * Returns a human-readable block reason when `toolName` (with `args`) is not permitted in an isolated workspace, or
  * `undefined` when it is allowed.
  */
-export function isolatedToolBlock(toolName: string, args: unknown): string | undefined {
+export function isolatedToolBlock(
+    toolName: string,
+    args: unknown,
+    options?: { readonly workspaceScheme?: string },
+): string | undefined {
     if (ISOLATED_ENV_TOOLS.has(toolName)) {
         return undefined;
+    }
+
+    if (toolName === "remote_mcp") {
+        if (options?.workspaceScheme === "ssh") {
+            return undefined;
+        }
+
+        return 'Tool "remote_mcp" is only available in trusted SSH remote sessions.';
     }
 
     const record =

@@ -51,6 +51,7 @@ import { negotiatePeerCapabilities, type PeerCeiling } from "./descriptor.ts";
 import { normalizePeerEndpoint, type PeerHeaderMap } from "./endpoint.ts";
 import { isSafePeerWorktreeBranch, type PeerFolderDescriptor } from "./fence.ts";
 import type { PeerId } from "./identity.ts";
+import type { PeerSandboxNegotiationDenialCode } from "./sandbox-policy.ts";
 import {
     assertAllowedKeys,
     assertSafeNonNegativeInt,
@@ -73,6 +74,7 @@ import {
     MAX_PEER_RETRY_AFTER_MS,
     MAX_PEER_SESSIONS_LIST,
     MAX_PEER_SPEND_RESPONSE_BYTES,
+    MAX_PEER_TRANSFER_RESPONSE_BYTES,
     MAX_RESPONSE_BYTES,
     MAX_RUNNING_SESSIONS_LIMIT,
     MAX_SPEND_USD_LIMIT,
@@ -86,6 +88,7 @@ import {
     validatePeerModelId,
 } from "./limits.ts";
 import type { StoredOutgoingLink } from "./links.ts";
+import { type PeerTransferWireReply, validatePeerTransferWireReply } from "./transfer-contract.ts";
 import {
     GENERIC_PEER_MODEL_ERROR,
     GENERIC_PEER_RUN_FAILURE,
@@ -131,6 +134,7 @@ const SESSION_SUMMARY_KEYS = new Set([
     "spendUsd",
     "stopBy",
     "worktreeBranch",
+    "sandboxed",
 ]);
 const SESSION_STATUSES = new Set<string>(["working", "waiting", "failed", "stopped", "idle"]);
 const STOP_BY_VALUES = new Set<string>([
@@ -219,7 +223,14 @@ const SPEND_RESPONSE_KEYS = new Set([
     "observedAt",
 ]);
 
-const START_REPLY_KEYS = new Set(["op", "sessionId", "submissionId", "status", "worktreeBranch"]);
+const START_REPLY_KEYS = new Set([
+    "op",
+    "sessionId",
+    "submissionId",
+    "status",
+    "worktreeBranch",
+    "sandboxed",
+]);
 const MESSAGE_REPLY_KEYS = new Set(["op", "sessionId", "submissionId", "status"]);
 const STOP_REPLY_KEYS = new Set(["op", "sessionId", "stopped", "withdrawn", "status"]);
 const ARCHIVE_REPLY_KEYS = new Set(["op", "sessionId", "archived", "repeating", "status"]);
@@ -228,6 +239,7 @@ const MUTATION_STATUSES = new Set<string>(["executed", "replayed", "recovered"])
 const RELAY_START_INPUT_KEYS = new Set([
     "operationKey",
     "folder",
+    "sandbox",
     "model",
     "message",
     "title",
@@ -263,6 +275,12 @@ export interface PeerEffectiveActions {
     readonly canArchive: boolean;
     readonly canApprove: boolean;
     readonly canWorktree: boolean;
+    readonly canTransfer: boolean;
+    readonly canTransferGit: boolean;
+    readonly sandboxOnly: boolean;
+    readonly sandboxOnlyReady: boolean;
+    readonly sandboxDenialCode: PeerSandboxNegotiationDenialCode | null;
+    readonly sandboxDenialReason: string | null;
 }
 
 /** Narrow typed B-observed per-link spend and limit-usage DTO (never confuses cap with actual spend). */
@@ -305,6 +323,7 @@ export interface ParsedPeerStartReply {
     readonly submissionId?: string;
     readonly status: PeerMutationOutcomeStatus;
     readonly worktreeBranch?: string;
+    readonly sandboxed?: true;
 }
 
 export interface ParsedPeerMessageReply {
@@ -510,6 +529,33 @@ const REMOTE_ERROR_MAP: Readonly<
         message:
             "This approval cannot be displayed safely in full here and must be answered on the remote peer.",
     },
+    TRANSFER_UNSUPPORTED: {
+        code: "TRANSFER_UNSUPPORTED",
+        status: 400,
+        message: "Session transfer is not supported for this request on the remote peer.",
+    },
+    TRANSFER_COMMIT_MISSING: {
+        code: "TRANSFER_COMMIT_MISSING",
+        status: 409,
+        message:
+            "The required Git commit is not locally present in the destination folder on the remote peer.",
+    },
+    TRANSFER_PATCH_REJECTED: {
+        code: "TRANSFER_PATCH_REJECTED",
+        status: 409,
+        message: "Transferred Git changes failed safety or patch verification on the remote peer.",
+    },
+    TRANSFER_SECRET_REJECTED: {
+        code: "TRANSFER_SECRET_REJECTED",
+        status: 403,
+        message:
+            "Transferred content was rejected due to secret or credential checks on the remote peer.",
+    },
+    SOURCE_MODIFIED: {
+        code: "SOURCE_MODIFIED",
+        status: 409,
+        message: "Source session changed before transfer confirmation.",
+    },
 });
 
 /** Fail-closed helper for any malformed or policy-violating reply from B (even when signed). */
@@ -677,6 +723,12 @@ export function computePeerEffectiveActions(
         canArchive: negotiated.human.canArchive,
         canApprove: negotiated.human.canApprove,
         canWorktree: negotiated.human.canWorktree,
+        canTransfer: negotiated.human.canTransfer,
+        canTransferGit: negotiated.human.canTransferGit,
+        sandboxOnly: negotiated.sandbox.sandboxOnlyRequired,
+        sandboxOnlyReady: negotiated.sandbox.sandboxOnlyReady,
+        sandboxDenialCode: negotiated.sandbox.denialCode,
+        sandboxDenialReason: negotiated.sandbox.denialReason,
     });
 }
 
@@ -944,7 +996,8 @@ export function validateRelayStartInput(raw: unknown): PeerStartRequest {
 
     const operationKey = parsePeerOperationKey(raw.operationKey).token;
     const payload: PeerStartPayload = validatePeerStartPayload({
-        folder: raw.folder,
+        ...(raw.folder === undefined ? {} : { folder: raw.folder }),
+        ...(raw.sandbox === undefined ? {} : { sandbox: raw.sandbox }),
         model: raw.model,
         message: raw.message,
         ...(raw.title === undefined ? {} : { title: raw.title }),
@@ -1166,6 +1219,18 @@ export function parseVerifiedSessionsListReply(
             }
         }
 
+        let sandboxed: true | undefined;
+
+        if (rawItem.sandboxed !== undefined) {
+            if (rawItem.sandboxed !== true || worktreeBranch !== undefined) {
+                unverified("Peer session sandboxed flag is invalid.");
+            }
+
+            if (ownOrigin) {
+                sandboxed = true;
+            }
+        }
+
         sessions.push(
             Object.freeze({
                 id,
@@ -1185,6 +1250,7 @@ export function parseVerifiedSessionsListReply(
                 ...(spendUsd === undefined ? {} : { spendUsd }),
                 ...(stopBy === undefined ? {} : { stopBy }),
                 ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
+                ...(sandboxed === true ? { sandboxed: true } : {}),
             }),
         );
     }
@@ -1811,12 +1877,23 @@ export function parseVerifiedStartReply(
         worktreeBranch = parsed.worktreeBranch;
     }
 
+    let sandboxed: true | undefined;
+
+    if (parsed.sandboxed !== undefined) {
+        if (parsed.sandboxed !== true || worktreeBranch !== undefined) {
+            unverified("Peer start reply sandboxed flag is invalid.");
+        }
+
+        sandboxed = true;
+    }
+
     return Object.freeze({
         op: "start",
         sessionId,
         ...(submissionId === undefined ? {} : { submissionId }),
         status,
         ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
+        ...(sandboxed === true ? { sandboxed: true } : {}),
     });
 }
 
@@ -2414,4 +2491,32 @@ export function parseVerifiedApprovalDecideReply(
         decision: expectedDecision,
         status: "decided",
     });
+}
+
+/** Validate a signed `POST /peer/v1/sessions/transfer` reply fail-closed on A. */
+export function parseVerifiedTransferReply(
+    rawBody: Uint8Array,
+    maxBytes = MAX_PEER_TRANSFER_RESPONSE_BYTES,
+): PeerTransferWireReply {
+    if (rawBody.byteLength > maxBytes) {
+        throw new PeerProtocolError(
+            "SIZE_LIMIT",
+            413,
+            `Peer transfer reply exceeds the ${maxBytes}-byte cap.`,
+        );
+    }
+
+    let parsed: unknown;
+
+    try {
+        parsed = parseBoundedJson(rawBody, maxBytes, "Peer transfer reply");
+    } catch (error) {
+        if (error instanceof PeerProtocolError && error.code === "SIZE_LIMIT") {
+            throw error;
+        }
+
+        unverified("Peer transfer reply is not valid JSON.");
+    }
+
+    return validatePeerTransferWireReply(parsed);
 }

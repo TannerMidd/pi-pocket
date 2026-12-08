@@ -235,6 +235,13 @@ export class Commands {
         user = this.#queue.requireRequester(id, user.id);
         await app.requireDriver(id, user);
 
+        if (app.workspace?.hasRemoteMutationInFlight?.(id) === true) {
+            throw new HttpError(
+                409,
+                "A remote Git change is already in progress here: wait for it to finish first.",
+            );
+        }
+
         // PiP turned off takes nothing, from its person either: it would run without its rules, and be compacted without
         // its own summary (`pip-compact.ts`). What else goes to it (reports, schedules, watches) waits meanwhile.
         if (app.pip.ownerOf(id) !== undefined && !app.pip.available(user)) {
@@ -284,6 +291,10 @@ export class Commands {
         }
 
         if (modelOnly) {
+            if (user.role !== "owner" || user.sessions !== undefined) {
+                throw new HttpError(403, "Only the owner can attach images in an SSH session.");
+            }
+
             requireImageCapableModel(app, agent?.model, submitUnsupportedModel);
 
             if (!attachments.every((file) => forModel(file.mime, file.size))) {
@@ -342,14 +353,37 @@ export class Commands {
             via === undefined ? written : `[via ${via}] ${written}`,
         );
         const about = this.#prep.aboutSession(id, user, request.about);
+        const mentionCwd = request.inlineFiles === true ? app.cwdOf(id) : undefined;
+        const mentionRemoteCwd =
+            mentionCwd !== undefined && app.workspaceScheme(mentionCwd) !== undefined
+                ? mentionCwd
+                : undefined;
+        const mentionProviderToken =
+            mentionRemoteCwd === undefined
+                ? undefined
+                : app.workspaceProviderToken(mentionRemoteCwd);
+        const mentionGeneration =
+            mentionRemoteCwd === undefined ? undefined : app.workspaceGeneration(mentionRemoteCwd);
         const mentioned =
-            request.inlineFiles === true
+            request.inlineFiles === true && (via === undefined || mentionRemoteCwd === undefined)
                 ? await this.#prep.mentionedFiles(id, user, typed, model.input.includes("image"))
                 : [];
+
+        // If remote `@` mention expansion returned file content, verify principal, cwd, provider
+        // generation, and availability still hold before assembling or persisting the message.
+        const remoteMentioned =
+            mentionRemoteCwd !== undefined && mentioned.length > 0
+                ? app.workspace.remoteReadCapabilities(id, user) !== undefined &&
+                  app.cwdOf(id) === mentionRemoteCwd &&
+                  app.workspaceProviderToken(mentionRemoteCwd) === mentionProviderToken &&
+                  app.workspaceGeneration(mentionRemoteCwd) === mentionGeneration
+                    ? mentioned
+                    : []
+                : mentioned;
         // A file's text that a message brings along hides what extensions hide (`host.hide`), as the message does.
         const parts: (TextContent | ImageContent)[] = [
             ...(body === "" && modelOnly ? [] : [{ type: "text" as const, text: body }]),
-            ...mentioned.map((part) =>
+            ...remoteMentioned.map((part) =>
                 part.type === "text" ? { ...part, text: app.hidden.replace(part.text, id) } : part,
             ),
             ...(about === undefined ? [] : [{ type: "text" as const, text: about }]),
@@ -415,6 +449,32 @@ export class Commands {
                   });
               }
             : checkPolicy;
+
+        const checkRemoteMention = () => {
+            if (
+                mentionRemoteCwd !== undefined &&
+                remoteMentioned.length > 0 &&
+                (app.workspace.remoteReadCapabilities(id, user) === undefined ||
+                    app.cwdOf(id) !== mentionRemoteCwd ||
+                    app.workspaceProviderToken(mentionRemoteCwd) !== mentionProviderToken ||
+                    app.workspaceGeneration(mentionRemoteCwd) !== mentionGeneration)
+            ) {
+                throw new HttpError(409, "The remote workspace is currently unavailable.");
+            }
+        };
+
+        const effectiveCheckCurrent =
+            mentionRemoteCwd !== undefined && remoteMentioned.length > 0
+                ? () => {
+                      checkCurrent?.();
+                      checkRemoteMention();
+                  }
+                : checkCurrent;
+
+        if (request.mode === "interrupt" && via === undefined) {
+            checkRemoteMention();
+        }
+
         const admitted = await (
             request.mode === "interrupt" && via === undefined
                 ? this.#queue.interrupt(id, draft, submitContext, modelOnly ? cwd : undefined)
@@ -426,7 +486,7 @@ export class Commands {
                       text,
                       known,
                       submitContext,
-                      checkCurrent,
+                      effectiveCheckCurrent,
                       submitPolicy,
                   )
         ).finally(() => admission?.afterSubmit());
@@ -654,8 +714,12 @@ export class Commands {
     }
 
     /** Drop revoked people's queued and held inputs before recovery resumes or revoked runs stop. */
-    pruneQueued(ids: Iterable<ConversationId>, personId?: string): Promise<void> {
-        return this.#queue.pruneQueued(ids, personId);
+    pruneQueued(
+        ids: Iterable<ConversationId>,
+        personId?: string,
+        options?: { readonly live?: boolean },
+    ): Promise<void> {
+        return this.#queue.pruneQueued(ids, personId, options);
     }
 
     /** Send the messages a Stop held, in their order, each as it was queued. */
@@ -710,6 +774,13 @@ export class Commands {
 
         app.requireSee(user, id);
         await app.requireDriver(id, user);
+
+        if (request.cwd !== undefined && app.workspace?.hasRemoteMutationInFlight?.(id) === true) {
+            throw new HttpError(
+                409,
+                "A remote Git change is already in progress here: wait for it to finish first.",
+            );
+        }
 
         if (request.pipPanel === true && app.pip.ownerOf(id) !== user.id) {
             throw new HttpError(403, "Only your own PiP can use this control.");
@@ -880,6 +951,10 @@ export class Commands {
                     }
                 }, context);
             }
+        }
+
+        if (cwd !== undefined && cwd !== current?.cwd) {
+            app.workspace.invalidateRemoteForConversation(id, current?.cwd);
         }
 
         if (ref !== undefined && request.pipPanel !== true) {

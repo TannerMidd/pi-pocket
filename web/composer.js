@@ -24,7 +24,7 @@ import {
     withoutQuote,
     withQuotes,
 } from "./quote-text.js";
-import { loadFiles, mentionAt, mentionText, suggestFiles } from "./files.js";
+import { filesReadAvailable, loadFiles, mentionAt, mentionText, suggestFiles } from "./files.js";
 import { remember, searchHistory, sentHistory } from "./history.js";
 import { personStorage } from "./person-storage.js";
 import {
@@ -576,7 +576,9 @@ export function Composer() {
         ? { context: !text.startsWith("!!"), command: text.replace(/^!!?/, "").trim() }
         : null;
     // A file named in a quote is the passage's: only one in the person's own words goes along.
-    const mentionsFiles = !shell && !parsed && MENTIONS_FILE.test(outsideQuotes(text));
+    const canMentionFiles = filesReadAvailable();
+    const mentionsFiles =
+        canMentionFiles && !shell && !parsed && MENTIONS_FILE.test(outsideQuotes(text));
     const pasted = PASTED.test(text);
 
     PASTED.lastIndex = 0;
@@ -585,7 +587,7 @@ export function Composer() {
     const quoted = piecesIn(text, pieces);
     const inQuote = quoted.some((block) => caret > block.start && caret <= block.end);
     const typed =
-        suggestions.length === 0 && !searching && !shell && !inQuote
+        canMentionFiles && suggestions.length === 0 && !searching && !shell && !inQuote
             ? mentionAt(text, caret)
             : null;
     const mention = typed && typed.start !== hiddenMention ? typed : null;
@@ -595,10 +597,10 @@ export function Composer() {
 
     // A new mention checks the folder's list again, in the background; a hidden one shows again once it is gone.
     useEffect(() => {
-        if (mention) {
+        if (mention && canMentionFiles) {
             loadFiles();
         }
-    }, [mention?.start, conversationId]);
+    }, [mention?.start, conversationId, canMentionFiles]);
     useEffect(() => {
         if (!typed && hiddenMention !== null) {
             setHiddenMention(null);

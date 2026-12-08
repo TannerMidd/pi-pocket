@@ -296,6 +296,7 @@ function AskCard({ approval }) {
         }
         ${
             canSteer() &&
+            (store.state.view.steerBlocked ?? null) === null &&
             html`<div class="approval-actions">
                 <button type="button" class="button deny" disabled=${busy} onClick=${() => answer(false)}>
                     Decline
@@ -340,7 +341,7 @@ export function ApprovalCard({ approval }) {
         return html`<${AskCard} key=${askEntry(approval)} approval=${approval} />`;
     }
 
-    const { me, server } = store.state;
+    const { me, server, view } = store.state;
     const [busy, setBusy] = useState(false);
 
     const answer = (allow) => {
@@ -348,11 +349,15 @@ export function ApprovalCard({ approval }) {
         attempt(() => actions.approve(approval.id, allow)).finally(() => setBusy(false));
     };
 
+    const isOwner = me?.role === "owner";
+    const canSteerHere = canSteer() && (view.steerBlocked ?? null) === null;
+    const ownerOnlyDecision =
+        approval.ownerOnlyDecision === true ||
+        (approval.ownerOnly === true && view.conversation?.cwd?.startsWith("ssh://"));
+    const ownerOnlyAllow = approval.ownerOnly === true;
     // With approvals that need someone else, a guest cannot allow a call their own message led to (the server checks too).
     const ownCall =
-        server?.approvalRule === "others" &&
-        me?.role !== "owner" &&
-        approval.requestedBy === me?.id;
+        server?.approvalRule === "others" && !isOwner && approval.requestedBy === me?.id;
 
     return html`<div class="approval" data-part="approval">
         <div class="approval-head">
@@ -364,29 +369,45 @@ export function ApprovalCard({ approval }) {
         </div>
         <pre class="cmd">${approval.tool === "bash" && html`<span class="cmd-sign">$ </span>`}${approval.subject}</pre>
         ${
-            !canSteer()
-                ? html`<div class="muted small">Waiting for someone who can steer to answer.</div>`
-                : html`${
-                      ownCall &&
-                      html`<div class="muted small">
-                          Someone else has to allow this: it came from your message. You can deny it.
-                      </div>`
-                  }
-                <div class="approval-actions">
-                    <button class="button deny" disabled=${busy} onClick=${() => answer(false)}>
-                        Deny
-                    </button>
-                    ${
-                        !ownCall &&
-                        html`<button
-                            class="button primary"
-                            disabled=${busy}
-                            onClick=${() => answer(true)}
-                        >
-                            Allow
-                        </button>`
+            ownerOnlyDecision && !isOwner
+                ? html`<div class="muted small">
+                      Waiting for the owner to decide this Lancet Guard request.
+                  </div>`
+                : !canSteerHere
+                  ? html`<div class="muted small">
+                        Waiting for someone who can steer to answer.
+                    </div>`
+                  : html`${
+                        ownerOnlyAllow && !isOwner
+                            ? html`<div class="muted small">
+                                  Only the owner can allow this. You can deny it.
+                              </div>`
+                            : ownCall &&
+                              html`<div class="muted small">
+                                  Someone else has to allow this: it came from your message. You can
+                                  deny it.
+                              </div>`
                     }
-                </div>`
+                    <div class="approval-actions">
+                        <button
+                            class="button deny"
+                            disabled=${busy}
+                            onClick=${() => answer(false)}
+                        >
+                            Deny
+                        </button>
+                        ${
+                            !ownCall &&
+                            (!ownerOnlyAllow || isOwner) &&
+                            html`<button
+                                class="button primary"
+                                disabled=${busy}
+                                onClick=${() => answer(true)}
+                            >
+                                Allow
+                            </button>`
+                        }
+                    </div>`
         }
     </div>`;
 }

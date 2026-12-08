@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { describe, test } from "node:test";
 import { inspect } from "node:util";
+import { DOMAIN_PAIR_SIG_B, encodeCanonicalFrame } from "../src/server/peers/canonical.ts";
 import {
     assertFenceCapability,
     assertNarrowedCeiling,
@@ -18,10 +19,13 @@ import {
     PAIRING_MAX_TTL_MS,
     PAIRING_STRING_PREFIX,
     PairingAuthority,
+    type PairResponsePayload,
     parsePairingString,
     parseUntrustedDescriptor,
     PEER_CAPABILITY_FENCE_V1,
     PEER_CAPABILITY_PAIR_V1,
+    PEER_PROTOCOL_VERSION,
+    type PeerCeiling,
     PeerProtocolError,
     pinPeerDescriptor,
     type PinnedPeerDescriptor,
@@ -30,6 +34,7 @@ import {
     signPeerResponse,
     type UntrustedPeerDescriptor,
     validatePeerCeiling,
+    verifyEd25519Signature,
     verifyPeerRequest,
     verifyPeerResponse,
 } from "../src/server/peers/index.ts";
@@ -699,5 +704,198 @@ describe("human-only two-Pi-Pocket pairing state machine (rules 34 and 35)", () 
             (err: unknown) =>
                 err instanceof PeerProtocolError && err.code === "FINGERPRINT_MISMATCH",
         );
+    });
+
+    test("binds sandboxOnly into pairSigBFrame while preserving legacy ordinary link frame bytes and rejecting ceiling tampering", () => {
+        const clock = fakeClock();
+        const peerA = generateEphemeralPeerIdentity(clock);
+        const peerB = generateEphemeralPeerIdentity(clock);
+        const authorityB = new PairingAuthority({
+            identity: peerB,
+            displayName: "Workstation",
+            clock,
+        });
+        const pinnedB = pinPeerDescriptor(
+            parseUntrustedDescriptor(buildPeerDescriptor(peerB, [PEER_CAPABILITY_PAIR_V1])),
+            peerB.fingerprint,
+            clock,
+        );
+        const models = ["anthropic/claude-sonnet-4-5"];
+        const ordinary = ceilingFromPreset("orchestrate", { models });
+        const withWorktree = ceilingFromPreset("orchestrate", { models, allowWorktree: true });
+        const withTransfer = ceilingFromPreset("orchestrate", { models, allowTransfer: true });
+        const withWorktreeAndTransfer = ceilingFromPreset("orchestrate", {
+            models,
+            allowWorktree: true,
+            allowTransfer: true,
+        });
+        const sandboxCeiling = ceilingFromPreset("orchestrate", { models, sandboxOnly: true });
+
+        const canonicalSpend = (maxSpendUsd: number | null): string | null =>
+            maxSpendUsd === null ? null : String(Math.round(maxSpendUsd * 1_000_000));
+
+        const buildLegacySigBFrame = (
+            response: PairResponsePayload,
+            ceiling: PeerCeiling,
+        ): Buffer =>
+            encodeCanonicalFrame(DOMAIN_PAIR_SIG_B, [
+                PEER_PROTOCOL_VERSION,
+                response.offerId,
+                response.linkId,
+                response.targetPeerId,
+                response.targetPublicKey,
+                response.callerPeerId,
+                response.callerPublicKey,
+                response.targetName,
+                response.nonceA,
+                response.nonceB,
+                response.timestampMs,
+                Buffer.from(response.hmacB, "base64url"),
+                ceiling.scopes,
+                ceiling.reach,
+                ceiling.folders,
+                ceiling.models,
+                canonicalSpend(ceiling.maxSpendUsd),
+                ceiling.maxRunningSessions,
+                ceiling.maxStartsPerHour,
+                ceiling.maxMessagesPerHour,
+                ceiling.allowAgents,
+                ...(ceiling.allowWorktree === true ? [true] : []),
+                ...(ceiling.allowTransfer === true ? ["allowTransfer", true] : []),
+            ]);
+
+        const buildSandboxSigBFrame = (
+            response: PairResponsePayload,
+            ceiling: PeerCeiling,
+        ): Buffer =>
+            encodeCanonicalFrame(DOMAIN_PAIR_SIG_B, [
+                PEER_PROTOCOL_VERSION,
+                response.offerId,
+                response.linkId,
+                response.targetPeerId,
+                response.targetPublicKey,
+                response.callerPeerId,
+                response.callerPublicKey,
+                response.targetName,
+                response.nonceA,
+                response.nonceB,
+                response.timestampMs,
+                Buffer.from(response.hmacB, "base64url"),
+                ceiling.scopes,
+                ceiling.reach,
+                ceiling.folders,
+                ceiling.models,
+                canonicalSpend(ceiling.maxSpendUsd),
+                ceiling.maxRunningSessions,
+                ceiling.maxStartsPerHour,
+                ceiling.maxMessagesPerHour,
+                ceiling.allowAgents,
+                ...(ceiling.allowWorktree === true ? [true] : []),
+                ...(ceiling.allowTransfer === true ? ["allowTransfer", true] : []),
+                ...(ceiling.sandboxOnly === true ? ["sandboxOnly", true] : []),
+            ]);
+
+        const redeemForCeiling = (ceiling: PeerCeiling) => {
+            const offer = authorityB.createOffer({
+                endpoint: "https://workstation.tailnet.ts.net",
+                ceiling,
+            });
+            const req = createPairRequest({
+                identityA: peerA,
+                parsedPairing: parsePairingString(offer.pairingString),
+                pinnedDescriptorB: pinnedB,
+                callerName: "Laptop",
+                clock,
+            });
+            const redeemed = authorityB.redeemOffer(req.rawBody);
+
+            authorityB.rejectPendingPairing(redeemed.pendingConfirmation.linkId);
+
+            return { exchange: req.exchange, redeemed };
+        };
+
+        // 1. Legacy/ordinary links without sandboxOnly preserve exact canonical pairSigBFrame bytes.
+        for (const legacyCeiling of [
+            ordinary,
+            withWorktree,
+            withTransfer,
+            withWorktreeAndTransfer,
+        ]) {
+            const { exchange, redeemed } = redeemForCeiling(legacyCeiling);
+            const legacyFrame = buildLegacySigBFrame(redeemed.response, legacyCeiling);
+
+            assert.equal(
+                verifyEd25519Signature(peerB.publicKey, legacyFrame, redeemed.response.sigB),
+                true,
+            );
+
+            const verified = exchange.verifyResponse(redeemed.rawResponse, { clock });
+
+            assert.deepEqual(verified.ceiling, legacyCeiling);
+            assert.equal(verified.ceiling.sandboxOnly, undefined);
+        }
+
+        // 2. Valid pairing with sandboxOnly: true succeeds and binds the named optional field.
+        {
+            const { exchange, redeemed } = redeemForCeiling(sandboxCeiling);
+            const legacyWithoutSandbox = buildLegacySigBFrame(redeemed.response, ordinary);
+            const expectedSandboxFrame = buildSandboxSigBFrame(redeemed.response, sandboxCeiling);
+
+            assert.equal(
+                verifyEd25519Signature(
+                    peerB.publicKey,
+                    legacyWithoutSandbox,
+                    redeemed.response.sigB,
+                ),
+                false,
+            );
+            assert.equal(
+                verifyEd25519Signature(
+                    peerB.publicKey,
+                    expectedSandboxFrame,
+                    redeemed.response.sigB,
+                ),
+                true,
+            );
+
+            const verified = exchange.verifyResponse(redeemed.rawResponse, { clock });
+
+            assert.deepEqual(verified.ceiling, sandboxCeiling);
+            assert.equal(verified.ceiling.sandboxOnly, true);
+        }
+
+        // 3. Divergent sandboxOnly / allowWorktree / allowTransfer ceiling mutations fail closed.
+        const tamperCases: [PeerCeiling, Record<string, unknown>][] = [
+            // Strip sandboxOnly: true -> omitted
+            [sandboxCeiling, { ...ordinary }],
+            // Mutate sandboxOnly: true -> false
+            [sandboxCeiling, { ...ordinary, sandboxOnly: false }],
+            // Inject sandboxOnly: true on an ordinary link
+            [ordinary, { ...sandboxCeiling }],
+            // Cross-field collision checks between sandboxOnly and allowWorktree / allowTransfer
+            [sandboxCeiling, { ...withWorktree }],
+            [sandboxCeiling, { ...withTransfer }],
+            [sandboxCeiling, { ...withWorktreeAndTransfer }],
+            [withWorktree, { ...sandboxCeiling }],
+            [withTransfer, { ...sandboxCeiling }],
+            [withWorktreeAndTransfer, { ...sandboxCeiling }],
+        ];
+
+        for (const [signedCeiling, tamperedCeiling] of tamperCases) {
+            const { exchange, redeemed } = redeemForCeiling(signedCeiling);
+            const tamperedResponse = Buffer.from(
+                JSON.stringify({
+                    ...redeemed.response,
+                    ceiling: tamperedCeiling,
+                }),
+                "utf8",
+            );
+
+            assert.throws(
+                () => exchange.verifyResponse(tamperedResponse, { clock }),
+                (err: unknown) =>
+                    err instanceof PeerProtocolError && err.code === "INVALID_SIGNATURE",
+            );
+        }
     });
 });

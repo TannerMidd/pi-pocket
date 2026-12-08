@@ -9,14 +9,38 @@ import {
     jumpRouteLabel,
     machineStatus,
 } from "./api.js";
+import { formatMcpServerCount, McpServersView } from "./mcp-view.js";
 import {
     ActivityView,
     FolderPickerView,
     HostKeyView,
     MachineFormView,
+    machineTestSignature,
     RemoveMachineView,
     TestConnectionView,
 } from "./views.js";
+
+function machineTestContextKey(machine, byId, ssh, jump, pocket) {
+    if (!machine) {
+        return "none";
+    }
+
+    const routeIds =
+        Array.isArray(machine.route) && machine.route.length > 0 ? machine.route : [machine.id];
+    const hops = routeIds.map((hopId) => {
+        const hop = hopId === machine.id ? machine : byId.get(hopId);
+
+        return hop ? machineTestSignature(hop) : `missing:${hopId}`;
+    });
+
+    return JSON.stringify({
+        hops,
+        sshState: ssh?.state ?? null,
+        jumpAllowed: jump?.allowed !== false,
+        userId: pocket?.user?.id ?? null,
+        userRole: pocket?.user?.role ?? null,
+    });
+}
 
 const INTRO_TEXT =
     "A session on a machine runs Pi's tools there; the agent, your sign-ins, and your keys stay on this server; only you can steer such a session.";
@@ -74,6 +98,7 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
     const [ssh, setSsh] = useState(null);
     const [jump, setJump] = useState({ allowed: true });
     const [problems, setProblems] = useState([]);
+    const [mcpWarning, setMcpWarning] = useState("");
     const [view, setViewState] = useState(null);
     const [togglingId, setTogglingId] = useState(null);
     const [rowError, setRowError] = useState("");
@@ -119,6 +144,7 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                         : { allowed: true },
                 );
                 setProblems(Array.isArray(answer?.problems) ? answer.problems : []);
+                setMcpWarning(typeof answer?.mcpWarning === "string" ? answer.mcpWarning : "");
                 setLoading(false);
             },
             (error) => {
@@ -175,6 +201,16 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
     const byId = useMemo(() => new Map(machines.map((entry) => [entry.id, entry])), [machines]);
     const sshUnsupported = ssh?.state === "unsupported" || ssh?.state === "missing";
     const jumpAllowed = jump?.allowed !== false;
+
+    useEffect(() => {
+        if (view?.type !== "test") {
+            return;
+        }
+
+        if (errorText !== "" || (!loading && !byId.has(view.machineId))) {
+            setView(null);
+        }
+    }, [view, loading, byId, errorText]);
 
     async function handleToggleEnabled(machine) {
         if (togglingId === machine.id) {
@@ -237,17 +273,27 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
             </section>`;
         }
 
-        if (view.type === "test" && activeMachine !== null) {
-            return html`<section class="rm-section">
-                <${TestConnectionView}
-                    pocket=${pocket}
-                    api=${api}
-                    machine=${activeMachine}
-                    onOpenKey=${() => setView({ type: "key", machineId: activeMachine.id })}
-                    onTested=${() => void loadMachines()}
-                    onBack=${() => setView(null)}
-                />
-            </section>`;
+        if (view.type === "test") {
+            const testMachine = loading
+                ? (byId.get(view.machineId) ?? view.machineSnapshot ?? null)
+                : (byId.get(view.machineId) ?? null);
+
+            if (testMachine !== null && errorText === "") {
+                return html`<section class="rm-section">
+                    <${TestConnectionView}
+                        pocket=${pocket}
+                        api=${api}
+                        machine=${testMachine}
+                        contextKey=${machineTestContextKey(testMachine, byId, ssh, jump, pocket)}
+                        canRetry=${
+                            !sshUnsupported && testMachine.enabled && testMachine.key !== "changed"
+                        }
+                        onOpenKey=${() => setView({ type: "key", machineId: testMachine.id })}
+                        onTested=${() => void loadMachines()}
+                        onBack=${() => setView(null)}
+                    />
+                </section>`;
+            }
         }
 
         if (view.type === "folders" && activeMachine !== null) {
@@ -280,6 +326,19 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                     pocket=${pocket}
                     api=${api}
                     machine=${activeMachine}
+                    onBack=${() => setView(null)}
+                />
+            </section>`;
+        }
+
+        if (view.type === "mcp" && activeMachine !== null) {
+            return html`<section class="rm-section">
+                <${McpServersView}
+                    pocket=${pocket}
+                    api=${api}
+                    machine=${activeMachine}
+                    mcpWarning=${mcpWarning}
+                    onChanged=${() => void loadMachines()}
                     onBack=${() => setView(null)}
                 />
             </section>`;
@@ -358,6 +417,13 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                                           <span class="small muted">
                                               ${formatSessionCount(machine.sessions)}
                                           </span>
+                                          ${
+                                              Array.isArray(machine.mcpServers) &&
+                                              machine.mcpServers.length > 0 &&
+                                              html`<span class="small muted">
+                                                  ${formatMcpServerCount(machine.mcpServers)}
+                                              </span>`
+                                          }
                                       </div>
                                       <div class="rm-url mono muted small">
                                           ${formatEndpoint(machine)}
@@ -461,6 +527,18 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                                                     ? "Turn off"
                                                     : "Turn on"
                                           }
+                                      </button>
+                                      <button
+                                          type="button"
+                                          class="button"
+                                          onClick=${() =>
+                                              setView({
+                                                  type: "mcp",
+                                                  machineId: machine.id,
+                                                  machineSnapshot: machine,
+                                              })}
+                                      >
+                                          MCP servers
                                       </button>
                                       <button
                                           type="button"

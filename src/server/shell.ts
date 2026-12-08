@@ -14,6 +14,7 @@ import {
     type EntryDraft,
     type Task,
     type TaskId,
+    type TaskState,
 } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { PocketApp } from "./app.ts";
@@ -35,6 +36,18 @@ const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
 export type ShellInput = { command: string; by: string; name: string; context: boolean };
 
 const finished = { status: "terminal", outcome: { status: "completed", result: null } } as const;
+
+/** A task whose outcome is already decided will not run `phases.run` or `abort` again. */
+function isFinishedTask(
+    record:
+        { readonly state: { readonly status: TaskState<unknown, unknown>["status"] } } | undefined,
+): boolean {
+    return (
+        record === undefined ||
+        record.state.status === "terminal" ||
+        record.state.status === "completing"
+    );
+}
 
 /** What Pi gets for a command, as Pi's terminal app words it. */
 function shellMessage(data: ShellData, speaker: (text: string) => string): string {
@@ -75,6 +88,93 @@ export class Shell {
     readonly task: Task<ShellInput, { phase: "run" }, null, object>;
     /** What each running command printed so far, so a stopped one keeps it. Lost with a restart, as the command is. */
     readonly #tails = new Map<number, { output: string; clipped: boolean }>();
+    /** Active `!` shell tasks per conversation (with initiator), so incompatible remote Git mutations wait and revoked work stops. */
+    readonly #running = new Map<ConversationId, Map<number, { taskId: TaskId; by: string }>>();
+    /** Live tasks whose terminal transition is already watched to clean up `#running` after any finish race. */
+    readonly #watching = new Set<number>();
+
+    #markRunning(id: ConversationId, taskId: TaskId, by: string): void {
+        let map = this.#running.get(id);
+
+        if (map === undefined) {
+            map = new Map();
+            this.#running.set(id, map);
+        }
+
+        map.set(Number(taskId), { taskId, by });
+    }
+
+    #clearRunning(id: ConversationId, taskId: number): void {
+        const map = this.#running.get(id);
+
+        if (map === undefined) {
+            return;
+        }
+
+        map.delete(taskId);
+
+        if (map.size === 0) {
+            this.#running.delete(id);
+        }
+    }
+
+    #watchFinish(id: ConversationId, taskId: TaskId): void {
+        const numericId = Number(taskId);
+
+        if (this.#watching.has(numericId) || typeof this.#app.harness?.waitForTask !== "function") {
+            return;
+        }
+
+        this.#watching.add(numericId);
+
+        const done = () => {
+            this.#watching.delete(numericId);
+            this.#clearRunning(id, numericId);
+        };
+
+        void this.#app.harness.waitForTask(taskId, BACKGROUND_CONTEXT).then(done, done);
+    }
+
+    /** Whether any `!` shell command is currently running in `id`. */
+    hasRunning(id: ConversationId): boolean {
+        return (this.#running.get(id)?.size ?? 0) > 0;
+    }
+
+    /** Conversations that currently have at least one running `!` shell command. */
+    runningConversations(): ConversationId[] {
+        return [...this.#running.keys()];
+    }
+
+    /** Abort running `!` shell tasks in `ids` whose initiator can no longer steer there (leaving authorized tasks running). */
+    async abortRevoked(ids: Iterable<ConversationId>, personId?: string): Promise<void> {
+        const aborts: Promise<void>[] = [];
+
+        for (const id of ids) {
+            const active = this.#running.get(id);
+
+            if (active === undefined) {
+                continue;
+            }
+
+            for (const entry of active.values()) {
+                if (
+                    (personId === undefined || entry.by === personId) &&
+                    this.#app.steeringUser(id, entry.by) === undefined
+                ) {
+                    aborts.push(
+                        this.#app.harness
+                            .abortTask(entry.taskId, BACKGROUND_CONTEXT)
+                            .then(() => undefined)
+                            .catch(() => {}),
+                    );
+                }
+            }
+        }
+
+        if (aborts.length > 0) {
+            await Promise.all(aborts);
+        }
+    }
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -85,40 +185,47 @@ export class Shell {
             phases: {
                 run: async (task, runtime, context) => {
                     const taskId = Number(task.id);
-                    const permitted = () =>
-                        app.steeringUser(runtime.conversationId, task.input.by) !== undefined;
 
-                    if (!permitted()) {
-                        return runtime.commit(() => finished, context);
-                    }
+                    this.#markRunning(runtime.conversationId, task.id, task.input.by);
 
-                    // Set before the command starts: finding it set means a restart cut the command off.
-                    const started = await runtime.memo<number>("started", context);
-                    let data: ShellData;
-
-                    if (started !== undefined) {
-                        data = { ...task.input, output: "", status: "interrupted", taskId };
-                    } else {
-                        await runtime.memo("started", Date.now(), context);
-                        // A workspace URI whose provider is off has no environment: the command fails, as Pi's do.
-                        const env = await runtime.env(context).then(
-                            (found) => ({ found }),
-                            (error: unknown) => ({ error: describe(error) }),
-                        );
+                    try {
+                        const permitted = () =>
+                            app.steeringUser(runtime.conversationId, task.input.by) !== undefined;
 
                         if (!permitted()) {
                             return runtime.commit(() => finished, context);
                         }
 
-                        data =
-                            "error" in env
-                                ? { ...task.input, output: env.error, status: "failed", taskId }
-                                : await this.#run(task.input, taskId, env.found, context);
-                    }
+                        // Set before the command starts: finding it set means a restart cut the command off.
+                        const started = await runtime.memo<number>("started", context);
+                        let data: ShellData;
 
-                    await this.#record(runtime.conversationId, data, context);
-                    this.#tails.delete(taskId);
-                    await runtime.commit(() => finished, context);
+                        if (started !== undefined) {
+                            data = { ...task.input, output: "", status: "interrupted", taskId };
+                        } else {
+                            await runtime.memo("started", Date.now(), context);
+                            // A workspace URI whose provider is off has no environment: the command fails, as Pi's do.
+                            const env = await runtime.env(context).then(
+                                (found) => ({ found }),
+                                (error: unknown) => ({ error: describe(error) }),
+                            );
+
+                            if (!permitted()) {
+                                return runtime.commit(() => finished, context);
+                            }
+
+                            data =
+                                "error" in env
+                                    ? { ...task.input, output: env.error, status: "failed", taskId }
+                                    : await this.#run(task.input, taskId, env.found, context);
+                        }
+
+                        await this.#record(runtime.conversationId, data, context);
+                        this.#tails.delete(taskId);
+                        await runtime.commit(() => finished, context);
+                    } finally {
+                        this.#clearRunning(runtime.conversationId, taskId);
+                    }
                 },
             },
             abort: async (task, runtime, context) => {
@@ -127,21 +234,26 @@ export class Shell {
                 const tail = this.#tails.get(taskId);
 
                 this.#tails.delete(taskId);
-                await this.#record(
-                    runtime.conversationId,
-                    {
-                        ...task.input,
-                        output: tail?.output ?? "",
-                        ...(tail?.clipped ? { clipped: true } : {}),
-                        status: "stopped",
-                        taskId,
-                    },
-                    context,
-                );
-                await runtime.commit(
-                    () => ({ status: "terminal", outcome: { status: "aborted" } }),
-                    context,
-                );
+
+                try {
+                    await this.#record(
+                        runtime.conversationId,
+                        {
+                            ...task.input,
+                            output: tail?.output ?? "",
+                            ...(tail?.clipped ? { clipped: true } : {}),
+                            status: "stopped",
+                            taskId,
+                        },
+                        context,
+                    );
+                    await runtime.commit(
+                        () => ({ status: "terminal", outcome: { status: "aborted" } }),
+                        context,
+                    );
+                } finally {
+                    this.#clearRunning(runtime.conversationId, taskId);
+                }
             },
         });
     }
@@ -265,6 +377,14 @@ export class Shell {
         }
 
         await app.requireDriver(id, user);
+
+        if (app.workspace.hasRemoteMutationInFlight(id)) {
+            throw new HttpError(
+                409,
+                "A remote Git change is already in progress here: wait for it to finish first.",
+            );
+        }
+
         await app.conversation(id);
         const command = typeof request.command === "string" ? request.command.trim() : "";
 
@@ -307,12 +427,14 @@ export class Shell {
             typeof request.requestId === "string" && request.requestId !== ""
                 ? `${user.id}:${request.requestId.slice(0, 64)}`
                 : undefined;
-        const taskId = await app.harness.commit(async (tx) => {
+        const { taskId, track } = await app.harness.commit(async (tx) => {
             const requests = await tx.doc(ShellRequestsDoc, id);
             const known = key === undefined ? undefined : requests.items[key];
 
             if (known !== undefined) {
-                return known;
+                const record = await tx.task(known as unknown as TaskId);
+
+                return { taskId: known, track: !isFinishedTask(record) };
             }
 
             // Past the most kept, the oldest finished ones make room; a command still running keeps its request id,
@@ -328,7 +450,7 @@ export class Shell {
 
                 const record = await tx.task(oldTask as unknown as TaskId);
 
-                if (record === undefined || record.state.status === "terminal") {
+                if (isFinishedTask(record)) {
                     finished.push(old);
                 }
             }
@@ -349,8 +471,28 @@ export class Shell {
                 requests.items[key] = created;
             }
 
-            return created;
+            return { taskId: created, track: true };
         }, BACKGROUND_CONTEXT);
+
+        if (track) {
+            const typedTaskId = taskId as unknown as TaskId;
+
+            this.#markRunning(id, typedTaskId, user.id);
+
+            try {
+                const current = await app.harness.getTask(typedTaskId, BACKGROUND_CONTEXT);
+
+                if (isFinishedTask(current)) {
+                    this.#clearRunning(id, taskId);
+                } else {
+                    this.#watchFinish(id, typedTaskId);
+                }
+            } catch (error) {
+                this.#clearRunning(id, taskId);
+
+                throw error;
+            }
+        }
 
         return { taskId };
     }
@@ -369,7 +511,7 @@ export class Shell {
             throw new HttpError(404, "No such command here.");
         }
 
-        if (task.state.status === "terminal") {
+        if (isFinishedTask(task)) {
             return;
         }
 

@@ -890,7 +890,7 @@ test(
     },
 );
 
-test("rule 17: enabling remote-machines.ts registers no tools and tool_search finds none for machine/ssh/host key", async () => {
+test("rule 17: enabling remote-machines.ts registers only remote_mcp (no machine/key/MCP-config admin tools) and tool_search finds none for machine/ssh/host key", async () => {
     const dataDir = join(root, "prov-r17");
     const toolResults: string[] = [];
     let queryIndex = 0;
@@ -928,7 +928,7 @@ test("rule 17: enabling remote-machines.ts registers no tools and tool_search fi
         assert.equal(listed.enabled, true);
         assert.deepEqual(
             listed.extensions.flatMap((ext) => ext.tools),
-            [],
+            ["remote_mcp"],
         );
 
         for (const mod of allModules) {

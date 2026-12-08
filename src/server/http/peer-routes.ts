@@ -43,6 +43,8 @@ import {
     MAX_PEER_EVENTS_PAGE,
     MAX_PEER_MESSAGE_BODY_BYTES,
     MAX_PEER_START_BODY_BYTES,
+    MAX_PEER_TRANSFER_BODY_BYTES,
+    MAX_PEER_TRANSFER_RECONCILE_BODY_BYTES,
     MAX_RESPONSE_BYTES,
     parseBoundedJson,
     type PeerApprovalDecideRequest,
@@ -58,6 +60,7 @@ import {
     type PeerScope,
     type PeerStartRequest,
     type PeerStopRequest,
+    type PeerTransferDestination,
     projectPeerFolders,
     projectPeerModels,
     projectPeerSessionEntries,
@@ -139,6 +142,13 @@ const PUBLIC_PEER_ERROR_MESSAGES: Readonly<Record<PeerProtocolErrorCode, string>
     OPERATION_PENDING: "Operation is already in progress.",
     APPROVAL_STALE: "Approval request is no longer pending or valid.",
     APPROVAL_LOCAL_ONLY: "Approval request must be answered locally on the peer.",
+    SANDBOX_UNAVAILABLE: "Sandbox execution is unavailable on this server.",
+    TRANSFER_UNSUPPORTED: "Session transfer is not supported for this request.",
+    TRANSFER_COMMIT_MISSING: "Required Git commit is not locally present on this peer.",
+    TRANSFER_PATCH_REJECTED: "Transferred Git changes failed safety or patch verification.",
+    TRANSFER_SECRET_REJECTED:
+        "Transferred content was rejected due to secret or credential checks.",
+    SOURCE_MODIFIED: "Source session changed before transfer confirmation.",
 });
 
 function publicPeerErrorMessage(code: PeerProtocolErrorCode): string {
@@ -163,6 +173,8 @@ export interface PeerIngressLimits {
     ) => Promise<Buffer>;
     /** Optional test-only delivery adapter override for deterministic crash/recovery tests. */
     readonly peerMutations?: PeerMutationDelivery;
+    /** Optional test-only transfer destination adapter override for deterministic crash/recovery tests. */
+    readonly peerTransfer?: PeerTransferDestination;
     /** Optional test-only hook invoked after signature verification and BEFORE mutation execution. */
     readonly beforeMutation?: (op: PeerAuditOp, linkId: string) => Promise<void> | void;
     /** Optional test-only hook invoked after each storage page during async entries read. */
@@ -280,6 +292,20 @@ const STATIC_PEER_OPERATIONS: ReadonlyMap<
                 auth: "signed",
                 scope: "start",
                 maxBodyBytes: MAX_PEER_START_BODY_BYTES,
+                allowQuery: false,
+            },
+        },
+    ],
+    [
+        "/peer/v1/sessions/transfer",
+        {
+            POST: {
+                op: "peer.sessions.transfer",
+                path: "/peer/v1/sessions/transfer",
+                method: "POST",
+                auth: "signed",
+                scope: "start",
+                maxBodyBytes: MAX_PEER_TRANSFER_BODY_BYTES,
                 allowQuery: false,
             },
         },
@@ -510,6 +536,7 @@ function matchPeerOperation(rawPath: string, method: string): MatchedPeerRoute {
 const HTTP_START_BODY_KEYS = new Set([
     "operationKey",
     "folder",
+    "sandbox",
     "model",
     "message",
     "title",
@@ -558,7 +585,8 @@ function parseStartHttpRequest(rawBody: Uint8Array): PeerStartRequest {
         op: "start",
         operationKey: body.operationKey,
         payload: {
-            folder: body.folder,
+            ...(body.folder === undefined ? {} : { folder: body.folder }),
+            ...(body.sandbox === undefined ? {} : { sandbox: body.sandbox }),
             model: body.model,
             message: body.message,
             ...(body.title === undefined ? {} : { title: body.title }),
@@ -1099,9 +1127,14 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
             }
         }
 
-        // Public descriptor (dynamically excludes peer.worktree.v1 if destination safety cannot be guaranteed).
+        // Public descriptor (dynamically excludes peer.worktree.v1 if destination safety cannot be
+        // guaranteed and includes peer.sandbox.only.v1 ONLY when Gondolin peer sandboxes are ready).
         if (spec.auth === "public") {
             try {
+                if (typeof app.refreshPeerSandboxAvailability === "function") {
+                    await app.refreshPeerSandboxAvailability();
+                }
+
                 const capabilities =
                     typeof app.peerAdvertisedCapabilities === "function"
                         ? app.peerAdvertisedCapabilities()
@@ -1273,6 +1306,217 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
         try {
             if (spec.scope !== undefined) {
                 assertPeerScope(principal, spec.scope);
+            }
+
+            if (spec.op === "peer.sessions.transfer") {
+                if (principal.ceiling.sandboxOnly === true) {
+                    throw new PeerProtocolError(
+                        "WORKSPACE_FORBIDDEN",
+                        403,
+                        "Session transfer is not supported on sandbox-only peer links.",
+                    );
+                }
+
+                if (principal.ceiling.allowTransfer !== true) {
+                    throw new PeerProtocolError(
+                        "SCOPE_FORBIDDEN",
+                        403,
+                        "This peer link does not grant session transfers.",
+                    );
+                }
+
+                const parsedBody = parseBoundedJson(
+                    rawBody,
+                    MAX_PEER_TRANSFER_BODY_BYTES,
+                    "Transfer request",
+                );
+                const isReconcileLookup =
+                    isPlainRecord(parsedBody) && parsedBody.mode === "reconcile";
+
+                if (
+                    isReconcileLookup &&
+                    rawBody.byteLength > MAX_PEER_TRANSFER_RECONCILE_BODY_BYTES
+                ) {
+                    throw new PeerProtocolError(
+                        "SIZE_LIMIT",
+                        413,
+                        "Transfer receipt lookup exceeded size limit.",
+                    );
+                }
+
+                const caller: PeerMutationCaller = {
+                    callerPeerId: verified.callerPeerId,
+                    linkId: link.linkId,
+                    role: verified.role,
+                    service,
+                    expectedServiceGeneration: serviceGeneration,
+                    expectedPolicyGeneration: servicePolicyGeneration,
+                };
+                const destination = limits.peerTransfer ?? app.peerTransferDestination;
+                const work = service.registerLinkWork(link.linkId);
+                const disconnect = disconnectSignal(request, response);
+                const signal = AbortSignal.any([work.signal, disconnect.signal]);
+
+                try {
+                    await limits.beforeMutation?.(spec.op, link.linkId);
+
+                    if (isReconcileLookup) {
+                        const lookup = await destination.lookupTransferReceipt(caller, parsedBody, {
+                            signal,
+                        });
+
+                        if (app.peerService() !== service) {
+                            return sendPeerJson(response, 404, { error: "Not found" });
+                        }
+
+                        if (service.storageFaulted) {
+                            throw new PeerProtocolError(
+                                "STORAGE_DAMAGED",
+                                503,
+                                "Peer storage is unavailable.",
+                            );
+                        }
+
+                        const currentLink = service.getIncomingLink(link.linkId);
+
+                        if (
+                            currentLink === undefined ||
+                            !peerIdsEqual(currentLink.peerId, link.peerId)
+                        ) {
+                            throw new PeerProtocolError(
+                                "INVALID_SIGNATURE",
+                                401,
+                                "Peer link is no longer active.",
+                            );
+                        }
+
+                        const currentPrincipal = createPeerPrincipal(currentLink);
+
+                        if (
+                            currentPrincipal.ceiling.sandboxOnly === true ||
+                            currentPrincipal.ceiling.allowTransfer !== true
+                        ) {
+                            throw new PeerProtocolError(
+                                "SCOPE_FORBIDDEN",
+                                403,
+                                "Peer link permissions changed.",
+                            );
+                        }
+
+                        if (lookup.status === "replayed") {
+                            assertPeerIncomingOperationAccess({
+                                principal: currentPrincipal,
+                                role: verified.role,
+                                operation: "start",
+                                subject: app.peerSessionSubject(
+                                    lookup.result.sessionId as unknown as ConversationId,
+                                ),
+                            });
+                        } else {
+                            assertPeerScope(currentPrincipal, "start");
+                            assertPeerIncomingOperationAccess({
+                                principal: currentPrincipal,
+                                role: verified.role,
+                                operation: "start",
+                            });
+                        }
+
+                        if (
+                            work.signal.aborted ||
+                            service.generation !== serviceGeneration ||
+                            service.policyGeneration !== servicePolicyGeneration ||
+                            service.linkPolicyGeneration(link.linkId) !== linkPolicyGeneration
+                        ) {
+                            throw new PeerProtocolError(
+                                "GENERATION_MISMATCH",
+                                403,
+                                "Peer link permissions changed.",
+                            );
+                        }
+
+                        if (lookup.status === "not_found") {
+                            return sendSigned(200, {
+                                op: "transfer",
+                                status: "not_found",
+                            });
+                        }
+
+                        return sendSigned(200, {
+                            ...lookup.result,
+                            status: "replayed",
+                        });
+                    }
+
+                    const outcome = await destination.admitTransfer(caller, parsedBody, { signal });
+
+                    if (app.peerService() !== service) {
+                        return sendPeerJson(response, 404, { error: "Not found" });
+                    }
+
+                    if (service.storageFaulted) {
+                        throw new PeerProtocolError(
+                            "STORAGE_DAMAGED",
+                            503,
+                            "Peer storage is unavailable.",
+                        );
+                    }
+
+                    const currentLink = service.getIncomingLink(link.linkId);
+
+                    if (
+                        currentLink === undefined ||
+                        !peerIdsEqual(currentLink.peerId, link.peerId)
+                    ) {
+                        throw new PeerProtocolError(
+                            "INVALID_SIGNATURE",
+                            401,
+                            "Peer link is no longer active.",
+                        );
+                    }
+
+                    const currentPrincipal = createPeerPrincipal(currentLink);
+
+                    if (
+                        currentPrincipal.ceiling.sandboxOnly === true ||
+                        currentPrincipal.ceiling.allowTransfer !== true
+                    ) {
+                        throw new PeerProtocolError(
+                            "SCOPE_FORBIDDEN",
+                            403,
+                            "Peer link permissions changed.",
+                        );
+                    }
+
+                    assertPeerIncomingOperationAccess({
+                        principal: currentPrincipal,
+                        role: verified.role,
+                        operation: "start",
+                        subject: app.peerSessionSubject(
+                            outcome.result.sessionId as unknown as ConversationId,
+                        ),
+                    });
+
+                    if (
+                        work.signal.aborted ||
+                        service.generation !== serviceGeneration ||
+                        service.policyGeneration !== servicePolicyGeneration ||
+                        service.linkPolicyGeneration(link.linkId) !== linkPolicyGeneration
+                    ) {
+                        throw new PeerProtocolError(
+                            "GENERATION_MISMATCH",
+                            403,
+                            "Peer link permissions changed.",
+                        );
+                    }
+
+                    return sendSigned(outcome.status === "replayed" ? 200 : 201, {
+                        ...outcome.result,
+                        status: outcome.status,
+                    });
+                } finally {
+                    disconnect.dispose();
+                    work.release();
+                }
             }
 
             if (

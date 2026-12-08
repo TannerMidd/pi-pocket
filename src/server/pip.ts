@@ -1498,6 +1498,7 @@ export class Pip {
         const id = this.#session(pipId, user, sessionId);
 
         if (stop) {
+            this.#app.requireSteerIn(id, user);
             this.#requireLooked(pipId, sessionId, "stop the PR watch of");
         }
 
@@ -1609,7 +1610,9 @@ export class Pip {
     async deny(pipId: ConversationId, approvalId: string): Promise<boolean> {
         const user = this.#person(pipId);
 
-        return this.#app.answerApproval(approvalId, false, this.#through(user));
+        return this.#app.answerApproval(approvalId, false, this.#through(user), undefined, {
+            actor: "agent",
+        });
     }
 
     /** A session's scheduled messages; or one set up there, for PiP's person, marked as sent through PiP. */

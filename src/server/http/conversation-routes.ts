@@ -1,6 +1,7 @@
 /** `/api/c/:id`: one conversation's routes, for people the API has checked may see it. */
 import { createHash, randomUUID } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
+import type { IncomingMessage } from "node:http";
 import { basename, extname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -67,6 +68,247 @@ export function uploadMime(name: string, header: string | undefined): string {
             : declared;
 
     return (mime ?? "application/octet-stream").split(";")[0]!.trim();
+}
+
+const noop = (): void => {};
+
+/**
+ * Pull-based, immediately detachable `AsyncIterable<Uint8Array>` over an incoming HTTP request
+ * body. Attaches zero stream listeners until iterated (so early denials read zero bytes), pauses
+ * between chunks for backpressure, rejects truncated/aborted streams, and detaches/pauses
+ * synchronously on `iterator.return()` without waiting for unread bytes or keepalive timeouts.
+ */
+export function createCancellableRequestBody(
+    request: Pick<
+        IncomingMessage,
+        "on" | "off" | "pause" | "resume" | "complete" | "destroyed" | "readableEnded" | "errored"
+    >,
+    signal?: AbortSignal,
+): AsyncIterable<Uint8Array> {
+    return {
+        [Symbol.asyncIterator](): AsyncIterator<Uint8Array> {
+            const buffered: Buffer[] = [];
+            let attached = false;
+            let ended = false;
+            let closed = false;
+            let failed: Error | undefined;
+            let pending:
+                | {
+                      resolve: (result: IteratorResult<Uint8Array>) => void;
+                      reject: (error: Error) => void;
+                  }
+                | undefined;
+
+            const detach = (abandoned = false): void => {
+                if (!attached) {
+                    return;
+                }
+
+                attached = false;
+                signal?.removeEventListener("abort", onAbort);
+                request.off("data", onData);
+                request.off("end", onEnd);
+                request.off("error", onError);
+                request.off("close", onClose);
+                request.pause();
+
+                if (abandoned && !ended && !request.destroyed) {
+                    request.on("error", noop);
+                }
+            };
+
+            const fail = (error: Error): void => {
+                if (failed !== undefined || closed) {
+                    return;
+                }
+
+                failed = error;
+                buffered.length = 0;
+                detach(true);
+
+                if (pending !== undefined) {
+                    const waiter = pending;
+
+                    pending = undefined;
+                    waiter.reject(error);
+                }
+            };
+
+            const onData = (chunk: Buffer | Uint8Array | string): void => {
+                if (closed || failed !== undefined) {
+                    request.pause();
+
+                    return;
+                }
+
+                const part = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+
+                request.pause();
+
+                if (pending !== undefined) {
+                    const waiter = pending;
+
+                    pending = undefined;
+                    waiter.resolve({ value: part, done: false });
+                } else {
+                    buffered.push(part);
+                }
+            };
+
+            const onEnd = (): void => {
+                if (closed || failed !== undefined) {
+                    return;
+                }
+
+                ended = true;
+                detach(false);
+
+                if (pending !== undefined) {
+                    const waiter = pending;
+
+                    pending = undefined;
+
+                    if (buffered.length > 0) {
+                        waiter.resolve({ value: buffered.shift()!, done: false });
+                    } else if (request.complete === false) {
+                        waiter.reject(new HttpError(400, "The upload stopped before it finished."));
+                    } else {
+                        waiter.resolve({ value: undefined, done: true });
+                    }
+                }
+            };
+
+            const onError = (error: unknown): void => {
+                fail(
+                    error instanceof HttpError
+                        ? error
+                        : new HttpError(400, "The upload stopped before it finished."),
+                );
+            };
+
+            const onClose = (): void => {
+                if (ended || closed || failed !== undefined) {
+                    return;
+                }
+
+                fail(
+                    signal?.aborted
+                        ? new HttpError(409, "The remote upload was cancelled.")
+                        : new HttpError(400, "The upload stopped before it finished."),
+                );
+            };
+
+            const onAbort = (): void => {
+                fail(new HttpError(409, "The remote upload was cancelled."));
+            };
+
+            const attach = (): void => {
+                if (attached || closed) {
+                    return;
+                }
+
+                if (signal?.aborted) {
+                    fail(new HttpError(409, "The remote upload was cancelled."));
+
+                    return;
+                }
+
+                if (request.errored !== null && request.errored !== undefined) {
+                    fail(new HttpError(400, "The upload stopped before it finished."));
+
+                    return;
+                }
+
+                if (request.readableEnded) {
+                    onEnd();
+
+                    return;
+                }
+
+                if (request.destroyed) {
+                    fail(new HttpError(400, "The upload stopped before it finished."));
+
+                    return;
+                }
+
+                attached = true;
+                signal?.addEventListener("abort", onAbort, { once: true });
+                request.on("end", onEnd);
+                request.on("error", onError);
+                request.on("close", onClose);
+                request.on("data", onData);
+
+                if (attached && pending !== undefined) {
+                    request.resume();
+                }
+            };
+
+            return {
+                next(): Promise<IteratorResult<Uint8Array>> {
+                    if (closed) {
+                        return Promise.resolve({ value: undefined, done: true });
+                    }
+
+                    if (failed !== undefined) {
+                        const error = failed;
+
+                        detach(true);
+
+                        return Promise.reject(error);
+                    }
+
+                    if (signal?.aborted) {
+                        const error = new HttpError(409, "The remote upload was cancelled.");
+
+                        fail(error);
+
+                        return Promise.reject(error);
+                    }
+
+                    if (buffered.length > 0) {
+                        return Promise.resolve({ value: buffered.shift()!, done: false });
+                    }
+
+                    if (ended) {
+                        detach(false);
+
+                        if (request.complete === false) {
+                            return Promise.reject(
+                                new HttpError(400, "The upload stopped before it finished."),
+                            );
+                        }
+
+                        return Promise.resolve({ value: undefined, done: true });
+                    }
+
+                    return new Promise<IteratorResult<Uint8Array>>((resolve, reject) => {
+                        pending = { resolve, reject };
+
+                        if (!attached) {
+                            attach();
+                        } else {
+                            request.resume();
+                        }
+                    });
+                },
+
+                return(): Promise<IteratorResult<Uint8Array>> {
+                    closed = true;
+                    buffered.length = 0;
+                    detach(true);
+
+                    if (pending !== undefined) {
+                        const waiter = pending;
+
+                        pending = undefined;
+                        waiter.resolve({ value: undefined, done: true });
+                    }
+
+                    return Promise.resolve({ value: undefined, done: true });
+                },
+            };
+        },
+    };
 }
 
 export async function conversationRoutes(
@@ -711,20 +953,50 @@ export async function conversationRoutes(
         return json(response, 200, await app.workspace.viewFile(id, user, requested));
     }
 
-    if (third === "changes" && fourth === "revert" && method === "POST") {
+    if (
+        third === "changes" &&
+        fourth === "revert" &&
+        parts[4] === "preflight" &&
+        method === "POST"
+    ) {
         const body = await readJson<{ path?: unknown }>(request);
 
         if (typeof body.path !== "string" || body.path === "") {
             throw new HttpError(400, "path is required");
         }
 
-        await app.workspace.revertChange(id, user, body.path);
+        return json(response, 200, await app.workspace.preflightRemoteRevert(id, user, body.path));
+    }
+
+    if (third === "changes" && fourth === "revert" && parts[4] === undefined && method === "POST") {
+        const body = await readJson<{ path?: unknown; confirm?: unknown }>(request);
+
+        if (typeof body.path !== "string" || body.path === "") {
+            throw new HttpError(400, "path is required");
+        }
+
+        await app.workspace.revertChange(id, user, body.path, body.confirm);
 
         return json(response, 200, { ok: true });
     }
 
     if (third === "branches" && fourth === undefined && method === "GET") {
         return json(response, 200, await app.workspace.branches(id, user));
+    }
+
+    if (
+        third === "branch" &&
+        fourth === "preflight" &&
+        parts[4] === undefined &&
+        method === "POST"
+    ) {
+        const body = (await readJson<{ name?: unknown }>(request)) ?? {};
+
+        return json(
+            response,
+            200,
+            await app.workspace.preflightRemoteSwitchBranch(id, user, body.name),
+        );
     }
 
     if (third === "branch" && fourth === undefined && method === "POST") {
@@ -920,6 +1192,11 @@ export async function conversationRoutes(
         if (modelOnly) {
             requireSshModelImageWorkspace(app, id);
             app.requireSteerIn(id, user);
+
+            if (user.role !== "owner" || user.sessions !== undefined) {
+                throw new HttpError(403, "Only the owner can attach images in an SSH session.");
+            }
+
             requireImageCapableModel(app, (await app.agentState(id))?.model);
 
             if (!IMAGE_TYPES.has(declaredMime)) {
@@ -1023,6 +1300,83 @@ export async function conversationRoutes(
         }
 
         return json(response, 200, attachment);
+    }
+
+    if (third === "remote-upload" && fourth === undefined && method === "POST") {
+        const confirm = url.searchParams.get("confirm") === "1";
+        const expectedCwd = url.searchParams.get("cwd") ?? "";
+        const expectedGeneration = url.searchParams.get("generation") ?? "";
+        const originalName = url.searchParams.get("name") ?? "upload";
+        const { signal, dispose } = disconnectSignal(request, response);
+        let tornDown = false;
+
+        const teardownIncompleteRequest = (): void => {
+            if (tornDown || request.complete || request.destroyed) {
+                return;
+            }
+
+            tornDown = true;
+            request.pause();
+            request.on("error", noop);
+
+            if (signal.aborted || response.writableFinished || response.destroyed) {
+                request.destroy();
+
+                return;
+            }
+
+            if (!response.headersSent) {
+                response.setHeader("connection", "close");
+            }
+
+            response.once("finish", () => {
+                if (!request.complete && !request.destroyed) {
+                    request.destroy();
+                }
+            });
+        };
+
+        try {
+            const rawLength = request.headers["content-length"];
+            let contentLength: number | undefined;
+
+            if (rawLength !== undefined) {
+                if (Array.isArray(rawLength) || !/^\d+$/.test(rawLength.trim())) {
+                    throw new HttpError(400, "Invalid Content-Length header.");
+                }
+
+                const parsed = Number(rawLength.trim());
+
+                if (!Number.isSafeInteger(parsed) || parsed < 0) {
+                    throw new HttpError(400, "Invalid Content-Length header.");
+                }
+
+                contentLength = parsed;
+            }
+
+            const bytes = createCancellableRequestBody(request, signal);
+            const result = await app.workspace.uploadRemoteFile(id, user, {
+                confirm,
+                expectedCwd,
+                expectedGeneration,
+                originalName,
+                ...(contentLength === undefined ? {} : { contentLength }),
+                bytes,
+                signal,
+            });
+
+            return json(response, 200, result);
+        } catch (error) {
+            teardownIncompleteRequest();
+
+            if (signal.aborted) {
+                return;
+            }
+
+            throw error;
+        } finally {
+            dispose();
+        }
     }
 
     throw new HttpError(404, "Unknown API route");

@@ -126,6 +126,11 @@ export function mergeView(current, data) {
             data.linkedReportsHeld === undefined ? base.linkedReportsHeld : data.linkedReportsHeld,
         // What the folder has checked out: `{ branch }` or `{ detached }`, and null outside a repository.
         branch: data.branch === undefined ? base.branch : data.branch,
+        // Per-client read-only capability summary for remote workspaces, or null.
+        workspaceRead: data.workspaceRead === undefined ? base.workspaceRead : data.workspaceRead,
+        // Per-client operation-scoped remote write capabilities + generation, or null.
+        workspaceWrite:
+            data.workspaceWrite === undefined ? base.workspaceWrite : data.workspaceWrite,
         // Why a workspace session is unavailable or read-only for this person, or null.
         workspaceUnavailable:
             data.workspaceUnavailable === undefined

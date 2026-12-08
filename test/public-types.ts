@@ -96,7 +96,12 @@ type Internal =
     | "redactHidden"
     | "runtimeFacts"
     | "isPeerOriginConversation"
-    | "assertPeerOriginModelAllowed";
+    | "assertPeerOriginModelAllowed"
+    | "isOwnerOnlyGuardConversation"
+    | "workspacePolicyChanged"
+    | "resolveSshToolAuthority"
+    | "onOwnerAuthChanged"
+    | "registerPeerSandboxProvisioner";
 
 type PublicHost = Pick<PocketHost, keyof Host>;
 

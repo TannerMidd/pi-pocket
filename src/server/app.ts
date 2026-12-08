@@ -7,6 +7,7 @@
  * `alerts.ts`, provider sign-ins in `providers.ts`, and each conversation's shared live view in `room.ts`.
  */
 import { type ManagedFolderProof, ManagedStorage } from "./managed-storage.ts";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, homedir, hostname, loadavg } from "node:os";
@@ -63,6 +64,10 @@ import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { CodingTools, createCodingTools } from "@earendil-works/pi-durable/tools";
 import { Alerts } from "./alerts.ts";
 import { AssistantTurns } from "./assistant-turns.ts";
+import type {
+    PeerSandboxAvailability,
+    PeerSandboxProvisioner,
+} from "./extensions/gondolin/peer-sandbox.ts";
 import {
     assertPeerModelAllowed,
     assertPeerOriginNoWorkspace,
@@ -84,10 +89,13 @@ import {
     peerIdsEqual,
     type PeerLifecycleEvent,
     PeerMutationDelivery,
+    PeerTransferDestination,
     type PeerPrincipal,
     peerPrincipalId,
     PeerProtocolError,
     DEFAULT_LOCAL_PEER_CAPABILITIES,
+    isPeerOwnedSandboxCwd,
+    PEER_CAPABILITY_SANDBOX_ONLY_V1,
     PEER_CAPABILITY_WORKTREE_V1,
     type PeerPublicIdentity,
     inspectAncestryPeerOrigin,
@@ -193,6 +201,11 @@ import { presentedBuild } from "./entry-presentation.ts";
 import { compactionReader, type ReserveModel } from "./compaction.ts";
 import { configureHttp } from "./net.ts";
 import { workspaceBoundary, workspaceNamespace, workspaceScheme } from "./paths.ts";
+import {
+    isWorkspaceAccess,
+    type WorkspaceAccess,
+    type WorkspaceWriteCapabilities,
+} from "./workspace-access.ts";
 import { PiSessions } from "./pi-sessions.ts";
 import { Hooks } from "./hooks.ts";
 import { Inbox } from "./inbox.ts";
@@ -597,6 +610,7 @@ type GenerationDispatchPermit =
           readonly conversationId: ConversationId;
           readonly taskId: TaskId;
           readonly payer: string;
+          readonly requesters: readonly string[];
       };
 
 const NOOP_GENERATION_SPAN: TelemetrySpan = {
@@ -639,6 +653,7 @@ export class PocketApp {
     readonly #activeRunSubmissions = new Map<ConversationId, readonly string[]>();
     /** Lazily constructed internal B-side human peer start/message delivery adapter (no live HTTP route yet). */
     #peerMutations: PeerMutationDelivery | undefined;
+    #peerTransferDestination: PeerTransferDestination | undefined;
     /** Durable background courier draining conversation-scoped `PeerQueueDoc` one peer link at a time. */
     readonly peerQueueTask: PeerQueueTask;
     /** Durable `afterTools` task delivering exact-task-scoped same-link peer steers at safe tool boundaries. */
@@ -789,8 +804,13 @@ export class PocketApp {
     readonly #envs = new Map<string, ExecutionEnv>();
     readonly #workspaceProviders = new Map<
         string,
-        { token: symbol; provider: WorkspaceProvider }[]
+        { token: symbol; seq: number; provider: WorkspaceProvider }[]
     >();
+    #workspaceProviderSeq = 0;
+    #peerSandboxProvisioner:
+        { readonly token: symbol; readonly provisioner: PeerSandboxProvisioner } | undefined;
+    #peerSandboxAvailable = false;
+    #peerSandboxCheckSeq = 0;
     readonly #busy = new Map<ConversationId, NonNullable<LiveState["run"]>["taskId"]>();
     /** When each conversation's last run ended, since this server started: peek tiles show sessions done since a look. */
     readonly #endedAt = new Map<ConversationId, number>();
@@ -1457,7 +1477,18 @@ export class PocketApp {
                                 this.isIsolatedWorkspace(cwd) ||
                                 this.isIsolatedConversation(api.conversationId)
                             ) {
-                                const block = isolatedToolBlock(call.name, call.arguments);
+                                const activeScheme = this.workspaceScheme(cwd);
+                                const activeSsh =
+                                    activeScheme === "ssh" && this.#workspaceProviders.has("ssh")
+                                        ? "ssh"
+                                        : undefined;
+                                const block = isolatedToolBlock(
+                                    call.name,
+                                    call.arguments,
+                                    activeSsh === undefined
+                                        ? undefined
+                                        : { workspaceScheme: activeSsh },
+                                );
 
                                 if (block !== undefined) {
                                     return { block };
@@ -2796,6 +2827,12 @@ export class PocketApp {
             (provider.unavailable !== undefined && typeof provider.unavailable !== "function") ||
             (provider.describe !== undefined && typeof provider.describe !== "function") ||
             (provider.maySteer !== undefined && typeof provider.maySteer !== "function") ||
+            (provider.workspaceAccess !== undefined &&
+                typeof provider.workspaceAccess !== "function") ||
+            (provider.workspaceWriteCapabilities !== undefined &&
+                typeof provider.workspaceWriteCapabilities !== "function") ||
+            (provider.workspaceGeneration !== undefined &&
+                typeof provider.workspaceGeneration !== "function") ||
             (provider.shutdown !== undefined && typeof provider.shutdown !== "function")
         ) {
             throw new Error("Invalid workspace provider registration");
@@ -2803,10 +2840,12 @@ export class PocketApp {
 
         const key = scheme.toLowerCase();
         const token = Symbol(key);
+        const seq = ++this.#workspaceProviderSeq;
         const registrations = this.#workspaceProviders.get(key) ?? [];
 
-        registrations.push({ token, provider });
+        registrations.push({ token, seq, provider });
         this.#workspaceProviders.set(key, registrations);
+        this.workspace.invalidateRemoteScheme(key);
         this.refreshViews();
 
         return () => {
@@ -2820,6 +2859,7 @@ export class PocketApp {
                     this.#workspaceProviders.delete(key);
                 }
 
+                this.workspace.invalidateRemoteScheme(key);
                 this.refreshViews();
             }
         };
@@ -2928,6 +2968,157 @@ export class PocketApp {
     }
 
     /**
+     * Registration token of the active workspace provider for `cwd`, or undefined for local
+     * folders or unregistered schemes. Changes whenever a provider is unregistered or replaced.
+     */
+    workspaceProviderToken(cwd: string): symbol | undefined {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return undefined;
+        }
+
+        return this.#workspaceProviders.get(scheme)?.at(-1)?.token;
+    }
+
+    /**
+     * Opaque, synchronous generation token combining the active provider registration sequence and
+     * any provider-supplied machine/trust generation (`workspaceGeneration`). Never performs
+     * network I/O; returns `undefined` when unavailable or when a provider's generation check fails
+     * closed.
+     */
+    workspaceGeneration(cwd: string): string | undefined {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return undefined;
+        }
+
+        const entry = this.#workspaceProviders.get(scheme)?.at(-1);
+
+        if (entry === undefined || this.workspaceUnavailable(cwd) !== undefined) {
+            return undefined;
+        }
+
+        if (typeof entry.provider.workspaceGeneration !== "function") {
+            return `p${entry.seq}`;
+        }
+
+        let raw: unknown;
+
+        try {
+            raw = entry.provider.workspaceGeneration(cwd);
+        } catch {
+            return undefined;
+        }
+
+        if (
+            typeof raw !== "string" ||
+            raw.length === 0 ||
+            raw.length > 128 ||
+            DESCRIBE_DISALLOWED.test(raw)
+        ) {
+            return undefined;
+        }
+
+        return `p${entry.seq}:${raw}`;
+    }
+
+    /**
+     * Synchronous declaration of which bounded write operations the active provider opts into for
+     * `cwd`, or `undefined` when absent, unavailable, or none are opted in.
+     */
+    workspaceWriteCapabilities(cwd: string): WorkspaceWriteCapabilities | undefined {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return undefined;
+        }
+
+        const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
+
+        if (
+            provider === undefined ||
+            typeof provider.workspaceAccess !== "function" ||
+            typeof provider.workspaceWriteCapabilities !== "function" ||
+            this.workspaceUnavailable(cwd) !== undefined
+        ) {
+            return undefined;
+        }
+
+        let raw: unknown;
+
+        try {
+            raw = provider.workspaceWriteCapabilities(cwd);
+        } catch {
+            return undefined;
+        }
+
+        if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+            return undefined;
+        }
+
+        const candidate = raw as Record<string, unknown>;
+        const revertChange = candidate.revertChange === true;
+        const switchLocalBranch = candidate.switchLocalBranch === true;
+        const uploadFile = candidate.uploadFile === true;
+
+        if (!revertChange && !switchLocalBranch && !uploadFile) {
+            return undefined;
+        }
+
+        return { revertChange, switchLocalBranch, uploadFile };
+    }
+
+    /**
+     * Whether the active workspace provider for `cwd` implements `workspaceAccess`.
+     * Purely synchronous; performs no provider acquisition or network I/O.
+     */
+    hasWorkspaceAccessProvider(cwd: string): boolean {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return false;
+        }
+
+        const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
+
+        return typeof provider?.workspaceAccess === "function";
+    }
+
+    /**
+     * On-demand read-only workspace access for a workspace URI from its active provider's
+     * `workspaceAccess(cwd)` hook, or undefined for local folders, missing/unavailable providers,
+     * providers without `workspaceAccess`, invalid return values, or throws. Never falls back to
+     * local filesystem paths.
+     */
+    workspaceAccess(cwd: string): WorkspaceAccess | undefined {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return undefined;
+        }
+
+        if (this.workspaceUnavailable(cwd) !== undefined) {
+            return undefined;
+        }
+
+        const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
+
+        if (provider?.workspaceAccess === undefined) {
+            return undefined;
+        }
+
+        try {
+            const access = provider.workspaceAccess(cwd);
+
+            return isWorkspaceAccess(access) ? access : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    /**
      * Whether `user` may steer a session working in `cwd`. A local folder: yes. A workspace address: what its provider's
      * `maySteer` says, and yes when the provider has none. When nobody can say (no provider is registered, or `maySteer`
      * throws), only the owner may: such a session runs nothing, and the owner must still be able to stop, tidy, and
@@ -2972,6 +3163,21 @@ export class PocketApp {
         return workspaceBoundary(this.cwdOf(this.rootOf(id)));
     }
 
+    /** Whether a conversation (or its root session, for subagents) runs in an `ssh://` workspace. */
+    isSshConversation(id: ConversationId): boolean {
+        const root = this.rootOf(id);
+
+        return (
+            this.workspaceScheme(this.cwdOf(id)) === "ssh" ||
+            (root !== id && this.workspaceScheme(this.cwdOf(root)) === "ssh")
+        );
+    }
+
+    /** Whether `request` is an SSH Lancet Guard approval (never an interactive `host.ask` form). */
+    isSshGuardApproval(request: ApprovalRequest): boolean {
+        return request.form === undefined && this.isSshConversation(request.conversationId);
+    }
+
     /** Whether `user` may steer in a conversation's workspace (checking both the conversation and its root session). */
     maySteerConversation(id: ConversationId, user: { id: string; role: string }): boolean {
         const root = this.rootOf(id);
@@ -2980,6 +3186,38 @@ export class PocketApp {
             this.maySteerWorkspace(this.cwdOf(id), user) &&
             (root === id || this.maySteerWorkspace(this.cwdOf(root), user))
         );
+    }
+
+    /**
+     * Enforce a workspace boundary's steering or availability policy change (e.g. toggling
+     * per-machine SSH guest steering, disabling/removing a machine, or host-key changes).
+     * Prunes revoked queued/held inputs, aborts revoked active runs (including subagents) and
+     * `!` shell tasks on that boundary without affecting authorized owner work or other machines,
+     * and refreshes live views immediately.
+     */
+    async workspacePolicyChanged(boundary: string): Promise<void> {
+        const normalized = workspaceBoundary(`${boundary}/`) ?? boundary.toLowerCase();
+        const scheme = this.workspaceScheme(`${normalized}/`);
+        const affected: ConversationId[] = [];
+
+        for (const id of this.#agents.keys()) {
+            if (
+                workspaceBoundary(this.cwdOf(id)) === normalized ||
+                this.workspaceBoundaryOf(id) === normalized
+            ) {
+                affected.push(id);
+            }
+        }
+
+        if (scheme !== undefined) {
+            this.workspace.invalidateRemoteScheme(scheme);
+        }
+
+        if (affected.length > 0) {
+            await this.#cancelRevoked(affected, undefined, { live: true });
+        }
+
+        this.refreshViews();
     }
 
     /**
@@ -3022,12 +3260,21 @@ export class PocketApp {
             return "none";
         }
 
-        return this.uploadMode(id, cwd);
+        const mode = this.uploadMode(id, cwd);
+
+        if (mode === "model-images" && (user.role !== "owner" || user.sessions !== undefined)) {
+            return "none";
+        }
+
+        return mode;
     }
 
     /** A workspace URI reaches a provider's machines and keys: they are the owner's. */
     requireWorkspaceOwner(user: User, cwd: string): void {
-        if (user.role !== "owner" && this.workspaceScheme(cwd.trim()) !== undefined) {
+        if (
+            (user.role !== "owner" || user.sessions !== undefined) &&
+            this.workspaceScheme(cwd.trim()) !== undefined
+        ) {
             throw new HttpError(403, "Only the owner can use a remote workspace.");
         }
     }
@@ -3983,6 +4230,180 @@ export class PocketApp {
             this.maySteerConversation(id, person)
             ? person
             : undefined;
+    }
+
+    /**
+     * Positive live unscoped-owner authority check for SSH tool execution (`remote-machines`
+     * `beforeTool` and `remote_mcp`). Inspects active `LiveDoc.run.inputs` first so a stale
+     * session author can never mask an unattributed, guest, scoped, or peer active input, while
+     * preserving legitimate owner turns, owner subagents, and owner continuations.
+     */
+    async resolveSshToolAuthority(
+        id: ConversationId,
+        hookContext?: Context,
+    ): Promise<
+        | {
+              readonly ok: true;
+              readonly ownerId: string;
+              readonly ownerName: string;
+              readonly ownerGeneration: string;
+              readonly providerToken: symbol;
+              readonly cwd: string;
+              readonly rootCwd: string;
+              readonly runTaskId: string;
+          }
+        | {
+              readonly ok: false;
+              readonly reason: string;
+          }
+    > {
+        const ctx = hookContext ?? context;
+        const root = this.rootOf(id);
+        const meta = this.sessionMeta(root);
+
+        if (meta === undefined) {
+            return { ok: false, reason: "This remote SSH session no longer exists." };
+        }
+
+        if (meta.pip !== undefined) {
+            return { ok: false, reason: "SSH remote tools are not available in PiP sessions." };
+        }
+
+        if (this.isPeerOriginConversation(id)) {
+            return {
+                ok: false,
+                reason: "SSH remote tools are not available in peer-origin sessions.",
+            };
+        }
+
+        const agent = await this.harness.snapshot(AgentDoc, id, ctx);
+        const cwd = agent?.cwd ?? this.cwdOf(id);
+        const rootAgent = root === id ? agent : await this.harness.snapshot(AgentDoc, root, ctx);
+        const rootCwd = root === id ? cwd : (rootAgent?.cwd ?? this.cwdOf(root));
+
+        if (this.workspaceScheme(cwd) !== "ssh" || this.workspaceScheme(rootCwd) !== "ssh") {
+            return {
+                ok: false,
+                reason: "This tool is only available inside an SSH remote session.",
+            };
+        }
+
+        const boundary = workspaceBoundary(cwd);
+        const rootBoundary = workspaceBoundary(rootCwd);
+
+        if (boundary === undefined || boundary !== rootBoundary) {
+            return {
+                ok: false,
+                reason: "SSH remote tool boundary does not match the session's root machine.",
+            };
+        }
+
+        const providerToken = this.workspaceProviderToken(cwd);
+
+        if (providerToken === undefined) {
+            return {
+                ok: false,
+                reason: "The SSH remote machines provider is not active.",
+            };
+        }
+
+        if (this.attribution.activeExclusivePeerRun(id) !== undefined) {
+            return {
+                ok: false,
+                reason: "Peer-requested turns cannot authorize SSH remote tools.",
+            };
+        }
+
+        const live = await this.harness.snapshot(LiveDoc, id, ctx);
+
+        if (live?.run === undefined) {
+            return {
+                ok: false,
+                reason: "No active authorized owner run was found for this SSH remote session.",
+            };
+        }
+
+        const inputs = live.run.inputs ?? [];
+
+        if (inputs.length === 0) {
+            return {
+                ok: false,
+                reason: "No attributed active owner input was found for this SSH remote session.",
+            };
+        }
+
+        let activeOwner: User | undefined;
+
+        for (const subId of inputs) {
+            const subNum = Number(subId);
+            const requestId =
+                this.attribution.requestIdOf(subNum) ??
+                (await (await this.harness.submission(subId, ctx))?.status(ctx))?.requestId;
+            const person = requestPerson(requestId);
+
+            if (person === undefined) {
+                return {
+                    ok: false,
+                    reason: "An unattributed input cannot authorize SSH remote tool execution.",
+                };
+            }
+
+            if (person.peer === true) {
+                return {
+                    ok: false,
+                    reason: "Peer-requested turns cannot authorize SSH remote tool execution.",
+                };
+            }
+
+            const candidate = this.config.userById(person.userId);
+
+            if (
+                candidate === undefined ||
+                candidate.role !== "owner" ||
+                candidate.sessions !== undefined ||
+                this.steeringUser(id, candidate.id) === undefined
+            ) {
+                return {
+                    ok: false,
+                    reason: "Only the live unscoped owner can authorize SSH remote tool execution.",
+                };
+            }
+
+            activeOwner = candidate;
+        }
+
+        if (activeOwner === undefined) {
+            return {
+                ok: false,
+                reason: "No active authorized owner requester was found for this SSH remote session.",
+            };
+        }
+
+        const currentRequester = this.attribution.requesterOf(id);
+
+        if (isPeerPrincipalId(currentRequester)) {
+            return {
+                ok: false,
+                reason: "Peer-requested turns cannot authorize SSH remote tool execution.",
+            };
+        }
+
+        const ownerGeneration = createHash("sha256")
+            .update(
+                `${activeOwner.id}\0${activeOwner.role}\0${activeOwner.tokenHash}\0${activeOwner.sessions === undefined ? "unscoped" : activeOwner.sessions.join(",")}`,
+            )
+            .digest("hex");
+
+        return {
+            ok: true,
+            ownerId: activeOwner.id,
+            ownerName: activeOwner.name,
+            ownerGeneration,
+            providerToken,
+            cwd,
+            rootCwd,
+            runTaskId: String(live.run.taskId),
+        };
     }
 
     /**
@@ -5092,6 +5513,10 @@ export class PocketApp {
         return this.#busy.has(id);
     }
 
+    isCompacting(id: ConversationId): boolean {
+        return this.#compacting.has(id);
+    }
+
     /**
      * Why the session's last run failed, while it is idle after it: also a failure that left no failed answer, such as
      * a compaction that could not be written. Undefined once a run starts again.
@@ -5492,7 +5917,13 @@ export class PocketApp {
                 : "Only the person Pi works for here can answer this.";
         }
 
-        if (request.ownerOnly === true && user.role !== "owner") {
+        if (
+            (request.ownerOnly === true || this.isSshGuardApproval(request)) &&
+            (user.role !== "owner" ||
+                user.sessions !== undefined ||
+                this.config.userById(user.id)?.role !== "owner" ||
+                this.config.userById(user.id)?.sessions !== undefined)
+        ) {
             return "Only the owner can allow this call.";
         }
 
@@ -5510,6 +5941,7 @@ export class PocketApp {
         allow: boolean,
         user: User,
         values?: unknown,
+        options?: { readonly actor?: "human" | "agent" },
     ): Promise<boolean> {
         const current = this.config.userById(user.id);
 
@@ -5525,6 +5957,25 @@ export class PocketApp {
         }
 
         this.requireSteerIn(request.conversationId, current);
+
+        if (this.isSshGuardApproval(request)) {
+            if (options?.actor === "agent") {
+                throw new HttpError(
+                    403,
+                    "Only the human owner can decide Lancet Guard requests on an SSH machine.",
+                );
+            }
+
+            if (current.role !== "owner" || current.sessions !== undefined) {
+                throw new HttpError(
+                    403,
+                    allow
+                        ? "Only the owner can allow this call."
+                        : "Only the owner can decide Lancet Guard requests on an SSH machine.",
+                );
+            }
+        }
+
         const refused = allow ? this.cannotAllow(current, request) : undefined;
 
         if (refused !== undefined) {
@@ -5599,11 +6050,14 @@ export class PocketApp {
     async #cancelRevoked(
         conversations: Iterable<ConversationId>,
         personId?: string,
+        options?: { readonly live?: boolean },
     ): Promise<void> {
-        const queues = this.commands.pruneQueued(conversations, personId);
-        const revoked = new Set(this.attribution.revokedRuns(this.#busy, personId));
+        const scope = new Set(conversations);
+        const queues = this.commands.pruneQueued(scope, personId, options);
+        const busyInScope = new Map([...this.#busy].filter(([id]) => scope.has(id)));
+        const revoked = new Set(this.attribution.revokedRuns(busyInScope, personId));
         const who = personId === undefined ? undefined : this.config.userById(personId)?.name;
-        const stops = [...this.#busy]
+        const stops = [...busyInScope]
             .filter(([, task]) => revoked.has(task))
             .map(async ([id, task]) => {
                 await this.noteStop(
@@ -5615,7 +6069,12 @@ export class PocketApp {
                 void this.promoteSurvivingInbox(id, task);
             });
 
-        await Promise.all([queues, this.surfacePending.cancelRevoked(personId), ...stops]);
+        await Promise.all([
+            queues,
+            this.shell.abortRevoked(scope, personId),
+            this.surfacePending.cancelRevoked(personId, scope),
+            ...stops,
+        ]);
     }
 
     /** Whether conversation `id` currently has queued peer inputs in `PeerQueueDoc`. */
@@ -5767,6 +6226,32 @@ export class PocketApp {
                 return;
             }
 
+            for (const requesterId of permit.requesters) {
+                if (this.steeringUser(permit.conversationId, requesterId) === undefined) {
+                    const reason =
+                        "Provider request vetoed: the person who requested this turn can no longer steer this session.";
+
+                    if (signal !== undefined) {
+                        this.#dispatchPermits.set(signal, {
+                            status: "denied",
+                            conversationId: permit.conversationId,
+                            taskId: permit.taskId,
+                            reason,
+                        });
+                    }
+
+                    void this.#stopUnauthorizedGeneration(
+                        permit.conversationId,
+                        permit.taskId,
+                        reason,
+                        undefined,
+                    ).catch(() => {});
+                    void this.promoteSurvivingInbox(permit.conversationId, permit.taskId);
+
+                    throw new Error(reason);
+                }
+            }
+
             const localSpendWhy = this.spend.heldBack(permit.conversationId, permit.payer);
 
             if (localSpendWhy !== undefined) {
@@ -5815,6 +6300,21 @@ export class PocketApp {
         const requester = this.attribution.requesterOf(targetCid);
 
         if (!isPeerPrincipalId(requester)) {
+            if (requester !== undefined && this.steeringUser(targetCid, requester) === undefined) {
+                const reason =
+                    "The person who requested this turn can no longer steer this session.";
+
+                void this.#stopUnauthorizedGeneration(
+                    targetCid,
+                    targetTaskId,
+                    reason,
+                    undefined,
+                ).catch(() => {});
+                void this.promoteSurvivingInbox(targetCid, targetTaskId);
+
+                throw new Error(reason);
+            }
+
             return;
         }
 
@@ -5949,6 +6449,7 @@ export class PocketApp {
             const peerRolesByPrincipal = new Map<string, Set<PeerRequestRole>>();
             let hasLocal = false;
             let localPayer: string | undefined;
+            const localRequesters = new Set<string>();
 
             for (const subId of inputs) {
                 const subNum = Number(subId);
@@ -5972,6 +6473,7 @@ export class PocketApp {
 
                     if (person !== undefined) {
                         localPayer = person.userId;
+                        localRequesters.add(person.userId);
                     }
                 }
             }
@@ -6048,6 +6550,26 @@ export class PocketApp {
                 return;
             }
 
+            if (localRequesters.size === 0) {
+                const currentRequester = this.attribution.requesterOf(id);
+
+                if (currentRequester !== undefined && !isPeerPrincipalId(currentRequester)) {
+                    localRequesters.add(currentRequester);
+                }
+            }
+
+            for (const requesterId of localRequesters) {
+                if (this.steeringUser(id, requesterId) === undefined) {
+                    const reason =
+                        "The person who requested this turn can no longer steer this session.";
+
+                    await deny(
+                        reason,
+                        this.#stopUnauthorizedGeneration(id, taskId, reason, undefined),
+                    );
+                }
+            }
+
             const effectiveLocalPayer = localPayer ?? this.spend.payer(id);
             const spendWhy = this.spend.heldBack(id, effectiveLocalPayer);
 
@@ -6065,6 +6587,7 @@ export class PocketApp {
                     conversationId: id,
                     taskId,
                     payer: effectiveLocalPayer,
+                    requesters: [...localRequesters],
                 });
             }
         } catch (error) {
@@ -6338,6 +6861,23 @@ export class PocketApp {
                 client.boardSent = undefined;
                 this.#sendBoard(client, this.subagents(user));
             }
+
+            // Re-push the open room view so per-client capabilities (such as workspaceRead and
+            // remote branch) update immediately when a user's role or scope changes.
+            if (client.conversationId !== undefined) {
+                const pendingRoom = this.#rooms.get(client.conversationId);
+
+                if (pendingRoom !== undefined) {
+                    void pendingRoom.then(
+                        (room) => {
+                            if (room.clients.has(client)) {
+                                room.push(client, false);
+                            }
+                        },
+                        () => {},
+                    );
+                }
+            }
         }
     }
 
@@ -6544,6 +7084,13 @@ export class PocketApp {
         this.#peerMutations ??= new PeerMutationDelivery(this);
 
         return this.#peerMutations;
+    }
+
+    /** B-side human peer session transfer destination admission adapter (lazily instantiated). */
+    get peerTransferDestination(): PeerTransferDestination {
+        this.#peerTransferDestination ??= new PeerTransferDestination(this);
+
+        return this.#peerTransferDestination;
     }
 
     /**
@@ -6798,6 +7345,235 @@ export class PocketApp {
     }
 
     /**
+     * Register the narrow internal Gondolin peer-sandbox provisioner (B-selected sandbox-only
+     * peer links). Never widens `requireWorkspaceOwner` or exposes owner sandboxes to peers.
+     */
+    registerPeerSandboxProvisioner(provisioner: PeerSandboxProvisioner): () => void {
+        const token = Symbol("peer-sandbox-provisioner");
+
+        this.#peerSandboxProvisioner = { token, provisioner };
+        this.#peerSandboxAvailable = false;
+        this.#peerSandboxCheckSeq += 1;
+
+        return () => {
+            if (this.#peerSandboxProvisioner?.token === token) {
+                this.#peerSandboxProvisioner = undefined;
+                this.#peerSandboxAvailable = false;
+                this.#peerSandboxCheckSeq += 1;
+            }
+        };
+    }
+
+    /** Current registered B-side internal peer-sandbox provisioner, if Gondolin is active. */
+    peerSandboxProvisioner(): PeerSandboxProvisioner | undefined {
+        if (
+            this.#peerSandboxProvisioner === undefined ||
+            !this.#workspaceProviders.has("gondolin")
+        ) {
+            return undefined;
+        }
+
+        return this.#peerSandboxProvisioner.provisioner;
+    }
+
+    /** True iff Gondolin peer sandboxes are registered and passed the latest availability check. */
+    peerSandboxAvailable(): boolean {
+        return (
+            this.#peerSandboxProvisioner !== undefined &&
+            this.#workspaceProviders.has("gondolin") &&
+            this.#peerSandboxAvailable
+        );
+    }
+
+    /**
+     * Probe live Gondolin peer-sandbox availability fail-closed and cache the result for
+     * `peerAdvertisedCapabilities()`. Stale probes from replaced/unregistered providers are ignored.
+     */
+    async refreshPeerSandboxAvailability(): Promise<PeerSandboxAvailability> {
+        const entry = this.#peerSandboxProvisioner;
+
+        if (entry === undefined || !this.#workspaceProviders.has("gondolin")) {
+            this.#peerSandboxAvailable = false;
+
+            return {
+                available: false,
+                reason: "Gondolin sandboxes are not enabled on this server.",
+            };
+        }
+
+        const seq = ++this.#peerSandboxCheckSeq;
+
+        let result: PeerSandboxAvailability;
+
+        try {
+            result = await entry.provisioner.checkAvailability();
+        } catch {
+            result = {
+                available: false,
+                reason: "Gondolin sandbox availability check failed.",
+            };
+        }
+
+        if (
+            this.#peerSandboxProvisioner?.token === entry.token &&
+            this.#peerSandboxCheckSeq === seq &&
+            this.#workspaceProviders.has("gondolin")
+        ) {
+            this.#peerSandboxAvailable = result.available;
+        } else if (this.#peerSandboxProvisioner?.token !== entry.token) {
+            return {
+                available: false,
+                reason: "Gondolin sandbox provider changed during availability check.",
+            };
+        }
+
+        return result;
+    }
+
+    /**
+     * Verify whether a session's workspace URI is an exact B-server-issued own-link Gondolin
+     * sandbox binding backed by the live registered provisioner. Returns the owning `linkId` ONLY
+     * when every invariant holds; otherwise returns `undefined` (fail closed).
+     */
+    verifyPeerSandboxSessionBinding(
+        sessionId: number,
+        meta: Pick<SessionMeta, "peerOrigin" | "peerSandbox" | "cwd"> | undefined,
+        options: {
+            readonly metaCwd?: string;
+            readonly agentCwd?: string;
+            readonly allowProvisioning?: boolean;
+        } = {},
+    ): string | undefined {
+        if (meta?.peerOrigin === undefined || meta.peerSandbox === undefined) {
+            return undefined;
+        }
+
+        const provisioner = this.peerSandboxProvisioner();
+
+        if (provisioner === undefined) {
+            return undefined;
+        }
+
+        const metaCwd = (options.metaCwd ?? meta.cwd ?? "").trim();
+        const cid = sessionId as unknown as ConversationId;
+        const agentCwd = (options.agentCwd ?? this.#agents.get(cid)?.cwd ?? "").trim();
+
+        if (!isPeerOwnedSandboxCwd(metaCwd, meta.peerOrigin, meta.peerSandbox)) {
+            return undefined;
+        }
+
+        if (agentCwd !== "" && agentCwd !== metaCwd) {
+            return undefined;
+        }
+
+        const verified = provisioner.verifyBinding({
+            sandboxId: meta.peerSandbox.sandboxId,
+            cwd: metaCwd,
+            linkId: meta.peerOrigin.linkId,
+            operationKey: meta.peerSandbox.operationKey,
+            ...(options.allowProvisioning === true ? {} : { sessionId }),
+        });
+
+        if (verified === null) {
+            return undefined;
+        }
+
+        if (options.allowProvisioning !== true && verified.state !== "bound") {
+            return undefined;
+        }
+
+        return verified.linkId;
+    }
+
+    /**
+     * Reconcile orphan peer-managed Gondolin sandboxes on startup/recovery, preserving only
+     * sandboxes attached to live non-deleted sessions whose incoming link is still active.
+     */
+    async reconcileOrphanPeerSandboxes(): Promise<{
+        readonly cleaned: number;
+        readonly retained: number;
+        readonly failed: number;
+    }> {
+        const provisioner = this.peerSandboxProvisioner();
+
+        if (provisioner === undefined) {
+            return { cleaned: 0, retained: 0, failed: 0 };
+        }
+
+        const service = this.peerService();
+        const sessionsSnap = await this.harness.snapshot(SessionsDoc, context);
+        const deletedSnap = await this.harness.snapshot(DeletedDoc, context);
+        const sessions = sessionsSnap?.items ?? {};
+        const deleted = deletedSnap?.items ?? {};
+
+        // First bind any crashed-after-Commit-1 session whose metadata already carries peerSandbox.
+        for (const [sidStr, meta] of Object.entries(sessions)) {
+            if (Object.hasOwn(deleted, sidStr)) {
+                continue;
+            }
+
+            if (meta.peerOrigin === undefined || meta.peerSandbox === undefined) {
+                continue;
+            }
+
+            if (service?.getIncomingLink(meta.peerOrigin.linkId) === undefined) {
+                continue;
+            }
+
+            const sessionId = Number(sidStr);
+
+            if (!Number.isSafeInteger(sessionId) || sessionId < 1) {
+                continue;
+            }
+
+            const existing = provisioner.verifyBinding({
+                sandboxId: meta.peerSandbox.sandboxId,
+                cwd: meta.cwd,
+                linkId: meta.peerOrigin.linkId,
+                operationKey: meta.peerSandbox.operationKey,
+            });
+
+            if (existing !== null && existing.state === "provisioning") {
+                try {
+                    provisioner.bindSession({
+                        sandboxId: meta.peerSandbox.sandboxId,
+                        linkId: meta.peerOrigin.linkId,
+                        operationKey: meta.peerSandbox.operationKey,
+                        sessionId,
+                    });
+                } catch {
+                    // Fail closed: leave for orphan cleanup if mismatched.
+                }
+            }
+        }
+
+        return provisioner.reconcileOrphans((binding) => {
+            if (binding.state !== "bound" || binding.sessionId === undefined) {
+                return false;
+            }
+
+            const sidKey = String(binding.sessionId);
+
+            if (Object.hasOwn(deleted, sidKey) || !Object.hasOwn(sessions, sidKey)) {
+                return false;
+            }
+
+            const meta = sessions[sidKey]!;
+
+            if (service?.getIncomingLink(binding.linkId) === undefined) {
+                return false;
+            }
+
+            return (
+                meta.peerOrigin?.linkId === binding.linkId &&
+                meta.peerSandbox?.sandboxId === binding.sandboxId &&
+                meta.peerSandbox?.operationKey === binding.operationKey &&
+                meta.cwd === binding.cwd
+            );
+        });
+    }
+
+    /**
      * Build B's last authoritative pre-removal fence classification from pre-removal `SessionMeta`
      * and live `AgentDoc` cwd (never a stale event cache). Returns `undefined` if no authoritative
      * classification remains so removal notices fail closed.
@@ -6817,6 +7593,11 @@ export class PocketApp {
             return undefined;
         }
 
+        const peerSandboxLinkId = this.verifyPeerSandboxSessionBinding(Number(id), preRemovalMeta, {
+            metaCwd,
+            agentCwd,
+        });
+
         return Object.freeze({
             sessionId: Number(id),
             exists: true,
@@ -6825,6 +7606,7 @@ export class PocketApp {
             isPip: preRemovalMeta.pip !== undefined,
             isWorkspace: this.#isWorkspaceCwd(metaCwd) || this.#isWorkspaceCwd(agentCwd),
             peerOrigin: preRemovalMeta.peerOrigin,
+            ...(peerSandboxLinkId === undefined ? {} : { peerSandboxLinkId }),
         });
     }
 
@@ -6836,6 +7618,10 @@ export class PocketApp {
         const removed = this.#removed.has(key) || this.#removed.has(String(root));
         const isSubagentOrInternal =
             this.#parents.has(id) || (meta === undefined && this.#agents.has(id));
+        const peerSandboxLinkId =
+            !removed && !isSubagentOrInternal && meta?.pip === undefined
+                ? this.verifyPeerSandboxSessionBinding(Number(id), meta)
+                : undefined;
 
         return Object.freeze({
             sessionId: Number(id),
@@ -6845,6 +7631,7 @@ export class PocketApp {
             isPip: meta?.pip !== undefined,
             isWorkspace: this.#isWorkspaceSession(id, meta),
             peerOrigin: meta?.peerOrigin,
+            ...(peerSandboxLinkId === undefined ? {} : { peerSandboxLinkId }),
         });
     }
 
@@ -6855,16 +7642,27 @@ export class PocketApp {
 
     /**
      * Advertised capabilities for `GET /peer/v1/descriptor`.
-     * Keeps `peer.worktree.v1` OFF whenever B's managed worktree destination safety cannot be guaranteed.
+     * Keeps `peer.worktree.v1` OFF whenever B's managed worktree destination safety cannot be guaranteed,
+     * and dynamically adds `peer.sandbox.only.v1` ONLY when Gondolin peer sandboxes are active and verified.
      */
     peerAdvertisedCapabilities(): readonly string[] {
-        if (this.peerWorktreeDestinationSafety().safe) {
+        const worktreeSafe = this.peerWorktreeDestinationSafety().safe;
+        const sandboxAvailable = this.peerSandboxAvailable();
+
+        if (worktreeSafe && !sandboxAvailable) {
             return DEFAULT_LOCAL_PEER_CAPABILITIES;
         }
 
-        return Object.freeze(
-            DEFAULT_LOCAL_PEER_CAPABILITIES.filter((cap) => cap !== PEER_CAPABILITY_WORKTREE_V1),
-        );
+        const caps = worktreeSafe
+            ? [...DEFAULT_LOCAL_PEER_CAPABILITIES]
+            : DEFAULT_LOCAL_PEER_CAPABILITIES.filter((cap) => cap !== PEER_CAPABILITY_WORKTREE_V1);
+
+        if (sandboxAvailable) {
+            caps.push(PEER_CAPABILITY_SANDBOX_ONLY_V1);
+            caps.sort();
+        }
+
+        return Object.freeze(caps);
     }
 
     /** Verify that a B-managed peer worktree folder stays pinned inside `ManagedStorage`'s `worktrees/` root. */
@@ -6938,6 +7736,10 @@ export class PocketApp {
     peerFolderBindingsFor(
         principal: Pick<PeerPrincipal, "ceiling" | "folderBindings">,
     ): ReadonlyMap<string, string> {
+        if (principal.ceiling.sandboxOnly === true) {
+            return new Map();
+        }
+
         if (principal.folderBindings !== undefined) {
             const allowed = new Set(principal.ceiling.folders);
             const map = new Map<string, string>();
@@ -7055,6 +7857,29 @@ export class PocketApp {
 
         if (service === undefined) {
             throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+        }
+
+        const existingLink = service.listIncomingLinks().find((link) => link.linkId === linkId);
+        const requestsSandboxOnly =
+            nextCeiling !== null &&
+            typeof nextCeiling === "object" &&
+            !Array.isArray(nextCeiling) &&
+            (nextCeiling as { sandboxOnly?: unknown }).sandboxOnly === true;
+
+        if (
+            existingLink !== undefined &&
+            existingLink.ceiling.sandboxOnly !== true &&
+            requestsSandboxOnly
+        ) {
+            const availability = await this.refreshPeerSandboxAvailability();
+
+            if (!availability.available) {
+                throw new PeerProtocolError(
+                    "SANDBOX_UNAVAILABLE",
+                    503,
+                    availability.reason ?? "Gondolin sandboxes are unavailable on this server.",
+                );
+            }
         }
 
         let updated: StoredIncomingLink;
@@ -7247,6 +8072,18 @@ export class PocketApp {
                 if (failedRunStops > 0) {
                     cleanupFailures.push("stop_runs");
                 }
+
+                const sandboxProvisioner = this.peerSandboxProvisioner();
+
+                if (sandboxProvisioner !== undefined) {
+                    await sandboxProvisioner.cleanupLink(linkId, "link_revoked").catch((error) => {
+                        if (!this.isClosingError(error)) {
+                            this.#log(
+                                `Peer sandbox cleanup failed after revoking ${linkId}: ${describe(error)}`,
+                            );
+                        }
+                    });
+                }
             });
         }
 
@@ -7301,6 +8138,9 @@ export class PocketApp {
                         waitForTask: false,
                     });
                     await this.#peerRunOutcomes?.retireLink(link.linkId);
+                    await this.peerSandboxProvisioner()
+                        ?.cleanupLink(link.linkId, "link_expired")
+                        .catch(() => {});
                 }
             });
         }

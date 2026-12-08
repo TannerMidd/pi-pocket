@@ -13,12 +13,29 @@
  * - Forwards `disconnectSignal` into every outbound peer call so browser disconnects cancel
  *   remote waits immediately.
  */
+import { timingSafeEqual } from "node:crypto";
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { PocketApp } from "../app.ts";
+import type { User } from "../config.ts";
 import { HttpError } from "../errors.ts";
+import { isThinkingLevel } from "../models.ts";
 import {
+    archiveTransferredSourceSession,
+    assertAllowedKeys,
+    hashPeerTransferIntentFromDigest,
+    hashPeerTransferPayload,
+    isLowerHex64,
+    isPlainRecord,
     MAX_PEER_CURSOR_LENGTH,
     MAX_PEER_ENTRIES_PAGE,
     MAX_PEER_EVENT_POLL_WAIT_MS,
     MAX_PEER_EVENTS_PAGE,
+    parsePeerOperationKey,
+    PeerProtocolError,
+    preparePeerTransferSource,
+    validatePeerDisplayName,
+    validatePeerModelId,
+    validatePositiveSessionId,
 } from "../peers/index.ts";
 import { type ApiRequest, disconnectSignal, json, readJson } from "./io.ts";
 
@@ -32,6 +49,82 @@ const REFRESH_QUERY_KEYS = new Set(["refresh"]);
 const ENTRIES_QUERY_KEYS = new Set(["after", "limit"]);
 const EVENTS_QUERY_KEYS = new Set(["cursor", "limit", "waitMs"]);
 const APPROVALS_QUERY_KEYS = new Set(["sessionId"]);
+const TRANSFER_PREVIEW_BODY_KEYS = new Set([
+    "sessionId",
+    "folder",
+    "model",
+    "includeGit",
+    "thinking",
+]);
+const TRANSFER_CONFIRM_BODY_KEYS = new Set([
+    "sessionId",
+    "folder",
+    "model",
+    "includeGit",
+    "thinking",
+    "confirmationHash",
+    "operationKey",
+    "archiveSource",
+]);
+const TRANSFER_RECONCILE_BODY_KEYS = new Set([
+    "sessionId",
+    "operationKey",
+    "folder",
+    "model",
+    "thinking",
+    "payloadDigest",
+    "intentHash",
+]);
+
+function parseTransferDestinationBody(
+    body: unknown,
+    allowedKeys: ReadonlySet<string>,
+    label: string,
+): {
+    readonly raw: Record<string, unknown>;
+    readonly sessionId: number;
+    readonly destination: {
+        readonly folder: string;
+        readonly model: string;
+        readonly includeGit: boolean;
+        readonly thinking?: ModelThinkingLevel;
+    };
+} {
+    if (!isPlainRecord(body)) {
+        throw new HttpError(400, `${label} must be an object.`);
+    }
+
+    assertAllowedKeys(body, allowedKeys, label);
+
+    const sessionId = validatePositiveSessionId(body.sessionId);
+    const folder = validatePeerDisplayName(body.folder, "Folder label");
+    const model = validatePeerModelId(body.model);
+
+    if (typeof body.includeGit !== "boolean") {
+        throw new HttpError(400, "includeGit must be a boolean.");
+    }
+
+    let thinking: ModelThinkingLevel | undefined;
+
+    if (body.thinking !== undefined) {
+        if (!isThinkingLevel(body.thinking)) {
+            throw new HttpError(400, "Invalid thinking level.");
+        }
+
+        thinking = body.thinking;
+    }
+
+    return {
+        raw: body,
+        sessionId,
+        destination: {
+            folder,
+            model,
+            includeGit: body.includeGit,
+            ...(thinking === undefined ? {} : { thinking }),
+        },
+    };
+}
 
 function requireHex32(value: string | undefined, label: string): string {
     if (value === undefined || !HEX_32_RE.test(value)) {
@@ -127,6 +220,92 @@ function isClientGone(route: ApiRequest, signal: AbortSignal): boolean {
     return signal.aborted && (route.response.destroyed || route.response.writableEnded);
 }
 
+interface TransferRequestScope {
+    readonly disconnectSignal: AbortSignal;
+    readonly signal: AbortSignal;
+    readonly isOwnerRevoked: () => boolean;
+    readonly assertLiveOwner: () => void;
+    readonly dispose: () => void;
+}
+
+function ownerRevokedHttpError(): HttpError {
+    return new HttpError(401, "Sign in again.");
+}
+
+function isLiveAdmittedOwner(app: PocketApp, admitted: User): boolean {
+    if (
+        admitted.role !== "owner" ||
+        admitted.sessions !== undefined ||
+        typeof admitted.tokenHash !== "string" ||
+        admitted.tokenHash === ""
+    ) {
+        return false;
+    }
+
+    const live = app.config.userById(admitted.id);
+
+    return (
+        live !== undefined &&
+        live.role === "owner" &&
+        live.sessions === undefined &&
+        live.tokenHash === admitted.tokenHash
+    );
+}
+
+function createTransferRequestScope(route: ApiRequest, admittedOwner: User): TransferRequestScope {
+    const disconnect = disconnectSignal(route.request, route.response);
+    const controller = new AbortController();
+    let ownerRevoked = false;
+    let disposed = false;
+
+    const abortForDisconnect = (): void => {
+        if (!controller.signal.aborted) {
+            controller.abort(disconnect.signal.reason);
+        }
+    };
+
+    const abortForOwnerChange = (): void => {
+        ownerRevoked = true;
+
+        if (!controller.signal.aborted) {
+            controller.abort(ownerRevokedHttpError());
+        }
+    };
+
+    if (disconnect.signal.aborted) {
+        abortForDisconnect();
+    } else {
+        disconnect.signal.addEventListener("abort", abortForDisconnect, { once: true });
+    }
+
+    const unsubOwner = route.app.config.onOwnerChange(abortForOwnerChange);
+
+    if (!isLiveAdmittedOwner(route.app, admittedOwner)) {
+        abortForOwnerChange();
+    }
+
+    return {
+        disconnectSignal: disconnect.signal,
+        signal: controller.signal,
+        isOwnerRevoked: () => ownerRevoked || !isLiveAdmittedOwner(route.app, admittedOwner),
+        assertLiveOwner: () => {
+            if (ownerRevoked || !isLiveAdmittedOwner(route.app, admittedOwner)) {
+                throw ownerRevokedHttpError();
+            }
+        },
+        dispose: () => {
+            if (disposed) {
+                return;
+            }
+
+            disposed = true;
+            unsubOwner();
+            disconnect.signal.removeEventListener("abort", abortForDisconnect);
+            disconnect.dispose();
+        },
+    };
+}
+
 /**
  * Handle `/api/peers/outgoing/*` human relay routes for the owner.
  * Returns `true` when matched and handled, or `false` to let management routes check remaining paths.
@@ -136,9 +315,27 @@ export async function peerRelayRoutes(
     method: string,
     outgoingParts: readonly string[],
 ): Promise<boolean> {
-    if (route.user.role !== "owner") {
+    const liveOwner = route.app.config.userById(route.user.id);
+
+    if (
+        route.user.role !== "owner" ||
+        route.user.sessions !== undefined ||
+        typeof route.user.tokenHash !== "string" ||
+        route.user.tokenHash === "" ||
+        liveOwner === undefined ||
+        liveOwner.role !== "owner" ||
+        liveOwner.sessions !== undefined ||
+        liveOwner.tokenHash !== route.user.tokenHash
+    ) {
         throw new HttpError(403, "Only the owner can do that");
     }
+
+    // Snapshot admitted owner credentials synchronously before any await so in-place tokenHash
+    // rotation on the live config User record cannot mask an authority change.
+    const admittedOwner: User = Object.freeze({
+        ...route.user,
+        tokenHash: route.user.tokenHash,
+    });
 
     const { app, request, response, url } = route;
     const [first, second, third, fourth] = outgoingParts;
@@ -596,6 +793,420 @@ export async function peerRelayRoutes(
                 throw error;
             } finally {
                 disconnect.dispose();
+            }
+        }
+    }
+
+    // Owner-only confirmed idle session transfer routes: /api/peers/outgoing/:linkId/transfer/{preview,confirm}
+    if (second === "transfer" && outgoingParts.length === 3 && method === "POST") {
+        if (request.headers["x-pocket"] !== "1") {
+            throw new HttpError(403, "Only the owner can do that");
+        }
+
+        assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
+
+        // POST /api/peers/outgoing/:linkId/transfer/preview — read-only source preview & confirmationHash
+        if (third === "preview") {
+            const transferScope = createTransferRequestScope(route, admittedOwner);
+
+            try {
+                transferScope.assertLiveOwner();
+
+                const body = await readJson<Record<string, unknown>>(request);
+
+                transferScope.assertLiveOwner();
+
+                const { sessionId, destination } = parseTransferDestinationBody(
+                    body,
+                    TRANSFER_PREVIEW_BODY_KEYS,
+                    "Transfer preview request",
+                );
+                const status = app.peerClient().linkStatus(linkId);
+
+                if (!status.actions.canTransfer) {
+                    throw new PeerProtocolError(
+                        status.actions.capabilitiesKnown
+                            ? "SCOPE_FORBIDDEN"
+                            : "CAPABILITY_REQUIRED",
+                        403,
+                        "This peer link does not currently support confirmed session moves.",
+                    );
+                }
+
+                const preview = await preparePeerTransferSource(app, {
+                    user: admittedOwner,
+                    sessionId,
+                    targetLinkId: linkId,
+                    destination,
+                    signal: transferScope.signal,
+                });
+
+                transferScope.assertLiveOwner();
+
+                if (preview.exportPayload.git !== null && !status.actions.canTransferGit) {
+                    throw new PeerProtocolError(
+                        "CAPABILITY_REQUIRED",
+                        403,
+                        "This peer link does not support Git worktree transfers.",
+                    );
+                }
+
+                if (isClientGone(route, transferScope.disconnectSignal)) {
+                    return true;
+                }
+
+                transferScope.assertLiveOwner();
+
+                json(response, 200, {
+                    source: preview.source,
+                    target: preview.target,
+                    destination: preview.destination,
+                    anchor: preview.anchor,
+                    confirmationHash: preview.confirmationHash,
+                    payloadDigest: hashPeerTransferPayload(preview.exportPayload),
+                    included: preview.included,
+                    excluded: preview.excluded,
+                });
+
+                return true;
+            } catch (error) {
+                if (isClientGone(route, transferScope.disconnectSignal)) {
+                    return true;
+                }
+
+                if (transferScope.isOwnerRevoked()) {
+                    throw ownerRevokedHttpError();
+                }
+
+                throw error;
+            } finally {
+                transferScope.dispose();
+            }
+        }
+
+        // POST /api/peers/outgoing/:linkId/transfer/confirm — fresh drift check, signed send, optional drift-safe archive
+        if (third === "confirm") {
+            const transferScope = createTransferRequestScope(route, admittedOwner);
+
+            try {
+                transferScope.assertLiveOwner();
+
+                const body = await readJson<Record<string, unknown>>(request);
+
+                transferScope.assertLiveOwner();
+
+                const { raw, sessionId, destination } = parseTransferDestinationBody(
+                    body,
+                    TRANSFER_CONFIRM_BODY_KEYS,
+                    "Transfer confirm request",
+                );
+                const confirmationHash = requireHex64(
+                    typeof raw.confirmationHash === "string" ? raw.confirmationHash : undefined,
+                    "confirmationHash",
+                );
+                const operationKey = parsePeerOperationKey(raw.operationKey).token;
+
+                if (raw.archiveSource !== undefined && typeof raw.archiveSource !== "boolean") {
+                    throw new HttpError(400, "archiveSource must be a boolean.");
+                }
+
+                const archiveSource = raw.archiveSource === true;
+                const status = app.peerClient().linkStatus(linkId);
+
+                if (!status.actions.canTransfer) {
+                    throw new PeerProtocolError(
+                        status.actions.capabilitiesKnown
+                            ? "SCOPE_FORBIDDEN"
+                            : "CAPABILITY_REQUIRED",
+                        403,
+                        "This peer link does not currently support confirmed session moves.",
+                    );
+                }
+
+                const fresh = await preparePeerTransferSource(app, {
+                    user: admittedOwner,
+                    sessionId,
+                    targetLinkId: linkId,
+                    destination,
+                    signal: transferScope.signal,
+                });
+
+                transferScope.assertLiveOwner();
+
+                if (fresh.exportPayload.git !== null && !status.actions.canTransferGit) {
+                    throw new PeerProtocolError(
+                        "CAPABILITY_REQUIRED",
+                        403,
+                        "This peer link does not support Git worktree transfers.",
+                    );
+                }
+
+                const hashesMatch = timingSafeEqual(
+                    Buffer.from(fresh.confirmationHash, "hex"),
+                    Buffer.from(confirmationHash, "hex"),
+                );
+
+                if (!hashesMatch) {
+                    throw new PeerProtocolError(
+                        "SOURCE_MODIFIED",
+                        409,
+                        "Source session or Git state changed since preview. Refresh the preview and confirm again.",
+                    );
+                }
+
+                // Final live-owner check before signing/sending the transfer to peer B.
+                transferScope.assertLiveOwner();
+
+                const transferred = await app.peerClient().transferSession(
+                    linkId,
+                    {
+                        operationKey,
+                        folder: destination.folder,
+                        model: destination.model,
+                        ...(destination.thinking === undefined
+                            ? {}
+                            : { thinking: destination.thinking }),
+                        payload: fresh.exportPayload,
+                    },
+                    { signal: transferScope.signal },
+                );
+
+                // Peer B has already committed: NEVER undo/rollback on B, but re-verify live owner
+                // before archiving the local source session or returning transfer details.
+                transferScope.assertLiveOwner();
+
+                let sourceArchived = false;
+                let sourceDriftDetected = false;
+                let nextAction: string | undefined;
+
+                if (archiveSource) {
+                    const archived = await archiveTransferredSourceSession(app, {
+                        user: admittedOwner,
+                        sessionId,
+                        expectedAnchor: fresh.anchor,
+                        signal: transferScope.signal,
+                    });
+
+                    sourceArchived = archived.archived;
+                    sourceDriftDetected = archived.drifted;
+
+                    if (archived.drifted) {
+                        nextAction =
+                            archived.reason ??
+                            "Source session changed while moving; source was preserved unarchived. Review both sessions before archiving manually.";
+                    }
+                }
+
+                if (isClientGone(route, transferScope.disconnectSignal)) {
+                    return true;
+                }
+
+                transferScope.assertLiveOwner();
+
+                json(response, transferred.status === "replayed" ? 200 : 201, {
+                    ok: true,
+                    op: "transfer",
+                    status: transferred.status,
+                    remoteSessionId: transferred.sessionId,
+                    importedEntries: transferred.importedEntries,
+                    ...(transferred.worktreeBranch === undefined
+                        ? {}
+                        : { worktreeBranch: transferred.worktreeBranch }),
+                    sourceArchived,
+                    sourceDriftDetected,
+                    ...(nextAction === undefined ? {} : { nextAction }),
+                    openOnMachine: transferred.openOnMachine,
+                });
+
+                return true;
+            } catch (error) {
+                if (isClientGone(route, transferScope.disconnectSignal)) {
+                    return true;
+                }
+
+                if (transferScope.isOwnerRevoked()) {
+                    throw ownerRevokedHttpError();
+                }
+
+                throw error;
+            } finally {
+                transferScope.dispose();
+            }
+        }
+
+        // POST /api/peers/outgoing/:linkId/transfer/reconcile — strictly read-only signed receipt lookup
+        // (never rebuilds/copies source payloads, never creates a destination session, never auto-archives A)
+        if (third === "reconcile") {
+            const transferScope = createTransferRequestScope(route, admittedOwner);
+
+            try {
+                transferScope.assertLiveOwner();
+
+                const body = await readJson<Record<string, unknown>>(request);
+
+                transferScope.assertLiveOwner();
+
+                if (!isPlainRecord(body)) {
+                    throw new HttpError(400, "Transfer reconcile request must be an object.");
+                }
+
+                assertAllowedKeys(body, TRANSFER_RECONCILE_BODY_KEYS, "Transfer reconcile request");
+
+                // Validate sessionId binding without reading/mutating the local source session.
+                validatePositiveSessionId(body.sessionId);
+
+                const operationKey = parsePeerOperationKey(body.operationKey).token;
+                const hasExplicitIntentHash = body.intentHash !== undefined;
+                const hasDigestFields =
+                    body.payloadDigest !== undefined ||
+                    body.folder !== undefined ||
+                    body.model !== undefined ||
+                    body.thinking !== undefined;
+                let intentHash: string;
+
+                if (hasExplicitIntentHash && !isLowerHex64(body.intentHash)) {
+                    throw new HttpError(400, "Invalid intentHash.");
+                }
+
+                if (hasDigestFields) {
+                    const folder = validatePeerDisplayName(body.folder, "Folder label");
+                    const model = validatePeerModelId(body.model);
+                    let thinking: ModelThinkingLevel | undefined;
+
+                    if (body.thinking !== undefined) {
+                        if (!isThinkingLevel(body.thinking)) {
+                            throw new HttpError(400, "Invalid thinking level.");
+                        }
+
+                        thinking = body.thinking;
+                    }
+
+                    const payloadDigest = requireHex64(
+                        typeof body.payloadDigest === "string" ? body.payloadDigest : undefined,
+                        "payloadDigest",
+                    );
+                    const computed = hashPeerTransferIntentFromDigest({
+                        operationKey,
+                        folder,
+                        model,
+                        ...(thinking === undefined ? {} : { thinking }),
+                        payloadDigest,
+                        role: "person",
+                    });
+
+                    if (hasExplicitIntentHash) {
+                        const matches = timingSafeEqual(
+                            Buffer.from(computed, "hex"),
+                            Buffer.from(body.intentHash as string, "hex"),
+                        );
+
+                        if (!matches) {
+                            throw new HttpError(
+                                400,
+                                "intentHash does not match destination and payloadDigest.",
+                            );
+                        }
+                    }
+
+                    intentHash = computed;
+                } else if (hasExplicitIntentHash) {
+                    intentHash = body.intentHash as string;
+                } else {
+                    throw new HttpError(
+                        400,
+                        "Transfer reconcile request requires intentHash or destination with payloadDigest.",
+                    );
+                }
+
+                const status = app.peerClient().linkStatus(linkId);
+
+                if (status.ceiling.sandboxOnly === true) {
+                    throw new PeerProtocolError(
+                        "WORKSPACE_FORBIDDEN",
+                        403,
+                        "Session transfer to a sandbox-only peer link is not supported.",
+                    );
+                }
+
+                if (
+                    status.ceiling.allowTransfer !== true ||
+                    !status.ceiling.scopes.includes("start")
+                ) {
+                    throw new PeerProtocolError(
+                        "SCOPE_FORBIDDEN",
+                        403,
+                        "This peer link does not currently support confirmed session moves.",
+                    );
+                }
+
+                if (status.actions.capabilitiesKnown && !status.actions.canTransfer) {
+                    throw new PeerProtocolError(
+                        "CAPABILITY_REQUIRED",
+                        403,
+                        "This peer link does not currently support confirmed session moves.",
+                    );
+                }
+
+                transferScope.assertLiveOwner();
+
+                const reconciled = await app.peerClient().reconcileTransferReceipt(
+                    linkId,
+                    {
+                        operationKey,
+                        intentHash,
+                    },
+                    { signal: transferScope.signal },
+                );
+
+                transferScope.assertLiveOwner();
+
+                if (isClientGone(route, transferScope.disconnectSignal)) {
+                    return true;
+                }
+
+                if (!reconciled.found) {
+                    json(response, 404, {
+                        ok: false,
+                        op: "transfer",
+                        found: false,
+                        status: "not_found",
+                        code: "RECEIPT_NOT_FOUND",
+                        error: `No completed move receipt was found on ${reconciled.peerName} for this operation key. No remote session was created.`,
+                    });
+
+                    return true;
+                }
+
+                json(response, 200, {
+                    ok: true,
+                    op: "transfer",
+                    found: true,
+                    reconciled: true,
+                    status: "replayed",
+                    remoteSessionId: reconciled.sessionId,
+                    importedEntries: reconciled.importedEntries,
+                    ...(reconciled.worktreeBranch === undefined
+                        ? {}
+                        : { worktreeBranch: reconciled.worktreeBranch }),
+                    sourceArchived: false,
+                    sourceDriftDetected: false,
+                    nextAction: `Reconciled an existing move receipt on ${reconciled.peerName}. The local source session was preserved unarchived so no local changes are lost; review both sessions before archiving locally.`,
+                    openOnMachine: reconciled.openOnMachine,
+                });
+
+                return true;
+            } catch (error) {
+                if (isClientGone(route, transferScope.disconnectSignal)) {
+                    return true;
+                }
+
+                if (transferScope.isOwnerRevoked()) {
+                    throw ownerRevokedHttpError();
+                }
+
+                throw error;
+            } finally {
+                transferScope.dispose();
             }
         }
     }

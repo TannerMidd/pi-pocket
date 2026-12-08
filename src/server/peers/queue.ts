@@ -40,6 +40,7 @@ import {
     DeletedDoc,
     PeerQueueDoc,
     type PeerQueuedItem,
+    type PeerSandboxBinding,
     SessionsDoc,
     SpendDoc,
     TurnsDoc,
@@ -463,7 +464,12 @@ export interface PeerQueueAuthState {
     readonly sessions: Readonly<
         Record<
             string,
-            { cwd?: string; pip?: string; peerOrigin?: { linkId: string; principalId: string } }
+            {
+                cwd?: string;
+                pip?: string;
+                peerOrigin?: { linkId: string; principalId: string };
+                peerSandbox?: PeerSandboxBinding;
+            }
         >
     >;
     readonly deleted: Readonly<Record<string, { conversations: readonly number[] }>>;
@@ -513,18 +519,47 @@ export function isPeerQueuedItemAuthorizedInTx(
     const sessionId = Number(cid);
     const sidStr = String(sessionId);
     const meta = Object.hasOwn(state.sessions, sidStr) ? state.sessions[sidStr] : undefined;
-    const removed = isDeletedSession(state.deleted, sessionId);
+    const appSubject = app.peerSessionSubject(cid);
+    const removed = appSubject.removed || isDeletedSession(state.deleted, sessionId);
 
-    if (meta === undefined || removed || meta.pip !== undefined) {
+    if (
+        meta === undefined ||
+        removed ||
+        appSubject.isSubagentOrInternal ||
+        appSubject.isPip ||
+        meta.pip !== undefined
+    ) {
         return false;
     }
 
     const metaCwd = typeof meta.cwd === "string" ? meta.cwd.trim() : "";
     const agentCwd = typeof state.agent.cwd === "string" ? state.agent.cwd.trim() : "";
+    const isWorkspace =
+        appSubject.isWorkspace ||
+        (metaCwd !== "" && app.workspaceScheme(metaCwd) !== undefined) ||
+        (agentCwd !== "" && app.workspaceScheme(agentCwd) !== undefined);
+    const peerSandboxLinkId = isWorkspace
+        ? app.verifyPeerSandboxSessionBinding(
+              sessionId,
+              {
+                  cwd: metaCwd,
+                  peerOrigin: meta.peerOrigin,
+                  peerSandbox: meta.peerSandbox,
+              },
+              { metaCwd, agentCwd },
+          )
+        : undefined;
 
     if (
-        (metaCwd !== "" && app.workspaceScheme(metaCwd) !== undefined) ||
-        (agentCwd !== "" && app.workspaceScheme(agentCwd) !== undefined)
+        isWorkspace &&
+        (principal.ceiling.sandboxOnly !== true || peerSandboxLinkId !== principal.linkId)
+    ) {
+        return false;
+    }
+
+    if (
+        principal.ceiling.sandboxOnly === true &&
+        (!isWorkspace || peerSandboxLinkId !== principal.linkId)
     ) {
         return false;
     }
@@ -535,8 +570,9 @@ export function isPeerQueuedItemAuthorizedInTx(
         removed: false,
         isSubagentOrInternal: false,
         isPip: false,
-        isWorkspace: false,
+        isWorkspace,
         peerOrigin: meta.peerOrigin,
+        ...(peerSandboxLinkId === undefined ? {} : { peerSandboxLinkId }),
     };
 
     if (

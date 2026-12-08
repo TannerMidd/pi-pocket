@@ -164,6 +164,26 @@ export const MAX_INVITES = 50;
 export class ConfigStore {
     readonly file: string;
     #config: PocketConfig;
+    readonly #ownerChangeListeners = new Set<() => void>();
+
+    /** Subscribe to owner credential or authority changes (e.g. `rotateOwnerToken`). */
+    onOwnerChange(listener: () => void): () => void {
+        this.#ownerChangeListeners.add(listener);
+
+        return () => {
+            this.#ownerChangeListeners.delete(listener);
+        };
+    }
+
+    #notifyOwnerChanged(): void {
+        for (const listener of [...this.#ownerChangeListeners]) {
+            try {
+                listener();
+            } catch {
+                // Listeners must never block config updates.
+            }
+        }
+    }
 
     constructor(directory: string) {
         mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -656,6 +676,7 @@ export class ConfigStore {
         }
 
         this.save();
+        this.#notifyOwnerChanged();
 
         return token;
     }

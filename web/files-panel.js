@@ -8,9 +8,23 @@ import { useBack } from "./back.js";
 import { DiffReview, KIND_LETTERS, reloadChanges, useChanges, useWidth } from "./diff.js";
 import { loadFiles, suggestFiles } from "./files.js";
 import { FileView } from "./sheets/file.js";
-import { actions, canSteer, closePeople, isWorkspaceUri, panelsBeside, store } from "./store.js";
+import {
+    actions,
+    canSteer,
+    canUploadRemoteFile,
+    closePeople,
+    isRemoteWorkspace,
+    notify,
+    panelsBeside,
+    remoteRelativePath,
+    remoteWorkspaceGeneration,
+    remoteWorkspaceMachine,
+    remoteWorkspacePath,
+    store,
+} from "./store.js";
 import {
     dragWidth,
+    formatBytes,
     html,
     Icon,
     Loader,
@@ -24,13 +38,48 @@ import {
 const WIDTH_KEY = "pocket.filesWidth";
 /** Tree and viewer side by side from this width of the tile; one at a time below it. */
 const SIDE_BY_SIDE = 600;
+/** Hard client-side display ceiling matching server's 10 MiB explicit remote upload limit. */
+const MAX_REMOTE_UPLOAD_BYTES = 10 * 1024 * 1024;
 
-/** The tile is for people who can steer: the viewer reads local files as Pi would. */
-export const filesAvailable = () =>
-    canSteer() &&
-    store.state.conversationId !== null &&
-    !isWorkspaceUri(store.state.view.agent?.cwd) &&
-    !isWorkspaceUri(store.state.view.conversation?.cwd);
+function isUnknownUploadOutcome(error) {
+    const status = error?.status;
+
+    return status === undefined || status === 0 || status >= 502;
+}
+
+function sanitizeDisplayFilename(raw) {
+    const base = String(raw ?? "")
+        .split(/[\\/]/)
+        .pop();
+    const cleaned = (base ?? "")
+        .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    if (cleaned === "" || cleaned === "." || cleaned === "..") {
+        return "upload";
+    }
+
+    return cleaned.slice(0, 80);
+}
+
+/**
+ * The tile is for people who can steer in a local workspace, or an eligible live owner in a remote
+ * workspace whose view advertises `workspaceRead.files`.
+ */
+export const filesAvailable = () => {
+    const state = store.state;
+
+    if (state.conversationId === null) {
+        return false;
+    }
+
+    if (isRemoteWorkspace(state)) {
+        return Boolean(state.view.workspaceRead?.files);
+    }
+
+    return canSteer();
+};
 
 /** Show or hide the tile. It takes the Browser and People panels' place. */
 export function setFilesOpen(open, tab) {
@@ -77,10 +126,46 @@ function setTab(tab) {
 
 // ─── The tree ──────────────────────────────────────────────────────────────────────
 
-/** Folders' entries, per conversation and folder, kept while the tile is open again and again. */
+/** Folders' entries, per scope and folder, kept while the tile is open again and again. */
 const folders = new Map();
 /** How many folders are kept: the oldest go first. */
 const FOLDERS_KEPT = 300;
+
+function folderScopeKey(state = store.state) {
+    const id = state.conversationId;
+    const cwd = state.view.agent?.cwd ?? state.view.conversation?.cwd ?? "";
+    const read = isRemoteWorkspace(state) ? Boolean(state.view.workspaceRead?.files) : "local";
+    const gen = remoteWorkspaceGeneration(state);
+    const branch = isRemoteWorkspace(state) ? JSON.stringify(state.view.branch ?? null) : "";
+
+    return `${id}\u0000${cwd}\u0000${state.me?.id ?? ""}\u0000${state.me?.role ?? ""}\u0000${read}\u0000${gen}\u0000${branch}`;
+}
+
+function clearFoldersFor(conversationId = null) {
+    if (conversationId === null || conversationId === undefined) {
+        folders.clear();
+
+        return;
+    }
+
+    const prefix = `${conversationId}\u0000`;
+
+    for (const key of folders.keys()) {
+        if (key.startsWith(prefix)) {
+            folders.delete(key);
+        }
+    }
+}
+
+if (typeof addEventListener === "function") {
+    addEventListener("pocket:workspaceClear", (event) => {
+        clearFoldersFor(event.detail?.conversationId ?? null);
+    });
+    addEventListener("pocket:signedOut", () => {
+        folders.clear();
+    });
+}
+
 /** Folders the tree shows open, per conversation: kept for the tab, so a reload keeps the tree as it was. */
 const expandedKey = (id) => `pocket.filesTree.${id}`;
 
@@ -107,8 +192,8 @@ function readExpanded(id) {
 const HIDDEN = new Set([".git"]);
 
 /** A folder's entries, `{ entries, truncated }` or `{ entries, error }`: the kept ones at once, then read again. */
-function useFolder(id, path, version) {
-    const key = `${id}\u0000${path}`;
+function useFolder(id, path, version, scopeKey) {
+    const key = `${scopeKey}\u0000${path}`;
     const [state, setState] = useState(() => folders.get(key) ?? null);
 
     useEffect(() => {
@@ -116,29 +201,36 @@ function useFolder(id, path, version) {
 
         if (folders.has(key)) {
             setState(folders.get(key));
+        } else {
+            setState(null);
         }
 
         actions.view(path).then(
             (folder) => {
+                if (!live || store.state.conversationId !== id || folderScopeKey() !== scopeKey) {
+                    return;
+                }
+
                 const entries =
                     folder.kind === "folder"
                         ? folder.entries.filter((entry) => !HIDDEN.has(entry.name))
                         : [];
                 const next = { entries, truncated: folder.truncated === true };
 
-                // A later read may have answered first: only the latest is kept.
-                if (live) {
-                    folders.delete(key);
+                folders.delete(key);
 
-                    if (folders.size >= FOLDERS_KEPT) {
-                        folders.delete(folders.keys().next().value);
-                    }
+                if (folders.size >= FOLDERS_KEPT) {
+                    folders.delete(folders.keys().next().value);
+                }
 
-                    folders.set(key, next);
-                    setState(next);
+                folders.set(key, next);
+                setState(next);
+            },
+            (failure) => {
+                if (live && store.state.conversationId === id && folderScopeKey() === scopeKey) {
+                    setState({ entries: [], error: failure.message });
                 }
             },
-            (failure) => live && setState({ entries: [], error: failure.message }),
         );
 
         return () => {
@@ -151,7 +243,7 @@ function useFolder(id, path, version) {
 
 /** One folder's entries in the tree, and the open folders under it. */
 function TreeFolder({ path, depth, ctx }) {
-    const folder = useFolder(ctx.id, path, ctx.version);
+    const folder = useFolder(ctx.id, path, ctx.version, ctx.scopeKey);
 
     if (folder === null) {
         return html`<div class="ft-row muted" style=${`--depth:${depth}`}>…</div>`;
@@ -168,7 +260,7 @@ function TreeFolder({ path, depth, ctx }) {
     }
 
     return html`${folder.entries.map((entry) => {
-        const full = `${path}/${entry.name}`;
+        const full = path === "." ? entry.name : `${path}/${entry.name}`;
         const open = entry.dir && ctx.expanded.has(full);
         const change = ctx.changed.get(full);
         const inside = entry.dir && ctx.changedDirs.has(full);
@@ -183,7 +275,7 @@ function TreeFolder({ path, depth, ctx }) {
                 data-path=${full}
                 title=${entry.name}
                 onClick=${(event) =>
-                    revealAsked(event)
+                    !ctx.remote && revealAsked(event)
                         ? revealFile(full)
                         : entry.dir
                           ? ctx.toggle(full)
@@ -210,7 +302,7 @@ function TreeFolder({ path, depth, ctx }) {
 }
 
 /** Files across the whole folder that match what was typed, as the @ menu matches them. */
-function Matches({ query, root, onPick }) {
+function Matches({ query, root, remote, onPick }) {
     const found = suggestFiles(query);
 
     if (found.loading && found.items.length === 0) {
@@ -222,22 +314,25 @@ function Matches({ query, root, onPick }) {
     }
 
     return html`<div class="ft-matches" role="listbox">
-        ${found.items.map(
-            (entry) => html`<button
+        ${found.items.map((entry) => {
+            const clean = entry.path.replace(/\/$/, "");
+            const target = remote ? clean : `${root}/${clean}`;
+
+            return html`<button
                 type="button"
                 class="ft-row match"
                 role="option"
-                data-path=${`${root}/${entry.path.replace(/\/$/, "")}`}
+                data-path=${target}
                 onClick=${(event) =>
-                    revealAsked(event)
+                    !remote && revealAsked(event)
                         ? revealFile(event.currentTarget.dataset.path)
                         : onPick(event.currentTarget.dataset.path, entry.dir)}
             >
                 <${Icon} name=${entry.dir ? "folder" : "file"} size=${14} />
                 <span class="ft-name"><${Marked} text=${entry.name} hits=${entry.nameHits} /></span>
                 <span class="ft-parent"><${Marked} text=${entry.parent} hits=${entry.parentHits} /></span>
-            </button>`,
-        )}
+            </button>`;
+        })}
     </div>`;
 }
 
@@ -294,10 +389,27 @@ if (savedWidth > 0) {
 function FilesTab({ changes, covering }) {
     const { conversationId: id, view, server, filesTarget } = store.state;
     const root = view.agent?.cwd ?? view.conversation?.cwd ?? "";
-    const [expanded, setExpanded] = useState(() => readExpanded(id));
-    const [selected, setSelectedState] = useState(() => readOpen(id));
+    const remote = isRemoteWorkspace();
+    const treeRoot = remote ? "." : root;
+    const scopeKey = folderScopeKey();
+    const uploadAllowed = remote && canUploadRemoteFile();
+    const machine = remote ? remoteWorkspaceMachine(root) : "";
+    const sessionRemotePath = remote ? remoteWorkspacePath(root).replace(/\/+$/, "") : "";
+    const targetFolderRel = `.pi-pocket-uploads/session-${id}`;
+    const targetFolderDisplay =
+        sessionRemotePath !== ""
+            ? `${sessionRemotePath}/${targetFolderRel}/`
+            : `${targetFolderRel}/`;
+    const [expanded, setExpanded] = useState(() => (remote ? new Set() : readExpanded(id)));
+    const [selected, setSelectedState] = useState(() => (remote ? null : readOpen(id)));
     const [query, setQuery] = useState("");
     const [version, setVersion] = useState(0);
+    const [pendingUpload, setPendingUpload] = useState(null);
+    const [uploadingRemote, setUploadingRemote] = useState(false);
+    const [uploadResult, setUploadResult] = useState(null);
+    const [uploadNotice, setUploadNotice] = useState(null);
+    const uploadInputRef = useRef(null);
+    const uploadAbortRef = useRef(null);
     // Another branch has other files: the tree and the open file are read again when it changes.
     const head = JSON.stringify(view.branch);
     const ref = useRef(null);
@@ -306,22 +418,166 @@ function FilesTab({ changes, covering }) {
     const handled = useRef(filesTarget?.n ?? 0);
     const picks = useRef(0);
 
-    const setSelected = (next) => {
-        if (next) {
-            sessionStorage.setItem(openKey(id), JSON.stringify({ path: next.path }));
+    // Abort and clear pending remote upload UI when conversation, folder, generation, account, or capabilities change.
+    useEffect(() => {
+        uploadAbortRef.current?.abort();
+        uploadAbortRef.current = null;
+        setPendingUpload(null);
+        setUploadingRemote(false);
+        setUploadResult(null);
+        setUploadNotice(null);
+    }, [scopeKey, uploadAllowed]);
+
+    useEffect(() => {
+        return () => {
+            uploadAbortRef.current?.abort();
+            uploadAbortRef.current = null;
+        };
+    }, []);
+
+    const refreshTree = () => {
+        folders.clear();
+        setVersion((current) => current + 1);
+        reloadChanges(id);
+    };
+
+    const handlePickRemoteUpload = (event) => {
+        const file = event.currentTarget.files?.[0] ?? null;
+
+        event.currentTarget.value = "";
+
+        if (!file || !uploadAllowed) {
+            return;
+        }
+
+        setUploadResult(null);
+        setUploadNotice(null);
+
+        if (file.size > MAX_REMOTE_UPLOAD_BYTES) {
+            setPendingUpload(null);
+            setUploadNotice({
+                kind: "error",
+                message: `Files uploaded to a remote session can be up to ${formatBytes(MAX_REMOTE_UPLOAD_BYTES)}.`,
+            });
+
+            return;
+        }
+
+        setPendingUpload({
+            file,
+            label: sanitizeDisplayFilename(file.name),
+            size: file.size,
+            cwd: root,
+            generation: remoteWorkspaceGeneration(),
+        });
+    };
+
+    const handleConfirmRemoteUpload = async () => {
+        if (!pendingUpload || uploadingRemote || !uploadAllowed) {
+            return;
+        }
+
+        const currentGeneration = remoteWorkspaceGeneration();
+
+        if (!currentGeneration || pendingUpload.cwd !== root) {
+            setPendingUpload(null);
+            setUploadNotice({
+                kind: "error",
+                message:
+                    "This session or remote machine changed before upload started. Choose the file again.",
+            });
+
+            return;
+        }
+
+        const controller = new AbortController();
+
+        uploadAbortRef.current = controller;
+        setUploadingRemote(true);
+        setUploadNotice(null);
+        setUploadResult(null);
+
+        try {
+            const result = await actions.remoteUpload(
+                pendingUpload.file,
+                { cwd: pendingUpload.cwd, generation: pendingUpload.generation },
+                { signal: controller.signal, id },
+            );
+
+            if (store.state.conversationId !== id) {
+                return;
+            }
+
+            setPendingUpload(null);
+            setUploadResult(result);
+            refreshTree();
+            notify("info", `Uploaded to ${result.relativePath}`);
+        } catch (failure) {
+            if (store.state.conversationId !== id) {
+                return;
+            }
+
+            if (failure?.name === "AbortError") {
+                setUploadNotice({
+                    kind: "cancelled",
+                    message:
+                        "Upload cancelled. Refresh Files to check whether anything appeared in the session upload folder.",
+                });
+
+                return;
+            }
+
+            setPendingUpload(null);
+
+            if (isUnknownUploadOutcome(failure)) {
+                const message = `Connection dropped while uploading to ${machine || "the remote machine"}. Outcome is unknown: do not retry automatically; refresh Files to check ${targetFolderRel}/ first.`;
+
+                setUploadNotice({ kind: "unknown", message });
+                notify("error", message);
+            } else {
+                const message =
+                    failure?.message || "Could not upload that file to the remote machine.";
+
+                setUploadNotice({ kind: "error", message });
+                notify("error", message);
+            }
+        } finally {
+            if (uploadAbortRef.current === controller) {
+                uploadAbortRef.current = null;
+            }
+
+            setUploadingRemote(false);
+        }
+    };
+
+    const handleCancelRemoteUpload = () => {
+        if (uploadingRemote) {
+            uploadAbortRef.current?.abort();
         } else {
-            sessionStorage.removeItem(openKey(id));
+            setPendingUpload(null);
+        }
+    };
+
+    const setSelected = (next) => {
+        if (!remote) {
+            if (next) {
+                sessionStorage.setItem(openKey(id), JSON.stringify({ path: next.path }));
+            } else {
+                sessionStorage.removeItem(openKey(id));
+            }
         }
 
         setSelectedState(next);
     };
 
-    /** Change which folders are open, and keep that for the tab. */
+    /** Change which folders are open, and keep that for the tab (local sessions only). */
     const update = (change) =>
         setExpanded((before) => {
             const next = change(before);
 
-            sessionStorage.setItem(expandedKey(id), JSON.stringify([...next]));
+            if (!remote) {
+                sessionStorage.setItem(expandedKey(id), JSON.stringify([...next]));
+            }
 
             return next;
         });
@@ -343,6 +599,29 @@ function FilesTab({ changes, covering }) {
 
     /** Open the folders down to a path, and with `self` the path itself, so the tree shows it. */
     const reveal = (path, self = false) => {
+        if (remote) {
+            const clean = path.replace(/^\.\//, "").replace(/^\/+/, "");
+
+            if (clean === "" || clean === ".") {
+                return;
+            }
+
+            const parts = clean.split("/").filter(Boolean);
+
+            update((before) => {
+                const next = new Set(before);
+
+                for (let index = 1; index <= parts.length - (self ? 0 : 1); index++) {
+                    next.add(parts.slice(0, index).join("/"));
+                }
+
+                return next;
+            });
+            scrollToRow(clean);
+
+            return;
+        }
+
         if (!path.startsWith(`${root}/`)) {
             return;
         }
@@ -387,6 +666,20 @@ function FilesTab({ changes, covering }) {
     useEffect(() => {
         if (filesTarget && filesTarget.n !== handled.current && root !== "") {
             handled.current = filesTarget.n;
+
+            if (remote) {
+                const sessionPath = remoteWorkspacePath(root).replace(/\/+$/, "");
+                const raw = filesTarget.path.replace(/^\.\//, "");
+                const target =
+                    sessionPath && raw.startsWith(`${sessionPath}/`)
+                        ? raw.slice(sessionPath.length + 1)
+                        : raw;
+
+                pick(target, filesTarget.line, filesTarget.from);
+
+                return;
+            }
+
             const absolute = filesTarget.path.startsWith("/")
                 ? filesTarget.path
                 : filesTarget.path.startsWith("~/") && server?.home
@@ -395,7 +688,7 @@ function FilesTab({ changes, covering }) {
 
             pick(absolute, filesTarget.line, filesTarget.from);
         }
-    }, [filesTarget?.n, root]);
+    }, [filesTarget?.n, root, remote]);
 
     useEffect(() => {
         if (query !== "") {
@@ -466,7 +759,9 @@ function FilesTab({ changes, covering }) {
 
     if (changes?.repo) {
         for (const file of changes.files) {
-            const full = `${changes.repo.root}/${file.path}`;
+            const full = remote
+                ? remoteRelativePath(changes.repo.root, root, file.path)
+                : `${changes.repo.root}/${file.path}`;
 
             changed.set(full, file.kind);
 
@@ -478,6 +773,8 @@ function FilesTab({ changes, covering }) {
 
     const ctx = {
         id,
+        remote,
+        scopeKey,
         expanded,
         selected: selected?.path,
         changed,
@@ -569,27 +866,154 @@ function FilesTab({ changes, covering }) {
                 >
                     <${Icon} name="collapse" size=${15} />
                 </button>
+                ${
+                    uploadAllowed &&
+                    html`<input
+                            ref=${uploadInputRef}
+                            type="file"
+                            data-part="remote-upload-input"
+                            hidden
+                            onChange=${handlePickRemoteUpload}
+                        />
+                        <button
+                            class="icon-button"
+                            type="button"
+                            data-part="remote-upload-trigger"
+                            title="Upload file to this remote session folder"
+                            aria-label="Upload file to remote"
+                            disabled=${uploadingRemote}
+                            onClick=${() => uploadInputRef.current?.click()}
+                        >
+                            <${Icon} name="upload" size=${15} />
+                        </button>`
+                }
                 <button
                     class="icon-button"
                     type="button"
                     title="Look again"
                     aria-label="Refresh"
-                    onClick=${() => {
-                        folders.clear();
-                        setVersion(version + 1);
-                        reloadChanges(id);
-                    }}
+                    onClick=${refreshTree}
                 >
                     <${Icon} name="reload" size=${15} />
                 </button>
             </div>
+            ${
+                uploadAllowed &&
+                pendingUpload &&
+                html`<div
+                    class="remote-confirm remote-upload-card"
+                    data-part="remote-upload-confirm-card"
+                    role="region"
+                    aria-label="Confirm remote file upload"
+                >
+                    <p class="small">
+                        <strong>Upload to remote machine <code>${machine || "ssh"}</code>?</strong>
+                    </p>
+                    <p class="small">
+                        File: <code>${pendingUpload.label}</code> (${formatBytes(pendingUpload.size)})
+                    </p>
+                    <p class="small muted">
+                        Destination folder: <code>${targetFolderDisplay}</code>
+                    </p>
+                    <p class="small muted">
+                        Saved with a server-generated filename (0700 folder, 0600 file, never overwrites). Not sent to the model automatically and never opened or run.
+                    </p>
+                    ${
+                        view.live.busy &&
+                        html`<p class="err small">
+                            Pi is working here: wait for it, or stop it, before uploading a file to the remote machine.
+                        </p>`
+                    }
+                    <div class="remote-confirm-actions">
+                        <button
+                            type="button"
+                            class="chip"
+                            data-part="remote-upload-confirm"
+                            disabled=${uploadingRemote || view.live.busy}
+                            onClick=${handleConfirmRemoteUpload}
+                        >
+                            ${uploadingRemote ? "Uploading…" : "Upload to remote"}
+                        </button>
+                        <button
+                            type="button"
+                            class="chip"
+                            data-part="remote-upload-cancel"
+                            onClick=${handleCancelRemoteUpload}
+                        >
+                            Cancel
+                        </button>
+                    </div>
+                </div>`
+            }
+            ${
+                uploadAllowed &&
+                uploadResult &&
+                html`<div
+                    class="remote-confirm remote-confirm-notice"
+                    data-part="remote-upload-result"
+                    role="status"
+                >
+                    <p class="small">
+                        Uploaded <code>${uploadResult.originalLabel}</code> (${formatBytes(uploadResult.size)}) to <code>${uploadResult.relativePath}</code>.
+                    </p>
+                    <p class="small muted">
+                        Stored privately on <code>${machine || "ssh"}</code>; not sent to the model, opened, or run.
+                    </p>
+                    <div class="remote-confirm-actions">
+                        <button
+                            type="button"
+                            class="chip"
+                            onClick=${() => setUploadResult(null)}
+                        >
+                            Dismiss
+                        </button>
+                    </div>
+                </div>`
+            }
+            ${
+                uploadAllowed &&
+                uploadNotice &&
+                html`<div
+                    class="remote-confirm remote-confirm-notice"
+                    data-part="remote-upload-notice"
+                    data-kind=${uploadNotice.kind}
+                    role="status"
+                >
+                    <p class="err small">${uploadNotice.message}</p>
+                    <div class="remote-confirm-actions">
+                        ${
+                            (uploadNotice.kind === "unknown" ||
+                                uploadNotice.kind === "cancelled") &&
+                            html`<button
+                                type="button"
+                                class="chip"
+                                data-part="remote-upload-refresh"
+                                onClick=${() => {
+                                    setUploadNotice(null);
+                                    refreshTree();
+                                }}
+                            >
+                                Refresh Files
+                            </button>`
+                        }
+                        <button
+                            type="button"
+                            class="chip"
+                            onClick=${() => setUploadNotice(null)}
+                        >
+                            Dismiss
+                        </button>
+                    </div>
+                </div>`
+            }
             <div class="ft-tree" role="tree" aria-label="Files" onKeyDown=${onTreeKey}>
                 ${
                     query === ""
-                        ? html`<${TreeFolder} path=${root} depth=${0} ctx=${ctx} />`
+                        ? html`<${TreeFolder} path=${treeRoot} depth=${0} ctx=${ctx} />`
                         : html`<${Matches}
                               query=${query}
-                              root=${root}
+                              root=${treeRoot}
+                              remote=${remote}
                               onPick=${(path, dir) => {
                                   setQuery("");
 
@@ -665,8 +1089,13 @@ export function FilesPanel(props) {
 }
 
 function FilesPanelContent({ leaving = false }) {
-    const { filesTab, view, server } = store.state;
+    const { conversationId: id, filesTab, view, server } = store.state;
     const root = view.agent?.cwd ?? view.conversation?.cwd ?? "";
+    const remote = isRemoteWorkspace();
+    const rootLabel = remote
+        ? shortPath(remoteWorkspacePath(root) || root)
+        : shortPath(root, server?.home);
+    const panelKey = `${id}:${root}:${remote ? Boolean(view.workspaceRead?.files) : "local"}`;
     const { changes } = useChanges(true);
     // Pi's edits git does not list count too: outside a repository, they are all there is.
     const count = changes ? changes.files.length + changes.piOnly.length : 0;
@@ -721,7 +1150,7 @@ function FilesPanelContent({ leaving = false }) {
                     ${count > 0 && html`<span class="files-count">${count}</span>`}
                 </button>
             </div>
-            <span class="files-root" title=${root}>${shortPath(root, server?.home)}</span>
+            <span class="files-root" title=${remote ? rootLabel : root}>${rootLabel}</span>
             ${
                 beside &&
                 html`<button
@@ -736,7 +1165,7 @@ function FilesPanelContent({ leaving = false }) {
             }
         </header>
         <div class="files-body" role="tabpanel" aria-label="Files" hidden=${filesTab !== "files"}>
-            <${FilesTab} changes=${changes} covering=${!beside && !leaving} />
+            <${FilesTab} key=${panelKey} changes=${changes} covering=${!beside && !leaving} />
         </div>
         <div
             class="files-body"
@@ -744,7 +1173,11 @@ function FilesPanelContent({ leaving = false }) {
             aria-label="Changes"
             hidden=${filesTab !== "changes"}
         >
-            <${DiffReview} active=${filesTab === "changes"} covering=${!beside && !leaving} />
+            <${DiffReview}
+                key=${panelKey}
+                active=${filesTab === "changes"}
+                covering=${!beside && !leaving}
+            />
         </div>
     </section>`;
 }

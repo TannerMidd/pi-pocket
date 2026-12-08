@@ -234,6 +234,8 @@ function pairSigBFrame(
         ceiling.maxMessagesPerHour,
         ceiling.allowAgents,
         ...(ceiling.allowWorktree === true ? [true] : []),
+        ...(ceiling.allowTransfer === true ? ["allowTransfer", true] : []),
+        ...(ceiling.sandboxOnly === true ? ["sandboxOnly", true] : []),
     ]);
 }
 

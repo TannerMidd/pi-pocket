@@ -24291,6 +24291,25 @@ button.live-why.open {
     opacity: 0.5;
 }
 
+.remote-confirm {
+    padding: 0.55rem 0.75rem;
+    border-bottom: 1px solid var(--hair);
+    background: var(--surface-2, var(--bg-soft));
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.remote-confirm p {
+    margin: 0;
+}
+
+.remote-confirm-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+}
+
 /* Subagents bar waiting state & Dismiss button */
 .agents-bar.waiting {
     border-color: var(--warn-line, var(--warn));

@@ -13,12 +13,25 @@ import { personStorage } from "./person-storage.js";
 import { notesDrafts } from "./notes-drafts.js";
 import { layoutPatch } from "./panel-layout.js";
 import {
+    canCreateOrTrackBranch,
+    canRevertWorkspaceChange,
+    canSwitchLocalBranch,
+    canUploadRemoteFile,
+    clearWorkspaceReadCaches,
     emptyView,
+    isRemoteWorkspace,
     isUnread,
+    isWorkspaceUri,
     keptReply,
     openId,
     opened,
     peopleFor,
+    remoteRelativePath,
+    remoteWorkspaceGeneration,
+    remoteWorkspaceMachine,
+    remoteWorkspacePath,
+    remoteWorkspaceRead,
+    remoteWorkspaceWrite,
     routeConversation,
     routeOver,
     setUnread,
@@ -28,6 +41,7 @@ import {
     transport,
     uid,
     workspaceOrder,
+    workspaceWritable,
 } from "./store-state.js";
 import { api, changingAccount, stopRequests } from "./api-client.js";
 import { attempt, chatNotices, dismiss, holdNotice, notify } from "./notices.js";
@@ -108,10 +122,15 @@ export {
     actions,
     api,
     attempt,
+    canCreateOrTrackBranch,
+    canRevertWorkspaceChange,
     canSteer,
+    canSwitchLocalBranch,
     canToggleTurns,
+    canUploadRemoteFile,
     chatLogShown,
     chatReadStored,
+    clearWorkspaceReadCaches,
     closePeople,
     closeSheet,
     closeSignIn,
@@ -125,8 +144,10 @@ export {
     holdNotice,
     insertIntoComposer,
     isLoaded,
+    isRemoteWorkspace,
     isRow,
     isUnread,
+    isWorkspaceUri,
     loadedFrom,
     loadEarlier,
     markChatRead,
@@ -137,6 +158,12 @@ export {
     panelsBeside,
     peopleDocked,
     quoteReply,
+    remoteRelativePath,
+    remoteWorkspaceGeneration,
+    remoteWorkspaceMachine,
+    remoteWorkspacePath,
+    remoteWorkspaceRead,
+    remoteWorkspaceWrite,
     revealEntry,
     scoped,
     serverClockOffset,
@@ -154,14 +181,8 @@ export {
     uid,
     viewSynced,
     workspaceOrder,
+    workspaceWritable,
 };
-
-/**
- * Whether `path` is a workspace address (`ssh://host/path`, `gondolin://...`), matching `workspaceScheme` in
- * `src/server/paths.ts` (a scheme of at least two characters followed by `://`).
- */
-export const isWorkspaceUri = (path) =>
-    typeof path === "string" && /^[a-z][a-z0-9+.-]+:\/\//i.test(path);
 
 // The modules above reach the connection through `transport`: they cannot import this module.
 Object.assign(transport, { connect, reconnectNow });
@@ -186,6 +207,7 @@ function reloadAccount(to) {
     }
 
     stopRequests();
+    clearWorkspaceReadCaches();
     personStorage.identify(null);
     notesDrafts.clear();
     forgetInserts();
@@ -465,10 +487,19 @@ const handlers = {
     missing: (data) => {
         keptViews.delete(data.conversationId);
         dropFromDevice(data.conversationId);
+        clearWorkspaceReadCaches(data.conversationId);
         store.set((state) => ({
             // Said of a session this tab has since left (`show`), it is not what the tab shows.
             ...(state.conversationId === data.conversationId
-                ? { missing: data.message, holding: null }
+                ? {
+                      missing: data.message,
+                      holding: null,
+                      filesOpen: false,
+                      filesTarget: null,
+                      ...(state.sheet?.type === "file" || state.sheet?.type === "branch"
+                          ? { sheet: null }
+                          : {}),
+                  }
                 : {}),
             ...(state.view.conversation?.id === data.conversationId ? { view: emptyView() } : {}),
         }));
@@ -1135,7 +1166,15 @@ export function navigate(
         return;
     }
 
+    const previousId = store.state.conversationId;
+    const leavingRemote = isRemoteWorkspace(store.state);
+
     keepView(store.state.view);
+
+    if (leavingRemote && previousId !== null) {
+        clearWorkspaceReadCaches(previousId);
+    }
+
     store.set((state) => ({
         ...(route ? { over } : {}),
         conversationId,
@@ -1143,6 +1182,7 @@ export function navigate(
         ...peopleFor(conversationId),
         ...keptReply(state, conversationId, route ? over : state.over),
         ...layoutPatch(layoutFor(conversationId)),
+        filesTarget: null,
         browser: null,
         history: null,
         missing: null,

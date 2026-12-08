@@ -3,7 +3,7 @@
 // remote peer origin directly from the browser (all traffic goes through A's `/api/peers/*` routes).
 import { api } from "./api-client.js";
 import { onPageVisibility, pageVisible } from "./host.js";
-import { store, uid } from "./store-state.js";
+import { clearWorkspaceReadCaches, store, uid } from "./store-state.js";
 
 /** Shell-equivalent trust warning required on both B offer and A connect pairing forms (§A, §G). */
 export const PEER_SHELL_WARNING =
@@ -311,7 +311,40 @@ export const peersApi = {
             `peers/outgoing/${encodeURIComponent(linkId)}/approvals/${encodeURIComponent(challenge)}`,
             payload,
         ),
+    transferPreview: (linkId, payload) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/transfer/preview`, payload),
+    transferConfirm: (linkId, payload) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/transfer/confirm`, payload),
+    transferReconcile: (linkId, payload) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/transfer/reconcile`, payload),
 };
+
+export const PENDING_TRANSFER_STORAGE_PREFIX = "pocket.peerTransfer.pending.v1.";
+
+/** Remove all saved nonsecret pending-transfer reconciliation handles for this browser tab. */
+export function clearPendingPeerTransfers() {
+    try {
+        if (typeof sessionStorage === "undefined") {
+            return;
+        }
+
+        const keys = [];
+
+        for (let index = 0; index < sessionStorage.length; index += 1) {
+            const key = sessionStorage.key(index);
+
+            if (key !== null && key.startsWith(PENDING_TRANSFER_STORAGE_PREFIX)) {
+                keys.push(key);
+            }
+        }
+
+        for (const key of keys) {
+            sessionStorage.removeItem(key);
+        }
+    } catch {
+        // Storage may be unavailable or blocked; nothing to clear.
+    }
+}
 
 // ─── Non-blocking background peer list state (owner-only, memory-only) ──────────
 
@@ -350,11 +383,16 @@ export function clearPeersState({ closeSheets = true } = {}) {
         inFlightController = null;
     }
 
+    if (closeSheets) {
+        clearPendingPeerTransfers();
+    }
+
     const state = store.state;
     const sheetType = state.sheet?.type;
     const isPeerSheet =
         sheetType === "machines" ||
         sheetType === "peer-start" ||
+        sheetType === "peer-transfer" ||
         (sheetType === "ext" &&
             state.sheet?.module === "remote-machines" &&
             state.sheet?.sheetId === "machines");
@@ -535,11 +573,14 @@ export function openPeerSession(linkId, sessionId) {
         return;
     }
 
+    clearWorkspaceReadCaches();
     store.set({
         peerSession: { linkId, sessionId: Number(sessionId) },
         board: false,
         page: null,
         family: null,
+        filesOpen: false,
+        filesTarget: null,
         drawer: false,
         sheet: null,
     });
@@ -548,6 +589,7 @@ export function openPeerSession(linkId, sessionId) {
 /** Leave the relayed peer session view back to the underlying local session or home screen. */
 export function closePeerSession() {
     if (store.state.peerSession !== null) {
+        clearWorkspaceReadCaches();
         store.set({ peerSession: null });
     }
 }

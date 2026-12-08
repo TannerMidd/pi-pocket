@@ -149,6 +149,7 @@ export interface PeerAgentStartResult {
     readonly title: string;
     readonly submissionId?: string;
     readonly worktreeBranch?: string;
+    readonly sandboxed?: true;
     readonly replayed: boolean;
     /** True when durable run-end automatic reporting is armed for this remote worker. */
     readonly answers: boolean;
@@ -242,6 +243,7 @@ export interface PeerOwnedWorkerListItem {
     readonly step: string | null;
     readonly updatedAt: number;
     readonly worktreeBranch?: string;
+    readonly sandboxed?: true;
 }
 
 function sha256Hex(bytes: Buffer): string {
@@ -576,7 +578,7 @@ export function formatOwnedPeerWorkerLine(item: PeerOwnedWorkerListItem): string
         quoted(item.title, 120),
         `on ${quoted(item.machine, 80)}`,
         formatOwnedWorkerStatus(item),
-        `folder ${quoted(item.folder, 80)}`,
+        item.sandboxed === true ? "sandbox-only" : `folder ${quoted(item.folder, 80)}`,
         ...(item.worktreeBranch === undefined ? [] : [`branch ${item.worktreeBranch}`]),
         item.model,
         ...(item.archived ? ["archived"] : []),
@@ -1406,10 +1408,30 @@ export class PeerAgentSessionsService {
 
         const worktree = request.worktree === true;
         const link = resolveOutgoingPeerMachine(this.#app, request.on);
+        const sandboxOnly = link.ceiling.sandboxOnly === true;
         const message = validateAgentMessageText(request.message, "Start message");
         const title = validateOptionalStartTitle(request.title);
         const thinking = validateOptionalThinking(request.thinking);
-        const folder = resolveStartFolderLabel(request.folder, link);
+
+        if (sandboxOnly) {
+            if (request.folder !== undefined) {
+                throw new PeerProtocolError(
+                    "FOLDER_FORBIDDEN",
+                    403,
+                    "Sandbox-only peer links do not allow host folder selections.",
+                );
+            }
+
+            if (worktree) {
+                throw new PeerProtocolError(
+                    "FOLDER_FORBIDDEN",
+                    403,
+                    "Sandbox-only peer links do not allow host git worktrees.",
+                );
+            }
+        }
+
+        const folder = sandboxOnly ? "sandbox" : resolveStartFolderLabel(request.folder, link);
         const model = await resolveStartModelSpec(
             this.#app,
             sourceConversationId,
@@ -1580,6 +1602,7 @@ export class PeerAgentSessionsService {
                 ...(reserved.result.worktreeBranch === undefined
                     ? {}
                     : { worktreeBranch: reserved.result.worktreeBranch }),
+                ...(sandboxOnly ? { sandboxed: true as const } : {}),
                 replayed: true,
                 answers: reportEnabled && this.#canFollowLink(preGrant.linkId),
             });
@@ -1595,12 +1618,11 @@ export class PeerAgentSessionsService {
                 preGrant.linkId,
                 {
                     operationKey: reserved.operationKey,
-                    folder,
+                    ...(sandboxOnly ? { sandbox: true as const } : { folder, worktree }),
                     model,
                     message,
                     ...(title === undefined ? {} : { title }),
                     ...(thinking === undefined ? {} : { thinking }),
-                    worktree,
                 },
                 { signal: request.signal },
             );
@@ -1748,6 +1770,7 @@ export class PeerAgentSessionsService {
             ...(settledResult.worktreeBranch === undefined
                 ? {}
                 : { worktreeBranch: settledResult.worktreeBranch }),
+            ...(sandboxOnly || relayed.sandboxed === true ? { sandboxed: true as const } : {}),
             replayed: relayed.status === "replayed",
             answers,
         });
@@ -2554,6 +2577,7 @@ export class PeerAgentSessionsService {
                           readonly title: string;
                           readonly activeRunSubmissionIds?: readonly string[];
                           readonly spendUsd?: number;
+                          readonly sandboxed?: true;
                       }
                   >;
               }
@@ -2615,6 +2639,7 @@ export class PeerAgentSessionsService {
                                 readonly title: string;
                                 readonly activeRunSubmissionIds?: readonly string[];
                                 readonly spendUsd?: number;
+                                readonly sandboxed?: true;
                             }
                         >();
 
@@ -2642,6 +2667,9 @@ export class PeerAgentSessionsService {
                                     ...(summary.spendUsd === undefined
                                         ? {}
                                         : { spendUsd: summary.spendUsd }),
+                                    ...(summary.sandboxed === true
+                                        ? { sandboxed: true as const }
+                                        : {}),
                                 });
                             }
                         }
@@ -2710,6 +2738,11 @@ export class PeerAgentSessionsService {
                             ...(proxy.worktreeBranch === undefined
                                 ? {}
                                 : { worktreeBranch: proxy.worktreeBranch }),
+                            ...(linkMatches &&
+                            link.ceiling.sandboxOnly === true &&
+                            proxy.worktreeBranch === undefined
+                                ? { sandboxed: true as const }
+                                : {}),
                         }),
                     );
                 } else {
@@ -2766,6 +2799,12 @@ export class PeerAgentSessionsService {
                             ...(proxy.worktreeBranch === undefined
                                 ? {}
                                 : { worktreeBranch: proxy.worktreeBranch }),
+                            ...(summary.sandboxed === true ||
+                            (linkMatches &&
+                                link.ceiling.sandboxOnly === true &&
+                                proxy.worktreeBranch === undefined)
+                                ? { sandboxed: true as const }
+                                : {}),
                         }),
                     );
                 }
@@ -2785,6 +2824,11 @@ export class PeerAgentSessionsService {
                         ...(proxy.worktreeBranch === undefined
                             ? {}
                             : { worktreeBranch: proxy.worktreeBranch }),
+                        ...(linkMatches &&
+                        link.ceiling.sandboxOnly === true &&
+                        proxy.worktreeBranch === undefined
+                            ? { sandboxed: true as const }
+                            : {}),
                     }),
                 );
             }

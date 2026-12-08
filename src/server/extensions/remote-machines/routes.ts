@@ -14,14 +14,23 @@ import {
 import { HttpError } from "../../errors.ts";
 import type { ExtensionWeb } from "../../host.ts";
 import { formatAddress, parseAddress, RemoteAddressError } from "./address.ts";
-import { HostKeyChangedError, HostKeyUnknownError, hostKeyAlias } from "./connections.ts";
+import {
+    HostKeyChangedError,
+    HostKeyUnknownError,
+    hostKeyAlias,
+    TailscaleCheckRequiredError,
+} from "./connections.ts";
 import { POCKET_ID, PocketList, PocketListError } from "./pockets.ts";
 import {
     type AddMachineInput,
+    type AddMcpServerInput,
     jumpPathRefusalReason,
     MachineRegistryError,
+    MCP_SERVER_ID,
+    REMOTE_MCP_OWNER_WARNING,
     type StoredMachine,
     type UpdateMachinePatch,
+    type UpdateMcpServerPatch,
 } from "./registry.ts";
 import { type RemoteMachinesRuntime, validateAndFormatRemotePath } from "./runtime.ts";
 import { jumpAllowed, MACHINE_ID, routeOf as computeRouteOf } from "./ssh-config.ts";
@@ -34,6 +43,11 @@ import {
     parseFingerprints,
     type SshVersionInfo,
 } from "./ssh-tools.ts";
+import {
+    TAILSCALE_CHECK_TEST_REASON,
+    TAILSCALE_CHECK_UNAVAILABLE_REASON,
+    validateTailscaleCheckUrl,
+} from "./tailscale-check.ts";
 
 const SCAN_TOKEN_TTL_MS = 10 * 60_000;
 const MAX_PENDING_SCANS = 200;
@@ -42,6 +56,9 @@ const MAX_FOLDER_SCAN_ENTRIES = 10_000;
 const FOLDER_READ_PAGE_SIZE = 1_000;
 const MAX_AUTHORIZED_KEY_BYTES = 16 * 1024;
 const UNSAFE_FOLDER_NAME_CHARS = /[\\/\0]/;
+const TEST_AUTH_CHANGED_ERROR = "Owner authorization changed. Sign in again and retry.";
+const TEST_STATE_CHANGED_ERROR =
+    "The machine or its host-key trust changed during the test. Review the machine and try again.";
 
 /**
  * Clean and validate a single folder entry returned by a remote daemon (rule 23).
@@ -94,7 +111,8 @@ function cleanFolderEntryName(
     return cleaned;
 }
 
-type TestFailureKind = "host-key-unknown" | "host-key-changed" | "auth" | "network" | "other";
+type TestFailureKind =
+    "host-key-unknown" | "host-key-changed" | "tailscale-check" | "auth" | "network" | "other";
 
 interface PendingScan {
     readonly machineId: string;
@@ -127,6 +145,10 @@ function classifyTestFailure(error: unknown): TestFailureKind {
 
     if (error instanceof HostKeyUnknownError) {
         return "host-key-unknown";
+    }
+
+    if (error instanceof TailscaleCheckRequiredError) {
+        return "tailscale-check";
     }
 
     const message = error instanceof Error ? error.message : String(error);
@@ -505,6 +527,7 @@ export function registerMachineRoutes(
                 ssh,
                 jump,
                 problems,
+                mcpWarning: REMOTE_MCP_OWNER_WARNING,
             };
         },
         { access: "owner" },
@@ -621,6 +644,16 @@ export function registerMachineRoutes(
                     detail: changedMachineFieldsDetail(before, updated),
                 });
 
+                if (
+                    before.enabled !== updated.enabled ||
+                    before.host !== updated.host ||
+                    before.port !== updated.port ||
+                    before.proxyJump !== updated.proxyJump ||
+                    before.mode !== updated.mode
+                ) {
+                    await runtime.notifyPolicyChanged(id);
+                }
+
                 web.send("changed");
 
                 return updated;
@@ -660,6 +693,7 @@ export function registerMachineRoutes(
                     { by: by.id, sessions: request.sessions() },
                 );
 
+                await runtime.notifyPolicyChanged(id);
                 web.send("changed");
 
                 return updated;
@@ -887,6 +921,7 @@ export function registerMachineRoutes(
                 sessions: request.sessions(),
             });
 
+            await runtime.notifyPolicyChanged(id);
             web.send("changed");
 
             return { ok: true, fingerprints };
@@ -938,6 +973,7 @@ export function registerMachineRoutes(
                 sessions: request.sessions(),
             });
 
+            await runtime.notifyPolicyChanged(id);
             web.send("changed");
 
             return { ok: true };
@@ -950,6 +986,16 @@ export function registerMachineRoutes(
         "POST",
         "machines/:id/test",
         async (request) => {
+            const startedOwnerAuthGen = runtime.ownerAuthGeneration();
+
+            const assertRequestAuthority = (): void => {
+                request.signal.throwIfAborted();
+
+                if (runtime.ownerAuthGeneration() !== startedOwnerAuthGen) {
+                    throw web.error(401, TEST_AUTH_CHANGED_ERROR);
+                }
+            };
+
             assertSupportedSsh(web, await runtime.sshVersion());
 
             const id = requireMachineId(request.params.id);
@@ -958,7 +1004,7 @@ export function registerMachineRoutes(
             runtime.rememberUser(by);
             runtime.syncSessions(request.sessions());
             await requireMachine(id);
-            request.signal.throwIfAborted();
+            assertRequestAuthority();
 
             const connections = runtime.connections();
 
@@ -978,6 +1024,8 @@ export function registerMachineRoutes(
                     detail: "host-key-changed",
                     error: reason,
                 });
+
+                assertRequestAuthority();
 
                 return {
                     ok: false,
@@ -1002,6 +1050,8 @@ export function registerMachineRoutes(
                     error: reason,
                 });
 
+                assertRequestAuthority();
+
                 return {
                     ok: false,
                     kind: "host-key-unknown" as const,
@@ -1009,41 +1059,141 @@ export function registerMachineRoutes(
                 };
             }
 
+            const pinnedStamp = machineStamp(id);
+            const pinnedTrustToken = runtime.testTrustToken(id);
+
+            if (pinnedStamp === undefined || pinnedTrustToken === undefined) {
+                throw web.error(409, TEST_STATE_CHANGED_ERROR);
+            }
+
+            const isPinnedStateCurrent = (): boolean => {
+                if (
+                    machineStamp(id) !== pinnedStamp ||
+                    runtime.testTrustToken(id) !== pinnedTrustToken
+                ) {
+                    return false;
+                }
+
+                const liveConnections = runtime.connections();
+
+                if (
+                    liveConnections === undefined ||
+                    liveConnections !== connections ||
+                    !liveConnections.hasMachine(id) ||
+                    liveConnections.lastHostKeyError(id) instanceof HostKeyChangedError
+                ) {
+                    return false;
+                }
+
+                try {
+                    return liveConnections.missingAcceptedKeyHop(id) === undefined;
+                } catch {
+                    return false;
+                }
+            };
+
+            const assertDeliveryAuthorityAndPin = (): void => {
+                assertRequestAuthority();
+
+                if (!isPinnedStateCurrent()) {
+                    throw web.error(409, TEST_STATE_CHANGED_ERROR);
+                }
+            };
+
+            const testAbort = new AbortController();
+
+            const onRequestAbort = (): void => {
+                testAbort.abort(request.signal.reason);
+            };
+
+            if (request.signal.aborted) {
+                testAbort.abort(request.signal.reason);
+            } else {
+                request.signal.addEventListener("abort", onRequestAbort, { once: true });
+            }
+
+            const unsubscribeOwnerAuth = runtime.onOwnerAuthChanged(() => {
+                testAbort.abort(web.error(401, TEST_AUTH_CHANGED_ERROR));
+            });
+
+            let detected;
+
             try {
-                const detected = await connections.testConnection(id, request.signal);
-                const updated = await runtime.registry.setPlatform(id, {
-                    platform: detected.platform,
-                    arch: detected.arch,
-                    home: detected.home,
-                    ...(detected.shell === undefined ? {} : { shell: detected.shell }),
-                });
-
-                await runtime.audit.record({
-                    kind: "test",
-                    machine: id,
-                    by,
-                    detail: "ok",
-                });
-
-                web.send("changed");
-
-                return {
-                    ok: true,
-                    platform: updated.platform!.platform,
-                    arch: updated.platform!.arch,
-                    home: updated.platform!.home,
-                    warnings: detected.warnings.map((warning) => runtime.cleanText(warning)),
-                };
+                detected = await connections.testConnection(id, testAbort.signal);
             } catch (error) {
                 if (request.signal.aborted) {
                     throw error;
                 }
 
+                assertRequestAuthority();
+
                 const kind = classifyTestFailure(error);
 
-                if (kind === "host-key-changed") {
-                    web.send("changed");
+                if (error instanceof TailscaleCheckRequiredError) {
+                    assertDeliveryAuthorityAndPin();
+
+                    const validatedUrl = validateTailscaleCheckUrl(error.authUrl);
+
+                    await runtime.audit.record({
+                        kind: "test",
+                        machine: id,
+                        by,
+                        detail: "tailscale-check",
+                        error: "Tailscale SSH check required.",
+                    });
+
+                    assertDeliveryAuthorityAndPin();
+
+                    if (validatedUrl !== null) {
+                        return {
+                            ok: false,
+                            kind: "tailscale-check" as const,
+                            reason: TAILSCALE_CHECK_TEST_REASON,
+                            tailscaleCheck: {
+                                authUrl: validatedUrl,
+                                context: error.context,
+                            },
+                        };
+                    }
+
+                    return {
+                        ok: false,
+                        kind: "tailscale-check" as const,
+                        reason: TAILSCALE_CHECK_UNAVAILABLE_REASON,
+                    };
                 }
+
+                if (error instanceof HostKeyChangedError) {
+                    if (machineStamp(id) !== pinnedStamp) {
+                        throw web.error(409, TEST_STATE_CHANGED_ERROR);
+                    }
+
+                    web.send("changed");
+
+                    const reason = runtime.cleanText(error.message);
+
+                    await runtime.audit.record({
+                        kind: "test",
+                        machine: id,
+                        by,
+                        detail: kind,
+                        error: reason,
+                    });
+
+                    assertRequestAuthority();
+
+                    if (machineStamp(id) !== pinnedStamp) {
+                        throw web.error(409, TEST_STATE_CHANGED_ERROR);
+                    }
+
+                    return {
+                        ok: false,
+                        kind,
+                        reason,
+                    };
+                }
+
+                assertDeliveryAuthorityAndPin();
 
                 const message = error instanceof Error ? error.message : String(error);
                 const reason = runtime.cleanText(message);
@@ -1056,12 +1206,45 @@ export function registerMachineRoutes(
                     error: reason,
                 });
 
+                assertDeliveryAuthorityAndPin();
+
                 return {
                     ok: false,
                     kind,
                     reason,
                 };
+            } finally {
+                request.signal.removeEventListener("abort", onRequestAbort);
+                unsubscribeOwnerAuth();
             }
+
+            assertDeliveryAuthorityAndPin();
+
+            const updated = await runtime.registry.setPlatform(id, {
+                platform: detected.platform,
+                arch: detected.arch,
+                home: detected.home,
+                ...(detected.shell === undefined ? {} : { shell: detected.shell }),
+            });
+
+            await runtime.audit.record({
+                kind: "test",
+                machine: id,
+                by,
+                detail: "ok",
+            });
+
+            assertDeliveryAuthorityAndPin();
+
+            web.send("changed");
+
+            return {
+                ok: true,
+                platform: updated.platform!.platform,
+                arch: updated.platform!.arch,
+                home: updated.platform!.home,
+                warnings: detected.warnings.map((warning) => runtime.cleanText(warning)),
+            };
         },
         { access: "owner" },
     );
@@ -1330,6 +1513,7 @@ export function registerMachineRoutes(
 
             const authorizedKey = readAuthorizedPublicKey(machine.identityFile);
 
+            await runtime.notifyPolicyChanged(id);
             web.send("changed");
 
             return { removed: true, authorizedKey };
@@ -1543,6 +1727,7 @@ export function registerMachineRoutes(
                 { by: by.id, sessions: request.sessions() },
             );
 
+            await runtime.notifyPolicyChanged(id);
             web.send("changed");
 
             return {
@@ -1615,6 +1800,174 @@ export function registerMachineRoutes(
                 fingerprints: found.fingerprints,
                 lines: found.lines.length,
             };
+        },
+        { access: "owner" },
+    );
+
+    const requireMcpServerId = (raw: string | undefined): string => {
+        const id = raw ?? "";
+
+        if (!MCP_SERVER_ID.test(id)) {
+            throw web.error(400, "Invalid MCP server id.");
+        }
+
+        return id;
+    };
+
+    // 13a. GET machines/:id/mcp — list owner-configured machine-local MCP stdio servers (no SSH I/O)
+    web.route(
+        "GET",
+        "machines/:id/mcp",
+        async (request) => {
+            const id = requireMachineId(request.params.id);
+
+            runtime.rememberUser(actorOf(request));
+
+            try {
+                const servers = await runtime.registry.listMcpServers(id);
+
+                return {
+                    machineId: id,
+                    warning: REMOTE_MCP_OWNER_WARNING,
+                    servers,
+                };
+            } catch (error) {
+                return mapError(error);
+            }
+        },
+        { access: "owner" },
+    );
+
+    // 13b. POST machines/:id/mcp — add one owner-curated machine-local MCP stdio server
+    web.route(
+        "POST",
+        "machines/:id/mcp",
+        async (request) => {
+            const id = requireMachineId(request.params.id);
+            const by = actorOf(request);
+
+            runtime.rememberUser(by);
+
+            try {
+                const server = await runtime.withTrustLock(async () => {
+                    const added = await runtime.registry.addMcpServer(
+                        id,
+                        request.body as unknown as AddMcpServerInput,
+                    );
+
+                    bumpMachineRev(id);
+
+                    return added;
+                });
+
+                await runtime.audit.record({
+                    kind: "edit",
+                    machine: id,
+                    by,
+                    detail: `mcp add ${server.id}`,
+                });
+
+                web.send("changed");
+
+                return {
+                    server,
+                    warning: REMOTE_MCP_OWNER_WARNING,
+                };
+            } catch (error) {
+                return mapError(error);
+            }
+        },
+        { access: "owner" },
+    );
+
+    // 13c. PUT machines/:id/mcp/:serverId — update or enable/disable one machine-local MCP server
+    web.route(
+        "PUT",
+        "machines/:id/mcp/:serverId",
+        async (request) => {
+            const id = requireMachineId(request.params.id);
+            const serverId = requireMcpServerId(request.params.serverId);
+            const by = actorOf(request);
+
+            runtime.rememberUser(by);
+
+            try {
+                const server = await runtime.withTrustLock(async () => {
+                    const updated = await runtime.registry.updateMcpServer(
+                        id,
+                        serverId,
+                        request.body as unknown as UpdateMcpServerPatch,
+                    );
+
+                    bumpMachineRev(id);
+
+                    return updated;
+                });
+
+                runtime.terminateMcp(
+                    id,
+                    serverId,
+                    `Remote MCP server "${serverId}" on "${id}" was updated.`,
+                );
+                await runtime.notifyPolicyChanged(id);
+
+                await runtime.audit.record({
+                    kind: "edit",
+                    machine: id,
+                    by,
+                    detail: `mcp edit ${server.id} (${server.enabled ? "enabled" : "disabled"})`,
+                });
+
+                web.send("changed");
+
+                return {
+                    server,
+                    warning: REMOTE_MCP_OWNER_WARNING,
+                };
+            } catch (error) {
+                return mapError(error);
+            }
+        },
+        { access: "owner" },
+    );
+
+    // 13d. DELETE machines/:id/mcp/:serverId — remove one machine-local MCP server
+    web.route(
+        "DELETE",
+        "machines/:id/mcp/:serverId",
+        async (request) => {
+            const id = requireMachineId(request.params.id);
+            const serverId = requireMcpServerId(request.params.serverId);
+            const by = actorOf(request);
+
+            runtime.rememberUser(by);
+
+            try {
+                await runtime.withTrustLock(async () => {
+                    await runtime.registry.removeMcpServer(id, serverId);
+                    bumpMachineRev(id);
+                });
+
+                runtime.terminateMcp(
+                    id,
+                    serverId,
+                    `Remote MCP server "${serverId}" on "${id}" was removed.`,
+                );
+                await runtime.notifyPolicyChanged(id);
+
+                await runtime.audit.record({
+                    kind: "edit",
+                    machine: id,
+                    by,
+                    detail: `mcp remove ${serverId}`,
+                });
+
+                web.send("changed");
+
+                return { ok: true };
+            } catch (error) {
+                return mapError(error);
+            }
         },
         { access: "owner" },
     );

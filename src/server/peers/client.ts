@@ -40,8 +40,10 @@ import {
     PEER_CAPABILITY_EVENTS_V1,
     PEER_CAPABILITY_FENCE_V1,
     PEER_CAPABILITY_READ_V1,
+    PEER_CAPABILITY_SANDBOX_ONLY_V1,
     PEER_CAPABILITY_SESSIONS_V1,
     PEER_CAPABILITY_SPEND_V1,
+    PEER_CAPABILITY_TRANSFER_V1,
     PEER_CAPABILITY_WORKTREE_V1,
     type PeerCeiling,
     type PeerScope,
@@ -67,6 +69,8 @@ import {
     MAX_PEER_RELAY_CACHE_ENTRIES,
     MAX_PEER_RETRY_AFTER_MS,
     MAX_PEER_SPEND_RESPONSE_BYTES,
+    MAX_PEER_TRANSFER_BODY_BYTES,
+    MAX_PEER_TRANSFER_RESPONSE_BYTES,
     MAX_PROBE_RESPONSE_BYTES,
     MAX_RELAY_IN_FLIGHT_GLOBAL,
     MAX_RELAY_IN_FLIGHT_PER_LINK,
@@ -121,6 +125,7 @@ import {
     parseVerifiedSpendReply,
     parseVerifiedStartReply,
     parseVerifiedStopReply,
+    parseVerifiedTransferReply,
     type PeerEffectiveActions,
     type PeerMutationOutcomeStatus,
     type PeerObservedSpend,
@@ -133,6 +138,14 @@ import {
     validateRelayStopInput,
 } from "./relay-codec.ts";
 import type { OutgoingLinkView, PeerService } from "./service.ts";
+import {
+    hashPeerTransferIntent,
+    MAX_PEER_TRANSFER_RECONCILE_BODY_BYTES,
+    type PeerTransferWireRequest,
+    validatePeerTransferReceiptLookupWireReply,
+    validatePeerTransferReceiptLookupWireRequest,
+    validatePeerTransferWireRequest,
+} from "./transfer-contract.ts";
 import {
     type PeerTransport,
     type PeerTransportRequest,
@@ -400,10 +413,48 @@ export interface RelayedPeerStartResponse {
     readonly sessionId: number;
     readonly submissionId?: string;
     readonly worktreeBranch?: string;
+    readonly sandboxed?: true;
     readonly status: PeerMutationOutcomeStatus;
     readonly operationKey: string;
     readonly openOnMachine: PeerOpenOnMachine;
 }
+
+export interface RelayedPeerTransferResponse {
+    readonly linkId: string;
+    readonly peerId: PeerId;
+    readonly peerName: string;
+    readonly op: "transfer";
+    readonly sessionId: number;
+    readonly importedEntries: number;
+    readonly worktreeBranch?: string;
+    readonly status: "executed" | "replayed";
+    readonly operationKey: string;
+    readonly openOnMachine: PeerOpenOnMachine;
+}
+
+export type RelayedPeerTransferReceiptResponse =
+    | {
+          readonly found: true;
+          readonly linkId: string;
+          readonly peerId: PeerId;
+          readonly peerName: string;
+          readonly op: "transfer";
+          readonly sessionId: number;
+          readonly importedEntries: number;
+          readonly worktreeBranch?: string;
+          readonly status: "replayed";
+          readonly operationKey: string;
+          readonly openOnMachine: PeerOpenOnMachine;
+      }
+    | {
+          readonly found: false;
+          readonly linkId: string;
+          readonly peerId: PeerId;
+          readonly peerName: string;
+          readonly op: "transfer";
+          readonly status: "not_found";
+          readonly operationKey: string;
+      };
 
 export interface RelayedPeerMessageResponse {
     readonly linkId: string;
@@ -1240,6 +1291,7 @@ export class PeerClient {
                     });
                 }
 
+                const wasAlreadyProbed = current.endpointProbed === true;
                 const updated = service.recordOutgoingProbeVerified({
                     linkId: link.linkId,
                     expectedServiceGeneration: serviceGeneration,
@@ -1248,6 +1300,19 @@ export class PeerClient {
                 });
 
                 this.#recordHealthy(localPeerId, serviceGeneration, updated);
+
+                if (wasAlreadyProbed) {
+                    await this.#refreshCapabilitiesAfterProbe({
+                        service,
+                        serviceGeneration,
+                        localPeerId,
+                        view: updated,
+                        endpoint,
+                        timeoutMs,
+                        signal: combined.signal,
+                        revalidateLink: revalidateCurrentLink,
+                    });
+                }
 
                 return Object.freeze({
                     ok: true,
@@ -2390,10 +2455,11 @@ export class PeerClient {
     ): Promise<RelayedPeerStartResponse> {
         const validated = validateRelayStartInput(rawInput);
         const intentHash = hashPeerMutationIntent(validated);
+        const isSandbox = validated.payload.sandbox === true;
         const wireBody = Buffer.from(
             JSON.stringify({
                 operationKey: validated.operationKey,
-                folder: validated.payload.folder,
+                ...(isSandbox ? { sandbox: true } : { folder: validated.payload.folder }),
                 model: validated.payload.model,
                 message: validated.payload.message,
                 ...(validated.payload.title === undefined
@@ -2402,7 +2468,7 @@ export class PeerClient {
                 ...(validated.payload.thinking === undefined
                     ? {}
                     : { thinking: validated.payload.thinking }),
-                worktree: validated.payload.worktree,
+                ...(isSandbox ? {} : { worktree: validated.payload.worktree }),
             }),
             "utf8",
         );
@@ -2415,9 +2481,11 @@ export class PeerClient {
             query: "",
             rawBody: wireBody,
             requiredScope: "start",
-            requiredCapabilities: validated.payload.worktree
-                ? [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_WORKTREE_V1]
-                : [PEER_CAPABILITY_SESSIONS_V1],
+            requiredCapabilities: isSandbox
+                ? [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_SANDBOX_ONLY_V1]
+                : validated.payload.worktree
+                  ? [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_WORKTREE_V1]
+                  : [PEER_CAPABILITY_SESSIONS_V1],
             maxResponseBytes: Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
             timeoutMs: options.timeoutMs ?? this.#actionTimeoutMs,
             signal: options.signal,
@@ -2426,20 +2494,38 @@ export class PeerClient {
             acceptStatuses: new Set([200, 201]),
             mutationDedup: { operationKey: validated.operationKey, intentHash },
             preCheckLink: (view) => {
-                if (validated.payload.worktree && view.ceiling.allowWorktree !== true) {
-                    throw new PeerProtocolError(
-                        "SCOPE_FORBIDDEN",
-                        403,
-                        "This peer link does not grant git worktree starts.",
-                    );
-                }
+                if (view.ceiling.sandboxOnly === true) {
+                    if (!isSandbox) {
+                        throw new PeerProtocolError(
+                            "CAPABILITY_REQUIRED",
+                            403,
+                            "Sandbox-only peer links require sandbox: true on start requests.",
+                        );
+                    }
+                } else {
+                    if (isSandbox) {
+                        throw new PeerProtocolError(
+                            "WORKSPACE_FORBIDDEN",
+                            403,
+                            "Sandbox execution is only permitted on sandbox-only peer links.",
+                        );
+                    }
 
-                if (!view.ceiling.folders.includes(validated.payload.folder)) {
-                    throw new PeerProtocolError(
-                        "FOLDER_FORBIDDEN",
-                        403,
-                        "That folder label is not allowed by this peer link ceiling.",
-                    );
+                    if (validated.payload.worktree && view.ceiling.allowWorktree !== true) {
+                        throw new PeerProtocolError(
+                            "SCOPE_FORBIDDEN",
+                            403,
+                            "This peer link does not grant git worktree starts.",
+                        );
+                    }
+
+                    if (!view.ceiling.folders.includes(validated.payload.folder!)) {
+                        throw new PeerProtocolError(
+                            "FOLDER_FORBIDDEN",
+                            403,
+                            "That folder label is not allowed by this peer link ceiling.",
+                        );
+                    }
                 }
 
                 if (!view.ceiling.models.includes(validated.payload.model)) {
@@ -2475,7 +2561,266 @@ export class PeerClient {
             ...(parsed.worktreeBranch === undefined
                 ? {}
                 : { worktreeBranch: parsed.worktreeBranch }),
+            ...(parsed.sandboxed === true ? { sandboxed: true } : {}),
             status: parsed.status,
+            operationKey: validated.operationKey,
+            openOnMachine: buildPeerOpenOnMachine(
+                result.view,
+                parsed.sessionId,
+                result.service.allowLoopbackHttp,
+            ),
+        });
+    }
+
+    /** Relay `POST /peer/v1/sessions/transfer` for an owner-confirmed idle session move. */
+    async transferSession(
+        linkId: string,
+        rawInput: PeerTransferWireRequest | unknown,
+        options: PeerClientCallOptions = {},
+    ): Promise<RelayedPeerTransferResponse> {
+        const validated = validatePeerTransferWireRequest(rawInput);
+        const intentHash = hashPeerTransferIntent(validated, "person");
+        const wireBody = Buffer.from(
+            JSON.stringify({
+                operationKey: validated.operationKey,
+                folder: validated.folder,
+                model: validated.model,
+                ...(validated.thinking === undefined ? {} : { thinking: validated.thinking }),
+                payload: validated.payload,
+            }),
+            "utf8",
+        );
+
+        if (wireBody.byteLength > MAX_PEER_TRANSFER_BODY_BYTES) {
+            throw new PeerProtocolError(
+                "SIZE_LIMIT",
+                413,
+                `Transfer request exceeds the ${MAX_PEER_TRANSFER_BODY_BYTES}-byte limit.`,
+            );
+        }
+
+        const hasGit = validated.payload.git !== null;
+        const result = await this.#executeSignedRelay({
+            linkId,
+            operation: "sessions.transfer",
+            auditOp: "peer.sessions.transfer",
+            method: "POST",
+            path: "/peer/v1/sessions/transfer",
+            query: "",
+            rawBody: wireBody,
+            maxRequestBytes: MAX_PEER_TRANSFER_BODY_BYTES,
+            requiredScope: "start",
+            requiredCapabilities: hasGit
+                ? [PEER_CAPABILITY_TRANSFER_V1, PEER_CAPABILITY_WORKTREE_V1]
+                : [PEER_CAPABILITY_TRANSFER_V1],
+            maxResponseBytes: Math.min(MAX_PEER_TRANSFER_RESPONSE_BYTES, this.#maxResponseBytes),
+            timeoutMs: options.timeoutMs ?? Math.max(this.#actionTimeoutMs, 30_000),
+            signal: options.signal,
+            isPoller: false,
+            auditSuccess: true,
+            acceptStatuses: new Set([200, 201]),
+            mutationDedup: { operationKey: validated.operationKey, intentHash },
+            preCheckLink: (view) => {
+                if (view.ceiling.sandboxOnly === true) {
+                    throw new PeerProtocolError(
+                        "WORKSPACE_FORBIDDEN",
+                        403,
+                        "Session transfer to a sandbox-only peer link is not supported.",
+                    );
+                }
+
+                if (view.ceiling.allowTransfer !== true) {
+                    throw new PeerProtocolError(
+                        "SCOPE_FORBIDDEN",
+                        403,
+                        "This peer link does not grant session transfers.",
+                    );
+                }
+
+                if (hasGit && view.ceiling.allowWorktree !== true) {
+                    throw new PeerProtocolError(
+                        "SCOPE_FORBIDDEN",
+                        403,
+                        "This peer link does not grant git worktrees for Git-state transfers.",
+                    );
+                }
+
+                if (!view.ceiling.folders.includes(validated.folder)) {
+                    throw new PeerProtocolError(
+                        "FOLDER_FORBIDDEN",
+                        403,
+                        "That folder label is not allowed by this peer link ceiling.",
+                    );
+                }
+
+                if (!view.ceiling.models.includes(validated.model)) {
+                    throw new PeerProtocolError(
+                        "MODEL_FORBIDDEN",
+                        403,
+                        "That model is not allowed by this peer link ceiling.",
+                    );
+                }
+            },
+        });
+        const parsed = this.#parseReplyOrDefect(
+            result.localPeerId,
+            result.service,
+            result.view,
+            "peer.sessions.transfer",
+            () =>
+                parseVerifiedTransferReply(
+                    result.rawBody,
+                    Math.min(MAX_PEER_TRANSFER_RESPONSE_BYTES, this.#maxResponseBytes),
+                ),
+        );
+
+        this.#invalidateAgentListCache(result.localPeerId, result.service.generation, result.view);
+
+        return Object.freeze({
+            linkId: result.view.linkId,
+            peerId: result.view.peerId,
+            peerName: result.view.peerName,
+            op: "transfer",
+            sessionId: parsed.sessionId,
+            importedEntries: parsed.importedEntries,
+            ...(parsed.worktreeBranch === undefined
+                ? {}
+                : { worktreeBranch: parsed.worktreeBranch }),
+            status: parsed.status,
+            operationKey: validated.operationKey,
+            openOnMachine: buildPeerOpenOnMachine(
+                result.view,
+                parsed.sessionId,
+                result.service.allowLoopbackHttp,
+            ),
+        });
+    }
+
+    /**
+     * Strictly read-only signed receipt reconciliation over `POST /peer/v1/sessions/transfer`
+     * (`mode: "reconcile"`). Never resends raw payloads and never creates a destination session.
+     */
+    async reconcileTransferReceipt(
+        linkId: string,
+        rawInput: { readonly operationKey: string; readonly intentHash: string } | unknown,
+        options: PeerClientCallOptions = {},
+    ): Promise<RelayedPeerTransferReceiptResponse> {
+        const lookupInput = isPlainRecord(rawInput) ? { mode: "reconcile", ...rawInput } : rawInput;
+        const validated = validatePeerTransferReceiptLookupWireRequest(lookupInput);
+        const wireBody = Buffer.from(
+            JSON.stringify({
+                mode: "reconcile",
+                operationKey: validated.operationKey,
+                intentHash: validated.intentHash,
+            }),
+            "utf8",
+        );
+
+        if (wireBody.byteLength > MAX_PEER_TRANSFER_RECONCILE_BODY_BYTES) {
+            throw new PeerProtocolError(
+                "SIZE_LIMIT",
+                413,
+                `Transfer receipt lookup exceeds the ${MAX_PEER_TRANSFER_RECONCILE_BODY_BYTES}-byte limit.`,
+            );
+        }
+
+        const result = await this.#executeSignedRelay({
+            linkId,
+            role: "person",
+            operation: "sessions.transfer",
+            auditOp: "peer.sessions.transfer",
+            method: "POST",
+            path: "/peer/v1/sessions/transfer",
+            query: "",
+            rawBody: wireBody,
+            maxRequestBytes: MAX_PEER_TRANSFER_RECONCILE_BODY_BYTES,
+            requiredScope: "start",
+            requiredCapabilities: [PEER_CAPABILITY_TRANSFER_V1],
+            maxResponseBytes: Math.min(MAX_PEER_TRANSFER_RESPONSE_BYTES, this.#maxResponseBytes),
+            timeoutMs: options.timeoutMs ?? this.#actionTimeoutMs,
+            signal: options.signal,
+            isPoller: false,
+            auditSuccess: true,
+            acceptStatuses: new Set([200]),
+            mutationDedup: {
+                operationKey: validated.operationKey,
+                intentHash: validated.intentHash,
+            },
+            preCheckLink: (view) => {
+                if (view.ceiling.sandboxOnly === true) {
+                    throw new PeerProtocolError(
+                        "WORKSPACE_FORBIDDEN",
+                        403,
+                        "Session transfer to a sandbox-only peer link is not supported.",
+                    );
+                }
+
+                if (view.ceiling.allowTransfer !== true) {
+                    throw new PeerProtocolError(
+                        "SCOPE_FORBIDDEN",
+                        403,
+                        "This peer link does not grant session transfers.",
+                    );
+                }
+            },
+        });
+        const maxReplyBytes = Math.min(MAX_PEER_TRANSFER_RESPONSE_BYTES, this.#maxResponseBytes);
+        const parsed = this.#parseReplyOrDefect(
+            result.localPeerId,
+            result.service,
+            result.view,
+            "peer.sessions.transfer",
+            () => {
+                let rawParsed: unknown;
+
+                try {
+                    rawParsed = parseBoundedJson(
+                        result.rawBody,
+                        maxReplyBytes,
+                        "Peer transfer receipt reply",
+                    );
+                } catch (error) {
+                    if (error instanceof PeerProtocolError && error.code === "SIZE_LIMIT") {
+                        throw error;
+                    }
+
+                    throw new PeerProtocolError(
+                        "UNVERIFIED_RESPONSE",
+                        502,
+                        "Peer transfer receipt reply is not valid JSON.",
+                    );
+                }
+
+                return validatePeerTransferReceiptLookupWireReply(rawParsed);
+            },
+        );
+
+        if (parsed.status === "not_found") {
+            return Object.freeze({
+                found: false,
+                linkId: result.view.linkId,
+                peerId: result.view.peerId,
+                peerName: result.view.peerName,
+                op: "transfer",
+                status: "not_found",
+                operationKey: validated.operationKey,
+            });
+        }
+
+        this.#invalidateAgentListCache(result.localPeerId, result.service.generation, result.view);
+
+        return Object.freeze({
+            found: true,
+            linkId: result.view.linkId,
+            peerId: result.view.peerId,
+            peerName: result.view.peerName,
+            op: "transfer",
+            sessionId: parsed.sessionId,
+            importedEntries: parsed.importedEntries,
+            ...(parsed.worktreeBranch === undefined
+                ? {}
+                : { worktreeBranch: parsed.worktreeBranch }),
+            status: "replayed",
             operationKey: validated.operationKey,
             openOnMachine: buildPeerOpenOnMachine(
                 result.view,
@@ -3213,10 +3558,11 @@ export class PeerClient {
     ): Promise<RelayedPeerStartResponse> {
         const validated = validateRelayStartInput(rawInput);
         const intentHash = hashPeerMutationIntent(validated, "agent");
+        const isSandbox = validated.payload.sandbox === true;
         const wireBody = Buffer.from(
             JSON.stringify({
                 operationKey: validated.operationKey,
-                folder: validated.payload.folder,
+                ...(isSandbox ? { sandbox: true } : { folder: validated.payload.folder }),
                 model: validated.payload.model,
                 message: validated.payload.message,
                 ...(validated.payload.title === undefined
@@ -3225,7 +3571,7 @@ export class PeerClient {
                 ...(validated.payload.thinking === undefined
                     ? {}
                     : { thinking: validated.payload.thinking }),
-                worktree: validated.payload.worktree,
+                ...(isSandbox ? {} : { worktree: validated.payload.worktree }),
             }),
             "utf8",
         );
@@ -3239,13 +3585,19 @@ export class PeerClient {
             query: "",
             rawBody: wireBody,
             requiredScope: "start",
-            requiredCapabilities: validated.payload.worktree
+            requiredCapabilities: isSandbox
                 ? [
                       PEER_CAPABILITY_SESSIONS_V1,
                       PEER_CAPABILITY_AGENT_SESSIONS_V1,
-                      PEER_CAPABILITY_WORKTREE_V1,
+                      PEER_CAPABILITY_SANDBOX_ONLY_V1,
                   ]
-                : [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_AGENT_SESSIONS_V1],
+                : validated.payload.worktree
+                  ? [
+                        PEER_CAPABILITY_SESSIONS_V1,
+                        PEER_CAPABILITY_AGENT_SESSIONS_V1,
+                        PEER_CAPABILITY_WORKTREE_V1,
+                    ]
+                  : [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_AGENT_SESSIONS_V1],
             maxResponseBytes: Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
             timeoutMs: options.timeoutMs ?? this.#actionTimeoutMs,
             signal: options.signal,
@@ -3270,20 +3622,38 @@ export class PeerClient {
                     );
                 }
 
-                if (validated.payload.worktree && view.ceiling.allowWorktree !== true) {
-                    throw new PeerProtocolError(
-                        "SCOPE_FORBIDDEN",
-                        403,
-                        "This peer link does not grant git worktree starts.",
-                    );
-                }
+                if (view.ceiling.sandboxOnly === true) {
+                    if (!isSandbox) {
+                        throw new PeerProtocolError(
+                            "CAPABILITY_REQUIRED",
+                            403,
+                            "Sandbox-only peer links require sandbox: true on start requests.",
+                        );
+                    }
+                } else {
+                    if (isSandbox) {
+                        throw new PeerProtocolError(
+                            "WORKSPACE_FORBIDDEN",
+                            403,
+                            "Sandbox execution is only permitted on sandbox-only peer links.",
+                        );
+                    }
 
-                if (!view.ceiling.folders.includes(validated.payload.folder)) {
-                    throw new PeerProtocolError(
-                        "FOLDER_FORBIDDEN",
-                        403,
-                        "That folder label is not allowed by this peer link ceiling.",
-                    );
+                    if (validated.payload.worktree && view.ceiling.allowWorktree !== true) {
+                        throw new PeerProtocolError(
+                            "SCOPE_FORBIDDEN",
+                            403,
+                            "This peer link does not grant git worktree starts.",
+                        );
+                    }
+
+                    if (!view.ceiling.folders.includes(validated.payload.folder!)) {
+                        throw new PeerProtocolError(
+                            "FOLDER_FORBIDDEN",
+                            403,
+                            "That folder label is not allowed by this peer link ceiling.",
+                        );
+                    }
                 }
 
                 if (!view.ceiling.models.includes(validated.payload.model)) {
@@ -3319,6 +3689,7 @@ export class PeerClient {
             ...(parsed.worktreeBranch === undefined
                 ? {}
                 : { worktreeBranch: parsed.worktreeBranch }),
+            ...(parsed.sandboxed === true ? { sandboxed: true } : {}),
             status: parsed.status,
             operationKey: validated.operationKey,
             openOnMachine: buildPeerOpenOnMachine(
@@ -3590,6 +3961,7 @@ export class PeerClient {
         readonly path: string;
         readonly query: string;
         readonly rawBody: Uint8Array;
+        readonly maxRequestBytes?: number;
         readonly requiredScope: PeerScope;
         readonly requiredCapability?: string;
         readonly requiredCapabilities?: readonly string[];
@@ -3801,6 +4173,9 @@ export class PeerClient {
                 path: input.path,
                 query: input.query,
                 rawBody: input.rawBody,
+                ...(input.maxRequestBytes === undefined
+                    ? {}
+                    : { maxBodyBytes: input.maxRequestBytes }),
             });
             const wireHeaders: Record<string, string> =
                 input.rawBody.byteLength > 0
@@ -4306,6 +4681,55 @@ export class PeerClient {
         part.capabilities = { list: pinned.capabilities, fetchedAt: this.#clock.now() };
 
         return pinned.capabilities;
+    }
+
+    async #refreshCapabilitiesAfterProbe(input: {
+        readonly service: PeerService;
+        readonly serviceGeneration: number;
+        readonly localPeerId: PeerId;
+        readonly view: OutgoingLinkView;
+        readonly endpoint: ReturnType<typeof normalizePeerEndpoint>;
+        readonly timeoutMs: number;
+        readonly signal: AbortSignal;
+        readonly revalidateLink: () => OutgoingLinkView;
+    }): Promise<void> {
+        try {
+            const descRes = await this.#sendBounded(input.service, {
+                operation: "descriptor",
+                endpoint: input.endpoint,
+                method: "GET",
+                path: "/peer/v1/descriptor",
+                headers: {},
+                rawBody: new Uint8Array(0),
+                maxResponseBytes: MAX_DESCRIPTOR_BYTES,
+                timeoutMs: input.timeoutMs,
+                signal: input.signal,
+            });
+
+            if (descRes.status !== 200) {
+                return;
+            }
+
+            const current = input.revalidateLink();
+            const untrusted = parseUntrustedDescriptor(descRes.rawBody);
+            const pinned = pinPeerDescriptor(untrusted, current.fingerprint, this.#clock);
+
+            if (!peerIdsEqual(pinned.peerId, current.peerId)) {
+                return;
+            }
+
+            const finalView = input.revalidateLink();
+            const part = this.#getOrCreatePartition(
+                input.localPeerId,
+                input.serviceGeneration,
+                finalView,
+            );
+
+            part.capabilities = { list: pinned.capabilities, fetchedAt: this.#clock.now() };
+        } catch {
+            // Best-effort refresh after verified probe: leave existing cache untouched if descriptor
+            // fetch fails (for example on minimal unit-test stubs that mock only /peer/v1/probe).
+        }
     }
 
     #parseReplyOrDefect<T>(

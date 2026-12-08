@@ -36,6 +36,8 @@ import {
     assertPeerScope,
     assertPeerSessionAccess,
     canPeerSeeSession,
+    isForbiddenPeerWorkspace,
+    isOwnBoundPeerSandbox,
     isSafePeerWorktreeBranch,
     type PeerFolderDescriptor,
     type PeerPrincipal,
@@ -112,6 +114,8 @@ export interface PeerSessionSummary {
     readonly stopBy?: PeerRunStopBy;
     /** Safe B-controlled `pocket/...` branch name ONLY when `ownOrigin === true` and session has a worktree. */
     readonly worktreeBranch?: string;
+    /** Redacted boolean flag ONLY when `ownOrigin === true` and bound to a B-issued offline Gondolin sandbox. */
+    readonly sandboxed?: true;
 }
 
 export interface PeerSessionsListResponse {
@@ -689,7 +693,9 @@ export function projectPeerSessionsList(
             status === "stopped"
                 ? ((row.stopped as { by?: PeerRunStopBy } | undefined)?.by ?? "unknown")
                 : undefined;
-        const rawWorktreeBranch = ownOrigin ? app.sessionMeta(convId)?.worktree?.branch : undefined;
+        const sandboxed = isOwnBoundPeerSandbox(principal.linkId, subject) ? true : undefined;
+        const rawWorktreeBranch =
+            ownOrigin && sandboxed !== true ? app.sessionMeta(convId)?.worktree?.branch : undefined;
         const worktreeBranch = isSafePeerWorktreeBranch(rawWorktreeBranch)
             ? rawWorktreeBranch
             : undefined;
@@ -711,6 +717,7 @@ export function projectPeerSessionsList(
             ...(spendUsd === undefined ? {} : { spendUsd }),
             ...(stopBy === undefined ? {} : { stopBy }),
             ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
+            ...(sandboxed === true ? { sandboxed: true } : {}),
         });
         const itemBytes = Buffer.byteLength(JSON.stringify(item), "utf8") + 1;
 
@@ -1036,6 +1043,7 @@ interface StoredClassification {
     readonly isPip: boolean;
     readonly isWorkspace: boolean;
     readonly peerOrigin: PeerOrigin | undefined;
+    readonly peerSandboxLinkId?: string;
 }
 
 interface BufferedPeerEvent {
@@ -1440,6 +1448,9 @@ export class PeerEventFeed {
             isPip: entry.classification.isPip,
             isWorkspace: entry.classification.isWorkspace,
             peerOrigin: entry.classification.peerOrigin,
+            ...(entry.classification.peerSandboxLinkId === undefined
+                ? {}
+                : { peerSandboxLinkId: entry.classification.peerSandboxLinkId }),
         };
 
         if (!canPeerSeeSession(principal, snapshotSubject)) {
@@ -1447,8 +1458,11 @@ export class PeerEventFeed {
         }
 
         if (entry.type === "session.removed") {
-            return !this.#app.peerSessionSubject(entry.sessionId as unknown as ConversationId)
-                .isWorkspace;
+            const liveRemoved = this.#app.peerSessionSubject(
+                entry.sessionId as unknown as ConversationId,
+            );
+
+            return !isForbiddenPeerWorkspace(liveRemoved, principal.linkId);
         }
 
         // Re-check current live state so narrowed/removed/changed sessions never leak via buffered events.
@@ -1475,7 +1489,7 @@ export class PeerEventFeed {
             subject.removed ||
             subject.isSubagentOrInternal ||
             subject.isPip ||
-            subject.isWorkspace
+            isForbiddenPeerWorkspace(subject)
         ) {
             return;
         }
@@ -1488,6 +1502,9 @@ export class PeerEventFeed {
                 isPip: subject.isPip,
                 isWorkspace: subject.isWorkspace,
                 peerOrigin: subject.peerOrigin,
+                ...(subject.peerSandboxLinkId === undefined
+                    ? {}
+                    : { peerSandboxLinkId: subject.peerSandboxLinkId }),
             },
         );
     }
@@ -1516,10 +1533,13 @@ export class PeerEventFeed {
             isPip: subject.isPip,
             isWorkspace: subject.isWorkspace,
             peerOrigin: subject.peerOrigin,
+            ...(subject.peerSandboxLinkId === undefined
+                ? {}
+                : { peerSandboxLinkId: subject.peerSandboxLinkId }),
         };
 
-        // Never buffer PiP or workspace events in the peer feed at all.
-        if (classification.isPip || classification.isWorkspace) {
+        // Never buffer PiP or unauthorized workspace events in the peer feed at all.
+        if (classification.isPip || isForbiddenPeerWorkspace(classification)) {
             return;
         }
 

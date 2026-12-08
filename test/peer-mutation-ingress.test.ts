@@ -45,6 +45,7 @@ import {
     PEER_CAPABILITY_READ_V1,
     PEER_CAPABILITY_SESSIONS_V1,
     PEER_CAPABILITY_SPEND_V1,
+    PEER_CAPABILITY_TRANSFER_V1,
     PEER_CAPABILITY_WORKTREE_V1,
     peerAuditPath,
     peerLinksPath,
@@ -1117,6 +1118,7 @@ describe("M3 slice 3b.3b: B folder-grant binding and typed signed P1 session mut
                 PEER_CAPABILITY_READ_V1,
                 PEER_CAPABILITY_SESSIONS_V1,
                 PEER_CAPABILITY_SPEND_V1,
+                PEER_CAPABILITY_TRANSFER_V1,
                 ...(worktreeSafe ? [PEER_CAPABILITY_WORKTREE_V1] : []),
             ];
 

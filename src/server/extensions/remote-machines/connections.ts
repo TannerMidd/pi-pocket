@@ -20,6 +20,7 @@ import {
     HostKeyUnknownError,
     isConnectionLost,
     nodePlatform,
+    openProcess as piEnvOpenProcess,
     packagedDaemon,
     RemoteError,
     RemoteExecutionEnv,
@@ -47,6 +48,15 @@ import {
 } from "./ssh-config.ts";
 import { runProcess, SSH_KEY_BASE64_PATTERN, SSH_KEY_TYPE_PATTERN } from "./ssh-tools.ts";
 import { SerialQueue, writePrivateFile, writePrivateFileSync } from "./store.ts";
+import {
+    hasHostKeyErrorMarker,
+    MAX_TAILSCALE_STDERR_SCAN_BYTES,
+    parseTailscaleCheckStderr,
+    scrubTailscaleCheckUrls,
+    TAILSCALE_CHECK_SAFE_MESSAGE,
+    type TailscaleCheckInfo,
+    TailscaleCheckRequiredError,
+} from "./tailscale-check.ts";
 
 export {
     HostKeyChangedError,
@@ -57,6 +67,7 @@ export {
     RemoteError,
     sshArguments,
     SshError,
+    TailscaleCheckRequiredError,
     type ManagedMachine,
     type RemotePlatform,
     type SshTarget,
@@ -89,6 +100,24 @@ export type MachineEntry = ManagedMachineEntry | UserConfigMachineEntry;
 
 export type DisconnectReason = "closed by the app" | "lost" | "removed" | "turned off";
 
+/** Narrow stdio process-open options over an existing SSH `pi-env` daemon (no custom env/shell). */
+export interface RemoteProcessOpenOptions {
+    readonly cwd: string;
+    readonly argv: readonly string[];
+    readonly onStdout: (bytes: Uint8Array) => void;
+    readonly onStderr?: (bytes: Uint8Array) => void;
+    readonly signal?: AbortSignal;
+}
+
+/** Handle to one remote stdio process started through `pi-env` `openProcess`. */
+export interface RemoteProcessHandle {
+    readonly pid: number;
+    readonly exited: Promise<number>;
+    write(data: Uint8Array | string): void;
+    closeStdin(): void;
+    close(): void;
+}
+
 /** Optional dependency overrides used by local unit tests (production uses `@earendil-works/pi-env`). */
 export interface MachineConnectionsDeps {
     readonly detectPlatform: (target: SshTarget) => Promise<RemotePlatform>;
@@ -108,6 +137,10 @@ export interface MachineConnectionsDeps {
         readonly token: string;
         readonly events: TransportEvents;
     }) => Transport;
+    readonly openProcess?: (
+        id: string,
+        options: RemoteProcessOpenOptions,
+    ) => Promise<RemoteProcessHandle>;
 }
 
 export interface MachineConnectionsOptions {
@@ -733,6 +766,7 @@ interface ConnectionSlot {
     connection: Connection;
     remote?: RemotePlatform;
     activeTransport?: TransportLifecycle;
+    pendingTailscaleCheck?: TailscaleCheckInfo;
 }
 
 /** Normalize a stored or detected platform string to Node's platform spelling (`win32`, `darwin`, ...). */
@@ -846,6 +880,7 @@ export class MachineConnections {
     readonly #entryRevision = new Map<string, number>();
     readonly #trustRevision = new Map<string, number>();
     readonly #slots = new Map<string, ConnectionSlot>();
+    readonly #activeProcesses = new Map<string, Set<RemoteProcessHandle>>();
     /**
      * Changed-key latches keyed ONLY by the affected machine id whose pin in `known_hosts`
      * changed. Dependent destinations inherit the block dynamically through `#changedHostKeyErrorForRoute`.
@@ -879,6 +914,9 @@ export class MachineConnections {
             ...(options.deps?.createTransport === undefined
                 ? {}
                 : { createTransport: options.deps.createTransport }),
+            ...(options.deps?.openProcess === undefined
+                ? {}
+                : { openProcess: options.deps.openProcess }),
         };
         this.#ssh = options.ssh;
         this.#onLog = options.onLog;
@@ -1136,6 +1174,176 @@ export class MachineConnections {
     }
 
     /**
+     * Start one direct-argv stdio program on remote machine `id` over `@earendil-works/pi-env`'s
+     * `openProcess`, failing closed when the machine is disabled/untrusted/changed or the remote
+     * daemon lacks the `process` feature. Never injects host `commandEnv` or falls back to local
+     * process spawning.
+     */
+    async openProcess(id: string, options: RemoteProcessOpenOptions): Promise<RemoteProcessHandle> {
+        options.signal?.throwIfAborted();
+        const { snapshot } = this.#assertConnectAllowed(id);
+
+        if (options.argv.length === 0) {
+            throw new RemoteError({
+                code: "invalid_argument",
+                message: "Remote process argv must not be empty.",
+            });
+        }
+
+        let proc: RemoteProcessHandle;
+
+        if (this.#deps.openProcess !== undefined) {
+            const opened = this.#deps.openProcess(id, options);
+
+            if (options.signal === undefined) {
+                proc = await opened;
+            } else {
+                try {
+                    proc = await raceSignal(opened, options.signal);
+                } catch (error) {
+                    void opened
+                        .then((lateProc) => {
+                            lateProc.exited.catch(() => {});
+                            lateProc.close();
+                        })
+                        .catch(() => {});
+
+                    throw error;
+                }
+            }
+        } else {
+            const guarded = this.#guardedConnection(id);
+            const info = await guarded.info(options.signal);
+
+            options.signal?.throwIfAborted();
+
+            const pinnedSlot = this.#slots.get(id);
+
+            if (pinnedSlot === undefined || this.#isObsoleteOrDisabled(id, snapshot)) {
+                this.#assertConnectAllowed(id, { expectedSnapshot: snapshot });
+
+                throw new RemoteError({
+                    code: "spawn_error",
+                    message: `Connection for remote machine "${id}" was closed or reconfigured.`,
+                    lost: true,
+                });
+            }
+
+            if (!Array.isArray(info.features) || !info.features.includes("process")) {
+                throw new RemoteError({
+                    code: "not_supported",
+                    message:
+                        "The remote pi-env daemon does not support stdio process pipes; update the remote daemon.",
+                });
+            }
+
+            const opened = piEnvOpenProcess(pinnedSlot.connection, {
+                cwd: options.cwd,
+                argv: [...options.argv],
+                onStdout: options.onStdout,
+                ...(options.onStderr === undefined ? {} : { onStderr: options.onStderr }),
+            });
+
+            if (options.signal === undefined) {
+                proc = await opened;
+            } else {
+                const signal = options.signal;
+
+                try {
+                    proc = await raceSignal(opened, signal);
+                } catch (error) {
+                    void opened
+                        .then((lateProc) => {
+                            lateProc.exited.catch(() => {});
+                            lateProc.close();
+                        })
+                        .catch(() => {});
+
+                    throw error;
+                }
+            }
+
+            if (this.#slots.get(id) !== pinnedSlot) {
+                proc.exited.catch(() => {});
+                proc.close();
+
+                throw new RemoteError({
+                    code: "spawn_error",
+                    message: `Connection for remote machine "${id}" was closed or reconfigured.`,
+                    lost: true,
+                });
+            }
+        }
+
+        if (options.signal?.aborted || this.#isObsoleteOrDisabled(id, snapshot)) {
+            proc.exited.catch(() => {});
+            proc.close();
+            options.signal?.throwIfAborted();
+            this.#assertConnectAllowed(id, { expectedSnapshot: snapshot });
+
+            throw new RemoteError({
+                code: "spawn_error",
+                message: `Connection for remote machine "${id}" was closed or reconfigured.`,
+                lost: true,
+            });
+        }
+
+        let tracked = this.#activeProcesses.get(id);
+
+        if (tracked === undefined) {
+            tracked = new Set();
+            this.#activeProcesses.set(id, tracked);
+        }
+
+        tracked.add(proc);
+        void proc.exited
+            .catch(() => {})
+            .finally(() => {
+                const set = this.#activeProcesses.get(id);
+
+                set?.delete(proc);
+
+                if (set !== undefined && set.size === 0) {
+                    this.#activeProcesses.delete(id);
+                }
+            });
+
+        return proc;
+    }
+
+    #closeTrackedProcesses(id?: string): void {
+        if (id !== undefined) {
+            const tracked = this.#activeProcesses.get(id);
+
+            if (tracked !== undefined) {
+                for (const proc of [...tracked]) {
+                    try {
+                        proc.close();
+                    } catch {
+                        // Ignore close races during teardown.
+                    }
+                }
+
+                this.#activeProcesses.delete(id);
+            }
+
+            return;
+        }
+
+        for (const tracked of this.#activeProcesses.values()) {
+            for (const proc of [...tracked]) {
+                try {
+                    proc.close();
+                } catch {
+                    // Ignore close races during teardown.
+                }
+            }
+        }
+
+        this.#activeProcesses.clear();
+    }
+
+    /**
      * Scan the host key for `id` strictly before authentication (rule 3).
      *
      * Refuses disabled/removed machines or hops, unaccepted jump hops, and changed jump hops.
@@ -1354,14 +1562,6 @@ export class MachineConnections {
         try {
             detected = await raceSignal(this.#deps.detectPlatform(target), signal);
         } catch (error) {
-            if (
-                error instanceof SshError &&
-                error.stderr !== "" &&
-                this.#tryRouteSnapshot(id) === snapshot
-            ) {
-                this.#onLog?.(id, error.stderr);
-            }
-
             if (signal?.aborted) {
                 throw error;
             }
@@ -1372,7 +1572,19 @@ export class MachineConnections {
                 throw error;
             }
 
-            return await this.#diagnoseJumpFailure(id, error, {
+            const handled = this.#handleSshFailure(id, snapshot, error);
+
+            if (handled instanceof TailscaleCheckRequiredError) {
+                const changed = this.#changedHostKeyErrorForRoute(id);
+
+                if (changed !== undefined) {
+                    throw changed;
+                }
+
+                throw handled;
+            }
+
+            return await this.#diagnoseJumpFailure(id, handled, {
                 snapshot,
                 ...(signal === undefined ? {} : { signal }),
             });
@@ -1391,14 +1603,6 @@ export class MachineConnections {
                 this.#recordDaemonDeploy(id, deployedPath);
             }
         } catch (error) {
-            if (
-                error instanceof SshError &&
-                error.stderr !== "" &&
-                this.#tryRouteSnapshot(id) === snapshot
-            ) {
-                this.#onLog?.(id, error.stderr);
-            }
-
             if (signal?.aborted) {
                 throw error;
             }
@@ -1409,7 +1613,19 @@ export class MachineConnections {
                 throw error;
             }
 
-            return await this.#diagnoseJumpFailure(id, error, {
+            const handled = this.#handleSshFailure(id, snapshot, error);
+
+            if (handled instanceof TailscaleCheckRequiredError) {
+                const changed = this.#changedHostKeyErrorForRoute(id);
+
+                if (changed !== undefined) {
+                    throw changed;
+                }
+
+                throw handled;
+            }
+
+            return await this.#diagnoseJumpFailure(id, handled, {
                 snapshot,
                 ...(signal === undefined ? {} : { signal }),
             });
@@ -1421,7 +1637,39 @@ export class MachineConnections {
         const slot = this.#getOrCreateSlot(id);
 
         slot.remote = detected;
-        const info = await slot.connection.info(signal);
+        slot.pendingTailscaleCheck = undefined;
+
+        let info: RemoteInfo;
+
+        try {
+            info = await slot.connection.info(signal);
+        } catch (error) {
+            const pendingCheck = slot.pendingTailscaleCheck;
+
+            slot.pendingTailscaleCheck = undefined;
+
+            if (signal?.aborted) {
+                throw error;
+            }
+
+            const changed = this.#changedHostKeyErrorForRoute(id);
+
+            if (changed !== undefined) {
+                throw changed;
+            }
+
+            if (error instanceof HostKeyChangedError || error instanceof HostKeyUnknownError) {
+                throw error;
+            }
+
+            if (pendingCheck !== undefined && !this.#isObsoleteOrDisabled(id, snapshot)) {
+                throw new TailscaleCheckRequiredError(pendingCheck);
+            }
+
+            throw error;
+        }
+
+        slot.pendingTailscaleCheck = undefined;
 
         signal?.throwIfAborted();
 
@@ -1465,16 +1713,32 @@ export class MachineConnections {
                 throw error;
             }
 
-            return await this.#diagnoseJumpFailure(id, error, { snapshot });
+            const handled = this.#handleSshFailure(id, snapshot, error);
+
+            if (handled instanceof TailscaleCheckRequiredError) {
+                const changed = this.#changedHostKeyErrorForRoute(id);
+
+                if (changed !== undefined) {
+                    throw changed;
+                }
+
+                throw handled;
+            }
+
+            return await this.#diagnoseJumpFailure(id, handled, { snapshot });
         }
     }
 
     /** Close one machine's connection, or every open connection when `id` is omitted. */
     close(id?: string, reason: DisconnectReason = "closed by the app"): void {
         if (id !== undefined) {
+            this.#entryRevision.set(id, (this.#entryRevision.get(id) ?? 0) + 1);
+            this.#closeTrackedProcesses(id);
             const slot = this.#slots.get(id);
 
             if (slot !== undefined) {
+                slot.pendingTailscaleCheck = undefined;
+
                 if (slot.activeTransport !== undefined) {
                     slot.activeTransport.closeReason = reason;
                 }
@@ -1487,8 +1751,11 @@ export class MachineConnections {
         }
 
         this.#globalEpoch += 1;
+        this.#closeTrackedProcesses();
 
         for (const slot of this.#slots.values()) {
+            slot.pendingTailscaleCheck = undefined;
+
             if (slot.activeTransport !== undefined) {
                 slot.activeTransport.closeReason = reason;
             }
@@ -1828,6 +2095,53 @@ export class MachineConnections {
         }
     }
 
+    #handleSshFailure(id: string, snapshot: string, error: unknown): unknown {
+        if (error instanceof HostKeyChangedError || error instanceof HostKeyUnknownError) {
+            return error;
+        }
+
+        if (!(error instanceof SshError)) {
+            return error;
+        }
+
+        const routeCurrent = this.#tryRouteSnapshot(id) === snapshot;
+
+        if (hasHostKeyErrorMarker(error.stderr) || hasHostKeyErrorMarker(error.message)) {
+            const scrubbedStderr = scrubTailscaleCheckUrls(error.stderr);
+            const scrubbedMessage = scrubTailscaleCheckUrls(error.message);
+
+            if (scrubbedStderr !== "" && routeCurrent) {
+                this.#onLog?.(id, scrubbedStderr);
+            }
+
+            if (scrubbedStderr !== error.stderr || scrubbedMessage !== error.message) {
+                return new SshError(scrubbedMessage, error.exitCode, scrubbedStderr);
+            }
+
+            return error;
+        }
+
+        const check = parseTailscaleCheckStderr(error.stderr);
+
+        if (check !== null) {
+            // Never log raw Tailscale check stderr or credential-like auth URLs.
+            return new TailscaleCheckRequiredError(check);
+        }
+
+        const scrubbedStderr = scrubTailscaleCheckUrls(error.stderr);
+        const scrubbedMessage = scrubTailscaleCheckUrls(error.message);
+
+        if (scrubbedStderr !== "" && routeCurrent) {
+            this.#onLog?.(id, scrubbedStderr);
+        }
+
+        if (scrubbedStderr !== error.stderr || scrubbedMessage !== error.message) {
+            return new SshError(scrubbedMessage, error.exitCode, scrubbedStderr);
+        }
+
+        return error;
+    }
+
     async #diagnoseJumpFailure(
         id: string,
         error: unknown,
@@ -2050,11 +2364,19 @@ export class MachineConnections {
                             throw error;
                         }
 
-                        if (error instanceof SshError && error.stderr !== "") {
-                            this.#onLog?.(id, error.stderr);
+                        const handled = this.#handleSshFailure(id, snapshot, error);
+
+                        if (handled instanceof TailscaleCheckRequiredError) {
+                            const changed = this.#changedHostKeyErrorForRoute(id);
+
+                            if (changed !== undefined) {
+                                throw changed;
+                            }
+
+                            throw handled;
                         }
 
-                        return await this.#diagnoseJumpFailure(id, error, { snapshot });
+                        return await this.#diagnoseJumpFailure(id, handled, { snapshot });
                     }
 
                     // Final guard immediately before spawning the transport subprocess.
@@ -2111,9 +2433,37 @@ export class MachineConnections {
                     }
 
                     const child = spawn(program, args, { stdio: ["pipe", "pipe", "pipe"] });
+                    let preReadyStderr = "";
+                    let preReadyStderrBytes = 0;
+                    let preReadyFlushed = false;
+                    let postReadyLineCarry = "";
+
+                    const flushPreReadyStderr = (): void => {
+                        if (preReadyFlushed) {
+                            return;
+                        }
+
+                        preReadyFlushed = true;
+
+                        if (preReadyStderr !== "") {
+                            events.log(scrubTailscaleCheckUrls(preReadyStderr));
+                            preReadyStderr = "";
+                        }
+                    };
+
+                    const flushPostReadyCarry = (): void => {
+                        if (postReadyLineCarry !== "") {
+                            events.log(scrubTailscaleCheckUrls(postReadyLineCarry));
+                            postReadyLineCarry = "";
+                        }
+                    };
+
                     const frameGuard = new FrameJsonGuard({
                         token,
-                        onData: (chunk) => events.data(chunk),
+                        onData: (chunk) => {
+                            flushPreReadyStderr();
+                            events.data(chunk);
+                        },
                         onRefuse: (reason) => {
                             if (lifecycle.ended) {
                                 return;
@@ -2122,6 +2472,8 @@ export class MachineConnections {
                             const wasReady = lifecycle.ready;
 
                             lifecycle.ended = true;
+                            flushPreReadyStderr();
+                            flushPostReadyCarry();
                             events.log(`${reason}\n`);
                             child.stdin.end();
                             child.kill();
@@ -2139,6 +2491,8 @@ export class MachineConnections {
                         }
 
                         lifecycle.ended = true;
+                        flushPreReadyStderr();
+                        flushPostReadyCarry();
 
                         if (lifecycle.ready) {
                             events.end("pi-env connection lost");
@@ -2154,10 +2508,50 @@ export class MachineConnections {
                         }
                     });
                     child.stdout.on("data", (chunk: Buffer) => frameGuard.push(chunk));
-                    child.stderr.setEncoding("utf8").on("data", (text: string) => events.log(text));
+                    child.stderr.setEncoding("utf8").on("data", (text: string) => {
+                        if (!lifecycle.ready && !preReadyFlushed) {
+                            if (preReadyStderrBytes < MAX_TAILSCALE_STDERR_SCAN_BYTES) {
+                                const chunkBytes = Buffer.byteLength(text, "utf8");
+
+                                if (
+                                    preReadyStderrBytes + chunkBytes <=
+                                    MAX_TAILSCALE_STDERR_SCAN_BYTES
+                                ) {
+                                    preReadyStderr += text;
+                                    preReadyStderrBytes += chunkBytes;
+                                } else {
+                                    const remaining =
+                                        MAX_TAILSCALE_STDERR_SCAN_BYTES - preReadyStderrBytes;
+
+                                    preReadyStderr += Buffer.from(text, "utf8")
+                                        .subarray(0, remaining)
+                                        .toString("utf8");
+                                    preReadyStderrBytes = MAX_TAILSCALE_STDERR_SCAN_BYTES;
+                                }
+                            }
+
+                            return;
+                        }
+
+                        const combined = `${postReadyLineCarry}${text}`;
+                        const lastNewline = combined.lastIndexOf("\n");
+
+                        if (lastNewline >= 0) {
+                            const complete = combined.slice(0, lastNewline + 1);
+
+                            postReadyLineCarry = combined.slice(lastNewline + 1);
+                            events.log(scrubTailscaleCheckUrls(complete));
+                        } else if (combined.length >= 4_096) {
+                            postReadyLineCarry = "";
+                            events.log(scrubTailscaleCheckUrls(combined));
+                        } else {
+                            postReadyLineCarry = combined;
+                        }
+                    });
                     child.on("exit", () => {
                         if (lifecycle.ready && !lifecycle.ended) {
                             lifecycle.ended = true;
+                            flushPostReadyCarry();
                             events.end("pi-env connection lost");
                             this.#emitDisconnect(id, lifecycle, "lost");
                         }
@@ -2170,9 +2564,45 @@ export class MachineConnections {
                         lifecycle.ended = true;
 
                         if (lifecycle.ready) {
+                            flushPostReadyCarry();
                             events.end("pi-env connection lost");
                             this.#emitDisconnect(id, lifecycle, "lost");
                         } else {
+                            if (hasHostKeyErrorMarker(preReadyStderr)) {
+                                const changed = /REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(
+                                    preReadyStderr,
+                                );
+
+                                flushPreReadyStderr();
+
+                                if (changed && this.#knownHosts.has(hostKeyAlias(id))) {
+                                    const changedError = new HostKeyChangedError(
+                                        `The host key of ${target.host} changed; remove the old key to continue`,
+                                    );
+
+                                    this.#recordChangedHostKey(id, changedError);
+                                    events.end(changedError.message);
+
+                                    return;
+                                }
+
+                                events.end(`pi-env exited with code ${code} before it was ready`);
+
+                                return;
+                            }
+
+                            const check = parseTailscaleCheckStderr(preReadyStderr);
+
+                            if (check !== null) {
+                                preReadyFlushed = true;
+                                preReadyStderr = "";
+                                slot.pendingTailscaleCheck = check;
+                                events.end(TAILSCALE_CHECK_SAFE_MESSAGE);
+
+                                return;
+                            }
+
+                            flushPreReadyStderr();
                             events.end(`pi-env exited with code ${code} before it was ready`);
                         }
                     });
@@ -2199,7 +2629,9 @@ export class MachineConnections {
                         },
                     };
                 },
-                ...(this.#onLog === undefined ? {} : { onLog: (text) => this.#onLog?.(id, text) }),
+                ...(this.#onLog === undefined
+                    ? {}
+                    : { onLog: (text) => this.#onLog?.(id, scrubTailscaleCheckUrls(text)) }),
             }),
         };
 

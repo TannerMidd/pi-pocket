@@ -12,6 +12,7 @@ import {
     testFailureHeading,
     unacceptedJumpHop,
 } from "./api.js";
+import { TailscaleCheckCard } from "./tailscale-card.js";
 
 const USER_CONFIG_WARNING =
     "This file can run programs on the server; local sessions can edit it; hops it defines are checked against its own known_hosts.";
@@ -1108,18 +1109,94 @@ export function HostKeyView({ pocket, api, machine, byId, onSelectMachineKey, on
     </div>`;
 }
 
+/** Stable test-relevance signature of a machine's identity, config, enabled state, route, and trust. */
+export function machineTestSignature(machine) {
+    if (!machine || typeof machine !== "object") {
+        return "none";
+    }
+
+    const fingerprints = Array.isArray(machine.fingerprints)
+        ? machine.fingerprints
+              .map((fp) =>
+                  fp && typeof fp === "object"
+                      ? `${String(fp.type ?? "")}:${String(fp.sha256 ?? "")}`
+                      : String(fp ?? ""),
+              )
+              .sort()
+        : [];
+    const route = Array.isArray(machine.route)
+        ? machine.route.map((hopId) => String(hopId))
+        : [String(machine.id ?? "")];
+
+    return JSON.stringify({
+        id: machine.id ?? null,
+        enabled: machine.enabled !== false,
+        mode: machine.mode ?? null,
+        host: machine.host ?? null,
+        user: machine.user ?? null,
+        port: machine.port ?? null,
+        identityFile: machine.identityFile ?? null,
+        proxyJump: machine.proxyJump ?? null,
+        addedAt: machine.addedAt ?? null,
+        key: machine.key ?? null,
+        ca: machine.ca === true,
+        unavailable: machine.unavailable ?? null,
+        fingerprints,
+        route,
+    });
+}
+
 /** Run `POST machines/:id/test` with cancel support and structured platform/error display. */
-export function TestConnectionView({ pocket, api, machine, onOpenKey, onTested, onBack }) {
-    const { html, useEffect, useRef, useState } = pocket;
+export function TestConnectionView({
+    pocket,
+    api,
+    machine,
+    contextKey,
+    canRetry = true,
+    onOpenKey,
+    onTested,
+    onBack,
+}) {
+    const { html, useEffect, useLayoutEffect, useRef, useState } = pocket;
+    const useUnmountEffect = typeof useLayoutEffect === "function" ? useLayoutEffect : useEffect;
     const [running, setRunning] = useState(true);
     const [result, setResult] = useState(null);
     const [errorText, setErrorText] = useState("");
     const [runCount, setRunCount] = useState(0);
     const abortRef = useRef(null);
+    const mountedRef = useRef(true);
+    const requestSeqRef = useRef(0);
+    const resultRef = useRef(null);
+
+    resultRef.current = result;
+
+    const effectiveContextKey =
+        typeof contextKey === "string"
+            ? contextKey
+            : JSON.stringify({
+                  machine: machineTestSignature(machine),
+                  userId: pocket?.user?.id ?? null,
+                  userRole: pocket?.user?.role ?? null,
+              });
+    const lastContextKeyRef = useRef(effectiveContextKey);
+
+    useUnmountEffect(() => {
+        mountedRef.current = true;
+
+        return () => {
+            mountedRef.current = false;
+            requestSeqRef.current += 1;
+            abortRef.current?.abort();
+            abortRef.current = null;
+        };
+    }, []);
 
     useEffect(() => {
         const controller = new AbortController();
+        const seq = requestSeqRef.current + 1;
 
+        requestSeqRef.current = seq;
+        lastContextKeyRef.current = effectiveContextKey;
         abortRef.current = controller;
         setRunning(true);
         setResult(null);
@@ -1127,7 +1204,11 @@ export function TestConnectionView({ pocket, api, machine, onOpenKey, onTested, 
 
         api.testMachine(machine.id, controller.signal).then(
             (answer) => {
-                if (controller.signal.aborted) {
+                if (
+                    !mountedRef.current ||
+                    controller.signal.aborted ||
+                    requestSeqRef.current !== seq
+                ) {
                     return;
                 }
 
@@ -1136,9 +1217,12 @@ export function TestConnectionView({ pocket, api, machine, onOpenKey, onTested, 
                 onTested();
             },
             (error) => {
-                if (controller.signal.aborted || isAbortError(error)) {
-                    setRunning(false);
-
+                if (
+                    !mountedRef.current ||
+                    controller.signal.aborted ||
+                    requestSeqRef.current !== seq ||
+                    isAbortError(error)
+                ) {
                     return;
                 }
 
@@ -1148,6 +1232,7 @@ export function TestConnectionView({ pocket, api, machine, onOpenKey, onTested, 
         );
 
         return () => {
+            requestSeqRef.current += 1;
             controller.abort();
 
             if (abortRef.current === controller) {
@@ -1156,7 +1241,45 @@ export function TestConnectionView({ pocket, api, machine, onOpenKey, onTested, 
         };
     }, [machine.id, runCount]);
 
+    useEffect(() => {
+        if (lastContextKeyRef.current === effectiveContextKey) {
+            return;
+        }
+
+        lastContextKeyRef.current = effectiveContextKey;
+        requestSeqRef.current += 1;
+        abortRef.current?.abort();
+        abortRef.current = null;
+        setRunning(false);
+
+        if (machine.key === "changed") {
+            if (resultRef.current?.kind !== "host-key-changed") {
+                setResult({
+                    ok: false,
+                    kind: "host-key-changed",
+                    reason: "The host key for this machine changed. Review and forget the old key before reconnecting.",
+                });
+                setErrorText("");
+            }
+
+            return;
+        }
+
+        setResult(null);
+
+        if (machine.enabled === false) {
+            setErrorText("This machine was turned off. Turn it back on before testing again.");
+        } else if (!canRetry) {
+            setErrorText("SSH capabilities changed and this machine cannot be tested right now.");
+        } else {
+            setErrorText(
+                "Machine settings or host-key trust changed. Select Test again to re-check.",
+            );
+        }
+    }, [effectiveContextKey, machine.enabled, machine.key, canRetry]);
+
     const warnings = Array.isArray(result?.warnings) ? result.warnings : [];
+    const retryAllowed = canRetry && machine.enabled !== false && machine.key !== "changed";
 
     return html`<div class="rm-subview">
         <${SubviewHeader}
@@ -1173,8 +1296,11 @@ export function TestConnectionView({ pocket, api, machine, onOpenKey, onTested, 
                               type="button"
                               class="button"
                               onClick=${() => {
+                                  requestSeqRef.current += 1;
                                   abortRef.current?.abort();
+                                  abortRef.current = null;
                                   setRunning(false);
+                                  setResult(null);
                                   setErrorText("Test cancelled.");
                               }}
                           >
@@ -1186,13 +1312,16 @@ export function TestConnectionView({ pocket, api, machine, onOpenKey, onTested, 
                   ? html`<div class="rm-error-row">
                         <div class="error-box">${errorText}</div>
                         <div class="rm-actions">
-                            <button
-                                type="button"
-                                class="button primary"
-                                onClick=${() => setRunCount((n) => n + 1)}
-                            >
-                                Test again
-                            </button>
+                            ${
+                                retryAllowed &&
+                                html`<button
+                                    type="button"
+                                    class="button primary"
+                                    onClick=${() => setRunCount((n) => n + 1)}
+                                >
+                                    Test again
+                                </button>`
+                            }
                             <button type="button" class="button" onClick=${onBack}>Back</button>
                         </div>
                     </div>`
@@ -1231,39 +1360,50 @@ export function TestConnectionView({ pocket, api, machine, onOpenKey, onTested, 
                               </button>
                           </div>
                       </div>`
-                    : result !== null
-                      ? html`<div class="rm-form">
-                            <div class="error-box">
-                                <strong>${testFailureHeading(result.kind)}:</strong> ${" "}
-                                ${result.reason}
-                            </div>
-                            <div class="rm-actions">
-                                ${
-                                    (result.kind === "host-key-unknown" ||
-                                        result.kind === "host-key-changed") &&
-                                    html`<button
-                                        type="button"
-                                        class="button primary"
-                                        onClick=${onOpenKey}
-                                    >
-                                        ${
-                                            result.kind === "host-key-changed"
-                                                ? "Review changed key"
-                                                : "Check host key"
-                                        }
-                                    </button>`
-                                }
-                                <button
-                                    type="button"
-                                    class="button"
-                                    onClick=${() => setRunCount((n) => n + 1)}
-                                >
-                                    Test again
-                                </button>
-                                <button type="button" class="button" onClick=${onBack}>Back</button>
-                            </div>
-                        </div>`
-                      : null
+                    : result !== null && result.kind === "tailscale-check"
+                      ? html`<${TailscaleCheckCard}
+                            pocket=${pocket}
+                            authUrl=${result.tailscaleCheck?.authUrl}
+                            context=${result.tailscaleCheck?.context}
+                            reason=${result.reason}
+                            onRetry=${() => setRunCount((n) => n + 1)}
+                            onBack=${onBack}
+                        />`
+                      : result !== null
+                        ? html`<div class="rm-form">
+                              <div class="error-box">
+                                  <strong>${testFailureHeading(result.kind)}:</strong> ${" "}
+                                  ${result.reason}
+                              </div>
+                              <div class="rm-actions">
+                                  ${
+                                      (result.kind === "host-key-unknown" ||
+                                          result.kind === "host-key-changed") &&
+                                      html`<button
+                                          type="button"
+                                          class="button primary"
+                                          onClick=${onOpenKey}
+                                      >
+                                          ${
+                                              result.kind === "host-key-changed"
+                                                  ? "Review changed key"
+                                                  : "Check host key"
+                                          }
+                                      </button>`
+                                  }
+                                  <button
+                                      type="button"
+                                      class="button"
+                                      onClick=${() => setRunCount((n) => n + 1)}
+                                  >
+                                      Test again
+                                  </button>
+                                  <button type="button" class="button" onClick=${onBack}>
+                                      Back
+                                  </button>
+                              </div>
+                          </div>`
+                        : null
         }
     </div>`;
 }

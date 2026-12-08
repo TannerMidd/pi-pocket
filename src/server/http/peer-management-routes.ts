@@ -12,6 +12,7 @@ import {
     parseFingerprint,
     type PeerPreset,
     PeerProtocolError,
+    PeerTransferSourceError,
     type PresetCeilingOverrides,
     snapshotDefaultPeerModels,
 } from "../peers/index.ts";
@@ -70,7 +71,7 @@ function requireHex32(value: string | undefined, label: string): string {
 }
 
 function sendProtocolError(route: ApiRequest, error: unknown): void {
-    if (error instanceof PeerProtocolError) {
+    if (error instanceof PeerProtocolError || error instanceof PeerTransferSourceError) {
         return json(route.response, error.status, { error: error.message, code: error.code });
     }
 
@@ -120,7 +121,15 @@ export async function peerManagementRoutes(
     method: string,
     parts: readonly string[],
 ): Promise<void> {
-    if (route.user.role !== "owner") {
+    const liveOwner = route.app.config.userById(route.user.id);
+
+    if (
+        route.user.role !== "owner" ||
+        route.user.sessions !== undefined ||
+        liveOwner === undefined ||
+        liveOwner.role !== "owner" ||
+        liveOwner.sessions !== undefined
+    ) {
         throw new HttpError(403, "Only the owner can do that");
     }
 
@@ -148,6 +157,7 @@ export async function peerManagementRoutes(
                 configuredFolders: healthy ? (app.config.peerFolderBindings ?? {}) : {},
                 defaultModels: snapshotDefaultPeerModels(app.config.subagentModels),
                 worktreeSafety: app.peerWorktreeDestinationSafety(),
+                sandboxAvailability: await app.refreshPeerSandboxAvailability(),
             });
         }
 
@@ -257,6 +267,23 @@ export async function peerManagementRoutes(
                 throw new HttpError(400, "ttlMs must be a number.");
             }
 
+            if (
+                ceiling !== null &&
+                typeof ceiling === "object" &&
+                !Array.isArray(ceiling) &&
+                (ceiling as { sandboxOnly?: unknown }).sandboxOnly === true
+            ) {
+                const availability = await app.refreshPeerSandboxAvailability();
+
+                if (!availability.available) {
+                    throw new PeerProtocolError(
+                        "SANDBOX_UNAVAILABLE",
+                        503,
+                        availability.reason ?? "Gondolin sandboxes are unavailable on this server.",
+                    );
+                }
+            }
+
             const offer = service.createPairingOffer({
                 endpoint: body.endpoint,
                 endpointOptions: {
@@ -351,6 +378,29 @@ export async function peerManagementRoutes(
             const body = await readJson<Record<string, unknown>>(request);
 
             requireOnlyKeys(body, INCOMING_NARROW_KEYS, "Narrow request");
+
+            const currentLink = service.listIncomingLinks().find((link) => link.linkId === linkId);
+            const requestsSandboxOnly =
+                body.ceiling !== null &&
+                typeof body.ceiling === "object" &&
+                !Array.isArray(body.ceiling) &&
+                (body.ceiling as { sandboxOnly?: unknown }).sandboxOnly === true;
+
+            if (
+                currentLink !== undefined &&
+                currentLink.ceiling.sandboxOnly !== true &&
+                requestsSandboxOnly
+            ) {
+                const availability = await app.refreshPeerSandboxAvailability();
+
+                if (!availability.available) {
+                    throw new PeerProtocolError(
+                        "SANDBOX_UNAVAILABLE",
+                        503,
+                        availability.reason ?? "Gondolin sandboxes are unavailable on this server.",
+                    );
+                }
+            }
 
             const result = await app.narrowIncomingPeerLinkDetailed(linkId, body.ceiling);
 

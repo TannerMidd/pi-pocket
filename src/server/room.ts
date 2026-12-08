@@ -380,6 +380,7 @@ export class Room {
     #timer: NodeJS.Timeout | undefined;
     #closeTimer: NodeJS.Timeout | undefined;
     #headTimer: NodeJS.Timeout | undefined;
+    #closed = false;
     /** The branch this view last read, as JSON. */
     #head = "";
     readonly #projected = new Map<number, ClientEntry | null>();
@@ -516,6 +517,16 @@ export class Room {
         // last, so a room that failed to open leaves no timer behind.
         this.#readHead();
         this.#headTimer = setInterval(() => {
+            if (this.#app.workspaceScheme(this.#app.cwdOf(this.id)) !== undefined) {
+                const eligibleOwner = this.#eligibleRemoteOwner();
+
+                if (eligibleOwner !== undefined) {
+                    this.#triggerRemoteHeadRefresh(eligibleOwner);
+                }
+
+                return;
+            }
+
             const before = this.#head;
 
             if (JSON.stringify(this.#readHead()) !== before) {
@@ -616,6 +627,68 @@ export class Room {
         this.#head = JSON.stringify(head);
 
         return head;
+    }
+
+    /** Return an attached live owner eligible for read-only remote workspace inspection, if any. */
+    #eligibleRemoteOwner(): User | undefined {
+        for (const client of this.clients) {
+            if (this.#app.workspace.remoteReadCapabilities(this.id, client.user) !== undefined) {
+                return client.user;
+            }
+        }
+
+        return undefined;
+    }
+
+    /**
+     * Refresh the remote Git HEAD for eligible attached owner tabs only. Never pushes or leaks
+     * remote branch data to viewers, guests, or other non-owner tabs. If authority, session
+     * location, provider registration, or machine availability changed mid-flight (`invalidated`),
+     * redraws only tabs that previously held a non-null `workspaceRead` or `branch` so stale
+     * browser state clears immediately without delivering the delayed result.
+     */
+    #triggerRemoteHeadRefresh(user: User): void {
+        void this.#app.workspace.refreshRemoteHead(this.id, user).then(
+            (result) => {
+                if (this.#closed || result === undefined) {
+                    return;
+                }
+
+                if (result.invalidated === true) {
+                    for (const client of this.clients) {
+                        const hadRead =
+                            client.sentFields?.get("workspaceRead") !== undefined &&
+                            client.sentFields.get("workspaceRead") !== "null";
+                        const hadWrite =
+                            client.sentFields?.get("workspaceWrite") !== undefined &&
+                            client.sentFields.get("workspaceWrite") !== "null";
+                        const hadBranch =
+                            client.sentFields?.get("branch") !== undefined &&
+                            client.sentFields.get("branch") !== "null";
+
+                        if (hadRead || hadWrite || hadBranch) {
+                            this.push(client, false);
+                        }
+                    }
+
+                    return;
+                }
+
+                if (!result.changed) {
+                    return;
+                }
+
+                for (const client of this.clients) {
+                    if (
+                        this.#app.workspace.remoteReadCapabilities(this.id, client.user) !==
+                        undefined
+                    ) {
+                        this.push(client, false);
+                    }
+                }
+            },
+            () => {},
+        );
     }
 
     get value(): ActiveView | undefined {
@@ -840,6 +913,30 @@ export class Room {
         client.orderCount = order.length;
         const agentState = (view.docs["pi.agent"] ?? {}) as AgentState;
         const inbox = (view.docs["pi.inbox"] ?? { items: [] }) as unknown as InboxState;
+        const effectiveCwd = agentState.cwd ?? this.#app.cwdOf(this.id);
+        const isRemoteWorkspace = this.#app.workspaceScheme(this.#app.cwdOf(this.id)) !== undefined;
+        const remoteRead = isRemoteWorkspace
+            ? this.#app.workspace.remoteReadCapabilities(this.id, client.user)
+            : undefined;
+        const remoteWrite = isRemoteWorkspace
+            ? this.#app.workspace.remoteWriteCapabilities(this.id, client.user)
+            : undefined;
+        let branch: Head | null;
+
+        if (!isRemoteWorkspace) {
+            branch = this.#readHead();
+        } else if (remoteRead !== undefined) {
+            const cached = this.#app.workspace.cachedRemoteHead(this.id, client.user);
+
+            branch = cached?.head ?? null;
+
+            if (cached === undefined || !cached.fresh) {
+                this.#triggerRemoteHeadRefresh(client.user);
+            }
+        } else {
+            branch = null;
+        }
+
         // These grow with the session (authors has one item per message) but rarely change: streaming sends an update
         // every 90 ms, which would repeat them all each time. Send each only when it differs from what this client has.
         const queue = this.#inbox(inbox.items);
@@ -942,10 +1039,13 @@ export class Room {
                 ...(item.by === undefined ? {} : { by: item.by }),
                 text: cutQueued(queuedText(item.content)),
             })),
-            // The branch is read from the repository each time, so one Pi or a person switched to shows on the next update.
-            branch: this.#readHead(),
-            workspaceUnavailable:
-                this.#app.workspaceUnavailable(agentState.cwd ?? this.#app.cwdOf(this.id)) ?? null,
+            // The branch is read from the repository each time for local folders, or per-client for an eligible owner on a remote workspace.
+            branch,
+            // Read-only remote workspace capability metadata: advertised ONLY to an eligible live owner, null for all others.
+            workspaceRead: remoteRead ?? null,
+            // Operation-scoped remote write capabilities + generation: advertised ONLY to an eligible live owner on an opted-in provider.
+            workspaceWrite: remoteWrite ?? null,
+            workspaceUnavailable: this.#app.workspaceUnavailable(effectiveCwd) ?? null,
             goal:
                 this.goal === undefined
                     ? null
@@ -1519,6 +1619,7 @@ export class Room {
     }
 
     close(): void {
+        this.#closed = true;
         clearTimeout(this.#timer);
         clearTimeout(this.#closeTimer);
         clearInterval(this.#headTimer);

@@ -9,7 +9,23 @@ import { fingerprint, firstLine, hunkRows, markRanges, parseDiff } from "./diff-
 import { highlight, highlightLines, langOf } from "./highlight.js";
 import { personStorage } from "./person-storage.js";
 import { branchAvailable } from "./sheets/branch.js";
-import { actions, attempt, canSteer, isWorkspaceUri, notify, openSheet, store } from "./store.js";
+import {
+    actions,
+    attempt,
+    canCreateOrTrackBranch,
+    canRevertWorkspaceChange,
+    canSteer,
+    canSwitchLocalBranch,
+    clearWorkspaceReadCaches,
+    isRemoteWorkspace,
+    notify,
+    openSheet,
+    remoteRelativePath,
+    remoteWorkspaceGeneration,
+    remoteWorkspacePath,
+    scoped,
+    store,
+} from "./store.js";
 import { html, Icon, Loader, openFile, shortPath } from "./ui.js";
 
 // ─── Preferences ────────────────────────────────────────────────────────────────────
@@ -124,17 +140,27 @@ const FILE_TEXTS = 40;
  * null until read, and false when the file cannot give them (not text, or too big to read whole).
  */
 function useFileText(path, key, wanted) {
-    const id = `${store.state.conversationId}\u0000${path}\u0000${key}`;
+    const conversationId = store.state.conversationId;
+    const scopeKey = conversationId === null ? "" : changesScopeKey(conversationId);
+    const id = `${conversationId}\u0000${path}\u0000${key}`;
     const [, setRead] = useState(0);
 
     useEffect(() => {
-        if (!wanted || !path || fileTexts.has(id)) {
+        if (!wanted || !path || !changesReadAvailable() || fileTexts.has(id)) {
             return;
         }
 
         let live = true;
 
         const keep = (lines) => {
+            if (
+                store.state.conversationId !== conversationId ||
+                !changesReadAvailable() ||
+                changesScopeKey(conversationId) !== scopeKey
+            ) {
+                return;
+            }
+
             if (fileTexts.size >= FILE_TEXTS) {
                 fileTexts.delete(fileTexts.keys().next().value);
             }
@@ -794,6 +820,58 @@ const BUSY_MAX = 8000;
 /** What changed, per conversation: the last answer, and the request on its way, shared by everything that shows it. */
 const changesCache = new Map();
 
+/** Whether the active room may load Changes and diffs. */
+export function changesReadAvailable(state = store.state) {
+    if (state.conversationId === null) {
+        return false;
+    }
+
+    if (isRemoteWorkspace(state)) {
+        return Boolean(state.view.workspaceRead?.changes);
+    }
+
+    return canSteer();
+}
+
+function isUnknownOutcomeError(error) {
+    const status = error?.status;
+
+    return status === undefined || status === 0 || status >= 502;
+}
+
+function changesScopeKey(id, state = store.state) {
+    const cwd = state.view.agent?.cwd ?? state.view.conversation?.cwd ?? "";
+    const read = isRemoteWorkspace(state) ? Boolean(state.view.workspaceRead?.changes) : "local";
+    const gen = remoteWorkspaceGeneration(state);
+    const branch = isRemoteWorkspace(state) ? JSON.stringify(state.view.branch ?? null) : "";
+
+    return `${id}\u0000${cwd}\u0000${state.me?.id ?? ""}\u0000${state.me?.role ?? ""}\u0000${read}\u0000${gen}\u0000${branch}`;
+}
+
+/** Clear cached changes, diffs, and file texts for one conversation or all conversations. */
+export function clearDiffCaches(conversationId = null) {
+    if (conversationId === null || conversationId === undefined) {
+        changesCache.clear();
+        diffCache.clear();
+        fileTexts.clear();
+        refreshes.clear();
+
+        return;
+    }
+
+    changesCache.delete(conversationId);
+    forgetDiffs(conversationId);
+}
+
+if (typeof addEventListener === "function") {
+    addEventListener("pocket:workspaceClear", (event) => {
+        clearDiffCaches(event.detail?.conversationId ?? null);
+    });
+    addEventListener("pocket:signedOut", () => {
+        clearDiffCaches();
+    });
+}
+
 /** Ask again for what changed in a conversation's folder, at most once at a time. */
 export function reloadChanges(id = store.state.conversationId) {
     if (id === null || id === undefined) {
@@ -803,12 +881,17 @@ export function reloadChanges(id = store.state.conversationId) {
     if (id === store.state.conversationId) {
         const currentCwd = store.state.view.agent?.cwd ?? store.state.view.conversation?.cwd;
 
-        if (!currentCwd || isWorkspaceUri(currentCwd)) {
+        if (!currentCwd || !changesReadAvailable()) {
             return Promise.resolve();
         }
     }
 
-    const known = changesCache.get(id) ?? { data: null, error: null, pending: null };
+    const scopeKey = id === store.state.conversationId ? changesScopeKey(id) : null;
+    const existing = changesCache.get(id);
+    const known =
+        existing !== undefined && (scopeKey === null || existing.scopeKey === scopeKey)
+            ? existing
+            : { scopeKey, data: null, error: null, pending: null };
 
     if (known.pending) {
         return known.pending;
@@ -819,8 +902,23 @@ export function reloadChanges(id = store.state.conversationId) {
     // What shows now: an answer the same as it draws nothing again (each draw is the whole app's).
     const shown = JSON.stringify([known.data, known.error]);
 
+    const stillCurrent = () =>
+        changesCache.get(id) === known &&
+        (scopeKey === null ||
+            (store.state.conversationId === id &&
+                changesReadAvailable() &&
+                changesScopeKey(id) === scopeKey));
+
     known.pending = actions.changes(id).then(
         (data) => {
+            if (!stillCurrent()) {
+                if (changesCache.get(id) === known) {
+                    changesCache.delete(id);
+                }
+
+                return;
+            }
+
             // The same answer keeps its object, so what is built from it is not built again.
             const same = JSON.stringify(data) === JSON.stringify(known.data);
 
@@ -832,11 +930,21 @@ export function reloadChanges(id = store.state.conversationId) {
                 entry,
             });
         },
-        (failure) => Object.assign(known, { error: failure.message, pending: null }),
+        (failure) => {
+            if (!stillCurrent()) {
+                if (changesCache.get(id) === known) {
+                    changesCache.delete(id);
+                }
+
+                return;
+            }
+
+            Object.assign(known, { error: failure.message, pending: null });
+        },
     );
     changesCache.set(id, known);
     known.pending.finally(() => {
-        if (JSON.stringify([known.data, known.error]) !== shown) {
+        if (stillCurrent() && JSON.stringify([known.data, known.error]) !== shown) {
             store.set({});
         }
     });
@@ -852,30 +960,37 @@ export function reloadChanges(id = store.state.conversationId) {
 export function useChanges(live = true) {
     const id = store.state.conversationId;
     const cwd = store.state.view.agent?.cwd ?? store.state.view.conversation?.cwd;
-    const known = changesCache.get(id);
+    const canRead = changesReadAvailable();
+    const scopeKey = id === null ? "" : changesScopeKey(id);
+    const cached = canRead ? changesCache.get(id) : undefined;
+    const known = cached !== undefined && cached.scopeKey === scopeKey ? cached : undefined;
     const lastEntry = store.state.view.order?.at(-1);
     const busy = store.state.view.live?.busy;
 
     useEffect(() => {
-        if (cwd && !isWorkspaceUri(cwd) && !changesCache.get(id)?.data) {
+        if (cwd && canRead && !known?.data) {
             reloadChanges(id);
         }
-    }, [id, cwd]);
+    }, [id, cwd, canRead, scopeKey]);
     // The first look after it shows (or turns live) always asks: the folder can have changed outside the conversation
     // (an editor, a terminal, another session), and so can it while the tab was out of sight.
     const first = useRef(true);
 
     useEffect(() => {
-        if (!live) {
+        if (!live || !canRead) {
             first.current = true;
 
             return;
         }
 
         const look = (always) => {
-            const known = changesCache.get(id);
+            const current = changesCache.get(id);
 
-            if (document.hidden || (!always && !busy && known?.data && known.entry === lastEntry)) {
+            if (
+                document.hidden ||
+                !changesReadAvailable() ||
+                (!always && !busy && current?.data && current.entry === lastEntry)
+            ) {
                 return;
             }
 
@@ -897,7 +1012,7 @@ export function useChanges(live = true) {
             clearTimeout(timer);
             document.removeEventListener("visibilitychange", shown);
         };
-    }, [lastEntry, busy, live, id]);
+    }, [lastEntry, busy, live, id, canRead, scopeKey]);
 
     return { changes: known?.data ?? null, error: known?.error ?? null };
 }
@@ -1114,6 +1229,7 @@ function ReviewFile({
     id,
     file,
     root,
+    cwd,
     base,
     open,
     viewedAs,
@@ -1123,11 +1239,20 @@ function ReviewFile({
     onChanged,
 }) {
     const ref = useRef(null);
+    const { view, me } = store.state;
+    const remote = isRemoteWorkspace();
+    const canRevert = canRevertWorkspaceChange();
+    const generation = remoteWorkspaceGeneration();
+    const filePath = remote ? remoteRelativePath(root, cwd, file.path) : `${root}/${file.path}`;
     const key = diffKey(id, file, base);
     const [entry, setEntry] = useState(() => diffCache.get(key) ?? null);
     const [error, setError] = useState(null);
     const [near, setNear] = useState(false);
     const [undoing, setUndoing] = useState(false);
+    const [remoteConfirm, setRemoteConfirm] = useState(null);
+    const [remoteSubmitting, setRemoteSubmitting] = useState(false);
+    const [remoteNotice, setRemoteNotice] = useState(null);
+    const confirmToken = useRef(0);
 
     useEffect(() => {
         const element = ref.current;
@@ -1161,21 +1286,32 @@ function ReviewFile({
         }
 
         let live = true;
+        const scopeKey = changesScopeKey(id);
 
         setEntry(null);
         fetchDiff(id, file.path).then(
             (text) => {
+                if (
+                    !live ||
+                    store.state.conversationId !== id ||
+                    !changesReadAvailable() ||
+                    changesScopeKey(id) !== scopeKey
+                ) {
+                    return;
+                }
+
                 const parsed = parseDiff(text, file.path).files[0] ?? null;
                 const made = { parsed, print: fingerprint(text) };
 
                 keepDiff(key, made);
-
-                if (live) {
-                    setEntry(made);
-                    onLoaded(file.path, made.print);
+                setEntry(made);
+                onLoaded(file.path, made.print);
+            },
+            (failure) => {
+                if (live && store.state.conversationId === id) {
+                    setError(failure.message);
                 }
             },
-            (failure) => live && setError(failure.message),
         );
 
         return () => {
@@ -1208,19 +1344,223 @@ function ReviewFile({
         return () => clearTimeout(timer);
     }, [undoing]);
 
-    const undo = () =>
-        undoing
-            ? attempt(async () => {
-                  await actions.revert(file.path);
-                  notify(
-                      "info",
-                      fresh
-                          ? `Deleted ${file.path}.`
-                          : `${file.path} is as the last commit has it.`,
-                  );
-                  onChanged();
-              })
-            : setUndoing(true);
+    // Clear any open remote confirmation whenever target, room, generation, or capability changes.
+    useEffect(() => {
+        confirmToken.current += 1;
+        setRemoteConfirm(null);
+        setRemoteSubmitting(false);
+    }, [id, cwd, generation, base, file.path, file.version, file.kind, canRevert]);
+
+    // Clear stale/transport notices only on room/target/generation/capability switch, not when
+    // `file.version` refreshes right after a stale refusal so the owner can read the notice.
+    useEffect(() => {
+        setRemoteNotice(null);
+    }, [id, cwd, generation, file.path, canRevert]);
+
+    useEffect(() => {
+        if (!remote || typeof addEventListener !== "function") {
+            return;
+        }
+
+        const onClear = (event) => {
+            const targetId = event.detail?.conversationId;
+
+            if (targetId === null || targetId === undefined || targetId === id) {
+                confirmToken.current += 1;
+                setRemoteConfirm(null);
+            }
+        };
+
+        addEventListener("pocket:workspaceClear", onClear);
+
+        return () => removeEventListener("pocket:workspaceClear", onClear);
+    }, [remote, id]);
+
+    const remoteRevertBlockedReason = () => {
+        if (!remote) {
+            return null;
+        }
+
+        if (!canRevert) {
+            return "Remote file revert is not enabled here.";
+        }
+
+        if (scoped()) {
+            return "You were invited to one session: reverting files is available only to the owner.";
+        }
+
+        if (view.turns?.on && view.turns.driver !== me?.id) {
+            return "Take turns is on: the driver reverts files.";
+        }
+
+        if (view.live?.busy) {
+            return "Pi is working: wait for it, or stop it, before undoing a file.";
+        }
+
+        return null;
+    };
+
+    const startRemoteRevertPreflight = () => {
+        if (fresh) {
+            confirmToken.current += 1;
+            setRemoteNotice(null);
+            setRemoteConfirm({
+                loading: false,
+                preflight: {
+                    supported: false,
+                    reason:
+                        file.kind === "new"
+                            ? "Deleting untracked files is not supported remotely."
+                            : "Deleting newly added files that are not in HEAD is not supported remotely.",
+                },
+            });
+
+            return;
+        }
+
+        const blocked = remoteRevertBlockedReason();
+
+        if (blocked) {
+            notify("error", blocked);
+
+            return;
+        }
+
+        const token = ++confirmToken.current;
+
+        setRemoteNotice(null);
+        setRemoteConfirm({ loading: true });
+        actions.revertPreflight(file.path).then(
+            (preflight) => {
+                if (
+                    confirmToken.current !== token ||
+                    store.state.conversationId !== id ||
+                    remoteWorkspaceGeneration() !== generation ||
+                    (store.state.view.agent?.cwd ?? store.state.view.conversation?.cwd ?? "") !==
+                        cwd
+                ) {
+                    return;
+                }
+
+                if (
+                    preflight?.supported &&
+                    (preflight.kind === "new" || preflight.kind === "added")
+                ) {
+                    setRemoteConfirm({
+                        loading: false,
+                        preflight: {
+                            supported: false,
+                            reason: "Deleting untracked or newly added files is not supported remotely.",
+                        },
+                    });
+
+                    return;
+                }
+
+                setRemoteConfirm({ loading: false, preflight });
+            },
+            (failure) => {
+                if (confirmToken.current !== token) {
+                    return;
+                }
+
+                setRemoteConfirm({
+                    loading: false,
+                    preflight: {
+                        supported: false,
+                        reason: failure?.message || "Could not verify remote file state.",
+                    },
+                });
+            },
+        );
+    };
+
+    const dispatchRemoteRevert = async () => {
+        const preflight = remoteConfirm?.preflight;
+
+        if (
+            !preflight?.supported ||
+            !preflight.pin ||
+            preflight.kind === "new" ||
+            preflight.kind === "added" ||
+            remoteSubmitting
+        ) {
+            return;
+        }
+
+        const blocked = remoteRevertBlockedReason();
+
+        if (blocked) {
+            setRemoteConfirm(null);
+            notify("error", blocked);
+
+            return;
+        }
+
+        setRemoteSubmitting(true);
+        setRemoteNotice(null);
+
+        try {
+            await actions.revert(file.path, preflight.pin);
+
+            if (store.state.conversationId !== id) {
+                return;
+            }
+
+            setRemoteConfirm(null);
+            clearWorkspaceReadCaches(id);
+            notify("info", `${file.path} is as the last commit has it.`);
+            onChanged();
+        } catch (failure) {
+            if (store.state.conversationId !== id) {
+                return;
+            }
+
+            setRemoteConfirm(null);
+
+            if (isUnknownOutcomeError(failure)) {
+                const message =
+                    "Connection dropped after sending the revert request. Refresh Changes to check the current remote file state before trying again.";
+
+                setRemoteNotice({ kind: "unknown", message });
+                notify("error", message);
+            } else {
+                const message = failure?.message || "Could not revert that file.";
+
+                setRemoteNotice({ kind: "error", message });
+                notify("error", message);
+                onChanged();
+            }
+        } finally {
+            setRemoteSubmitting(false);
+        }
+    };
+
+    const undo = () => {
+        if (remote) {
+            if (remoteConfirm) {
+                confirmToken.current += 1;
+                setRemoteConfirm(null);
+            } else {
+                startRemoteRevertPreflight();
+            }
+
+            return;
+        }
+
+        if (undoing) {
+            void attempt(async () => {
+                await actions.revert(file.path);
+                notify(
+                    "info",
+                    fresh ? `Deleted ${file.path}.` : `${file.path} is as the last commit has it.`,
+                );
+                onChanged();
+            });
+        } else {
+            setUndoing(true);
+        }
+    };
 
     const tools = html`${
         file.kind !== "deleted" &&
@@ -1229,29 +1569,127 @@ function ReviewFile({
             type="button"
             title="Open the file"
             aria-label="Open the file"
-            onClick=${() => openFile(`${root}/${file.path}`)}
+            onClick=${() => openFile(filePath)}
         >
             <${Icon} name="file" size=${16} />
         </button>`
     }
     ${
         canSteer() &&
+        canRevert &&
         file.kind !== "renamed" &&
         html`<button
-            class=${`icon-button dv-tool ${undoing ? "danger" : ""}`}
+            class=${`icon-button dv-tool ${undoing || remoteConfirm ? "danger" : ""}`}
             type="button"
-            title=${undoing ? (fresh ? "Tap again to delete this new file" : "Tap again to throw these changes away") : fresh ? "Delete this new file" : "Undo the changes to this file"}
+            title=${
+                remote
+                    ? fresh
+                        ? "Deleting new files is not supported remotely"
+                        : "Review and revert changes to this file on the remote"
+                    : undoing
+                      ? fresh
+                          ? "Tap again to delete this new file"
+                          : "Tap again to throw these changes away"
+                      : fresh
+                        ? "Delete this new file"
+                        : "Undo the changes to this file"
+            }
             aria-label="Undo changes"
+            disabled=${remoteSubmitting}
             onClick=${undo}
         >
-            ${undoing ? (fresh ? "Delete?" : "Undo?") : html`<${Icon} name="undo" size=${16} />`}
+            ${
+                remote
+                    ? html`<${Icon} name="undo" size=${16} />`
+                    : undoing
+                      ? fresh
+                          ? "Delete?"
+                          : "Undo?"
+                      : html`<${Icon} name="undo" size=${16} />`
+            }
         </button>`
     }`;
 
+    const preflight = remoteConfirm?.preflight;
+
     return html`<div class="dr-file" ref=${ref} data-path=${file.path}>
+        ${
+            remote &&
+            remoteConfirm &&
+            html`<div class="remote-confirm" role="region" aria-label="Confirm remote revert">
+                ${
+                    remoteConfirm.loading
+                        ? html`<p class="muted small">Checking remote file state…</p>`
+                        : !preflight?.supported
+                          ? html`<p class="warn small">${preflight?.reason || "This file cannot be reverted remotely."}</p>
+                                <div class="remote-confirm-actions">
+                                    <button
+                                        type="button"
+                                        class="chip"
+                                        onClick=${() => {
+                                            confirmToken.current += 1;
+                                            setRemoteConfirm(null);
+                                        }}
+                                    >
+                                        Dismiss
+                                    </button>
+                                </div>`
+                          : html`<p class="small">
+                                    Restore <span class="mono">${file.path}</span> to <span class="mono">${preflight.head?.branch ?? preflight.head?.detached ?? "HEAD"}</span>? Uncommitted changes to this file will be discarded.
+                                </p>
+                                <div class="remote-confirm-actions">
+                                    <button
+                                        type="button"
+                                        class="chip danger"
+                                        disabled=${remoteSubmitting}
+                                        onClick=${dispatchRemoteRevert}
+                                    >
+                                        ${remoteSubmitting ? "Reverting…" : "Confirm revert"}
+                                    </button>
+                                    <button
+                                        type="button"
+                                        class="chip"
+                                        disabled=${remoteSubmitting}
+                                        onClick=${() => {
+                                            confirmToken.current += 1;
+                                            setRemoteConfirm(null);
+                                        }}
+                                    >
+                                        Cancel
+                                    </button>
+                                </div>`
+                }
+            </div>`
+        }
+        ${
+            remote &&
+            remoteNotice &&
+            html`<div class="remote-confirm remote-confirm-notice" role="status">
+                <p class="err small">${remoteNotice.message}</p>
+                <div class="remote-confirm-actions">
+                    ${
+                        remoteNotice.kind === "unknown" &&
+                        html`<button
+                            type="button"
+                            class="chip"
+                            onClick=${() => {
+                                setRemoteNotice(null);
+                                clearWorkspaceReadCaches(id);
+                                onChanged();
+                            }}
+                        >
+                            Refresh Changes
+                        </button>`
+                    }
+                    <button type="button" class="chip" onClick=${() => setRemoteNotice(null)}>
+                        Dismiss
+                    </button>
+                </div>
+            </div>`
+        }
         <${DiffFile}
             file=${shown}
-            path=${`${root}/${file.path}`}
+            path=${filePath}
             version=${file.version ?? ""}
             loading=${!entry}
             error=${error}
@@ -1481,6 +1919,10 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
     }
 
     const all = changes.files;
+    const remote = isRemoteWorkspace();
+    const canSwitchBranch = canSwitchLocalBranch();
+    const canMakeBranch = canCreateOrTrackBranch();
+    const compareCwd = remote ? remoteWorkspacePath(cwd) : cwd;
 
     return html`<div class=${`dr ${wide ? "wide" : ""}`} ref=${ref} tabindex="-1" onKeyDown=${onKey}>
         <div class="dr-summary">
@@ -1488,15 +1930,21 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                 changes.repo
                     ? html`<span class="dr-where mono">
                           ${
-                              changes.repo.root !== cwd &&
-                              html`<span class="dr-path">${shortPath(changes.repo.root, server?.home)}</span>`
+                              changes.repo.root !== compareCwd &&
+                              html`<span class="dr-path">${shortPath(changes.repo.root, remote ? undefined : server?.home)}</span>`
                           }${
                               changes.repo.branch &&
                               (branchAvailable()
                                   ? html`<button
                                         class="dr-branch"
                                         type="button"
-                                        title="Switch or make a branch"
+                                        title=${
+                                            canMakeBranch
+                                                ? "Switch or make a branch"
+                                                : canSwitchBranch
+                                                  ? "Switch to a local branch"
+                                                  : "Inspect branches (read-only)"
+                                        }
                                         onClick=${() => openSheet({ type: "branch" })}
                                     >
                                         <${Icon} name="fork" size=${12} />
@@ -1600,6 +2048,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                             id=${id}
                             file=${file}
                             root=${changes.repo.root}
+                            cwd=${cwd}
                             base=${changes.repo.head}
                             open=${!folded[file.path]}
                             viewedAs=${viewed[file.path]}

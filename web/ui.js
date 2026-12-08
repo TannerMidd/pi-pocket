@@ -9,7 +9,15 @@ import { useDragToClose } from "./gestures.js";
 import { highlight, langOf } from "./highlight.js";
 import { blockMath, inlineMath } from "./math.js";
 import { fenceFor, markdownRevision, mathOn, mountMath } from "./markdown-ext.js";
-import { actions, filesShown, notify, openSheet, store } from "./store.js";
+import {
+    actions,
+    filesShown,
+    isRemoteWorkspace,
+    notify,
+    openSheet,
+    remoteWorkspaceRead,
+    store,
+} from "./store.js";
 
 // `this[0] = 3` stops htm from keeping the elements a template makes: a kept element keeps the app's tree it was first
 // drawn in, and through the rows of the session list, every tree after it. Templates stay parsed once.
@@ -864,6 +872,10 @@ let fileRequests = 0;
  * `path:42` opens it at line 42.
  */
 export function openFile(path) {
+    if (isRemoteWorkspace() && !remoteWorkspaceRead()?.files) {
+        return;
+    }
+
     const match = /^(.*?):(\d+)(?:-\d+)?$/.exec(path);
     const target = { path: match ? match[1] : path, line: match ? Number(match[2]) : undefined };
 
@@ -887,10 +899,16 @@ export function openFile(path) {
  * owner, whose machine the server runs on.
  */
 export const revealAsked = (event) =>
-    (APPLE ? event.metaKey : event.ctrlKey) && store.state.me?.role === "owner";
+    !isRemoteWorkspace() &&
+    (APPLE ? event.metaKey : event.ctrlKey) &&
+    store.state.me?.role === "owner";
 
 /** Show a file (or folder) of the session in the file manager of the machine the server runs on, selected. */
 export function revealFile(path) {
+    if (isRemoteWorkspace()) {
+        return;
+    }
+
     const match = /^(.*?):(\d+)(?:-\d+)?$/.exec(path);
 
     actions.reveal(match ? match[1] : path).then(
@@ -1355,6 +1373,7 @@ const ICONS = {
     down: "M6 9l6 6 6-6",
     up: "M12 19V5M5 12l7-7 7 7",
     download: "M12 4v11M7 10l5 5 5-5M5 20h14",
+    upload: "M12 15V4M7 9l5-5 5 5M5 20h14",
     eye: "M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12zM12 15a3 3 0 100-6 3 3 0 000 6z",
     search: "M11 18a7 7 0 100-14 7 7 0 000 14zM21 21l-4.3-4.3",
     shield: "M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z",

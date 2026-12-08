@@ -76,6 +76,9 @@ import {
     dismiss,
     filesShown,
     holdNotice,
+    canCreateOrTrackBranch,
+    canSwitchLocalBranch,
+    isRemoteWorkspace,
     navigate,
     navigateUp,
     notify,
@@ -259,7 +262,13 @@ function Topbar() {
               .replace(/\/+$/, "")
               .split("/")
               .pop();
-    const branch = headLabel(view.branch) || conversation?.worktree?.branch;
+    const remote = isRemoteWorkspace();
+    const canSwitchBranch = canSwitchLocalBranch();
+    const canMakeBranch = canCreateOrTrackBranch();
+    const branch =
+        remote && !view.workspaceRead?.branches
+            ? ""
+            : headLabel(view.branch) || conversation?.worktree?.branch;
     const { sessions, conversationId } = store.state;
     // The top bar draws with each update of the conversation, as an answer streams: the session list is looked
     // through again only when it changes.
@@ -337,8 +346,28 @@ function Topbar() {
                               (branchAvailable()
                                   ? html`<button
                                         class="title-branch"
-                                        aria-label=${view.branch?.detached ? `No branch, at ${branch}: switch to one` : `Branch ${branch}: switch or make a branch`}
-                                        title=${view.branch?.detached ? "No branch: switch to one" : "Switch or make a branch"}
+                                        aria-label=${
+                                            canMakeBranch
+                                                ? view.branch?.detached
+                                                    ? `No branch, at ${branch}: switch to one`
+                                                    : `Branch ${branch}: switch or make a branch`
+                                                : canSwitchBranch
+                                                  ? view.branch?.detached
+                                                      ? `No branch, at ${branch}: switch to a local branch`
+                                                      : `Branch ${branch}: switch to a local branch`
+                                                  : view.branch?.detached
+                                                    ? `No branch, at ${branch}: inspect branches (read-only)`
+                                                    : `Branch ${branch}: inspect branches (read-only)`
+                                        }
+                                        title=${
+                                            canMakeBranch
+                                                ? view.branch?.detached
+                                                    ? "No branch: switch to one"
+                                                    : "Switch or make a branch"
+                                                : canSwitchBranch
+                                                  ? "Switch to a local branch"
+                                                  : "Inspect branches (read-only)"
+                                        }
                                         onClick=${() => openSheet({ type: "branch" })}
                                     >
                                         <${Icon} name="fork" size=${10} /><span class="title-branch-name">${branch}</span>
