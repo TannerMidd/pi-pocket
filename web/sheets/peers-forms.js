@@ -1,12 +1,14 @@
 // Owner-only P1 Peers management subviews inside the Machines sheet:
-// B offer creation, A connect + pinned fingerprint comparison, B folder bindings,
-// B ceiling narrowing, A endpoint update/review/recovery, and peer audit activity.
+// B offer creation (minimal default flow + collapsible Advanced), A connect + auto-ready
+// verification, B folder bindings, B ceiling narrowing, A endpoint update, and peer audit activity.
 // Never persists or logs pairing strings, proofs, or secrets client-side.
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
+    detectBrowserHttpsOrigin,
     detectTunnelLabel,
     formatTunnelWarning,
     formatUsd,
+    isLoopbackUrl,
     PEER_SHELL_WARNING,
     peersApi,
     previewPairingString,
@@ -20,7 +22,7 @@ const PRESETS = [
         name: "Drive",
         badge: "Suggested",
         summary:
-            "List, read, start, message, stop · all ordinary sessions · agents allowed by default (approvals & worktrees off)",
+            "View, start, and steer ordinary sessions · agents allowed by default (approvals & worktrees off)",
         scopes: ["list", "read", "start", "message", "stop"],
         reach: "all",
         allowAgents: true,
@@ -30,7 +32,7 @@ const PRESETS = [
         name: "Orchestrate",
         badge: null,
         summary:
-            "List, read, start, message, stop · only sessions this link starts · agents allowed by default (approvals & worktrees off)",
+            "Start and drive only sessions this link creates · agents allowed by default (approvals & worktrees off)",
         scopes: ["list", "read", "start", "message", "stop"],
         reach: "own",
         allowAgents: true,
@@ -39,12 +41,23 @@ const PRESETS = [
         id: "watch",
         name: "Watch",
         badge: "Read-only",
-        summary: "List and read all ordinary sessions · changes nothing · people only by default",
+        summary: "View ordinary sessions only · changes nothing · people only by default",
         scopes: ["list", "read"],
         reach: "all",
         allowAgents: false,
     },
 ];
+
+const ALL_SCOPES = [
+    ["list", "List sessions"],
+    ["read", "Read transcripts"],
+    ["start", "Start sessions"],
+    ["message", "Send messages"],
+    ["stop", "Stop & archive"],
+];
+
+const AUTO_PROBE_DELAYS_MS = [1000, 1500, 2000, 2500, 3000, 4000, 5000];
+const MAX_AUTO_PROBE_ATTEMPTS = 60;
 
 function describeAgentScopes(scopes) {
     const list = Array.isArray(scopes) ? scopes : [];
@@ -69,14 +82,6 @@ function describeAgentScopes(scopes) {
     return "no worker mutations granted by current scopes (list/read only as scoped)";
 }
 
-const ALL_SCOPES = [
-    ["list", "List sessions"],
-    ["read", "Read transcripts"],
-    ["start", "Start sessions"],
-    ["message", "Send messages"],
-    ["stop", "Stop & archive"],
-];
-
 function SubviewHeader({ title, onBack }) {
     return html`<div class="peer-subhead">
         <button type="button" class="button small ghost" onClick=${onBack}>
@@ -86,17 +91,7 @@ function SubviewHeader({ title, onBack }) {
     </div>`;
 }
 
-function defaultServerOrigin() {
-    if (typeof location !== "object" || location === null || typeof location.origin !== "string") {
-        return "";
-    }
-
-    return location.origin.startsWith("https://") || location.origin.startsWith("http://")
-        ? location.origin
-        : "";
-}
-
-function modelCatalogList(defaultModels) {
+function modelCatalogList(extraIds) {
     const seen = new Set();
     const out = [];
 
@@ -109,8 +104,8 @@ function modelCatalogList(defaultModels) {
         }
     }
 
-    for (const id of defaultModels ?? []) {
-        if (!seen.has(id)) {
+    for (const id of extraIds ?? []) {
+        if (typeof id === "string" && id !== "" && !seen.has(id)) {
             seen.add(id);
             out.push({ id, name: id });
         }
@@ -119,13 +114,79 @@ function modelCatalogList(defaultModels) {
     return out;
 }
 
-// ─── 1. Server B: Create one-time pairing offer ──────────────────────────────────
+function modelDisplayName(id, allModels) {
+    return allModels.find((item) => item.id === id)?.name || id;
+}
+
+function describeAccessHeadline({
+    allowsDrive,
+    effectiveSandboxOnly,
+    reach,
+    allowAgents,
+    machineName,
+}) {
+    if (!allowsDrive) {
+        return `Read-only access to ordinary sessions on ${machineName}.`;
+    }
+
+    if (effectiveSandboxOnly) {
+        return `Starts sessions in an empty offline Gondolin sandbox on ${machineName} (no host folders).`;
+    }
+
+    const scopeText =
+        reach === "all"
+            ? `View, start, and steer sessions on ${machineName}`
+            : `Start and steer sessions this link creates on ${machineName}`;
+    const agentText = allowAgents ? " (including from your agents on the paired machine)" : "";
+
+    return `${scopeText}${agentText}. Remote sessions can run shell commands and tools as your account on this machine — not a filesystem sandbox.`;
+}
+
+function describeCeilingBrief(ceiling, machineName) {
+    if (!ceiling) {
+        return "";
+    }
+
+    const scopes = Array.isArray(ceiling.scopes) ? ceiling.scopes : [];
+    const allowsDrive = scopes.includes("start") || scopes.includes("message");
+
+    if (!allowsDrive) {
+        return `Read-only access to ordinary sessions on ${machineName}.`;
+    }
+
+    if (ceiling.sandboxOnly === true) {
+        return `Starts sessions in an empty offline Gondolin sandbox on ${machineName}.`;
+    }
+
+    const folderText =
+        Array.isArray(ceiling.folders) && ceiling.folders.length > 0
+            ? ` in ${ceiling.folders.join(", ")}`
+            : "";
+
+    return `Can start and steer sessions${folderText} and run shell tools as your account on ${machineName}.`;
+}
+
+// ─── 1. Server B: Create one-time pairing code & confirm in place ───────────────
 
 export function PeerOfferView({ overview, onBack, onChanged }) {
     const initialPreset = PRESETS[0];
+    const pairingDefaults = overview?.pairingDefaults ?? null;
+    const machineName = pairingDefaults?.machineName ?? "this Pi Pocket";
+    const configuredEndpoint = pairingDefaults?.endpoint ?? null;
+    const browserHttpsOrigin = detectBrowserHttpsOrigin();
+    const autoEndpointUrl = configuredEndpoint?.url ?? browserHttpsOrigin;
+    const hasKnownHttpsEndpoint = autoEndpointUrl !== "";
+
     const configuredFolders = overview?.configuredFolders ?? {};
+    const configuredFolderEntries = Object.entries(configuredFolders);
+    const defaultFolder = pairingDefaults?.folder ?? null;
     const defaultModels = Array.isArray(overview?.defaultModels) ? overview.defaultModels : [];
-    const allModels = modelCatalogList(defaultModels);
+    const modelPolicy = pairingDefaults?.modelPolicy ?? null;
+    const policySource =
+        modelPolicy?.source ?? (defaultModels.length > 0 ? "subagent_models" : "unset");
+    const policyModels = Array.isArray(modelPolicy?.models) ? modelPolicy.models : defaultModels;
+    const allModels = modelCatalogList([...policyModels, ...defaultModels]);
+
     const sandboxAvailability = overview?.sandboxAvailability ?? {
         available: false,
         reason: "Gondolin sandboxes are unavailable on this server.",
@@ -134,7 +195,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     const sandboxUnavailableReason =
         sandboxAvailability.reason || "Gondolin sandboxes are unavailable on this server.";
 
-    const [endpoint, setEndpoint] = useState(defaultServerOrigin());
+    const [endpoint, setEndpoint] = useState(autoEndpointUrl);
     const [allowTunnel, setAllowTunnel] = useState(false);
     const [preset, setPreset] = useState(initialPreset.id);
     const [scopes, setScopes] = useState([...initialPreset.scopes]);
@@ -144,29 +205,49 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     const [sandboxOnly, setSandboxOnly] = useState(false);
     const [reach, setReach] = useState(initialPreset.reach);
     const [allowAgents, setAllowAgents] = useState(initialPreset.allowAgents === true);
-    const [folderRows, setFolderRows] = useState(() =>
-        Object.entries(configuredFolders).map(([label, path]) => ({
-            label,
-            path,
-            selected: true,
-        })),
-    );
+    const [folderRows, setFolderRows] = useState(() => {
+        if (configuredFolderEntries.length > 0) {
+            return configuredFolderEntries.map(([label, path]) => ({
+                label,
+                path,
+                selected: true,
+                isDefaultWorkspace: false,
+            }));
+        }
+
+        if (defaultFolder?.available === true) {
+            return [
+                {
+                    label: defaultFolder.label,
+                    path: defaultFolder.path,
+                    selected: true,
+                    isDefaultWorkspace: true,
+                },
+            ];
+        }
+
+        return [];
+    });
     const [newFolderLabel, setNewFolderLabel] = useState("");
     const [newFolderPath, setNewFolderPath] = useState("");
-    const [selectedModels, setSelectedModels] = useState(() =>
-        defaultModels.length > 0 ? [...defaultModels] : allModels.map((item) => item.id),
-    );
+    // Strictly bounded: never silently defaults a clean multi-model profile to all catalog models.
+    const [selectedModels, setSelectedModels] = useState(() => [...policyModels]);
+    const [modelsCustomized, setModelsCustomized] = useState(false);
     const [maxSpendUsd, setMaxSpendUsd] = useState("");
     const [maxRunning, setMaxRunning] = useState("4");
     const [maxStarts, setMaxStarts] = useState("20");
     const [maxMessages, setMaxMessages] = useState("120");
     const [ttlMinutes, setTtlMinutes] = useState("10");
+    const [advancedOpen, setAdvancedOpen] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState("");
     // Ephemeral one-time offer kept strictly in component memory; cleared on unmount / revoke.
     const [createdOffer, setCreatedOffer] = useState(null);
+    const [pendingMatch, setPendingMatch] = useState(null);
+    const [confirmBusy, setConfirmBusy] = useState(null);
 
     const tunnelLabel = detectTunnelLabel(endpoint);
+    const endpointIsLoopback = isLoopbackUrl(endpoint);
     const allowsDrive = scopes.includes("start") || scopes.includes("message");
     const sandboxEligible =
         sandboxAvailable && preset === "orchestrate" && scopes.includes("start") && reach === "own";
@@ -174,6 +255,78 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     const transferEligible =
         preset !== "watch" && !effectiveSandboxOnly && scopes.includes("start");
     const effectiveAllowTransfer = allowTransfer && transferEligible;
+    const selectedFolderRows = folderRows.filter((row) => row.selected);
+    const showCleanModelPicker =
+        allowsDrive && policySource === "unset" && !modelsCustomized && allModels.length > 0;
+
+    // While an offer is active on screen, watch for redemption so B's owner can confirm in place.
+    useEffect(() => {
+        if (createdOffer === null || pendingMatch !== null) {
+            return undefined;
+        }
+
+        let cancelled = false;
+        let timer = null;
+        let attempt = 0;
+
+        async function checkRedeemed() {
+            if (cancelled) {
+                return;
+            }
+
+            if (typeof document !== "undefined" && document.hidden) {
+                timer = setTimeout(() => void checkRedeemed(), 2500);
+
+                return;
+            }
+
+            try {
+                const data = await peersApi.overview();
+
+                if (cancelled) {
+                    return;
+                }
+
+                const match = (data?.pendingConfirmations ?? []).find(
+                    (item) => item.offerId === createdOffer.offerId,
+                );
+
+                if (match) {
+                    setPendingMatch(match);
+                    onChanged?.();
+
+                    return;
+                }
+
+                const stillOpen = (data?.offers ?? []).some(
+                    (item) => item.offerId === createdOffer.offerId,
+                );
+
+                if (!stillOpen) {
+                    onChanged?.();
+
+                    return;
+                }
+            } catch {
+                // Keep polling calmly on transient local fetch errors.
+            }
+
+            attempt += 1;
+            const delay = attempt < 6 ? 1200 : 2500;
+
+            timer = setTimeout(() => void checkRedeemed(), delay);
+        }
+
+        timer = setTimeout(() => void checkRedeemed(), 1200);
+
+        return () => {
+            cancelled = true;
+
+            if (timer !== null) {
+                clearTimeout(timer);
+            }
+        };
+    }, [createdOffer?.offerId, pendingMatch === null]);
 
     function selectPreset(id) {
         const chosen = PRESETS.find((item) => item.id === id);
@@ -204,6 +357,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     }
 
     function toggleModel(id) {
+        setModelsCustomized(true);
         setSelectedModels((prev) =>
             prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
         );
@@ -226,7 +380,10 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
         }
 
         setError("");
-        setFolderRows((prev) => [...prev, { label, path, selected: true }]);
+        setFolderRows((prev) => [
+            ...prev,
+            { label, path, selected: true, isDefaultWorkspace: false },
+        ]);
         setNewFolderLabel("");
         setNewFolderPath("");
     }
@@ -238,6 +395,12 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
             return;
         }
 
+        if (endpoint.trim() === "") {
+            setError("Enter this Pi Pocket's private HTTPS address first.");
+
+            return;
+        }
+
         if (scopes.length === 0) {
             setError("Choose at least one permission scope.");
 
@@ -245,7 +408,13 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
         }
 
         if (tunnelLabel !== null && !allowTunnel) {
-            setError(`Confirm the ${tunnelLabel} TLS warning before creating this offer.`);
+            setError(`Confirm the ${tunnelLabel} TLS warning before creating this pairing code.`);
+
+            return;
+        }
+
+        if (allowsDrive && selectedModels.length === 0 && showCleanModelPicker) {
+            setError("Choose a model for this link, or switch to Watch (read-only) in Advanced.");
 
             return;
         }
@@ -289,7 +458,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
         }
 
         if (!Number.isFinite(parsedTtl) || parsedTtl <= 0 || parsedTtl > 15) {
-            setError("Offer lifetime must be between 1 and 15 minutes.");
+            setError("Code lifetime must be between 1 and 15 minutes.");
 
             return;
         }
@@ -370,7 +539,8 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
         try {
             await peersApi.revokeOffer(createdOffer.offerId);
             setCreatedOffer(null);
-            notify("info", "Pairing offer revoked.");
+            setPendingMatch(null);
+            notify("info", "Pairing code revoked.");
             onChanged?.();
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
@@ -379,30 +549,113 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
         }
     }
 
+    async function handleConfirmInPlace() {
+        if (!pendingMatch || confirmBusy !== null) {
+            return;
+        }
+
+        setConfirmBusy("confirm");
+        setError("");
+
+        try {
+            await peersApi.confirmPending(pendingMatch.linkId, pendingMatch.callerFingerprint);
+            notify("info", `${pendingMatch.callerName} is now paired.`);
+            onChanged?.();
+            onBack();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setConfirmBusy(null);
+        }
+    }
+
+    async function handleRejectInPlace() {
+        if (!pendingMatch || confirmBusy !== null) {
+            return;
+        }
+
+        setConfirmBusy("reject");
+        setError("");
+
+        try {
+            await peersApi.rejectPending(pendingMatch.linkId);
+            notify("info", "Pairing request rejected.");
+            onChanged?.();
+            onBack();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setConfirmBusy(null);
+        }
+    }
+
+    if (pendingMatch !== null) {
+        return html`<div class="peer-subview">
+            <${SubviewHeader} title=${`Confirm ${pendingMatch.callerName}`} onBack=${onBack} />
+            <div class="peer-card peer-pending-card" data-pending-link=${pendingMatch.linkId}>
+                <div class="peer-card-head">
+                    <div class="peer-card-title">
+                        <span class="peer-name">${pendingMatch.callerName}</span>
+                        <span class="peer-pill warn">Confirm fingerprint</span>
+                    </div>
+                    <p class="small muted">
+                        Check that this fingerprint matches ${pendingMatch.callerName} before
+                        confirming.
+                    </p>
+                </div>
+                <div class="peer-kv-box">
+                    <div class="peer-kv-label small muted">
+                        ${pendingMatch.callerName}'s fingerprint
+                    </div>
+                    <div class="peer-fp mono">${pendingMatch.callerFingerprint}</div>
+                </div>
+                <div class="small muted">
+                    ${describeCeilingBrief(pendingMatch.ceiling, machineName)}
+                </div>
+                ${error !== "" && html`<div class="error-box">${error}</div>`}
+                <div class="peer-actions-row">
+                    <button
+                        type="button"
+                        class="button primary"
+                        disabled=${confirmBusy !== null}
+                        onClick=${() => void handleConfirmInPlace()}
+                    >
+                        ${confirmBusy === "confirm" ? "Confirming…" : "Confirm fingerprint"}
+                    </button>
+                    <button
+                        type="button"
+                        class="button danger"
+                        disabled=${confirmBusy !== null}
+                        onClick=${() => void handleRejectInPlace()}
+                    >
+                        ${confirmBusy === "reject" ? "Rejecting…" : "Reject"}
+                    </button>
+                </div>
+            </div>
+        </div>`;
+    }
+
     if (createdOffer !== null) {
         return html`<div class="peer-subview">
-            <${SubviewHeader} title="One-time pairing string" onBack=${onBack} />
-            <div class="peer-warn-box" role="note">
-                <strong>Keep this string private and memory-only.</strong> It expires at
-                ${" "}${formatWhen(createdOffer.expiresAt)}, works once, and disappears if this
-                server restarts. After your other Pi Pocket redeems it, come back here to compare
-                its fingerprint and confirm.
+            <${SubviewHeader} title=${`Pairing code for ${machineName}`} onBack=${onBack} />
+            <div class="peer-info-box small" role="status" data-peer-offer-waiting="true">
+                Paste this one-time code on your other Pi Pocket. This screen will prompt you to
+                confirm its fingerprint as soon as it connects. Expires at
+                ${" "}${formatWhen(createdOffer.expiresAt)} (works once, memory-only).
             </div>
             <div class="peer-kv-box">
-                <div class="peer-kv-label small muted">This machine's pinned fingerprint</div>
-                <div class="peer-fp mono">${overview?.identity?.fingerprint ?? ""}</div>
-            </div>
-            <div class="peer-kv-box">
-                <div class="peer-kv-label small muted">
-                    One-time pairing string (paste on the connecting Pi Pocket)
-                </div>
+                <div class="peer-kv-label small muted">One-time pairing code</div>
                 <textarea
                     class="peer-textarea mono peer-pairing-output"
-                    rows="4"
+                    rows="3"
                     readonly
-                    aria-label="One-time pairing string"
+                    aria-label="One-time pairing code"
                     value=${createdOffer.pairingString}
                 ></textarea>
+            </div>
+            <div class="peer-kv-box">
+                <div class="peer-kv-label small muted">${machineName}'s fingerprint</div>
+                <div class="peer-fp mono">${overview?.identity?.fingerprint ?? ""}</div>
             </div>
             ${error !== "" && html`<div class="error-box">${error}</div>`}
             <div class="peer-actions-row">
@@ -411,52 +664,174 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                     class="button primary"
                     onClick=${() =>
                         copyText(createdOffer.pairingString).then(
-                            () => notify("info", "Pairing string copied."),
-                            () => notify("error", "Could not copy pairing string."),
+                            () => notify("info", "Pairing code copied."),
+                            () => notify("error", "Could not copy pairing code."),
                         )}
                 >
-                    Copy pairing string
+                    Copy pairing code
                 </button>
                 <button
                     type="button"
-                    class="button danger"
+                    class="button danger ghost"
                     disabled=${submitting}
                     onClick=${() => void handleRevokeCreated()}
                 >
-                    Revoke offer
+                    Revoke
                 </button>
                 <button type="button" class="button" onClick=${onBack}>Done</button>
             </div>
         </div>`;
     }
 
+    const optInTags = [];
+
+    if (allowWorktree && scopes.includes("start") && !effectiveSandboxOnly) {
+        optInTags.push("Git worktrees");
+    }
+
+    if (effectiveAllowTransfer) {
+        optInTags.push("Session move");
+    }
+
+    if (allowApprove) {
+        optInTags.push("Remote approvals");
+    }
+
+    if (maxSpendUsd.trim() !== "") {
+        optInTags.push(`Spend limit $${maxSpendUsd.trim()}`);
+    }
+
+    let modelSummaryText = "";
+
+    if (selectedModels.length === 1) {
+        const name = modelDisplayName(selectedModels[0], allModels);
+        const note =
+            !modelsCustomized && policySource === "default_model"
+                ? " (this machine's default)"
+                : !modelsCustomized && policySource === "single_available"
+                  ? " (signed-in model)"
+                  : "";
+
+        modelSummaryText = `${name}${note}`;
+    } else if (selectedModels.length > 1) {
+        modelSummaryText =
+            !modelsCustomized && policySource === "subagent_models"
+                ? `${selectedModels.length} allowed worker models (from Providers)`
+                : `${selectedModels.length} models selected`;
+    }
+
     return html`<div class="peer-subview">
         <${SubviewHeader} title="Let another Pi Pocket connect" onBack=${onBack} />
-        <div class="peer-warn-box" role="note">
-            <strong>Shell-equivalent access:</strong> ${PEER_SHELL_WARNING}
-        </div>
         <form class="peer-form" onSubmit=${handleCreate} novalidate>
-            <label class="peer-field">
-                <span class="small">This Pi Pocket's reachable address</span>
-                <input
-                    class="peer-input mono"
-                    type="text"
-                    inputmode="url"
-                    autocapitalize="none"
-                    autocorrect="off"
-                    spellcheck=${false}
-                    placeholder="https://workstation.tailnet.ts.net"
-                    value=${endpoint}
-                    onInput=${(event) => {
-                        setEndpoint(event.currentTarget.value);
-                        setAllowTunnel(false);
-                    }}
-                />
-                <span class="muted small">
-                    HTTPS is required (Tailscale Serve recommended). Plain HTTP is allowed on
-                    loopback only.
-                </span>
-            </label>
+            <div class="peer-card peer-summary-card" data-peer-offer-summary="true">
+                <div class="peer-card-head">
+                    <div class="peer-card-title">
+                        <span class="peer-name">${machineName}</span>
+                        ${
+                            hasKnownHttpsEndpoint &&
+                            html`<span class="peer-pill state-ready">HTTPS ready</span>`
+                        }
+                    </div>
+                    ${
+                        hasKnownHttpsEndpoint &&
+                        html`<div class="mono muted small peer-endpoint">${endpoint.trim()}</div>`
+                    }
+                </div>
+                <p class="small">
+                    ${describeAccessHeadline({
+                        allowsDrive,
+                        effectiveSandboxOnly,
+                        reach,
+                        allowAgents,
+                        machineName,
+                    })}
+                </p>
+                <div class="peer-meta-grid small">
+                    ${
+                        allowsDrive &&
+                        !effectiveSandboxOnly &&
+                        html`<div>
+                            <span class="muted">Starting folder: </span>
+                            ${
+                                selectedFolderRows.length > 0
+                                    ? html`<strong>
+                                              ${selectedFolderRows
+                                                  .map((row) => row.label)
+                                                  .join(", ")}
+                                          </strong>${
+                                              selectedFolderRows.length === 1 &&
+                                              selectedFolderRows[0].isDefaultWorkspace
+                                                  ? html`<span class="muted">
+                                                        ${" "}(default workspace)
+                                                    </span>`
+                                                  : ""
+                                          }`
+                                    : defaultFolder?.available === false &&
+                                        defaultFolder.reason === "home_directory"
+                                      ? html`<span class="warn">
+                                            Home folder isn't shared automatically — pick a project
+                                            folder in Advanced.
+                                        </span>`
+                                      : html`<span class="muted">
+                                            None selected (add a folder in Advanced)
+                                        </span>`
+                            }
+                        </div>`
+                    }
+                    ${
+                        allowsDrive &&
+                        modelSummaryText !== "" &&
+                        html`<div>
+                            <span class="muted">
+                                ${selectedModels.length === 1 ? "Model: " : "Models: "}
+                            </span>
+                            <span>${modelSummaryText}</span>
+                        </div>`
+                    }
+                    ${
+                        optInTags.length > 0 &&
+                        html`<div>
+                            <span class="muted">Extras: </span>
+                            <span>${optInTags.join(" · ")}</span>
+                        </div>`
+                    }
+                </div>
+            </div>
+            ${
+                !hasKnownHttpsEndpoint &&
+                html`<div class="peer-warn-box" role="note" data-peer-endpoint-remedy="true">
+                    <div class="small">
+                        <strong>Private HTTPS address needed.</strong> Another machine can't reach a
+                        local-only address. Start this Pi Pocket with
+                        ${" "}<code>pi-pocket --access tailscale-serve</code>, or enter its HTTPS
+                        address below.
+                    </div>
+                    <label class="peer-field">
+                        <span class="small">This Pi Pocket's HTTPS address</span>
+                        <input
+                            class="peer-input mono"
+                            type="text"
+                            inputmode="url"
+                            autocapitalize="none"
+                            autocorrect="off"
+                            spellcheck=${false}
+                            placeholder="https://this-machine.tailnet.ts.net"
+                            value=${endpoint}
+                            onInput=${(event) => {
+                                setEndpoint(event.currentTarget.value);
+                                setAllowTunnel(false);
+                            }}
+                        />
+                        ${
+                            endpointIsLoopback &&
+                            html`<span class="muted small">
+                                Loopback works for same-machine testing only — another device cannot
+                                reach it.
+                            </span>`
+                        }
+                    </label>
+                </div>`
+            }
             ${
                 tunnelLabel !== null &&
                 html`<div class="peer-tunnel-box" role="alert">
@@ -473,411 +848,489 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                     </label>
                 </div>`
             }
-            <fieldset class="peer-fieldset">
-                <legend class="small">Permission preset</legend>
-                <div class="peer-preset-grid">
-                    ${PRESETS.map(
-                        (item) => html`<button
-                            key=${item.id}
-                            type="button"
-                            class=${`peer-preset-card ${preset === item.id ? "selected" : ""}`}
-                            aria-pressed=${preset === item.id}
-                            onClick=${() => selectPreset(item.id)}
+            ${
+                showCleanModelPicker &&
+                html`<div class="peer-kv-box" data-peer-clean-model-picker="true">
+                    <label class="peer-field">
+                        <span class="small">Model for this link</span>
+                        <select
+                            class="peer-input"
+                            data-peer-model-choice="true"
+                            value=${selectedModels[0] ?? ""}
+                            onChange=${(event) => {
+                                const chosen = event.currentTarget.value;
+
+                                setSelectedModels(chosen === "" ? [] : [chosen]);
+                            }}
                         >
-                            <span class="peer-preset-top">
-                                <strong>${item.name}</strong>
-                                ${
-                                    item.badge &&
-                                    html`<span class="peer-pill muted">${item.badge}</span>`
-                                }
-                            </span>
-                            <span class="small muted">${item.summary}</span>
-                        </button>`,
-                    )}
-                </div>
-            </fieldset>
-            <fieldset class="peer-fieldset">
-                <legend class="small">Scopes (can narrow later, never widen)</legend>
-                <div class="peer-check-grid">
-                    ${ALL_SCOPES.map(
-                        ([scope, label]) => html`<label key=${scope} class="peer-check-row">
-                            <input
-                                type="checkbox"
-                                checked=${scopes.includes(scope)}
-                                onChange=${() => toggleScope(scope)}
-                            />
-                            <span class="small">${label}</span>
-                        </label>`,
-                    )}
-                </div>
-            </fieldset>
-            <fieldset class="peer-fieldset">
-                <legend class="small">Remote Lancet Guard approvals (opt-in only)</legend>
-                <label class="peer-check-row">
-                    <input
-                        type="checkbox"
-                        data-peer-approve-opt-in="true"
-                        checked=${allowApprove}
-                        onChange=${(event) => setAllowApprove(event.currentTarget.checked)}
-                    />
-                    <span class="small">
-                        Allow the paired server's human owner to answer Lancet Guard approvals
-                        (<code>approve</code>)
-                    </span>
-                </label>
-                <p class="muted small">
-                    Off in every preset by default. Grants only the paired server's authenticated
-                    human owner (never agents or guests) the ability to Allow or Deny Lancet Guard
-                    requests in sessions started by this link when the exact command and reason can
-                    be displayed safely. Existing links never gain this; you can turn it off
-                    immediately via Narrow permissions.
-                </p>
-            </fieldset>
-            <fieldset class="peer-fieldset" data-peer-sandbox-only-control="true">
-                <legend class="small">Sandbox-only isolation (opt-in only)</legend>
-                <label class="peer-check-row">
-                    <input
-                        type="checkbox"
-                        data-peer-offer-sandbox-only="true"
-                        checked=${effectiveSandboxOnly}
-                        disabled=${!sandboxEligible}
-                        onChange=${(event) => {
-                            const checked = event.currentTarget.checked;
-
-                            setSandboxOnly(checked);
-
-                            if (checked) {
-                                setReach("own");
-                                setAllowWorktree(false);
-                                setAllowTransfer(false);
-                            }
-                        }}
-                    />
-                    <span class="small">
-                        Restrict started sessions to empty offline Gondolin sandboxes on this server
-                    </span>
-                </label>
-                ${
-                    !sandboxAvailable
-                        ? html`<p class="error-box small">
-                              Sandbox-only execution is unavailable on this server:
-                              ${" "}${sandboxUnavailableReason}
-                          </p>`
-                        : !sandboxEligible
-                          ? html`<p class="muted small">
-                                Sandbox-only execution requires the <strong>Orchestrate</strong>
-                                ${" "}preset (<code>own</code> session reach and
-                                ${" "}<code>start</code> scope). Select Orchestrate above to opt in.
-                            </p>`
-                          : effectiveSandboxOnly
-                            ? html`<p class="peer-info-box small" role="note">
-                                  No host folders or git worktrees are shared. Each session started
-                                  by this link runs in an empty offline Gondolin sandbox with an
-                                  automatic server-assigned sandbox, and cannot be widened back to
-                                  host folders later.
-                              </p>`
-                            : html`<p class="muted small">
-                                  Off by default. Opt in to confine every session started by this
-                                  link to an empty offline Gondolin sandbox on this server (no host
-                                  folders or git worktrees; automatic server-assigned sandbox).
-                              </p>`
-                }
-            </fieldset>
-            <fieldset class="peer-fieldset">
-                <legend class="small">Git worktree starts (opt-in only)</legend>
-                <label class="peer-check-row">
-                    <input
-                        type="checkbox"
-                        data-peer-worktree-opt-in="true"
-                        checked=${!effectiveSandboxOnly && allowWorktree && scopes.includes("start")}
-                        disabled=${
-                            effectiveSandboxOnly ||
-                            !scopes.includes("start") ||
-                            overview?.worktreeSafety?.safe === false
-                        }
-                        onChange=${(event) => setAllowWorktree(event.currentTarget.checked)}
-                    />
-                    <span class="small">
-                        Allow isolated B-managed git worktree starts in pinned git repository roots
-                    </span>
-                </label>
-                ${
-                    effectiveSandboxOnly
-                        ? html`<p class="muted small">
-                              Disabled in sandbox-only mode (no host folders or git worktrees are
-                              shared).
-                          </p>`
-                        : overview?.worktreeSafety?.safe === false
-                          ? html`<p class="error-box small">
-                                Worktree capability is currently off on this server:
-                                ${" "}${overview.worktreeSafety.reason}
-                            </p>`
-                          : html`<p class="muted small">
-                                Off in every preset by default. Only selected folders that are
-                                actual local git repository roots are eligible (subfolders never
-                                expose parent repositories or siblings). Existing links never gain
-                                this; you can turn it off immediately via Narrow permissions.
-                            </p>`
-                }
-            </fieldset>
-            <fieldset class="peer-fieldset" data-peer-offer-transfer-control="true">
-                <legend class="small">Session move (opt-in only)</legend>
-                <label class="peer-check-row">
-                    <input
-                        type="checkbox"
-                        data-peer-offer-allow-transfer="true"
-                        checked=${effectiveAllowTransfer}
-                        disabled=${!transferEligible}
-                        onChange=${(event) => setAllowTransfer(event.currentTarget.checked)}
-                    />
-                    <span class="small">Allow session move to this server</span>
-                </label>
-                ${
-                    preset === "watch"
-                        ? html`<p class="muted small">
-                              Disabled in Watch preset (read-only links cannot receive moved
-                              sessions).
-                          </p>`
-                        : effectiveSandboxOnly
-                          ? html`<p class="muted small">
-                                Disabled in sandbox-only mode (session moves are not supported for
-                                sandbox-only links).
-                            </p>`
-                          : !scopes.includes("start")
-                            ? html`<p class="muted small">
-                                  Requires the <code>start</code> scope.
-                              </p>`
-                            : html`<p class="muted small">
-                                  Off in every preset by default. Allows paired owner to move an
-                                  idle session here; requires worktree opt-in for Git changes; never
-                                  for agents or guests. Existing links never gain this; you can turn
-                                  it off immediately via Narrow permissions.
-                              </p>`
-                }
-            </fieldset>
-            <fieldset class="peer-fieldset">
-                <legend class="small">Session reach</legend>
-                <label class="peer-check-row">
-                    <input
-                        type="radio"
-                        name="peer-reach"
-                        checked=${!effectiveSandboxOnly && reach === "all"}
-                        disabled=${effectiveSandboxOnly}
-                        onChange=${() => setReach("all")}
-                    />
-                    <span class="small">
-                        All ordinary sessions on this machine (excludes PiP, workspaces, and other
-                        peers' sessions)
-                    </span>
-                </label>
-                <label class="peer-check-row">
-                    <input
-                        type="radio"
-                        name="peer-reach"
-                        checked=${effectiveSandboxOnly || reach === "own"}
-                        disabled=${effectiveSandboxOnly}
-                        onChange=${() => setReach("own")}
-                    />
-                    <span class="small">Only sessions this peer link starts</span>
-                </label>
-                ${
-                    effectiveSandboxOnly &&
-                    html`<p class="muted small">
-                        Locked to <code>own</code> sessions while sandbox-only isolation is enabled.
-                    </p>`
-                }
-            </fieldset>
-            <fieldset class="peer-fieldset">
-                <legend class="small">Agent access ceiling</legend>
-                <label class="peer-check-row">
-                    <input
-                        type="checkbox"
-                        checked=${allowAgents}
-                        onChange=${(event) => setAllowAgents(event.currentTarget.checked)}
-                    />
-                    <span class="small">
-                        Allow agents on the connecting machine to use this link
-                    </span>
-                </label>
-                <p class="muted small">
-                    Selected by default in Drive and Orchestrate, off in Watch. When enabled on both
-                    machines (the connecting machine defaults this on only when both
-                    <code>allowAgents</code> and <code>start</code> are granted), the owner's PiP
-                    and local Team leads can use this link as scoped:
-                    ${" "}${describeAgentScopes(scopes)}; ordinary in-reach reads are allowed only
-                    from an eligible owner-only source (shared leads cannot read unrelated sessions;
-                    excludes PiP, workspaces, and other peers' sessions); and agents never approve
-                    Lancet Guard requests. You can turn this off later via Narrow permissions
-                    without re-pairing, never back on.
-                </p>
-            </fieldset>
+                            <option value="">Choose a model…</option>
+                            ${allModels.map(
+                                (model) =>
+                                    html`<option key=${model.id} value=${model.id}>
+                                        ${model.name} (${model.id})
+                                    </option>`,
+                            )}
+                        </select>
+                        <span class="muted small">
+                            This Pi Pocket doesn't have a default or worker model list set yet. Pick
+                            one model here, or configure your list in Providers.
+                        </span>
+                    </label>
+                </div>`
+            }
             ${
                 allowsDrive &&
-                (effectiveSandboxOnly
-                    ? html`<fieldset class="peer-fieldset">
-                          <legend class="small">Sandbox-only execution (no host folders)</legend>
-                          <div class="peer-info-box small" role="note">
-                              No host folders or git worktrees are shared on a sandbox-only grant.
-                              Each started session runs in an empty offline Gondolin sandbox on this
-                              server with an automatic server-assigned sandbox.
-                          </div>
-                      </fieldset>`
-                    : html`<fieldset class="peer-fieldset">
-                          <legend class="small">Canonical folder labels (only labels leave B)</legend>
-                          ${
-                              folderRows.length === 0
-                                  ? html`<p class="muted small">
-                                        No shared folders selected yet. Add at least one label if
-                                        this peer may start new sessions.
-                                    </p>`
-                                  : html`<ul class="peer-mini-list">
-                                        ${folderRows.map(
-                                            (
-                                                row,
-                                                index,
-                                            ) => html`<li key=${row.label} class="peer-mini-row">
-                                                <label class="peer-check-row">
-                                                    <input
-                                                        type="checkbox"
-                                                        checked=${row.selected}
-                                                        onChange=${() =>
-                                                            setFolderRows((prev) =>
-                                                                prev.map((each, i) =>
-                                                                    i === index
-                                                                        ? {
-                                                                              ...each,
-                                                                              selected:
-                                                                                  !each.selected,
-                                                                          }
-                                                                        : each,
-                                                                ),
-                                                            )}
-                                                    />
-                                                    <span class="small">
-                                                        <strong>${row.label}</strong>
-                                                        <span class="mono muted">
-                                                            ${" "}· ${row.path}
-                                                        </span>
-                                                    </span>
-                                                </label>
-                                            </li>`,
-                                        )}
-                                    </ul>`
-                          }
-                          <div class="peer-inline-add">
-                              <input
-                                  class="peer-input"
-                                  type="text"
-                                  maxlength="60"
-                                  placeholder="Label (e.g. App)"
-                                  value=${newFolderLabel}
-                                  onInput=${(event) => setNewFolderLabel(event.currentTarget.value)}
-                              />
-                              <input
-                                  class="peer-input mono"
-                                  type="text"
-                                  placeholder="/absolute/local/path"
-                                  value=${newFolderPath}
-                                  onInput=${(event) => setNewFolderPath(event.currentTarget.value)}
-                              />
-                              <button type="button" class="button" onClick=${addInlineFolder}>
-                                  Add folder
-                              </button>
-                          </div>
-                      </fieldset>`)
+                policySource === "no_models" &&
+                selectedModels.length === 0 &&
+                html`<div class="peer-warn-box small" role="note">
+                    No model is signed in on ${machineName} yet. Sign in under Providers first to
+                    let another machine start sessions.
+                </div>`
             }
-            <fieldset class="peer-fieldset">
-                <legend class="small">Allowed models (${selectedModels.length} selected)</legend>
-                ${
-                    allModels.length === 0
-                        ? html`<p class="muted small">
-                              No models configured on this server yet.
-                          </p>`
-                        : html`<div class="peer-model-list">
-                              ${allModels.map(
-                                  (model) => html`<label key=${model.id} class="peer-check-row">
-                                      <input
-                                          type="checkbox"
-                                          checked=${selectedModels.includes(model.id)}
-                                          onChange=${() => toggleModel(model.id)}
-                                      />
-                                      <span class="small mono">${model.id}</span>
-                                  </label>`,
-                              )}
-                          </div>`
-                }
-            </fieldset>
-            <div class="peer-limits-grid">
-                <label class="peer-field">
-                    <span class="small">Spend limit (USD, optional)</span>
-                    <input
-                        class="peer-input mono"
-                        type="text"
-                        inputmode="decimal"
-                        placeholder="No cap"
-                        value=${maxSpendUsd}
-                        onInput=${(event) => setMaxSpendUsd(event.currentTarget.value)}
-                    />
-                </label>
-                <label class="peer-field">
-                    <span class="small">Max running sessions</span>
-                    <input
-                        class="peer-input mono"
-                        type="number"
-                        min="1"
-                        max="50"
-                        value=${maxRunning}
-                        onInput=${(event) => setMaxRunning(event.currentTarget.value)}
-                    />
-                </label>
-                <label class="peer-field">
-                    <span class="small">Starts / hour</span>
-                    <input
-                        class="peer-input mono"
-                        type="number"
-                        min="0"
-                        max="1000"
-                        value=${maxStarts}
-                        onInput=${(event) => setMaxStarts(event.currentTarget.value)}
-                    />
-                </label>
-                <label class="peer-field">
-                    <span class="small">Messages / hour</span>
-                    <input
-                        class="peer-input mono"
-                        type="number"
-                        min="0"
-                        max="10000"
-                        value=${maxMessages}
-                        onInput=${(event) => setMaxMessages(event.currentTarget.value)}
-                    />
-                </label>
-                <label class="peer-field">
-                    <span class="small">Offer expires (1–15 min)</span>
-                    <input
-                        class="peer-input mono"
-                        type="number"
-                        min="1"
-                        max="15"
-                        value=${ttlMinutes}
-                        onInput=${(event) => setTtlMinutes(event.currentTarget.value)}
-                    />
-                </label>
-            </div>
+            <p class="muted small">
+                One-time code expires in ${ttlMinutes} minutes. You'll confirm the other machine's
+                fingerprint here before access starts.
+            </p>
             ${error !== "" && html`<div class="error-box">${error}</div>`}
             <div class="peer-actions-row">
-                <button type="submit" class="button primary" disabled=${submitting}>
-                    ${submitting ? "Creating offer…" : "Create pairing string"}
+                <button
+                    type="submit"
+                    class="button primary"
+                    disabled=${submitting || endpoint.trim() === ""}
+                >
+                    ${submitting ? "Creating code…" : "Create pairing code"}
                 </button>
                 <button type="button" class="button" disabled=${submitting} onClick=${onBack}>
                     Cancel
                 </button>
             </div>
+            <details
+                class="peer-advanced"
+                data-peer-offer-advanced="true"
+                open=${advancedOpen}
+                onToggle=${(event) => setAdvancedOpen(event.currentTarget.open)}
+            >
+                <summary class="peer-advanced-summary small">Advanced options</summary>
+                <div class="peer-advanced-body">
+                    ${
+                        hasKnownHttpsEndpoint &&
+                        html`<label class="peer-field">
+                            <span class="small">This Pi Pocket's reachable address</span>
+                            <input
+                                class="peer-input mono"
+                                type="text"
+                                inputmode="url"
+                                autocapitalize="none"
+                                autocorrect="off"
+                                spellcheck=${false}
+                                placeholder="https://workstation.tailnet.ts.net"
+                                value=${endpoint}
+                                onInput=${(event) => {
+                                    setEndpoint(event.currentTarget.value);
+                                    setAllowTunnel(false);
+                                }}
+                            />
+                            <span class="muted small">
+                                HTTPS is required (Tailscale Serve recommended). Plain HTTP is
+                                allowed on loopback only.
+                            </span>
+                        </label>`
+                    }
+                    <fieldset class="peer-fieldset">
+                        <legend class="small">Access preset</legend>
+                        <div class="peer-preset-grid">
+                            ${PRESETS.map(
+                                (item) => html`<button
+                                    key=${item.id}
+                                    type="button"
+                                    class=${`peer-preset-card ${preset === item.id ? "selected" : ""}`}
+                                    aria-pressed=${preset === item.id}
+                                    onClick=${() => selectPreset(item.id)}
+                                >
+                                    <span class="peer-preset-top">
+                                        <strong>${item.name}</strong>
+                                        ${
+                                            item.badge &&
+                                            html`<span class="peer-pill muted">${item.badge}</span>`
+                                        }
+                                    </span>
+                                    <span class="small muted">${item.summary}</span>
+                                </button>`,
+                            )}
+                        </div>
+                    </fieldset>
+                    <fieldset class="peer-fieldset">
+                        <legend class="small">Scopes (can narrow later, never widen)</legend>
+                        <div class="peer-check-grid">
+                            ${ALL_SCOPES.map(
+                                ([scope, label]) => html`<label key=${scope} class="peer-check-row">
+                                    <input
+                                        type="checkbox"
+                                        checked=${scopes.includes(scope)}
+                                        onChange=${() => toggleScope(scope)}
+                                    />
+                                    <span class="small">${label}</span>
+                                </label>`,
+                            )}
+                        </div>
+                    </fieldset>
+                    <fieldset class="peer-fieldset">
+                        <legend class="small">Session reach</legend>
+                        <label class="peer-check-row">
+                            <input
+                                type="radio"
+                                name="peer-reach"
+                                checked=${!effectiveSandboxOnly && reach === "all"}
+                                disabled=${effectiveSandboxOnly}
+                                onChange=${() => setReach("all")}
+                            />
+                            <span class="small">
+                                All ordinary sessions on this machine (excludes PiP, workspaces, and
+                                other peers' sessions)
+                            </span>
+                        </label>
+                        <label class="peer-check-row">
+                            <input
+                                type="radio"
+                                name="peer-reach"
+                                checked=${effectiveSandboxOnly || reach === "own"}
+                                disabled=${effectiveSandboxOnly}
+                                onChange=${() => setReach("own")}
+                            />
+                            <span class="small">Only sessions this peer link starts</span>
+                        </label>
+                        ${
+                            effectiveSandboxOnly &&
+                            html`<p class="muted small">
+                                Locked to <code>own</code> sessions while sandbox-only isolation is
+                                enabled.
+                            </p>`
+                        }
+                    </fieldset>
+                    <fieldset class="peer-fieldset">
+                        <legend class="small">Agent access</legend>
+                        <label class="peer-check-row">
+                            <input
+                                type="checkbox"
+                                checked=${allowAgents}
+                                onChange=${(event) => setAllowAgents(event.currentTarget.checked)}
+                            />
+                            <span class="small">
+                                Allow agents on the connecting machine to use this link
+                            </span>
+                        </label>
+                        <p class="muted small">
+                            ${`Selected by default in Drive and Orchestrate, off in Watch. Agents can only steer their own workers (${describeAgentScopes(scopes)}); ordinary in-reach reads require an eligible owner-only source (shared leads cannot read unrelated sessions), and agents never approve Lancet Guard requests.`}
+                        </p>
+                    </fieldset>
+                    <fieldset class="peer-fieldset">
+                        <legend class="small">Remote Lancet Guard approvals (opt-in only)</legend>
+                        <label class="peer-check-row">
+                            <input
+                                type="checkbox"
+                                data-peer-approve-opt-in="true"
+                                checked=${allowApprove}
+                                onChange=${(event) => setAllowApprove(event.currentTarget.checked)}
+                            />
+                            <span class="small">
+                                Allow the paired server's human owner to answer Lancet Guard
+                                approvals (<code>approve</code>)
+                            </span>
+                        </label>
+                        <p class="muted small">
+                            Off by default. Owner-only for sessions started by this link; never
+                            agents or guests.
+                        </p>
+                    </fieldset>
+                    <fieldset class="peer-fieldset" data-peer-sandbox-only-control="true">
+                        <legend class="small">Sandbox-only isolation (opt-in only)</legend>
+                        <label class="peer-check-row">
+                            <input
+                                type="checkbox"
+                                data-peer-offer-sandbox-only="true"
+                                checked=${effectiveSandboxOnly}
+                                disabled=${!sandboxEligible}
+                                onChange=${(event) => {
+                                    const checked = event.currentTarget.checked;
+
+                                    setSandboxOnly(checked);
+
+                                    if (checked) {
+                                        setReach("own");
+                                        setAllowWorktree(false);
+                                        setAllowTransfer(false);
+                                    }
+                                }}
+                            />
+                            <span class="small">
+                                Restrict started sessions to empty offline Gondolin sandboxes on
+                                this server
+                            </span>
+                        </label>
+                        ${
+                            !sandboxAvailable
+                                ? html`<p class="error-box small">
+                                      Sandbox-only execution is unavailable on this server:
+                                      ${" "}${sandboxUnavailableReason}
+                                  </p>`
+                                : !sandboxEligible
+                                  ? html`<p class="muted small">
+                                        Requires the <strong>Orchestrate</strong> preset
+                                        (<code>own</code> reach and <code>start</code> scope).
+                                    </p>`
+                                  : effectiveSandboxOnly
+                                    ? html`<p class="peer-info-box small" role="note">
+                                          No host folders or git worktrees are shared. Cannot be
+                                          widened back to host folders later.
+                                      </p>`
+                                    : html`<p class="muted small">
+                                          Off by default. Confines every started session to an empty
+                                          offline Gondolin sandbox (no host folders or worktrees).
+                                      </p>`
+                        }
+                    </fieldset>
+                    <fieldset class="peer-fieldset">
+                        <legend class="small">Git worktree starts (opt-in only)</legend>
+                        <label class="peer-check-row">
+                            <input
+                                type="checkbox"
+                                data-peer-worktree-opt-in="true"
+                                checked=${
+                                    !effectiveSandboxOnly &&
+                                    allowWorktree &&
+                                    scopes.includes("start")
+                                }
+                                disabled=${
+                                    effectiveSandboxOnly ||
+                                    !scopes.includes("start") ||
+                                    overview?.worktreeSafety?.safe === false
+                                }
+                                onChange=${(event) => setAllowWorktree(event.currentTarget.checked)}
+                            />
+                            <span class="small">
+                                Allow isolated git worktree starts in pinned git repository roots
+                            </span>
+                        </label>
+                        ${
+                            effectiveSandboxOnly
+                                ? html`<p class="muted small">
+                                      Disabled in sandbox-only mode.
+                                  </p>`
+                                : overview?.worktreeSafety?.safe === false
+                                  ? html`<p class="error-box small">
+                                        Worktree capability is off on this server:
+                                        ${" "}${overview.worktreeSafety.reason}
+                                    </p>`
+                                  : html`<p class="muted small">
+                                        Off by default. Only selected folders that are local git
+                                        repository roots are eligible.
+                                    </p>`
+                        }
+                    </fieldset>
+                    <fieldset class="peer-fieldset" data-peer-offer-transfer-control="true">
+                        <legend class="small">Session move (opt-in only)</legend>
+                        <label class="peer-check-row">
+                            <input
+                                type="checkbox"
+                                data-peer-offer-allow-transfer="true"
+                                checked=${effectiveAllowTransfer}
+                                disabled=${!transferEligible}
+                                onChange=${(event) => setAllowTransfer(event.currentTarget.checked)}
+                            />
+                            <span class="small">Allow session move to this server</span>
+                        </label>
+                        ${
+                            preset === "watch"
+                                ? html`<p class="muted small">
+                                      Disabled in Watch preset (read-only).
+                                  </p>`
+                                : effectiveSandboxOnly
+                                  ? html`<p class="muted small">
+                                        Disabled in sandbox-only mode.
+                                    </p>`
+                                  : !scopes.includes("start")
+                                    ? html`<p class="muted small">
+                                          Requires the <code>start</code> scope.
+                                      </p>`
+                                    : html`<p class="muted small">
+                                          Off by default. Lets the paired owner move an idle session
+                                          here; never for agents or guests.
+                                      </p>`
+                        }
+                    </fieldset>
+                    ${
+                        allowsDrive &&
+                        (effectiveSandboxOnly
+                            ? html`<fieldset class="peer-fieldset">
+                                  <legend class="small">
+                                      Sandbox-only execution (no host folders)
+                                  </legend>
+                                  <div class="peer-info-box small" role="note">
+                                      No host folders or git worktrees are shared on a sandbox-only
+                                      link.
+                                  </div>
+                              </fieldset>`
+                            : html`<fieldset class="peer-fieldset">
+                                  <legend class="small">
+                                      Starting folders (local paths stay on this machine)
+                                  </legend>
+                                  ${
+                                      folderRows.length === 0
+                                          ? html`<p class="muted small">
+                                                No folders selected yet. Add a label and local path
+                                                below.
+                                            </p>`
+                                          : html`<ul class="peer-mini-list">
+                                                ${folderRows.map(
+                                                    (row, index) => html`<li
+                                                        key=${row.label}
+                                                        class="peer-mini-row"
+                                                    >
+                                                        <label class="peer-check-row">
+                                                            <input
+                                                                type="checkbox"
+                                                                checked=${row.selected}
+                                                                onChange=${() =>
+                                                                    setFolderRows((prev) =>
+                                                                        prev.map((each, i) =>
+                                                                            i === index
+                                                                                ? {
+                                                                                      ...each,
+                                                                                      selected:
+                                                                                          !each.selected,
+                                                                                  }
+                                                                                : each,
+                                                                        ),
+                                                                    )}
+                                                            />
+                                                            <span class="small">
+                                                                <strong>${row.label}</strong>
+                                                                <span class="mono muted">
+                                                                    ${" "}· ${row.path}
+                                                                </span>
+                                                            </span>
+                                                        </label>
+                                                    </li>`,
+                                                )}
+                                            </ul>`
+                                  }
+                                  <div class="peer-inline-add">
+                                      <input
+                                          class="peer-input"
+                                          type="text"
+                                          maxlength="60"
+                                          placeholder="Label (e.g. App)"
+                                          value=${newFolderLabel}
+                                          onInput=${(event) =>
+                                              setNewFolderLabel(event.currentTarget.value)}
+                                      />
+                                      <input
+                                          class="peer-input mono"
+                                          type="text"
+                                          placeholder="/absolute/local/path"
+                                          value=${newFolderPath}
+                                          onInput=${(event) =>
+                                              setNewFolderPath(event.currentTarget.value)}
+                                      />
+                                      <button
+                                          type="button"
+                                          class="button"
+                                          onClick=${addInlineFolder}
+                                      >
+                                          Add folder
+                                      </button>
+                                  </div>
+                              </fieldset>`)
+                    }
+                    <fieldset class="peer-fieldset">
+                        <legend class="small">
+                            Allowed models (${selectedModels.length} selected)
+                        </legend>
+                        ${
+                            allModels.length === 0
+                                ? html`<p class="muted small">
+                                      No models signed in on this server yet.
+                                  </p>`
+                                : html`<div class="peer-model-list">
+                                      ${allModels.map(
+                                          (
+                                              model,
+                                          ) => html`<label key=${model.id} class="peer-check-row">
+                                              <input
+                                                  type="checkbox"
+                                                  checked=${selectedModels.includes(model.id)}
+                                                  onChange=${() => toggleModel(model.id)}
+                                              />
+                                              <span class="small mono">${model.id}</span>
+                                          </label>`,
+                                      )}
+                                  </div>`
+                        }
+                    </fieldset>
+                    <div class="peer-limits-grid">
+                        <label class="peer-field">
+                            <span class="small">Spend limit (USD, optional)</span>
+                            <input
+                                class="peer-input mono"
+                                type="text"
+                                inputmode="decimal"
+                                placeholder="No cap"
+                                value=${maxSpendUsd}
+                                onInput=${(event) => setMaxSpendUsd(event.currentTarget.value)}
+                            />
+                        </label>
+                        <label class="peer-field">
+                            <span class="small">Max running sessions</span>
+                            <input
+                                class="peer-input mono"
+                                type="number"
+                                min="1"
+                                max="50"
+                                value=${maxRunning}
+                                onInput=${(event) => setMaxRunning(event.currentTarget.value)}
+                            />
+                        </label>
+                        <label class="peer-field">
+                            <span class="small">Starts / hour</span>
+                            <input
+                                class="peer-input mono"
+                                type="number"
+                                min="0"
+                                max="1000"
+                                value=${maxStarts}
+                                onInput=${(event) => setMaxStarts(event.currentTarget.value)}
+                            />
+                        </label>
+                        <label class="peer-field">
+                            <span class="small">Messages / hour</span>
+                            <input
+                                class="peer-input mono"
+                                type="number"
+                                min="0"
+                                max="10000"
+                                value=${maxMessages}
+                                onInput=${(event) => setMaxMessages(event.currentTarget.value)}
+                            />
+                        </label>
+                        <label class="peer-field">
+                            <span class="small">Code expires (1–15 min)</span>
+                            <input
+                                class="peer-input mono"
+                                type="number"
+                                min="1"
+                                max="15"
+                                value=${ttlMinutes}
+                                onInput=${(event) => setTtlMinutes(event.currentTarget.value)}
+                            />
+                        </label>
+                    </div>
+                </div>
+            </details>
         </form>
     </div>`;
 }
 
-// ─── 2. Home A: Connect using a one-time pairing string ─────────────────────────
+// ─── 2. Home A: Connect using a one-time pairing code + auto-ready check ────────
 
 export function PeerConnectView({ overview, onBack, onChanged }) {
     const [pairingInput, setPairingInput] = useState("");
@@ -886,7 +1339,8 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
     const [probing, setProbing] = useState(false);
     const [error, setError] = useState("");
     const [pairedResult, setPairedResult] = useState(null);
-    const [probeMessage, setProbeMessage] = useState("");
+    const [waitState, setWaitState] = useState("waiting");
+    const [waitMessage, setWaitMessage] = useState("");
     const inputRef = useRef(null);
 
     // Clear any pasted secret from memory immediately on unmount.
@@ -898,6 +1352,107 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
         },
         [],
     );
+
+    const pairedLink = pairedResult?.link ?? null;
+
+    // Automatically check whether B's owner has confirmed (never confirms on B; only verifies status).
+    useEffect(() => {
+        if (pairedLink === null || waitState !== "waiting") {
+            return undefined;
+        }
+
+        let cancelled = false;
+        let timer = null;
+        let attempt = 0;
+
+        async function pollProbe() {
+            if (cancelled) {
+                return;
+            }
+
+            if (typeof document !== "undefined" && document.hidden) {
+                timer = setTimeout(() => void pollProbe(), 2500);
+
+                return;
+            }
+
+            try {
+                const res = await peersApi.probeOutgoing(pairedLink.linkId);
+
+                if (cancelled) {
+                    return;
+                }
+
+                if (res.ok) {
+                    notify("info", `${pairedLink.peerName} is ready.`);
+                    onChanged?.();
+                    onBack();
+
+                    return;
+                }
+
+                if (res.outcome === "awaiting_peer_confirmation") {
+                    attempt += 1;
+
+                    if (attempt >= MAX_AUTO_PROBE_ATTEMPTS) {
+                        setWaitState("paused");
+                        setWaitMessage(
+                            `Still waiting for confirmation on ${pairedLink.peerName}. Click Check now once confirmed.`,
+                        );
+
+                        return;
+                    }
+
+                    const delay =
+                        AUTO_PROBE_DELAYS_MS[Math.min(attempt, AUTO_PROBE_DELAYS_MS.length - 1)];
+
+                    timer = setTimeout(() => void pollProbe(), delay);
+
+                    return;
+                }
+
+                if (res.outcome === "rejected") {
+                    if (res.code === "RATE_LIMITED" && typeof res.retryAfterMs === "number") {
+                        timer = setTimeout(
+                            () => void pollProbe(),
+                            Math.max(2000, Math.min(res.retryAfterMs, 15_000)),
+                        );
+
+                        return;
+                    }
+
+                    setWaitState("rejected");
+                    setWaitMessage(
+                        res.message || `${pairedLink.peerName} rejected this pairing request.`,
+                    );
+                    onChanged?.();
+
+                    return;
+                }
+
+                setWaitState("error");
+                setWaitMessage(res.message || `Could not reach ${pairedLink.peerName} yet.`);
+                onChanged?.();
+            } catch (err) {
+                if (cancelled) {
+                    return;
+                }
+
+                setWaitState("error");
+                setWaitMessage(err instanceof Error ? err.message : String(err));
+            }
+        }
+
+        timer = setTimeout(() => void pollProbe(), AUTO_PROBE_DELAYS_MS[0]);
+
+        return () => {
+            cancelled = true;
+
+            if (timer !== null) {
+                clearTimeout(timer);
+            }
+        };
+    }, [pairedLink?.linkId, waitState]);
 
     const preview = previewPairingString(pairingInput);
 
@@ -911,7 +1466,7 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
         const raw = pairingInput.trim();
 
         if (raw === "") {
-            setError("Paste the one-time pairing string from the other Pi Pocket.");
+            setError("Paste the one-time pairing code from your other Pi Pocket.");
 
             return;
         }
@@ -938,6 +1493,8 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
                 inputRef.current.value = "";
             }
 
+            setWaitState("waiting");
+            setWaitMessage("");
             setPairedResult(result);
             onChanged?.();
         } catch (err) {
@@ -947,26 +1504,36 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
         }
     }
 
-    async function handleProbeNow() {
-        const linkId = pairedResult?.link?.linkId;
+    async function handleCheckNow() {
+        const linkId = pairedLink?.linkId;
 
         if (!linkId || probing) {
             return;
         }
 
         setProbing(true);
-        setProbeMessage("");
         setError("");
 
         try {
             const res = await peersApi.probeOutgoing(linkId);
 
             if (res.ok) {
-                notify("info", `Connected and verified ${pairedResult.link.peerName}.`);
+                notify("info", `${pairedLink.peerName} is ready.`);
                 onChanged?.();
                 onBack();
+            } else if (res.outcome === "awaiting_peer_confirmation") {
+                setWaitState("waiting");
+                setWaitMessage(`Still waiting for confirmation on ${pairedLink.peerName}.`);
+                onChanged?.();
+            } else if (res.outcome === "rejected") {
+                setWaitState("rejected");
+                setWaitMessage(
+                    res.message || `${pairedLink.peerName} rejected this pairing request.`,
+                );
+                onChanged?.();
             } else {
-                setProbeMessage(res.message || "Still waiting for confirmation on the peer.");
+                setWaitState("error");
+                setWaitMessage(res.message || `Could not reach ${pairedLink.peerName}.`);
                 onChanged?.();
             }
         } catch (err) {
@@ -976,68 +1543,68 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
         }
     }
 
-    if (pairedResult !== null) {
-        const link = pairedResult.link;
-
+    if (pairedLink !== null) {
         return html`<div class="peer-subview">
-            <${SubviewHeader} title="Confirm fingerprint on peer" onBack=${onBack} />
+            <${SubviewHeader} title=${`Confirm on ${pairedLink.peerName}`} onBack=${onBack} />
             <div class="peer-kv-box">
                 <div class="peer-kv-label small muted">
-                    Step 1 — Compare this machine's fingerprint on ${link.peerName} and click
-                    Confirm there:
+                    On <strong>${pairedLink.peerName}</strong>, check that the fingerprint matches
+                    this one and click <strong>Confirm fingerprint</strong>:
                 </div>
                 <div class="peer-fp mono">${overview?.identity?.fingerprint ?? ""}</div>
             </div>
+            ${
+                waitState === "waiting"
+                    ? html`<div
+                          class="peer-info-box small"
+                          role="status"
+                          data-peer-waiting-ready="true"
+                      >
+                          Waiting for confirmation on <strong>${pairedLink.peerName}</strong>… This
+                          updates to Ready automatically once confirmed.
+                      </div>`
+                    : waitState === "rejected"
+                      ? html`<div class="error-box small" role="alert" data-peer-rejected="true">
+                            ${waitMessage}
+                        </div>`
+                      : html`<div class="peer-warn-box small" role="alert">
+                            ${waitMessage}
+                        </div>`
+            }
             <div class="peer-kv-box">
                 <div class="peer-kv-label small muted">
-                    Step 2 — Verified pinned fingerprint of ${link.peerName}
+                    Verified fingerprint of ${pairedLink.peerName}
                 </div>
-                <div class="peer-fp mono">${link.fingerprint}</div>
+                <div class="peer-fp mono">${pairedLink.fingerprint}</div>
                 <div class="small muted">
-                    Granted scopes: ${(link.ceiling?.scopes ?? []).join(", ") || "none"} · Reach:
-                    ${" "}${link.ceiling?.reach === "all" ? "all ordinary sessions" : "own sessions"}
-                    ${" "}· Agents:
-                    ${" "}${
-                        link.ceiling?.allowAgents === true
-                            ? link.agentsEnabled === true
-                                ? "allowed (on)"
-                                : "allowed by peer (off here)"
-                            : "off (people only)"
-                    }${
-                        link.ceiling?.sandboxOnly === true
-                            ? " · Sandbox only"
-                            : link.ceiling?.allowTransfer === true
-                              ? link.ceiling?.allowWorktree === true
-                                  ? " · Session move + Git"
-                                  : " · Session move"
-                              : ""
-                    }
+                    ${describeCeilingBrief(pairedLink.ceiling, pairedLink.peerName)}
                 </div>
             </div>
-            ${probeMessage !== "" && html`<div class="peer-info-box">${probeMessage}</div>`}
             ${error !== "" && html`<div class="error-box">${error}</div>`}
             <div class="peer-actions-row">
-                <button
-                    type="button"
-                    class="button primary"
-                    disabled=${probing}
-                    onClick=${() => void handleProbeNow()}
-                >
-                    ${probing ? "Probing…" : "Probe peer now"}
-                </button>
+                ${
+                    waitState !== "waiting" &&
+                    waitState !== "rejected" &&
+                    html`<button
+                        type="button"
+                        class="button primary"
+                        disabled=${probing}
+                        onClick=${() => void handleCheckNow()}
+                    >
+                        ${probing ? "Checking…" : "Check now"}
+                    </button>`
+                }
                 <button type="button" class="button" onClick=${onBack}>Done</button>
             </div>
         </div>`;
     }
 
     return html`<div class="peer-subview">
-        <${SubviewHeader} title="Connect to another Pi Pocket" onBack=${onBack} />
-        <div class="peer-warn-box" role="note">
-            <strong>Shell-equivalent access:</strong> ${PEER_SHELL_WARNING}
-        </div>
+        <${SubviewHeader} title="Connect to a Pi Pocket" onBack=${onBack} />
+        <p class="small muted">${PEER_SHELL_WARNING}</p>
         <form class="peer-form" onSubmit=${handleConnect} novalidate>
             <label class="peer-field">
-                <span class="small">One-time pairing string from the other Pi Pocket</span>
+                <span class="small">One-time pairing code from your other Pi Pocket</span>
                 <textarea
                     ref=${inputRef}
                     class="peer-textarea mono"
@@ -1054,16 +1621,13 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
                     }}
                 ></textarea>
                 <span class="muted small">
-                    The pairing secret is never stored or logged in this browser and is cleared as
-                    soon as you connect.
+                    Works once, never saved in this browser, and cleared as soon as you connect.
                 </span>
             </label>
             ${
                 preview !== null &&
-                html`<div class="peer-kv-box">
-                    <div class="peer-kv-label small muted">
-                        Pinned peer preview (verified before proof is sent)
-                    </div>
+                html`<div class="peer-kv-box" data-peer-preview="true">
+                    <div class="peer-kv-label small muted">Machine to connect</div>
                     <div class="mono small">${preview.endpoint}</div>
                     <div class="peer-fp mono">${preview.fingerprint}</div>
                 </div>`
@@ -1086,8 +1650,12 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
             }
             ${error !== "" && html`<div class="error-box">${error}</div>`}
             <div class="peer-actions-row">
-                <button type="submit" class="button primary" disabled=${submitting}>
-                    ${submitting ? "Connecting…" : "Pair with peer"}
+                <button
+                    type="submit"
+                    class="button primary"
+                    disabled=${submitting || pairingInput.trim() === ""}
+                >
+                    ${submitting ? "Connecting…" : "Connect"}
                 </button>
                 <button
                     type="button"
@@ -1166,15 +1734,16 @@ export function PeerFoldersView({ overview, onBack, onChanged }) {
     }
 
     return html`<div class="peer-subview">
-        <${SubviewHeader} title="Shared folder labels on this server" onBack=${onBack} />
+        <${SubviewHeader} title="Custom starting folders" onBack=${onBack} />
         <p class="muted small">
-            Peers see only the canonical label (never the local filesystem path). Changing defaults
-            here applies to future pairings; existing links keep their pinned folder bindings.
+            By default, new links use this Pi Pocket's default workspace. Add custom folder labels
+            here if you want paired machines to choose from specific directories (local paths never
+            leave this machine).
         </p>
         <form class="peer-form" onSubmit=${handleSave} novalidate>
             ${
                 rows.length === 0
-                    ? html`<p class="muted small">No folder labels configured yet.</p>`
+                    ? html`<p class="muted small">No custom folders saved.</p>`
                     : html`<ul class="peer-mini-list">
                           ${rows.map(
                               (row, index) => html`<li key=${row.label} class="peer-mini-row">
@@ -1343,8 +1912,8 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
     return html`<div class="peer-subview">
         <${SubviewHeader} title=${`Narrow ${link.peerName}`} onBack=${onBack} />
         <p class="muted small">
-            Ceilings only narrow without a new pairing; removing a scope, folder, or model or
-            lowering a limit takes effect immediately. To widen permissions, revoke and pair again.
+            Permissions can only be narrowed without re-pairing; changes take effect immediately. To
+            widen permissions, revoke and pair again.
         </p>
         <form class="peer-form" onSubmit=${handleSave} novalidate>
             <fieldset class="peer-fieldset">
@@ -1397,8 +1966,7 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
                           <p class="peer-info-box small" role="note">
                               Sandbox-only isolation is active on this link: started sessions run in
                               empty offline Gondolin sandboxes with no host folders or git
-                              worktrees. It cannot be widened back to host folders — to widen
-                              permissions, revoke this link and pair again.
+                              worktrees. To widen permissions, revoke this link and pair again.
                           </p>
                       </fieldset>`
                     : html`<fieldset class="peer-fieldset" data-peer-narrow-sandbox-control="true">
@@ -1445,10 +2013,9 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
                                             undone without revoking and re-pairing.
                                         </p>`
                                       : html`<p class="muted small">
-                                            Opt in to remove host folder access, block earlier
-                                            non-sandbox sessions on this link, and confine future
+                                            Opt in to remove host folder access and confine future
                                             starts to empty offline Gondolin sandboxes on this
-                                            server. Cannot be undone without re-pairing.
+                                            server.
                                         </p>`
                           }
                       </fieldset>`
@@ -1542,7 +2109,7 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
                 </p>
             </fieldset>
             <fieldset class="peer-fieldset">
-                <legend class="small">Agent access ceiling</legend>
+                <legend class="small">Agent access</legend>
                 ${
                     c.allowAgents === true
                         ? html`<label class="peer-check-row">
@@ -1554,10 +2121,7 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
                                   />
                                   <span class="small">
                                       Allow agents on ${link.peerName} to use this link
-                                      (${describeAgentScopes(scopes)}; ordinary in-reach reads only
-                                      from an eligible owner-only source; shared leads cannot read
-                                      unrelated sessions; agents never approve Lancet Guard
-                                      requests)
+                                      (${describeAgentScopes(scopes)})
                                   </span>
                               </label>
                               <p class="muted small">
@@ -1565,8 +2129,7 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
                                   cannot be re-enabled without a new pairing.
                               </p>`
                         : html`<p class="muted small">
-                              Agent access is disabled by this link's ceiling (people only; cannot
-                              be widened without a new pairing).
+                              Agent access is disabled on this link (people only).
                           </p>`
                 }
             </fieldset>
@@ -1627,7 +2190,11 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
             <div class="peer-limits-grid">
                 <label class="peer-field">
                     <span class="small">
-                        Spend cap USD (${c.maxSpendUsd === null ? "currently no cap" : `max ${formatUsd(c.maxSpendUsd)}`})
+                        Spend cap USD (${
+                            c.maxSpendUsd === null
+                                ? "currently no cap"
+                                : `max ${formatUsd(c.maxSpendUsd)}`
+                        })
                     </span>
                     <input
                         class="peer-input mono"
@@ -1737,11 +2304,19 @@ export function PeerEndpointView({ link, onBack, onChanged }) {
 
             await peersApi.updateEndpoint(link.linkId, endpoint.trim(), allowTunnel);
             setUpdatedNeedsProbe(true);
-            notify(
-                "info",
-                `Address updated for ${link.peerName}. Probe required before sending data.`,
-            );
+            notify("info", `Address updated for ${link.peerName}.`);
             onChanged?.();
+
+            const probed = await peersApi.probeOutgoing(link.linkId);
+
+            if (probed.ok) {
+                notify("info", `Verified new address for ${link.peerName}.`);
+                onChanged?.();
+                onBack();
+            } else {
+                setError(probed.message || "Address saved; verify once the peer is reachable.");
+                onChanged?.();
+            }
         } catch (err) {
             setError(err instanceof Error ? err.message : String(err));
         } finally {
@@ -1761,7 +2336,7 @@ export function PeerEndpointView({ link, onBack, onChanged }) {
                 onChanged?.();
                 onBack();
             } else {
-                setError(res.message || "Probe did not verify the peer yet.");
+                setError(res.message || "Could not verify the peer yet.");
                 onChanged?.();
             }
         } catch (err) {
@@ -1777,8 +2352,7 @@ export function PeerEndpointView({ link, onBack, onChanged }) {
         <${SubviewHeader} title=${`Update address · ${link.peerName}`} onBack=${onBack} />
         <p class="muted small">
             An address is only a hint — the pinned key decides identity. Downgrading from
-            <code>https</code> to <code>http</code> is refused, and no content is sent until a
-            signed empty probe succeeds at the new address.
+            <code>https</code> to <code>http</code> is refused.
         </p>
         <div class="peer-kv-box">
             <div class="peer-kv-label small muted">Pinned key fingerprint</div>
@@ -1787,8 +2361,8 @@ export function PeerEndpointView({ link, onBack, onChanged }) {
         ${
             updatedNeedsProbe
                 ? html`<div class="peer-info-box">
-                          Address saved. Run a signed empty probe to verify ${link.peerName} answers
-                          with its pinned key before resuming relay traffic.
+                          Address saved. Verify ${link.peerName} answers with its pinned key to
+                          resume.
                       </div>
                       ${error !== "" && html`<div class="error-box">${error}</div>`}
                       <div class="peer-actions-row">
@@ -1798,7 +2372,7 @@ export function PeerEndpointView({ link, onBack, onChanged }) {
                               disabled=${busy}
                               onClick=${() => void handleProbe()}
                           >
-                              ${busy ? "Probing…" : "Probe new address"}
+                              ${busy ? "Checking…" : "Verify connection"}
                           </button>
                           <button type="button" class="button" onClick=${onBack}>Done</button>
                       </div>`
@@ -1855,7 +2429,7 @@ export function PeerEndpointView({ link, onBack, onChanged }) {
                               Check address
                           </button>
                           <button type="submit" class="button primary" disabled=${busy}>
-                              ${busy ? "Updating…" : "Save address"}
+                              ${busy ? "Saving…" : "Save & verify"}
                           </button>
                           <button type="button" class="button" disabled=${busy} onClick=${onBack}>
                               Cancel
@@ -1896,7 +2470,7 @@ export function PeerAuditView({ onBack }) {
         <${SubviewHeader} title="Peer activity log" onBack=${onBack} />
         <p class="muted small">
             Redacted events from <code>x.pocket-peers/audit.jsonl</code> (newest first). Secrets and
-            pairing strings are never recorded.
+            pairing codes are never recorded.
         </p>
         ${
             loading

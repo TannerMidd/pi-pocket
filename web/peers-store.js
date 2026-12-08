@@ -7,7 +7,49 @@ import { clearWorkspaceReadCaches, store, uid } from "./store-state.js";
 
 /** Shell-equivalent trust warning required on both B offer and A connect pairing forms (§A, §G). */
 export const PEER_SHELL_WARNING =
-    "Allowing start and message on a peer gives it a shell on that machine as its user, equivalent to a steering guest. A compromised home server with this link can reach that machine's files and model sign-ins.";
+    "Sessions on a paired machine can run shell commands and tools as that machine's user account (not a filesystem sandbox) and use its model sign-ins.";
+
+const IPV4_LOOPBACK_RE =
+    /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
+
+/** True when a URL points at a loopback host (`localhost`, `127.0.0.0/8`, `[::1]`). */
+export function isLoopbackUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || rawUrl.trim() === "") {
+        return false;
+    }
+
+    try {
+        const parsed = new URL(rawUrl.trim());
+        const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+
+        return (
+            host === "localhost" ||
+            host === "[::1]" ||
+            host === "::1" ||
+            IPV4_LOOPBACK_RE.test(host)
+        );
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Return the browser's current `https://` origin ONLY when it is non-loopback (so a local
+ * `http://127.0.0.1` or `https://localhost` tab is never offered as a remote machine's address).
+ */
+export function detectBrowserHttpsOrigin() {
+    if (typeof location !== "object" || location === null || typeof location.origin !== "string") {
+        return "";
+    }
+
+    const origin = location.origin.trim();
+
+    if (!origin.startsWith("https://") || isLoopbackUrl(origin)) {
+        return "";
+    }
+
+    return origin;
+}
 
 /** Warning shown when opting into a TLS-terminating third-party tunnel (§H, rule 37). */
 export function formatTunnelWarning(label) {

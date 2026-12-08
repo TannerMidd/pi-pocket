@@ -296,6 +296,19 @@ test(
                 async () =>
                     await inPage<boolean>(
                         pageB,
+                        `return JSON.stringify(document.querySelector('[data-peer-offer-advanced="true"]') !== null)`,
+                    ),
+                "offer form Advanced disclosure visible",
+                10_000,
+            );
+            await pageB.evaluate(`
+                const adv = document.querySelector('[data-peer-offer-advanced="true"]');
+                if (adv && !adv.open) adv.open = true;
+            `);
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        pageB,
                         `return JSON.stringify(document.querySelector('[data-peer-worktree-opt-in="true"]') !== null)`,
                     ),
                 "offer form worktree opt-in visible",
@@ -336,7 +349,7 @@ test(
                 "worktree opt-in checked on B offer form",
                 5_000,
             );
-            await clickButtonIn(pageB, ".peer-subview", "Create pairing string");
+            await clickButtonIn(pageB, ".peer-subview", "Create pairing code");
             await until(
                 async () =>
                     await inPage<boolean>(
@@ -354,7 +367,6 @@ test(
             );
 
             assert.ok(pairingString.startsWith("pocket-pair-v1:"), "expected pairing string on B");
-            await clickButtonIn(pageB, ".peer-subview", "Done");
 
             // 2. On A's Machines sheet, pair using B's pairing string.
             await openMachinesViaMenu(pageA);
@@ -373,19 +385,18 @@ test(
                 ta.value = ${JSON.stringify(pairingString)};
                 ta.dispatchEvent(new Event("input", { bubbles: true }));
             `);
-            await clickButtonIn(pageA, ".peer-subview", "Pair with peer");
+            await clickButtonIn(pageA, ".peer-subview", "Connect");
             await until(
                 async () =>
                     await inPage<boolean>(
                         pageA,
-                        `return JSON.stringify((document.querySelector(".peer-subview")?.textContent ?? "").includes("Confirm fingerprint on peer"))`,
+                        `return JSON.stringify(document.querySelector('[data-peer-waiting-ready="true"]') !== null)`,
                     ),
                 "A post-pair fingerprint view",
                 10_000,
             );
 
-            // 3. On B's Machines sheet, refresh and confirm the pending pairing via UI.
-            await clickButtonIn(pageB, ".machines-sheet", "Refresh");
+            // 3. On B's offer view, Pending confirmation appears automatically in place — confirm!
             await until(
                 async () =>
                     await inPage<boolean>(
@@ -420,8 +431,7 @@ test(
                 5_000,
             );
 
-            // 4. On A's Machines sheet, probe and open PeerStartSheet.
-            await clickButtonIn(pageA, ".peer-subview", "Probe peer now");
+            // 4. On A's Machines sheet, auto-verifies to Ready and opens PeerStartSheet.
             await until(
                 async () =>
                     await inPage<boolean>(
@@ -563,10 +573,10 @@ test(
                 async () =>
                     await inPage<boolean>(
                         pageB,
-                        `const t = document.querySelector("[data-incoming-link]")?.textContent || "";
-                         return JSON.stringify(t.includes("Git worktrees: Off"));`,
+                        `const card = document.querySelector("[data-incoming-link]");
+                         return JSON.stringify(Boolean(card && !(card.textContent || "").includes("Git worktrees")));`,
                     ),
-                "B card shows Git worktrees: Off after narrow",
+                "B card no longer shows Git worktrees enabled after narrow",
                 10_000,
             );
 
@@ -582,7 +592,8 @@ test(
                 10_000,
             );
             await openMachinesViaMenu(pageA);
-            await clickButtonIn(pageA, ".machines-sheet [data-peer-link]", "Probe");
+            await clickButtonIn(pageA, ".machines-sheet [data-peer-link]", "Details");
+            await clickButtonIn(pageA, ".machines-sheet [data-peer-link]", "Check connection");
             await clickButtonIn(pageA, ".machines-sheet [data-peer-link]", "Start session");
             await until(
                 async () =>

@@ -437,6 +437,11 @@ export class PeerService {
         return this.#active !== null;
     }
 
+    /** Validated display name for this server (shared in pairing exchanges and owner UI). */
+    get displayName(): string {
+        return this.#displayName;
+    }
+
     /** Monotonic lifecycle generation incremented on enable, disable, dispose, and storage fault. */
     get generation(): number {
         return this.#generation;

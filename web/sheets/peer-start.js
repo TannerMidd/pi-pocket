@@ -1,7 +1,7 @@
 // Start a new session on a paired peer machine (owner-only, single-origin relay).
 // Uses B's canonical folder labels only (never remote paths) and allowed models only, with
 // explicit same-operationKey reconciliation after ambiguous transport failures.
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import {
     isAmbiguousPeerMutationError,
     makeOperationKey,
@@ -49,6 +49,7 @@ export function PeerStartSheet({ linkId }) {
     const [error, setError] = useState("");
     // Kept until definite outcome or explicit Discard so retries reuse the exact operationKey + payload.
     const [pendingIntent, setPendingIntent] = useState(null);
+    const messageRef = useRef(null);
 
     async function loadOptions(refresh = false) {
         if (!active) {
@@ -108,6 +109,12 @@ export function PeerStartSheet({ linkId }) {
         void loadOptions(false);
     }, [linkId, active, isSandboxOnly]);
 
+    useEffect(() => {
+        if (!loading && loadError === "") {
+            messageRef.current?.focus();
+        }
+    }, [loading, loadError]);
+
     if (!active) {
         return null;
     }
@@ -144,7 +151,11 @@ export function PeerStartSheet({ linkId }) {
     }
 
     const selectedFolderObj = folders.find((item) => item.label === folder);
+    const selectedModelObj = models.find((item) => item.id === model);
     const folderSupportsWorktree = canWorktree && selectedFolderObj?.worktree === true;
+    const showFolderPicker = !isSandboxOnly && folders.length > 1;
+    const showModelPicker = models.length > 1;
+    const selectedModelLabel = selectedModelObj?.name || selectedModelObj?.id || "";
 
     function handleSubmit(event) {
         event.preventDefault();
@@ -160,13 +171,13 @@ export function PeerStartSheet({ linkId }) {
         }
 
         if (!isSandboxOnly && folder === "") {
-            setError("Choose a folder label shared by this peer.");
+            setError("No starting folder is available for this machine.");
 
             return;
         }
 
         if (model === "") {
-            setError("Choose an allowed model on this peer.");
+            setError("No model is available for this machine.");
 
             return;
         }
@@ -174,7 +185,7 @@ export function PeerStartSheet({ linkId }) {
         const text = message.trim();
 
         if (text === "") {
-            setError("Enter a first message to start the remote session.");
+            setError("Enter a first message to start the session.");
 
             return;
         }
@@ -201,24 +212,31 @@ export function PeerStartSheet({ linkId }) {
         void runStart(intent);
     }
 
+    const readyToStart = models.length > 0 && (isSandboxOnly ? sandboxReady : folders.length > 0);
+    const defaultSummaryParts = [];
+
+    if (isSandboxOnly) {
+        defaultSummaryParts.push("Offline sandbox");
+    } else if (folder !== "") {
+        defaultSummaryParts.push(folder);
+    }
+
+    if (selectedModelLabel !== "") {
+        defaultSummaryParts.push(selectedModelLabel);
+    }
+
     return html`<${Sheet} title=${`New session on ${peerName}`} onClose=${closeSheet}>
         <div class="peer-start-sheet">
             ${
-                isSandboxOnly
-                    ? html`<div
-                          class="peer-info-box small"
-                          role="note"
-                          data-peer-start-sandbox-only="true"
-                      >
-                          <strong>Sandbox-only session:</strong> Starts in an empty offline Gondolin
-                          sandbox on <strong>${peerName}</strong>. No host folders or git worktrees
-                          are shared; the sandbox is assigned automatically by ${peerName}. Uploads
-                          are not available over peer links.
-                      </div>`
-                    : html`<p class="muted small">
-                          Runs on <strong>${peerName}</strong> using its own model sign-ins and
-                          canonical folder labels. Uploads are not available over peer links.
-                      </p>`
+                isSandboxOnly &&
+                html`<div
+                    class="peer-info-box small"
+                    role="note"
+                    data-peer-start-sandbox-only="true"
+                >
+                    <strong>Sandbox-only:</strong> Starts in an empty offline Gondolin sandbox on
+                    ${" "}<strong>${peerName}</strong> (no host folders or git worktrees).
+                </div>`
             }
             ${
                 isSandboxOnly &&
@@ -233,13 +251,7 @@ export function PeerStartSheet({ linkId }) {
             }
             ${
                 loading
-                    ? html`<${Loader}
-                          label=${
-                              isSandboxOnly
-                                  ? "Loading peer models"
-                                  : "Loading peer folders and models"
-                          }
-                      />`
+                    ? html`<${Loader} label=${`Loading ${peerName}…`} />`
                     : loadError !== ""
                       ? html`<div class="peer-inline-error">
                             <div class="error-box">${loadError}</div>
@@ -252,69 +264,102 @@ export function PeerStartSheet({ linkId }) {
                             </button>
                         </div>`
                       : html`<form class="peer-form" onSubmit=${handleSubmit} novalidate>
-                            <div class="peer-form-row-between">
-                                <span class="muted small">
-                                    ${
-                                        isSandboxOnly
-                                            ? `Sandbox only · ${models.length} allowed ${models.length === 1 ? "model" : "models"}`
-                                            : `${folders.length} shared ${folders.length === 1 ? "folder" : "folders"} · ${models.length} allowed ${models.length === 1 ? "model" : "models"}`
-                                    }
-                                </span>
-                                <button
-                                    type="button"
-                                    class="button small ghost"
-                                    disabled=${submitting || pendingIntent !== null}
-                                    onClick=${() => void loadOptions(true)}
+                            ${
+                                defaultSummaryParts.length > 0 &&
+                                html`<div
+                                    class="peer-start-defaults small muted"
+                                    data-peer-start-defaults="true"
                                 >
-                                    Refresh
-                                </button>
-                            </div>
+                                    ${defaultSummaryParts.join(" · ")}
+                                </div>`
+                            }
                             ${
                                 !isSandboxOnly &&
+                                folders.length === 0 &&
+                                html`<div class="error-box">
+                                    No starting folder is authorized for this link on ${peerName}.
+                                </div>`
+                            }
+                            ${
+                                models.length === 0 &&
+                                html`<div class="error-box">
+                                    No model is allowed for this link on ${peerName}.
+                                </div>`
+                            }
+                            <label class="peer-field">
+                                <span class="small">Message</span>
+                                <textarea
+                                    ref=${messageRef}
+                                    class="peer-textarea"
+                                    rows="4"
+                                    placeholder=${`What should Pi do on ${peerName}?`}
+                                    value=${message}
+                                    disabled=${submitting || pendingIntent !== null}
+                                    onInput=${(event) => setMessage(event.currentTarget.value)}
+                                    onKeyDown=${(event) => {
+                                        if (
+                                            event.key === "Enter" &&
+                                            (event.metaKey || event.ctrlKey)
+                                        ) {
+                                            event.preventDefault();
+                                            event.currentTarget.form?.requestSubmit();
+                                        }
+                                    }}
+                                ></textarea>
+                            </label>
+                            ${
+                                showFolderPicker &&
                                 html`<label class="peer-field">
-                                    <span class="small">Folder label on ${peerName}</span>
-                                    ${
-                                        folders.length === 0
-                                            ? html`<div class="error-box">
-                                                  No folders are currently authorized for this link
-                                                  on ${peerName}.
-                                              </div>`
-                                            : html`<select
-                                                  class="peer-input"
-                                                  value=${folder}
-                                                  disabled=${submitting || pendingIntent !== null}
-                                                  onChange=${(event) => {
-                                                      const next = event.currentTarget.value;
-                                                      const nextObj = folders.find(
-                                                          (item) => item.label === next,
-                                                      );
+                                    <span class="small">Folder on ${peerName}</span>
+                                    <select
+                                        class="peer-input"
+                                        data-peer-start-folder="true"
+                                        value=${folder}
+                                        disabled=${submitting || pendingIntent !== null}
+                                        onChange=${(event) => {
+                                            const next = event.currentTarget.value;
+                                            const nextObj = folders.find(
+                                                (item) => item.label === next,
+                                            );
 
-                                                      setFolder(next);
+                                            setFolder(next);
 
-                                                      if (
-                                                          !canWorktree ||
-                                                          nextObj?.worktree !== true
-                                                      ) {
-                                                          setWorktree(false);
-                                                      }
-                                                  }}
-                                              >
-                                                  ${folders.map(
-                                                      (item) =>
-                                                          html`<option
-                                                              key=${item.label}
-                                                              value=${item.label}
-                                                          >
-                                                              ${
-                                                                  canWorktree &&
-                                                                  item.worktree === true
-                                                                      ? `${item.label} (git worktree eligible)`
-                                                                      : item.label
-                                                              }
-                                                          </option>`,
-                                                  )}
-                                              </select>`
-                                    }
+                                            if (!canWorktree || nextObj?.worktree !== true) {
+                                                setWorktree(false);
+                                            }
+                                        }}
+                                    >
+                                        ${folders.map(
+                                            (item) =>
+                                                html`<option key=${item.label} value=${item.label}>
+                                                    ${
+                                                        canWorktree && item.worktree === true
+                                                            ? `${item.label} (git worktree eligible)`
+                                                            : item.label
+                                                    }
+                                                </option>`,
+                                        )}
+                                    </select>
+                                </label>`
+                            }
+                            ${
+                                showModelPicker &&
+                                html`<label class="peer-field">
+                                    <span class="small">Model on ${peerName}</span>
+                                    <select
+                                        class="peer-input"
+                                        data-peer-start-model="true"
+                                        value=${model}
+                                        disabled=${submitting || pendingIntent !== null}
+                                        onChange=${(event) => setModel(event.currentTarget.value)}
+                                    >
+                                        ${models.map(
+                                            (item) =>
+                                                html`<option key=${item.id} value=${item.id}>
+                                                    ${item.name || item.id}
+                                                </option>`,
+                                        )}
+                                    </select>
                                 </label>`
                             }
                             ${
@@ -342,75 +387,57 @@ export function PeerStartSheet({ linkId }) {
                                     <span class="muted small">
                                         ${
                                             folderSupportsWorktree
-                                                ? `Creates a fresh branch in a ${peerName}-managed worktree from the pinned repository root, keeping edits apart from ${peerName}'s checkout.`
-                                                : `Selected folder is not a pinned git repository root on ${peerName} (subfolders and non-git folders cannot start worktrees).`
+                                                ? `Creates a fresh branch on ${peerName} without touching its main checkout.`
+                                                : `Selected folder is not a pinned git repository root on ${peerName}.`
                                         }
                                     </span>
                                 </div>`
                             }
-                            <label class="peer-field">
-                                <span class="small">Model on ${peerName}</span>
-                                ${
-                                    models.length === 0
-                                        ? html`<div class="error-box">
-                                              No models are currently allowed for this link on
-                                              ${peerName}.
-                                          </div>`
-                                        : html`<select
-                                              class="peer-input"
-                                              value=${model}
-                                              disabled=${submitting || pendingIntent !== null}
-                                              onChange=${(event) =>
-                                                  setModel(event.currentTarget.value)}
-                                          >
-                                              ${models.map(
-                                                  (item) =>
-                                                      html`<option key=${item.id} value=${item.id}>
-                                                          ${item.name || item.id}
-                                                      </option>`,
-                                              )}
-                                          </select>`
-                                }
-                            </label>
-                            <label class="peer-field">
-                                <span class="small">Title (optional)</span>
-                                <input
-                                    class="peer-input"
-                                    type="text"
-                                    maxlength="120"
-                                    placeholder="Short session title"
-                                    value=${title}
-                                    disabled=${submitting || pendingIntent !== null}
-                                    onInput=${(event) => setTitle(event.currentTarget.value)}
-                                />
-                            </label>
-                            <label class="peer-field">
-                                <span class="small">Thinking level</span>
-                                <select
-                                    class="peer-input"
-                                    value=${thinking}
-                                    disabled=${submitting || pendingIntent !== null}
-                                    onChange=${(event) => setThinking(event.currentTarget.value)}
-                                >
-                                    ${THINKING_LEVELS.map(
-                                        ([value, label]) =>
-                                            html`<option key=${value} value=${value}>
-                                                ${label}
-                                            </option>`,
-                                    )}
-                                </select>
-                            </label>
-                            <label class="peer-field">
-                                <span class="small">First message</span>
-                                <textarea
-                                    class="peer-textarea"
-                                    rows="4"
-                                    placeholder="What should Pi do on this machine?"
-                                    value=${message}
-                                    disabled=${submitting || pendingIntent !== null}
-                                    onInput=${(event) => setMessage(event.currentTarget.value)}
-                                ></textarea>
-                            </label>
+                            <details class="peer-advanced" data-peer-start-options="true">
+                                <summary class="peer-advanced-summary small">More options</summary>
+                                <div class="peer-advanced-body">
+                                    <label class="peer-field">
+                                        <span class="small">Title (optional)</span>
+                                        <input
+                                            class="peer-input"
+                                            type="text"
+                                            maxlength="120"
+                                            placeholder="Short session title"
+                                            value=${title}
+                                            disabled=${submitting || pendingIntent !== null}
+                                            onInput=${(event) =>
+                                                setTitle(event.currentTarget.value)}
+                                        />
+                                    </label>
+                                    <label class="peer-field">
+                                        <span class="small">Thinking level</span>
+                                        <select
+                                            class="peer-input"
+                                            value=${thinking}
+                                            disabled=${submitting || pendingIntent !== null}
+                                            onChange=${(event) =>
+                                                setThinking(event.currentTarget.value)}
+                                        >
+                                            ${THINKING_LEVELS.map(
+                                                ([value, label]) =>
+                                                    html`<option key=${value} value=${value}>
+                                                        ${label}
+                                                    </option>`,
+                                            )}
+                                        </select>
+                                    </label>
+                                    <div class="peer-actions-row">
+                                        <button
+                                            type="button"
+                                            class="button small ghost"
+                                            disabled=${submitting || pendingIntent !== null}
+                                            onClick=${() => void loadOptions(true)}
+                                        >
+                                            Refresh options
+                                        </button>
+                                    </div>
+                                </div>
+                            </details>
                             ${
                                 pendingIntent !== null &&
                                 html`<div class="peer-reconcile-box" role="alert">
@@ -449,10 +476,7 @@ export function PeerStartSheet({ linkId }) {
                                     type="submit"
                                     class="button primary"
                                     disabled=${
-                                        submitting ||
-                                        pendingIntent !== null ||
-                                        models.length === 0 ||
-                                        (isSandboxOnly ? !sandboxReady : folders.length === 0)
+                                        submitting || pendingIntent !== null || !readyToStart
                                     }
                                 >
                                     ${submitting ? "Starting…" : "Start session"}

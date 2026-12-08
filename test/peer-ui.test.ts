@@ -329,13 +329,29 @@ test(
                 await inPage<boolean>(
                     pB,
                     `const t = document.querySelector(".peer-subview")?.textContent ?? "";
-                     return JSON.stringify(t.includes("Shell-equivalent access") && t.includes("Drive") && t.includes("Orchestrate") && t.includes("Watch"));`,
+                     return JSON.stringify(t.includes("not a filesystem sandbox") && t.includes("Private HTTPS address needed"));`,
                 ),
-            "B offer form with shell warning and presets",
+            "B offer form with honest access summary and HTTPS remedy",
             10_000,
         );
 
-        // Verify TLS-terminating tunnel warning appears dynamically for trycloudflare.com, then restore B's loopback origin.
+        // Open Advanced options to verify presets, custom folders, models, and limits remain accessible.
+        await pB.evaluate(`
+            const adv = document.querySelector('[data-peer-offer-advanced="true"]');
+            if (adv && !adv.open) adv.open = true;
+        `);
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pB,
+                    `const t = document.querySelector(".peer-subview")?.textContent ?? "";
+                     return JSON.stringify(t.includes("Drive") && t.includes("Orchestrate") && t.includes("Watch"));`,
+                ),
+            "B offer form Advanced presets visible",
+            10_000,
+        );
+
+        // Verify TLS-terminating tunnel warning appears dynamically for trycloudflare.com, then set B's loopback test address.
         await pB.evaluate(`
             const input = document.querySelector('.peer-subview input[inputmode="url"]');
             input.value = "https://demo-peer.trycloudflare.com";
@@ -354,6 +370,13 @@ test(
             const input = document.querySelector('.peer-subview input[inputmode="url"]');
             input.value = ${JSON.stringify(b.base)};
             input.dispatchEvent(new Event("input", { bubbles: true }));
+            for (const label of document.querySelectorAll('.peer-subview [data-peer-offer-advanced="true"] label')) {
+                const cb = label.querySelector("input[type='checkbox']");
+                if (!cb) continue;
+                const txt = label.textContent || "";
+                if (txt.includes("workspace") && cb.checked) cb.click();
+                if (txt.includes("faux/faux-1") && !cb.checked) cb.click();
+            }
             const labelInput = document.querySelector('.peer-inline-add input[placeholder*="Label"]');
             const pathInput = document.querySelector('.peer-inline-add input[placeholder*="/absolute"]');
             labelInput.value = "SecretProject";
@@ -365,7 +388,7 @@ test(
             spendInput.dispatchEvent(new Event("input", { bubbles: true }));
         `);
         await clickButtonIn(pB, ".peer-subview", "Add folder");
-        await clickButtonIn(pB, ".peer-subview", "Create pairing string");
+        await clickButtonIn(pB, ".peer-subview", "Create pairing code");
 
         await until(
             async () =>
@@ -382,8 +405,6 @@ test(
             `return JSON.stringify(document.querySelector(".peer-pairing-output").value)`,
         );
 
-        await clickButtonIn(pB, ".peer-subview", "Done");
-
         // 4. On A: Connect to a Pi Pocket -> verify shell warning, non-secret pinned fingerprint preview,
         //    pair, verify pairing string wiped & never stored in localStorage/sessionStorage.
         await clickButtonIn(pA, ".machines-sheet", "Connect to a Pi Pocket");
@@ -391,7 +412,7 @@ test(
             async () =>
                 await inPage<boolean>(
                     pA,
-                    `return JSON.stringify((document.querySelector(".peer-subview")?.textContent ?? "").includes("Shell-equivalent access"))`,
+                    `return JSON.stringify((document.querySelector(".peer-subview")?.textContent ?? "").includes("shell commands and tools"))`,
                 ),
             "A connect form shell-equivalent warning",
             10_000,
@@ -405,17 +426,17 @@ test(
             async () =>
                 await inPage<boolean>(
                     pA,
-                    `return JSON.stringify((document.querySelector(".peer-subview")?.textContent ?? "").includes("Pinned peer preview"))`,
+                    `return JSON.stringify(document.querySelector('[data-peer-preview="true"]') !== null)`,
                 ),
             "non-secret pinned fingerprint preview on A",
             5_000,
         );
-        await clickButtonIn(pA, ".peer-subview", "Pair with peer");
+        await clickButtonIn(pA, ".peer-subview", "Connect");
         await until(
             async () =>
                 await inPage<boolean>(
                     pA,
-                    `return JSON.stringify((document.querySelector(".peer-subview")?.textContent ?? "").includes("Confirm fingerprint on peer"))`,
+                    `return JSON.stringify(document.querySelector('[data-peer-waiting-ready="true"]') !== null)`,
                 ),
             "A post-pair fingerprint comparison view",
             10_000,
@@ -432,8 +453,7 @@ test(
 
         assert.equal(storageLeak, false, "Pairing secret must NEVER be persisted client-side");
 
-        // 5. On B: refresh Machines, verify Pending confirmation shows A's fingerprint, and confirm!
-        await clickButtonIn(pB, ".machines-sheet", "Refresh");
+        // 5. On B: Pending confirmation card appears automatically in place (no manual Refresh needed), confirm!
         await until(
             async () =>
                 await inPage<boolean>(
@@ -454,8 +474,7 @@ test(
             10_000,
         );
 
-        // 6. On A: Probe peer -> becomes Paired peer + Ready, and observed spend shows $0.00 (not $5.00 cap!).
-        await clickButtonIn(pA, ".peer-subview", "Probe peer now");
+        // 6. On A: auto-verifies to Paired peer + Ready (no manual Probe click!) with observed spend $0.00 vs cap $5.00.
         await until(
             async () =>
                 await inPage<boolean>(

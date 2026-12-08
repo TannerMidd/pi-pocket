@@ -420,6 +420,19 @@ test(
             async () =>
                 await inPage<boolean>(
                     pB,
+                    `return JSON.stringify(document.querySelector('[data-peer-offer-advanced="true"]') !== null)`,
+                ),
+            "Advanced options on B offer form",
+            10_000,
+        );
+        await pB.evaluate(`
+            const adv = document.querySelector('[data-peer-offer-advanced="true"]');
+            if (adv && !adv.open) adv.open = true;
+        `);
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pB,
                     `return JSON.stringify(document.querySelector('[data-peer-approve-opt-in="true"]') !== null)`,
                 ),
             "approve opt-in checkbox on B",

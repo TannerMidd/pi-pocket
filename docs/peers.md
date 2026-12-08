@@ -33,33 +33,29 @@ While Peers is off, `/peer/v1/*` answers `404` and no identity key is created on
 
 ## Pair two Pi Pockets
 
-Pairing starts on peer server **B** (the machine being accessed) and finishes with human confirmation on **B**:
+Pairing starts on peer server **B** (the machine being accessed) and finishes with explicit human fingerprint confirmation on **B**:
 
-1. **Configure shared folder labels on B (optional, required to start sessions):**
-   In **Machines** on **B**, open **Shared folders** (or add folders directly in the offer form) to map short **canonical labels** (for example `App`) to absolute local paths on **B**. Only the label is sent to **A**; local filesystem paths never leave **B**.
-2. **Create a one-time pairing offer on B:**
+1. **Create a one-time pairing code on B:**
    Select **Let another Pi Pocket connect** on **B**.
-    - Review the **shell-equivalent access** warning: granting `start` and `message` on a peer gives it a shell on **B** as **B**'s user, equivalent to a steering guest.
-    - Enter **B**'s reachable HTTPS address (opt in if using a TLS-terminating tunnel).
-    - Pick a **preset** (and adjust overrides if needed):
-        - **Drive** (suggested for your own machines): `list`, `read`, `start`, `message`, `stop`, reaching **all ordinary sessions** on **B** (never PiP, workspace sessions, or another link's sessions), with `allowAgents` selected by default (`approve` and `allowWorktree` off by default).
-        - **Orchestrate**: `list`, `read`, `start`, `message`, `stop`, fenced to **only sessions this link starts** (`peerOrigin`), with `allowAgents` selected by default (`approve` and `allowWorktree` off by default).
-        - **Watch**: `list`, `read` on all ordinary sessions — read-only, changes nothing, people only (`allowAgents` off by default).
-    - **Agent access (`allowAgents`):** Selected by default in new **Orchestrate** and **Drive** presets and off by default in **Watch** (existing and legacy links never silently gain agent rights). When enabled on **B**, unchecking it before creating the offer leaves the link people-only, and unchecking it in **Narrow permissions** on **B** revokes agent access immediately without re-pairing. On **A**, the per-link **Agents may use `<machine>`** switch defaults on for a newly paired link **only** when **B** granted both `allowAgents` and `start` (it defaults off on **Watch** / read-only links even if `allowAgents` was opted in on **B**, and fails closed to off on legacy links). Within the link's granted scopes and limits, **A**'s owner-attributed local PiP and Team leads can start, message, read, stop, and archive their own workers on **B**; ordinary in-reach reads require an eligible owner-only source (shared leads cannot read unrelated sessions on **B**); and agents can never approve Lancet Guard requests even when human-only `approve` is also granted.
-    - **Isolated Git worktrees (`allowWorktree`, off in every preset by default):** Opt in explicitly at pairing (requires `start` scope and a normal host-folder link) if you want people, Team leads, or PiP on **A** to request isolated **B**-local git worktree starts for pinned git repository roots. Existing links never silently gain worktree access, and unchecking it in **Narrow permissions** revokes it immediately.
-    - **Sandbox-only mode (`sandboxOnly`, off by default, requires Gondolin on B):** Opt in on **B** (with **Orchestrate** / `own` reach, no host folders, and no worktrees) so every session started over the link runs in a fresh, empty, offline **B**-managed Gondolin micro-VM instead of on **B**'s host folders. See [Sandbox-only peer grants](#sandbox-only-peer-grants-gondolin-micro-vms).
-    - **Remote Lancet Guard approvals (`approve`, off in every preset by default):** Opt in explicitly only at new pairing if you want **A**'s authenticated human owner to answer Lancet Guard approvals for sessions started by this link on **B**. Existing links never silently gain `approve`, and unchecking it in **Narrow permissions** revokes it immediately without re-pairing.
-    - Set allowed models (defaults to **B**'s subagent models), spend limit (USD, optional), max running sessions (default `4`), starts/hour (default `20`), messages/hour (default `120`), and offer lifetime (up to 15 minutes).
-    - Select **Create pairing string**. The one-time secret is kept **in memory only** on **B** (never written to disk, ends on first use, expiry, restart, or 5 failed proofs).
-3. **Connect on home server A:**
-   Open **Machines** → **Connect to a Pi Pocket** on **A**, review the shell-equivalent warning, and paste the pairing string.
-    - Before sending any proof, **A** previews **B**'s address and expected fingerprint (and checks any TLS-terminating tunnel opt-in), fetches **B**'s unauthenticated descriptor, and stops unless **B**'s public key matches the pinned fingerprint.
+    - By default, **B** reuses its existing owner-configured HTTPS address (such as `--access tailscale-serve` or your HTTPS browser origin), its existing default workspace folder (never silently sharing your home directory or filesystem root; only the short folder label ever leaves **B**), and its local worker/model policy (**B**'s configured `subagentModels`, or else **B**'s chosen default model, or its sole signed-in model; a clean profile with multiple signed-in models and no default/worker list prompts for one explicit bounded model rather than granting every model).
+    - Review the short access summary: remote sessions run tools as **B**'s OS account (not a filesystem sandbox). If **B** does not yet have a known private HTTPS address (for example when running on loopback only), **B** presents one clear remedy (`--access tailscale-serve` or entering its HTTPS address; third-party TLS-terminating tunnels still require explicit opt-in).
+    - Select **Create pairing code**. The one-time secret is kept **in memory only** on **B** (never written to disk, ends on first use, expiry, restart, or 5 failed proofs).
+    - Open **Advanced options** only if you want to customize or narrow defaults:
+        - **Presets:** **Drive** (default: `list`, `read`, `start`, `message`, `stop`, all ordinary sessions, `allowAgents` on), **Orchestrate** (fenced to `own` peer-started sessions, `allowAgents` on), or **Watch** (read-only `list`, `read`, people only).
+        - **Agent access (`allowAgents`):** Selected by default in new **Orchestrate** and **Drive** presets and off by default in **Watch** (existing and legacy links never silently gain agent rights). On **A**, the per-link **Agents may use `<machine>`** switch defaults on for a newly paired link **only** when **B** granted both `allowAgents` and `start`, and fails closed to off on legacy links. Within the link's granted scopes and limits, **A**'s owner-attributed local PiP and Team leads can start, message, read, stop, and archive their own workers on **B**; ordinary in-reach reads require an eligible owner-only source; and agents can never approve Lancet Guard requests even when human-only `approve` is also granted.
+        - **Isolated Git worktrees (`allowWorktree`, off by default):** Opt in explicitly at pairing (requires `start` scope and a normal host-folder link) to allow isolated **B**-local git worktree starts for pinned git repository roots. Existing links never silently gain worktree access, and unchecking it in **Narrow permissions** revokes it immediately.
+        - **Sandbox-only mode (`sandboxOnly`, off by default, requires Gondolin on B):** Opt in on **B** (with **Orchestrate** / `own` reach, no host folders, and no worktrees) so every session started over the link runs in a fresh, empty, offline **B**-managed Gondolin micro-VM. See [Sandbox-only peer grants](#sandbox-only-peer-grants-gondolin-micro-vms).
+        - **Remote Lancet Guard approvals (`approve`, off in every preset by default):** Opt in explicitly only at new pairing to let **A**'s authenticated human owner answer Lancet Guard approvals for sessions started by this link on **B**.
+        - **Custom folders, models, and limits:** Add or toggle custom folder labels (local paths stay on **B**), narrow allowed models, or set spend limit, max running sessions (default `4`), starts/hour (default `20`), messages/hour (default `120`), and code lifetime (up to 15 minutes). Custom folder defaults can also be saved under **Machines → Tools & advanced → Custom folders**.
+2. **Connect on home server A:**
+   Open **Machines** → **Connect to a Pi Pocket** on **A**, paste the pairing code, review the address and fingerprint preview (and confirm any TLS-terminating tunnel warning if shown), and select **Connect**.
+    - Before sending any proof, **A** fetches **B**'s unauthenticated descriptor and stops unless **B**'s public key matches the pinned fingerprint.
     - **A** proves the one-time secret via HMAC without sending the secret itself; both request and reply are signed by each server's Ed25519 key.
-    - The browser never stores or logs the pairing string or secret and clears the input immediately.
-4. **Confirm fingerprint on B:**
-   Back on **B**'s **Machines** sheet, under **Pending confirmations**, compare **A**'s displayed SHA-256 fingerprint with **A**'s fingerprint shown in **A**'s sheet, then click **Confirm fingerprint** (or **Reject**).
-5. **Probe from A:**
-   On **A**, click **Probe** (or **Probe peer now**). **A** sends a signed empty `POST /peer/v1/probe` to confirm **B** activated the link and accepts its pinned identity before any session list or content request is sent.
+    - The browser never stores or logs the pairing code or secret and clears the input immediately.
+3. **Confirm fingerprint on B:**
+   **B** prompts you in place (or under **Pending confirmations** in **Machines**) with **A**'s SHA-256 fingerprint. Compare it with **A**'s displayed fingerprint and select **Confirm fingerprint** (or **Reject**).
+4. **Automatic Ready check on A:**
+   Once **B**'s owner confirms, **A** automatically verifies the pinned link via a signed empty `POST /peer/v1/probe` and transitions to **Ready** so you can start a remote session immediately (with no manual Probe click required). When a link has a single starting folder or single allowed model, **New session** uses those defaults directly without showing redundant pickers.
 
 ## See and drive peer sessions from A
 

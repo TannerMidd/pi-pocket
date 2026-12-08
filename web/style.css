@@ -24781,6 +24781,7 @@ button.live-why.open {
 .peer-audit-row {
     display: flex;
     flex-direction: column;
+    align-items: stretch;
     gap: 8px;
     padding: 12px;
     border: 1px solid var(--line);
@@ -25042,6 +25043,50 @@ button.live-why.open {
     border-radius: var(--r-control);
     background: color-mix(in srgb, var(--accent) 8%, transparent);
     font-size: 0.88rem;
+}
+
+.peer-advanced {
+    border: 1px solid var(--line);
+    border-radius: var(--r-control);
+    background: var(--card);
+    min-width: 0;
+    max-width: 100%;
+}
+
+.peer-advanced-summary {
+    cursor: pointer;
+    padding: 10px 12px;
+    font-weight: 500;
+    color: var(--muted);
+    user-select: none;
+    min-height: 40px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.peer-advanced-summary:hover {
+    color: var(--text);
+}
+
+.peer-advanced-body {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 0 12px 12px;
+    min-width: 0;
+}
+
+.peer-summary-card p {
+    margin: 0;
+}
+
+.peer-start-defaults {
+    padding: 6px 10px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-control);
+    background: var(--card);
+    overflow-wrap: anywhere;
 }
 
 .peer-reconcile-title {

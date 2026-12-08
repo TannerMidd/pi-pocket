@@ -153,7 +153,7 @@ function Tools() {
 }
 
 function Account() {
-    const { me } = store.state;
+    const { me, server } = store.state;
 
     return [
         menuGroup("Your account", [
@@ -165,6 +165,13 @@ function Account() {
             menuRow("Sign out", signOut, { icon: "logout" }),
         ]),
         menuGroup("Preferences", [
+            me?.role === "owner" &&
+                sheetRow(
+                    "Machines",
+                    "grid",
+                    "machines",
+                    server?.peersEnabled ? "Peers on" : "Peers",
+                ),
             sheetRow("Appearance", "palette", "appearance"),
             menuSection("App settings", "sliders", "settings"),
         ]),

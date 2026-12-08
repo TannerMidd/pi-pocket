@@ -413,6 +413,7 @@ test(
         // 3. On A: open Machines sheet while B is unreachable, verify receive defaults off,
         //    enable "Receive status reports" locally, and assert ZERO A -> B requests occurred!
         await openMachinesViaMenu(pA);
+        await scrollAndClick(pA, `[data-peer-details-toggle="${linkId}"]`);
         await until(
             async () =>
                 await inPage<boolean>(
@@ -470,6 +471,7 @@ test(
         // 4. On B: open Machines sheet, check TLS tunnel warning dynamically, then enable
         //    "Send status reports" pointing to A's loopback endpoint.
         await openMachinesViaMenu(pB);
+        await scrollAndClick(pB, `[data-incoming-details-toggle="${linkId}"]`);
         await until(
             async () =>
                 await inPage<boolean>(
@@ -516,6 +518,11 @@ test(
 
         // 5. Release the peer-origin run on B so it completes and B delivers the signed report to A!
         releaseRunB?.();
+
+        await pA.evaluate(`
+            const adv = document.querySelector('[data-peer-machines-advanced="true"]');
+            if (adv && !adv.open) adv.open = true;
+        `);
 
         let lastRefreshAt = 0;
 
@@ -594,6 +601,7 @@ test(
 
         // 7. Disabling "Receive status reports" on A immediately hides reported status.
         await openMachinesViaMenu(pA);
+        await scrollAndClick(pA, `[data-peer-details-toggle="${linkId}"]`);
         await scrollAndClick(pA, `[data-peer-receive-reports-toggle="${linkId}"]`);
         await until(
             async () =>

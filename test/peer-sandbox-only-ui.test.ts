@@ -573,6 +573,19 @@ describe("M5 P3 slice 4b — Private headless Chromium E2E UI tests (fake Gondol
                     async () =>
                         await inPage<boolean>(
                             pageB,
+                            `return JSON.stringify(document.querySelector('[data-peer-offer-advanced="true"]') !== null)`,
+                        ),
+                    "B offer form Advanced disclosure visible",
+                    10_000,
+                );
+                await pageB.evaluate(`
+                    const adv = document.querySelector('[data-peer-offer-advanced="true"]');
+                    if (adv && !adv.open) adv.open = true;
+                `);
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            pageB,
                             `return JSON.stringify(document.querySelector('[data-peer-sandbox-only-control="true"]') !== null && document.querySelector('[data-peer-offer-sandbox-only="true"]') !== null)`,
                         ),
                     "B offer form sandbox-only control visible",
@@ -600,6 +613,10 @@ describe("M5 P3 slice 4b — Private headless Chromium E2E UI tests (fake Gondol
 
                 // 2. Enable fake Gondolin on B, refresh, create Orchestrate sandbox-only pairing offer.
                 gondolin.driver.installedFlag = true;
+                await pageB.evaluate(`
+                    const adv = document.querySelector('[data-peer-machines-advanced="true"]');
+                    if (adv && !adv.open) adv.open = true;
+                `);
                 await clickButtonIn(pageB, ".machines-sheet", "Refresh");
                 await until(
                     async () =>
@@ -616,11 +633,15 @@ describe("M5 P3 slice 4b — Private headless Chromium E2E UI tests (fake Gondol
                     async () =>
                         await inPage<boolean>(
                             pageB,
-                            `return JSON.stringify(document.querySelector('[data-peer-offer-sandbox-only="true"]') !== null)`,
+                            `return JSON.stringify(document.querySelector('[data-peer-offer-advanced="true"]') !== null)`,
                         ),
                     "B offer form reopened",
                     10_000,
                 );
+                await pageB.evaluate(`
+                    const adv = document.querySelector('[data-peer-offer-advanced="true"]');
+                    if (adv && !adv.open) adv.open = true;
+                `);
 
                 // Select Orchestrate preset and enable sandbox-only mode.
                 await clickButtonIn(pageB, ".peer-preset-grid", "Orchestrate");
@@ -679,7 +700,7 @@ describe("M5 P3 slice 4b — Private headless Chromium E2E UI tests (fake Gondol
                          return sig.includes("sandboxid") || sig.includes("sandbox id");
                      });
                      return JSON.stringify({
-                         hasFolderPicker: hasInlinePathInput || hasSecretFolderRow || text.includes("Canonical folder labels"),
+                         hasFolderPicker: hasInlinePathInput || hasSecretFolderRow || text.includes("Starting folders"),
                          hasSandboxIdInput,
                      });`,
                 );
@@ -695,7 +716,7 @@ describe("M5 P3 slice 4b — Private headless Chromium E2E UI tests (fake Gondol
                     "sandbox-only offer form must not allow picking a sandbox ID",
                 );
 
-                await clickButtonIn(pageB, ".peer-subview", "Create pairing string");
+                await clickButtonIn(pageB, ".peer-subview", "Create pairing code");
                 await until(
                     async () =>
                         await inPage<boolean>(
@@ -713,9 +734,8 @@ describe("M5 P3 slice 4b — Private headless Chromium E2E UI tests (fake Gondol
                 );
 
                 assert.ok(pairingString.startsWith("pocket-pair-v1:"));
-                await clickButtonIn(pageB, ".peer-subview", "Done");
 
-                // 3. A connects via Machines -> B confirms fingerprint -> A probes -> Ready + sandbox-only badge.
+                // 3. A connects via Machines -> B confirms fingerprint in place -> A auto-verifies Ready + sandbox-only badge.
                 await openMachinesViaMenu(pageA);
                 await clickButtonIn(pageA, ".machines-sheet", "Connect to a Pi Pocket");
                 await until(
@@ -732,18 +752,17 @@ describe("M5 P3 slice 4b — Private headless Chromium E2E UI tests (fake Gondol
                     ta.value = ${JSON.stringify(pairingString)};
                     ta.dispatchEvent(new Event("input", { bubbles: true }));
                 `);
-                await clickButtonIn(pageA, ".peer-subview", "Pair with peer");
+                await clickButtonIn(pageA, ".peer-subview", "Connect");
                 await until(
                     async () =>
                         await inPage<boolean>(
                             pageA,
-                            `return JSON.stringify((document.querySelector(".peer-subview")?.textContent ?? "").includes("Confirm fingerprint on peer"))`,
+                            `return JSON.stringify(document.querySelector('[data-peer-waiting-ready="true"]') !== null)`,
                         ),
                     "A post-pair fingerprint view",
                     10_000,
                 );
 
-                await clickButtonIn(pageB, ".machines-sheet", "Refresh");
                 await until(
                     async () =>
                         await inPage<boolean>(
@@ -765,7 +784,6 @@ describe("M5 P3 slice 4b — Private headless Chromium E2E UI tests (fake Gondol
                     10_000,
                 );
 
-                await clickButtonIn(pageA, ".peer-subview", "Probe peer now");
                 await until(
                     async () =>
                         await inPage<boolean>(
@@ -1188,10 +1206,10 @@ describe("M5 P3 slice 4b — Private headless Chromium E2E UI tests (fake Gondol
                         await inPage<boolean>(
                             pageA,
                             `const sheet = document.querySelector(".peer-start-sheet");
-                             const sel = sheet?.querySelector("select");
-                             return JSON.stringify(Boolean(sheet && sel && [...sel.options].some((o) => o.value === "HostRepo")));`,
+                             const defaults = sheet?.querySelector('[data-peer-start-defaults="true"]');
+                             return JSON.stringify(Boolean(sheet && defaults && (defaults.textContent || "").includes("HostRepo")));`,
                         ),
-                    "normal PeerStartSheet shows HostRepo folder selector",
+                    "normal PeerStartSheet shows HostRepo default folder",
                     15_000,
                 );
 
@@ -1337,7 +1355,16 @@ describe("M5 P3 slice 4b — Private headless Chromium E2E UI tests (fake Gondol
                     10_000,
                 );
                 await openMachinesViaMenu(pageA);
-                await clickButtonIn(pageA, `.machines-sheet [data-peer-link="${linkId}"]`, "Probe");
+                await clickButtonIn(
+                    pageA,
+                    `.machines-sheet [data-peer-link="${linkId}"]`,
+                    "Details",
+                );
+                await clickButtonIn(
+                    pageA,
+                    `.machines-sheet [data-peer-link="${linkId}"]`,
+                    "Check connection",
+                );
 
                 await until(
                     async () =>
@@ -1388,7 +1415,11 @@ describe("M5 P3 slice 4b — Private headless Chromium E2E UI tests (fake Gondol
 
                 const sandboxLinkId = pairedSandbox.link.linkId;
 
-                await clickButtonIn(pageA, ".machines-sheet", "Refresh");
+                await pageA.evaluate(`
+                    const adv = document.querySelector('[data-peer-machines-advanced="true"]');
+                    if (adv && !adv.open) adv.open = true;
+                `);
+                await clickButtonIn(pageA, '[data-peer-machines-advanced="true"]', "Refresh");
                 await until(
                     async () =>
                         await inPage<boolean>(
@@ -1404,7 +1435,12 @@ describe("M5 P3 slice 4b — Private headless Chromium E2E UI tests (fake Gondol
                 await clickButtonIn(
                     pageA,
                     `.machines-sheet [data-peer-link="${sandboxLinkId}"]`,
-                    "Probe",
+                    "Details",
+                );
+                await clickButtonIn(
+                    pageA,
+                    `.machines-sheet [data-peer-link="${sandboxLinkId}"]`,
+                    "Check connection",
                 );
                 await until(
                     async () =>

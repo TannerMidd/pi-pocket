@@ -608,6 +608,17 @@ export {
     type VerifyServiceResponseInput,
 } from "./service.ts";
 export {
+    deriveDefaultPeerFolder,
+    resolveDefaultPeerEndpoint,
+    resolveDefaultPeerModelPolicy,
+    type DefaultPeerEndpoint,
+    type DefaultPeerFolderResult,
+    type DefaultPeerModelPolicy,
+    type DefaultPeerModelSource,
+    type DeriveDefaultPeerFolderInput,
+    type ResolveDefaultPeerModelPolicyInput,
+} from "./pairing-defaults.ts";
+export {
     ClientPairExchange,
     createPairRequest,
     PairingAuthority,

@@ -118,8 +118,14 @@ import {
     type PeerTransport,
     type PeerWorkerFollowOptions,
     type PeerWorkerFollowTask,
+    type DefaultPeerEndpoint,
+    type DefaultPeerFolderResult,
+    type DefaultPeerModelPolicy,
+    deriveDefaultPeerFolder,
     promoteSurvivingInbox,
     pruneInvalidPeerQueues,
+    resolveDefaultPeerEndpoint,
+    resolveDefaultPeerModelPolicy,
     resolvePeerAllowedModels,
     resolvePeerQueueLimits,
     type StoredIncomingLink,
@@ -7576,6 +7582,54 @@ export class PocketApp {
             identity:
                 active !== undefined && !active.storageFaulted ? active.publicIdentity() : null,
             error: this.#peersStartupError,
+        };
+    }
+
+    /** Owner-only safe local pairing defaults for this server (never sent over `/peer/v1/*`). */
+    peerPairingDefaults(): {
+        readonly machineName: string;
+        readonly endpoint: DefaultPeerEndpoint | null;
+        readonly accessMode: string | null;
+        readonly folder: DefaultPeerFolderResult;
+        readonly modelPolicy: DefaultPeerModelPolicy;
+    } {
+        let machineName = this.#peers?.displayName ?? "Pi Pocket";
+
+        if (this.#peers === undefined) {
+            try {
+                machineName = validatePeerDisplayName(
+                    this.#peerDisplayName ?? hostname(),
+                    "Server display name",
+                );
+            } catch {
+                machineName = "Pi Pocket";
+            }
+        }
+
+        const localDefault = this.commands.defaultModel().model;
+        const localDefaultModel =
+            localDefault === undefined
+                ? undefined
+                : `${localDefault.provider}/${localDefault.modelId}`;
+        const availableModelIds = this.models
+            .getAvailableSnapshot()
+            .map((model) => `${model.provider}/${model.id}`);
+
+        return {
+            machineName,
+            endpoint: resolveDefaultPeerEndpoint(this.access),
+            accessMode: typeof this.access?.mode === "string" ? this.access.mode : null,
+            folder: deriveDefaultPeerFolder({
+                defaultCwd: this.defaultCwd,
+                homeDir: this.#home,
+                isWorkspaceUri: (path) => this.workspaceScheme(path) !== undefined,
+                checkLocalDirectory: (path) => this.workspace.checkDirectory(path),
+            }),
+            modelPolicy: resolveDefaultPeerModelPolicy({
+                subagentModels: this.config.subagentModels,
+                localDefaultModel,
+                availableModelIds,
+            }),
         };
     }
 

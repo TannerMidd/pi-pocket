@@ -498,6 +498,19 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                     async () =>
                         await inPage<boolean>(
                             pageB,
+                            `return JSON.stringify(document.querySelector('[data-peer-offer-advanced="true"]') !== null)`,
+                        ),
+                    "B offer form Advanced disclosure visible",
+                    10_000,
+                );
+                await pageB.evaluate(`
+                    const adv = document.querySelector('[data-peer-offer-advanced="true"]');
+                    if (adv && !adv.open) adv.open = true;
+                `);
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            pageB,
                             `return JSON.stringify(
                                 document.querySelector('[data-peer-offer-allow-transfer="true"]') !== null &&
                                 document.querySelector('[data-peer-worktree-opt-in="true"]') !== null
@@ -576,7 +589,7 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                     5_000,
                 );
 
-                await clickButtonIn(pageB, ".peer-subview", "Create pairing string");
+                await clickButtonIn(pageB, ".peer-subview", "Create pairing code");
                 await until(
                     async () =>
                         await inPage<boolean>(
@@ -594,9 +607,8 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                 );
 
                 assert.ok(pairingString.startsWith("pocket-pair-v1:"));
-                await clickButtonIn(pageB, ".peer-subview", "Done");
 
-                // 2. A pairs via Machines -> B confirms -> A probes -> both show Session move + Git.
+                // 2. A pairs via Machines -> B confirms in place -> A auto-verifies Ready -> both show Session move + Git.
                 await openMachinesViaMenu(pageA);
                 await clickButtonIn(pageA, ".machines-sheet", "Connect to a Pi Pocket");
                 await until(
@@ -613,18 +625,17 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                     ta.value = ${JSON.stringify(pairingString)};
                     ta.dispatchEvent(new Event("input", { bubbles: true }));
                 `);
-                await clickButtonIn(pageA, ".peer-subview", "Pair with peer");
+                await clickButtonIn(pageA, ".peer-subview", "Connect");
                 await until(
                     async () =>
                         await inPage<boolean>(
                             pageA,
-                            `return JSON.stringify((document.querySelector(".peer-subview")?.textContent ?? "").includes("Confirm fingerprint on peer"))`,
+                            `return JSON.stringify(document.querySelector('[data-peer-waiting-ready="true"]') !== null)`,
                         ),
                     "A post-pair fingerprint view",
                     10_000,
                 );
 
-                await clickButtonIn(pageB, ".machines-sheet", "Refresh");
                 await until(
                     async () =>
                         await inPage<boolean>(
@@ -646,7 +657,6 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                     10_000,
                 );
 
-                await clickButtonIn(pageA, ".peer-subview", "Probe peer now");
                 await until(
                     async () =>
                         await inPage<boolean>(
@@ -1037,10 +1047,9 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                         await inPage<boolean>(
                             pageB,
                             `const card = document.querySelector(${JSON.stringify(`[data-incoming-link="${linkId}"]`)});
-                             const status = card?.querySelector('[data-peer-transfer-status="off"]');
-                             return JSON.stringify(Boolean(status));`,
+                             return JSON.stringify(Boolean(card && card.querySelector('[data-peer-transfer-status]') === null));`,
                         ),
-                    "B incoming card shows Session move Off after narrowing",
+                    "B incoming card no longer shows Session move enabled after narrowing",
                     10_000,
                 );
 

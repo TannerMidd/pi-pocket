@@ -1,8 +1,8 @@
 // Unified owner-only Machines sheet:
 // - Paired Pi Pockets (P1 Peers, core — always accessible independently of the SSH module)
 // - SSH machines and Other Pi Pockets bookmarks (when the optional Remote machines extension is on)
-// Distinctly separates bookmarks, SSH workspaces, and paired peers; never confuses spend caps with
-// actual observed spend; never persists or logs pairing secrets client-side.
+// Keeps the normal pairing and daily-use view minimal and plain-spoken, with optional policy and
+// diagnostic controls tucked cleanly under Details / Tools & advanced.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "../back.js";
 import { ExtensionSheetBody, hasExtensionSheet } from "../extension-ui.js";
@@ -46,6 +46,40 @@ function scopeSummary(ceiling) {
             : "";
 
     return `${scopes.join(", ") || "none"} · ${reach} · ${agents}${mode}${transfer}`;
+}
+
+function briefAccessLine(ceiling, { agentsEnabled } = {}) {
+    if (!ceiling) {
+        return "";
+    }
+
+    const scopes = Array.isArray(ceiling.scopes) ? ceiling.scopes : [];
+    const canDrive = scopes.includes("start") || scopes.includes("message");
+    const parts = [];
+
+    if (ceiling.sandboxOnly === true) {
+        parts.push("Offline sandbox only");
+    } else if (!canDrive) {
+        parts.push("Read-only");
+    } else if (ceiling.reach === "all") {
+        parts.push("View, start & steer sessions");
+    } else {
+        parts.push("Start & steer own sessions");
+    }
+
+    if (ceiling.allowAgents === true) {
+        if (agentsEnabled === undefined) {
+            parts.push("Agents allowed");
+        } else {
+            parts.push(agentsEnabled ? "Agents on" : "Agents off");
+        }
+    }
+
+    if (ceiling.maxSpendUsd !== null) {
+        parts.push(`cap ${formatUsd(ceiling.maxSpendUsd)}`);
+    }
+
+    return parts.join(" · ");
 }
 
 function describeAgentScopes(ceiling) {
@@ -143,221 +177,77 @@ function OutgoingPeerCard({
             <div class="mono muted small peer-endpoint">${link.endpoint}</div>
         </div>
         <div class="peer-meta-grid small">
-            <div>
-                <span class="muted">Permissions: </span>
-                <span>${scopeSummary(ceiling)}</span>
-            </div>
+            <div>${briefAccessLine(ceiling, { agentsEnabled: link.agentsEnabled === true })}</div>
             ${
                 isSandboxOnly &&
-                (sandboxReady
-                    ? html`<div>
-                          <span class="muted">Execution mode: </span>
-                          <span>
-                              Ready in an empty offline sandbox on ${link.peerName} (no host folders
-                              or git worktrees)
-                          </span>
-                      </div>`
-                    : html`<div class="peer-error-inline small" data-peer-sandbox-unavailable="true">
-                          Sandbox-only unavailable: ${sandboxDenialReason}
-                      </div>`)
+                !sandboxReady &&
+                html`<div class="peer-error-inline small" data-peer-sandbox-unavailable="true">
+                    Sandbox-only unavailable: ${sandboxDenialReason}
+                </div>`
             }
-            <div>
-                <span class="muted">Remote approvals: </span>
-                <span>
-                    ${
-                        ceiling.scopes?.includes("approve")
-                            ? "Owner relay enabled (this link's own peer-started sessions only; never agents or guests)"
-                            : "Local on peer only (Open on machine)"
-                    }
-                </span>
-            </div>
-            <div>
-                <span class="muted">Git worktrees: </span>
-                <span>
-                    ${
-                        isSandboxOnly
-                            ? "Disabled (sandbox-only)"
-                            : ceiling.allowWorktree === true
-                              ? status?.actions?.canWorktree === true
-                                  ? "Allowed for pinned git repository roots"
-                                  : "Granted by ceiling (capability unavailable or not probed)"
-                              : "Off"
-                    }
-                </span>
-            </div>
-            <div>
-                <span class="muted">Session move: </span>
-                <span
-                    data-peer-transfer-status=${
-                        isSandboxOnly
-                            ? "disabled"
-                            : status?.actions?.canTransferGit === true
-                              ? "git"
-                              : status?.actions?.canTransfer === true
-                                ? "enabled"
-                                : ceiling.allowTransfer === true
-                                  ? "granted"
-                                  : "off"
-                    }
-                >
-                    ${
-                        isSandboxOnly
-                            ? "Disabled (sandbox-only)"
-                            : ceiling.allowTransfer === true
-                              ? status?.actions?.canTransferGit === true
-                                  ? "Session move + Git (owner-only; worktree-isolated)"
-                                  : status?.actions?.canTransfer === true
-                                    ? "Session move (owner-only; conversation only)"
-                                    : "Granted by ceiling (capability unavailable or not probed)"
-                              : "Off"
-                    }
-                </span>
-            </div>
-            <div>
-                <span class="muted">Limits: </span>
-                <span>${capSummary(ceiling)}</span>
-            </div>
-            <div class="peer-agent-switch">
-                <label class="peer-check-row">
-                    <input
-                        type="checkbox"
-                        checked=${ceiling.allowAgents === true && link.agentsEnabled === true}
-                        disabled=${isBusy || ceiling.allowAgents !== true}
-                        onChange=${(event) =>
-                            onToggleAgents(link.linkId, event.currentTarget.checked)}
-                    />
-                    <span class="small">
-                        Agents may use ${link.peerName}
+            ${
+                !isSandboxOnly &&
+                ceiling.allowWorktree === true &&
+                html`<div>
+                    <span class="muted">Git worktrees: </span>
+                    <span>
                         ${
-                            busyKey === `agents:${link.linkId}`
-                                ? " (saving…)"
-                                : ceiling.allowAgents !== true
-                                  ? " (disabled by peer ceiling)"
-                                  : ""
+                            status?.actions?.canWorktree === true
+                                ? "Allowed for pinned git repository roots"
+                                : "Granted by ceiling (unavailable or not verified)"
                         }
                     </span>
-                </label>
-                <div class="muted small">
-                    ${
-                        ceiling.allowAgents === true
-                            ? `When on, your PiP and local Team leads may use ${link.peerName} as scoped: ${describeAgentScopes(ceiling)}; ordinary in-reach reads are allowed only from an eligible owner-only source (shared leads cannot read unrelated sessions; excludes PiP, workspaces, and other peers' sessions); and agents never approve Lancet Guard requests.`
-                            : `${link.peerName}'s ceiling only permits people on this link.`
-                    }
-                </div>
-            </div>
-            <div class="peer-agent-switch">
-                <label class="peer-check-row">
-                    <input
-                        type="checkbox"
-                        data-peer-receive-reports-toggle=${link.linkId}
-                        checked=${receiveEnabled}
-                        disabled=${isBusy}
-                        onChange=${(event) =>
-                            onToggleReceiveReports(link.linkId, event.currentTarget.checked)}
-                    />
-                    <span class="small">
-                        ${`Receive status reports${busyKey === `receiveReports:${link.linkId}` ? " (saving…)" : ""}`}
-                    </span>
-                </label>
-                <div class="muted small">
-                    ${`Local opt-in (off by default; does not dial ${link.peerName}). Accepts signed enum-only status reports if ${link.peerName}'s owner also enables sending.`}
-                </div>
-            </div>
+                </div>`
+            }
             ${
-                receiveEnabled &&
-                html`<div class="peer-details-box small" data-peer-reported-status=${link.linkId}>
-                    <div class="peer-card-title">
-                        <strong>Reported status (not live control)</strong>
-                    </div>
+                !isSandboxOnly &&
+                ceiling.allowTransfer === true &&
+                html`<div>
+                    <span class="muted">Session move: </span>
+                    <span
+                        data-peer-transfer-status=${
+                            status?.actions?.canTransferGit === true
+                                ? "git"
+                                : status?.actions?.canTransfer === true
+                                  ? "enabled"
+                                  : "granted"
+                        }
+                    >
+                        ${
+                            status?.actions?.canTransferGit === true
+                                ? "Session move + Git (owner-only; worktree-isolated)"
+                                : status?.actions?.canTransfer === true
+                                  ? "Session move (owner-only; conversation only)"
+                                  : "Granted by ceiling (unavailable or not verified)"
+                        }
+                    </span>
+                </div>`
+            }
+            ${
+                ceiling.scopes?.includes("approve") &&
+                html`<div>
+                    <span class="muted">Remote approvals: </span>
+                    <span>Owner relay enabled (own peer-started sessions only)</span>
+                </div>`
+            }
+            ${
+                (state === "ready" || spend !== null) &&
+                html`<div class="peer-spend-line">
+                    <span class="muted">Observed spend: </span>
                     ${
-                        latestReport === null
-                            ? html`<div class="muted">
-                                  Waiting for reports (status unknown until peer reports)
-                              </div>`
-                            : html`<div>
-                                  <span>
-                                      ${`Session #${latestReport.sessionId} · ${formatReportStatusLabel(latestReport.status, latestReport.outcome, latestReport.stopBy)}`}
-                                  </span>
-                                  ${
-                                      typeof latestReport.activeRuns === "number" &&
-                                      html`<span class="muted">
-                                          ${` · ${latestReport.activeRuns} active ${latestReport.activeRuns === 1 ? "run" : "runs"}`}
-                                      </span>`
-                                  }
-                                  <span class="muted" title=${formatWhen(latestReport.receivedAt)}>
-                                      ${` · received ${timeAgo(latestReport.receivedAt)}`}
-                                  </span>
-                              </div>`
-                    }
-                    ${
-                        reportedSessions.length > 0 &&
-                        html`<ul class="peer-mini-list">
-                            ${reportedSessions.map(
-                                (item) => html`<li
-                                    key=${`${item.sessionId}:${item.reportId}`}
-                                    class="peer-mini-row"
-                                    data-peer-reported-session=${item.sessionId}
-                                >
-                                    <span>
-                                        ${`Session #${item.sessionId} · ${formatReportStatusLabel(item.status, item.outcome, item.stopBy)}`}
-                                    </span>
-                                    <span class="muted" title=${formatWhen(item.receivedAt)}>
-                                        ${timeAgo(item.receivedAt)}
-                                    </span>
-                                </li>`,
-                            )}
-                        </ul>`
+                        spend !== null
+                            ? html`<strong>${formatUsd(spend.observedSpendUsd)}</strong>
+                                  <span class="muted">
+                                      ${` · ${spend.runningSessions}/${spend.maxRunningSessions} running`}
+                                  </span>`
+                            : spendState === "loading"
+                              ? html`<span class="muted">Checking…</span>`
+                              : spendState === "unsupported"
+                                ? html`<span class="muted">Unavailable</span>`
+                                : html`<span class="muted">Not verified yet</span>`
                     }
                 </div>`
             }
-            <div class="peer-spend-line">
-                <span class="muted">Observed spend on peer: </span>
-                ${
-                    spend !== null
-                        ? html`<strong>${formatUsd(spend.observedSpendUsd)}</strong>
-                              <span class="muted">
-                                  ${" "}· ${spend.runningSessions}/${spend.maxRunningSessions}
-                                  running · ${spend.startsInHour}/${spend.maxStartsPerHour}
-                                  starts/hr · ${spend.messagesInHour}/${spend.maxMessagesPerHour}
-                                  msgs/hr
-                              </span>`
-                        : spendState === "loading"
-                          ? html`<span class="muted">Checking observed spend…</span>`
-                          : spendState === "unsupported"
-                            ? html`<span class="muted">
-                                  Unavailable (peer does not report observed spend)
-                              </span>`
-                            : html`<span class="muted">
-                                  Not verified yet${
-                                      ceiling.maxSpendUsd !== null
-                                          ? ` (limit is ${formatUsd(ceiling.maxSpendUsd)}, not actual spend)`
-                                          : ""
-                                  }
-                              </span>`
-                }
-                ${
-                    state === "ready" &&
-                    html`<button
-                        type="button"
-                        class="button small ghost peer-inline-btn"
-                        disabled=${isBusy || spendState === "loading"}
-                        onClick=${() => onRefreshSpend(link.linkId)}
-                    >
-                        Refresh spend
-                    </button>`
-                }
-            </div>
-            <div>
-                <span class="muted">Last used: </span>
-                <span title=${formatWhen(link.lastUsedAt)}>${timeAgo(link.lastUsedAt)}</span>
-                ${
-                    status?.lastReachableAt &&
-                    html`<span class="muted"> · Last reachable: </span>
-                        <span title=${formatWhen(status.lastReachableAt)}>
-                            ${timeAgo(status.lastReachableAt)}
-                        </span>`
-                }
-            </div>
             ${
                 status?.lastError &&
                 html`<div class="peer-error-inline small">
@@ -370,14 +260,65 @@ function OutgoingPeerCard({
             }
         </div>
         ${
+            receiveEnabled &&
+            html`<div class="peer-details-box small" data-peer-reported-status=${link.linkId}>
+                <div class="peer-card-title">
+                    <strong>Reported status (not live control)</strong>
+                </div>
+                ${
+                    latestReport === null
+                        ? html`<div class="muted">
+                              Waiting for reports (status unknown until peer reports)
+                          </div>`
+                        : html`<div>
+                              <span>
+                                  ${`Session #${latestReport.sessionId} · ${formatReportStatusLabel(latestReport.status, latestReport.outcome, latestReport.stopBy)}`}
+                              </span>
+                              ${
+                                  typeof latestReport.activeRuns === "number" &&
+                                  html`<span class="muted">
+                                      ${` · ${latestReport.activeRuns} active ${latestReport.activeRuns === 1 ? "run" : "runs"}`}
+                                  </span>`
+                              }
+                              <span class="muted" title=${formatWhen(latestReport.receivedAt)}>
+                                  ${` · received ${timeAgo(latestReport.receivedAt)}`}
+                              </span>
+                          </div>`
+                }
+                ${
+                    reportedSessions.length > 0 &&
+                    html`<ul class="peer-mini-list">
+                        ${reportedSessions.map(
+                            (item) => html`<li
+                                key=${`${item.sessionId}:${item.reportId}`}
+                                class="peer-mini-row"
+                                data-peer-reported-session=${item.sessionId}
+                            >
+                                <span>
+                                    ${`Session #${item.sessionId} · ${formatReportStatusLabel(item.status, item.outcome, item.stopBy)}`}
+                                </span>
+                                <span class="muted" title=${formatWhen(item.receivedAt)}>
+                                    ${timeAgo(item.receivedAt)}
+                                </span>
+                            </li>`,
+                        )}
+                    </ul>`
+                }
+            </div>`
+        }
+        ${
             showDetails &&
-            html`<div class="peer-details-box small">
+            html`<div class="peer-details-box small" data-peer-card-details=${link.linkId}>
                 <div>
-                    <span class="muted">Pinned fingerprint: </span>
-                    <span class="mono peer-fp-inline">${link.fingerprint}</span>
+                    <span class="muted">Permissions: </span>
+                    <span>${scopeSummary(ceiling)}</span>
                 </div>
                 <div>
-                    <span class="muted">Folder labels: </span>
+                    <span class="muted">Limits: </span>
+                    <span>${capSummary(ceiling)}</span>
+                </div>
+                <div>
+                    <span class="muted">Folders: </span>
                     <span>
                         ${
                             isSandboxOnly
@@ -394,6 +335,127 @@ function OutgoingPeerCard({
                         ${ceiling.models.length > 0 ? ceiling.models.join(", ") : "none"}
                     </span>
                 </div>
+                <div>
+                    <span class="muted">Pinned fingerprint: </span>
+                    <span class="mono peer-fp-inline">${link.fingerprint}</span>
+                </div>
+                <div>
+                    <span class="muted">Last used: </span>
+                    <span title=${formatWhen(link.lastUsedAt)}>${timeAgo(link.lastUsedAt)}</span>
+                    ${
+                        status?.lastReachableAt &&
+                        html`<span class="muted"> · Last reachable: </span>
+                            <span title=${formatWhen(status.lastReachableAt)}>
+                                ${timeAgo(status.lastReachableAt)}
+                            </span>`
+                    }
+                </div>
+                <div class="peer-agent-switch">
+                    <label class="peer-check-row">
+                        <input
+                            type="checkbox"
+                            checked=${ceiling.allowAgents === true && link.agentsEnabled === true}
+                            disabled=${isBusy || ceiling.allowAgents !== true}
+                            onChange=${(event) =>
+                                onToggleAgents(link.linkId, event.currentTarget.checked)}
+                        />
+                        <span class="small">
+                            Agents may use ${link.peerName}
+                            ${
+                                busyKey === `agents:${link.linkId}`
+                                    ? " (saving…)"
+                                    : ceiling.allowAgents !== true
+                                      ? " (disabled by peer)"
+                                      : ""
+                            }
+                        </span>
+                    </label>
+                    <div class="muted small">
+                        ${
+                            ceiling.allowAgents === true
+                                ? `Your PiP and local Team leads may use ${link.peerName} (${describeAgentScopes(ceiling)}); ordinary in-reach reads require an eligible owner-only source (shared leads cannot read unrelated sessions), and agents never approve Lancet Guard requests.`
+                                : `${link.peerName} only permits people on this link.`
+                        }
+                    </div>
+                </div>
+                <div class="peer-agent-switch">
+                    <label class="peer-check-row">
+                        <input
+                            type="checkbox"
+                            data-peer-receive-reports-toggle=${link.linkId}
+                            checked=${receiveEnabled}
+                            disabled=${isBusy}
+                            onChange=${(event) =>
+                                onToggleReceiveReports(link.linkId, event.currentTarget.checked)}
+                        />
+                        <span class="small">
+                            ${`Receive status reports${busyKey === `receiveReports:${link.linkId}` ? " (saving…)" : ""}`}
+                        </span>
+                    </label>
+                    <div class="muted small">
+                        ${`Local opt-in (off by default; does not dial ${link.peerName}). Accepts signed enum-only status reports if ${link.peerName}'s owner also enables sending.`}
+                    </div>
+                </div>
+                <div class="peer-actions-row">
+                    ${
+                        state === "ready" &&
+                        html`<button
+                            type="button"
+                            class="button small"
+                            disabled=${isBusy || spendState === "loading"}
+                            onClick=${() => onRefreshSpend(link.linkId)}
+                        >
+                            Refresh spend
+                        </button>`
+                    }
+                    <button
+                        type="button"
+                        class="button small"
+                        disabled=${isBusy}
+                        onClick=${() => onProbe(link.linkId)}
+                    >
+                        ${busyKey === `probe:${link.linkId}` ? "Checking…" : "Check connection"}
+                    </button>
+                    <button
+                        type="button"
+                        class="button small"
+                        disabled=${isBusy}
+                        onClick=${() => onUpdateAddress(link)}
+                    >
+                        Update address
+                    </button>
+                    ${
+                        confirmUnlink
+                            ? html`<button
+                                      type="button"
+                                      class="button small danger"
+                                      disabled=${isBusy}
+                                      onClick=${() => onUnlink(link.linkId)}
+                                  >
+                                      ${
+                                          busyKey === `unlink:${link.linkId}`
+                                              ? "Unlinking…"
+                                              : "Confirm unlink"
+                                      }
+                                  </button>
+                                  <button
+                                      type="button"
+                                      class="button small"
+                                      disabled=${isBusy}
+                                      onClick=${() => setConfirmUnlink(false)}
+                                  >
+                                      Cancel
+                                  </button>`
+                            : html`<button
+                                  type="button"
+                                  class="button small danger ghost"
+                                  disabled=${isBusy}
+                                  onClick=${() => setConfirmUnlink(true)}
+                              >
+                                  Unlink
+                              </button>`
+                    }
+                </div>
             </div>`
         }
         <div class="peer-actions-row">
@@ -408,22 +470,17 @@ function OutgoingPeerCard({
                     Start session
                 </button>`
             }
-            <button
-                type="button"
-                class=${`button ${state !== "ready" ? "primary" : ""}`}
-                disabled=${isBusy}
-                onClick=${() => onProbe(link.linkId)}
-            >
-                ${busyKey === `probe:${link.linkId}` ? "Probing…" : "Probe"}
-            </button>
-            <button
-                type="button"
-                class="button"
-                disabled=${isBusy}
-                onClick=${() => onUpdateAddress(link)}
-            >
-                Update address
-            </button>
+            ${
+                state !== "ready" &&
+                html`<button
+                    type="button"
+                    class="button primary"
+                    disabled=${isBusy}
+                    onClick=${() => onProbe(link.linkId)}
+                >
+                    ${busyKey === `probe:${link.linkId}` ? "Checking…" : "Check connection"}
+                </button>`
+            }
             ${
                 openHref !== null &&
                 html`<a
@@ -438,37 +495,11 @@ function OutgoingPeerCard({
             <button
                 type="button"
                 class="button ghost"
+                data-peer-details-toggle=${link.linkId}
                 onClick=${() => setShowDetails((prev) => !prev)}
             >
                 ${showDetails ? "Hide details" : "Details"}
             </button>
-            ${
-                confirmUnlink
-                    ? html`<button
-                              type="button"
-                              class="button danger"
-                              disabled=${isBusy}
-                              onClick=${() => onUnlink(link.linkId)}
-                          >
-                              ${busyKey === `unlink:${link.linkId}` ? "Unlinking…" : "Confirm unlink"}
-                          </button>
-                          <button
-                              type="button"
-                              class="button"
-                              disabled=${isBusy}
-                              onClick=${() => setConfirmUnlink(false)}
-                          >
-                              Cancel
-                          </button>`
-                    : html`<button
-                          type="button"
-                          class="button danger ghost"
-                          disabled=${isBusy}
-                          onClick=${() => setConfirmUnlink(true)}
-                      >
-                          Unlink
-                      </button>`
-            }
         </div>
     </li>`;
 }
@@ -511,227 +542,186 @@ function IncomingPeerCard({ link, reportSend, onSaveSendReports, onNarrow, onRev
                     </span>`
                 }
             </div>
-            <div class="mono muted small peer-fp-inline">${link.fingerprint}</div>
         </div>
         <div class="peer-meta-grid small">
-            <div>
-                <span class="muted">Permissions: </span>
-                <span>${scopeSummary(ceiling)}</span>
-            </div>
+            <div>${briefAccessLine(ceiling)}</div>
             ${
-                isSandboxOnly &&
+                !isSandboxOnly &&
+                ceiling.allowWorktree === true &&
                 html`<div>
-                    <span class="muted">Execution mode: </span>
+                    <span class="muted">Git worktrees: </span>
                     <span>
-                        Empty offline Gondolin sandbox (no host folders or git worktrees; automatic
-                        server-assigned sandbox)
+                        Allowed (${Object.keys(worktreeRoots).length} pinned; use Narrow permissions
+                        to turn off)
                     </span>
                 </div>`
             }
-            <div>
-                <span class="muted">Remote approvals: </span>
-                <span>
-                    ${
-                        ceiling.scopes?.includes("approve")
-                            ? "Owner relay enabled (this link's own peer-started sessions only; never agents or guests)"
-                            : "Local on peer only (Open on machine)"
-                    }
-                </span>
-            </div>
-            <div>
-                <span class="muted">Git worktrees: </span>
-                <span>
-                    ${
-                        isSandboxOnly
-                            ? "Disabled (sandbox-only)"
-                            : ceiling.allowWorktree === true
-                              ? `Allowed for pinned git repository roots (${Object.keys(worktreeRoots).length} pinned; use Narrow permissions to turn off)`
-                              : "Off"
-                    }
-                </span>
-            </div>
-            <div>
-                <span class="muted">Session move: </span>
-                <span
-                    data-peer-transfer-status=${
-                        isSandboxOnly
-                            ? "disabled"
-                            : ceiling.allowTransfer === true
-                              ? ceiling.allowWorktree === true
-                                  ? "git"
-                                  : "enabled"
-                              : "off"
-                    }
-                >
-                    ${
-                        isSandboxOnly
-                            ? "Disabled (sandbox-only)"
-                            : ceiling.allowTransfer === true
-                              ? ceiling.allowWorktree === true
-                                  ? "Session move + Git (owner-only; use Narrow permissions to turn off)"
-                                  : "Session move (owner-only; conversation only; use Narrow permissions to turn off)"
-                              : "Off"
-                    }
-                </span>
-            </div>
-            <div>
-                <span class="muted">Limits: </span>
-                <span>${capSummary(ceiling)}</span>
-            </div>
-            <div>
-                <span class="muted">Agent access: </span>
-                <span>
-                    ${
-                        ceiling.allowAgents === true
-                            ? `Allowed (${describeAgentScopes(ceiling)}; ordinary in-reach reads only from an eligible owner-only source; shared leads cannot read unrelated sessions; agents never approve; use Narrow permissions to turn off)`
-                            : "Off (people only)"
-                    }
-                </span>
-            </div>
-            <div>
-                <span class="muted">Observed spend here: </span>
-                ${
-                    spend !== null
-                        ? html`<strong>${formatUsd(spend.observedSpendUsd)}</strong>
-                              <span class="muted">
-                                  ${" "}· ${spend.runningSessions}/${spend.maxRunningSessions}
-                                  running · ${spend.startsInHour}/${spend.maxStartsPerHour}
-                                  starts/hr · ${spend.messagesInHour}/${spend.maxMessagesPerHour}
-                                  msgs/hr
-                              </span>`
-                        : html`<span class="muted">Unavailable</span>`
-                }
-            </div>
-            <div>
-                <span class="muted">Last used: </span>
-                <span title=${formatWhen(link.lastUsedAt)}>${timeAgo(link.lastUsedAt)}</span>
-                <span class="muted"> · Confirmed: </span>
-                <span title=${formatWhen(link.confirmedAt)}>${timeAgo(link.confirmedAt)}</span>
-            </div>
-        </div>
-        <div class="peer-details-box small" data-peer-send-reports=${link.linkId}>
-            <div class="peer-card-title">
-                <strong>Send status reports</strong>
-                <span class=${`peer-pill ${sendReportsEnabled ? "state-ready" : ""}`}>
-                    ${sendReportsEnabled ? "On" : "Off"}
-                </span>
-                ${
-                    sendReportsEnabled &&
-                    (reportSend?.verifiedAt
-                        ? html`<span
-                              class="peer-pill state-ready"
-                              title=${formatWhen(reportSend.verifiedAt)}
-                          >
-                              Identity verified
-                          </span>`
-                        : html`<span class="peer-pill warn">Pending verification</span>`)
-                }
-                ${
-                    sendReportsEnabled &&
-                    reportSend?.tlsTerminatingTunnel &&
-                    html`<span class="peer-pill warn">
-                        ${`TLS tunnel: ${reportSend.tlsTerminatingTunnel}`}
-                    </span>`
-                }
-            </div>
             ${
-                sendReportsEnabled
-                    ? html`<div>
-                          <span class="muted">Target endpoint: </span>
-                          <span class="mono">${reportSend?.endpoint ?? "—"}</span>
-                      </div>
-                      <div class="muted">
-                          ${`Delivered: ${reportSend?.deliveredCount ?? 0} · Pending: ${reportSend?.pendingCount ?? 0}${reportSend?.lastDeliveredAt ? ` · Last delivered ${timeAgo(reportSend.lastDeliveredAt)}` : ""}`}
-                      </div>
-                      ${
-                          reportSend?.lastErrorCode &&
-                          html`<div class="peer-error-inline small">
-                              ${`Last error (${reportSend.lastErrorCode})${reportSend.lastErrorAt ? ` · ${timeAgo(reportSend.lastErrorAt)}` : ""}`}
-                          </div>`
-                      }
-                      <div class="peer-actions-row">
-                          <button
-                              type="button"
-                              class="button small danger ghost"
-                              data-peer-send-reports-disable=${link.linkId}
-                              disabled=${isBusy}
-                              onClick=${() => onSaveSendReports(link.linkId, { enabled: false })}
-                          >
-                              ${
-                                  busyKey === `sendReports:${link.linkId}`
-                                      ? "Disabling…"
-                                      : "Disable status reports"
-                              }
-                          </button>
-                      </div>`
-                    : html`<div class="muted">
-                          ${`Off by default. Enter ${link.peerName}'s address to send signed enum-only status reports for this link's peer-started runs.`}
-                      </div>
-                      <div class="peer-field">
-                          <input
-                              type="url"
-                              inputmode="url"
-                              class="peer-input"
-                              placeholder="https://home-pocket.example.ts.net"
-                              data-peer-send-reports-endpoint=${link.linkId}
-                              value=${reportEndpoint}
-                              disabled=${isBusy}
-                              onInput=${(event) => {
-                                  setReportEndpoint(event.currentTarget.value);
-                                  setAllowReportTunnel(false);
-                              }}
-                          />
-                      </div>
-                      ${
-                          reportTunnelLabel !== null &&
-                          html`<div class="peer-tunnel-box small">
-                              <p class="small">${formatTunnelWarning(reportTunnelLabel)}</p>
-                              <label class="peer-check-row">
-                                  <input
-                                      type="checkbox"
-                                      checked=${allowReportTunnel}
-                                      disabled=${isBusy}
-                                      onChange=${(event) =>
-                                          setAllowReportTunnel(event.currentTarget.checked)}
-                                  />
-                                  <span class="small">
-                                      ${`I understand ${reportTunnelLabel} can read traffic and want to send reports to this address`}
-                                  </span>
-                              </label>
-                          </div>`
-                      }
-                      <div class="peer-actions-row">
-                          <button
-                              type="button"
-                              class="button small"
-                              data-peer-send-reports-enable=${link.linkId}
-                              disabled=${
-                                  isBusy ||
-                                  reportEndpoint.trim() === "" ||
-                                  (reportTunnelLabel !== null && !allowReportTunnel)
-                              }
-                              onClick=${() =>
-                                  onSaveSendReports(link.linkId, {
-                                      enabled: true,
-                                      endpoint: reportEndpoint.trim(),
-                                      allowTlsTerminatingTunnel:
-                                          reportTunnelLabel !== null && allowReportTunnel,
-                                  })}
-                          >
-                              ${
-                                  busyKey === `sendReports:${link.linkId}`
-                                      ? "Enabling…"
-                                      : "Enable status reports"
-                              }
-                          </button>
-                      </div>`
+                !isSandboxOnly &&
+                ceiling.allowTransfer === true &&
+                html`<div>
+                    <span class="muted">Session move: </span>
+                    <span
+                        data-peer-transfer-status=${ceiling.allowWorktree === true ? "git" : "enabled"}
+                    >
+                        ${
+                            ceiling.allowWorktree === true
+                                ? "Session move + Git (owner-only; use Narrow permissions to turn off)"
+                                : "Session move (owner-only; conversation only; use Narrow permissions to turn off)"
+                        }
+                    </span>
+                </div>`
+            }
+            ${
+                spend !== null &&
+                html`<div>
+                    <span class="muted">Observed spend here: </span>
+                    <strong>${formatUsd(spend.observedSpendUsd)}</strong>
+                    <span class="muted">
+                        ${` · ${spend.runningSessions}/${spend.maxRunningSessions} running`}
+                    </span>
+                </div>`
             }
         </div>
         ${
+            (showDetails || sendReportsEnabled) &&
+            html`<div class="peer-details-box small" data-peer-send-reports=${link.linkId}>
+                <div class="peer-card-title">
+                    <strong>Send status reports</strong>
+                    <span class=${`peer-pill ${sendReportsEnabled ? "state-ready" : ""}`}>
+                        ${sendReportsEnabled ? "On" : "Off"}
+                    </span>
+                    ${
+                        sendReportsEnabled &&
+                        (reportSend?.verifiedAt
+                            ? html`<span
+                                  class="peer-pill state-ready"
+                                  title=${formatWhen(reportSend.verifiedAt)}
+                              >
+                                  Identity verified
+                              </span>`
+                            : html`<span class="peer-pill warn">Pending verification</span>`)
+                    }
+                    ${
+                        sendReportsEnabled &&
+                        reportSend?.tlsTerminatingTunnel &&
+                        html`<span class="peer-pill warn">
+                            ${`TLS tunnel: ${reportSend.tlsTerminatingTunnel}`}
+                        </span>`
+                    }
+                </div>
+                ${
+                    sendReportsEnabled
+                        ? html`<div>
+                              <span class="muted">Target endpoint: </span>
+                              <span class="mono">${reportSend?.endpoint ?? "—"}</span>
+                          </div>
+                          <div class="muted">
+                              ${`Delivered: ${reportSend?.deliveredCount ?? 0} · Pending: ${reportSend?.pendingCount ?? 0}${reportSend?.lastDeliveredAt ? ` · Last delivered ${timeAgo(reportSend.lastDeliveredAt)}` : ""}`}
+                          </div>
+                          ${
+                              reportSend?.lastErrorCode &&
+                              html`<div class="peer-error-inline small">
+                                  ${`Last error (${reportSend.lastErrorCode})${reportSend.lastErrorAt ? ` · ${timeAgo(reportSend.lastErrorAt)}` : ""}`}
+                              </div>`
+                          }
+                          <div class="peer-actions-row">
+                              <button
+                                  type="button"
+                                  class="button small danger ghost"
+                                  data-peer-send-reports-disable=${link.linkId}
+                                  disabled=${isBusy}
+                                  onClick=${() =>
+                                      onSaveSendReports(link.linkId, { enabled: false })}
+                              >
+                                  ${
+                                      busyKey === `sendReports:${link.linkId}`
+                                          ? "Disabling…"
+                                          : "Disable status reports"
+                                  }
+                              </button>
+                          </div>`
+                        : html`<div class="muted">
+                              ${`Off by default. Enter ${link.peerName}'s address to send signed enum-only status reports for this link's peer-started runs.`}
+                          </div>
+                          <div class="peer-field">
+                              <input
+                                  type="url"
+                                  inputmode="url"
+                                  class="peer-input"
+                                  placeholder="https://home-pocket.example.ts.net"
+                                  data-peer-send-reports-endpoint=${link.linkId}
+                                  value=${reportEndpoint}
+                                  disabled=${isBusy}
+                                  onInput=${(event) => {
+                                      setReportEndpoint(event.currentTarget.value);
+                                      setAllowReportTunnel(false);
+                                  }}
+                              />
+                          </div>
+                          ${
+                              reportTunnelLabel !== null &&
+                              html`<div class="peer-tunnel-box small">
+                                  <p class="small">${formatTunnelWarning(reportTunnelLabel)}</p>
+                                  <label class="peer-check-row">
+                                      <input
+                                          type="checkbox"
+                                          checked=${allowReportTunnel}
+                                          disabled=${isBusy}
+                                          onChange=${(event) =>
+                                              setAllowReportTunnel(event.currentTarget.checked)}
+                                      />
+                                      <span class="small">
+                                          ${`I understand ${reportTunnelLabel} can read traffic and want to send reports to this address`}
+                                      </span>
+                                  </label>
+                              </div>`
+                          }
+                          <div class="peer-actions-row">
+                              <button
+                                  type="button"
+                                  class="button small"
+                                  data-peer-send-reports-enable=${link.linkId}
+                                  disabled=${
+                                      isBusy ||
+                                      reportEndpoint.trim() === "" ||
+                                      (reportTunnelLabel !== null && !allowReportTunnel)
+                                  }
+                                  onClick=${() =>
+                                      onSaveSendReports(link.linkId, {
+                                          enabled: true,
+                                          endpoint: reportEndpoint.trim(),
+                                          allowTlsTerminatingTunnel:
+                                              reportTunnelLabel !== null && allowReportTunnel,
+                                      })}
+                              >
+                                  ${
+                                      busyKey === `sendReports:${link.linkId}`
+                                          ? "Enabling…"
+                                          : "Enable status reports"
+                                  }
+                              </button>
+                          </div>`
+                }
+            </div>`
+        }
+        ${
             showDetails &&
-            html`<div class="peer-details-box small">
+            html`<div class="peer-details-box small" data-incoming-details=${link.linkId}>
                 <div>
-                    <span class="muted">Folder labels: </span>
+                    <span class="muted">Fingerprint: </span>
+                    <span class="mono peer-fp-inline">${link.fingerprint}</span>
+                </div>
+                <div>
+                    <span class="muted">Permissions: </span>
+                    <span>${scopeSummary(ceiling)}</span>
+                </div>
+                <div>
+                    <span class="muted">Limits: </span>
+                    <span>${capSummary(ceiling)}</span>
+                </div>
+                <div>
+                    <span class="muted">Folders: </span>
                     <span>
                         ${
                             isSandboxOnly
@@ -757,6 +747,12 @@ function IncomingPeerCard({ link, reportSend, onSaveSendReports, onNarrow, onRev
                     <span class="mono">
                         ${ceiling.models.length > 0 ? ceiling.models.join(", ") : "none"}
                     </span>
+                </div>
+                <div>
+                    <span class="muted">Confirmed: </span>
+                    <span title=${formatWhen(link.confirmedAt)}>${timeAgo(link.confirmedAt)}</span>
+                    <span class="muted"> · Last used: </span>
+                    <span title=${formatWhen(link.lastUsedAt)}>${timeAgo(link.lastUsedAt)}</span>
                 </div>
             </div>`
         }
@@ -804,6 +800,7 @@ function IncomingPeerCard({ link, reportSend, onSaveSendReports, onNarrow, onRev
                       <button
                           type="button"
                           class="button ghost"
+                          data-incoming-details-toggle=${link.linkId}
                           onClick=${() => setShowDetails((prev) => !prev)}
                       >
                           ${showDetails ? "Hide details" : "Details"}
@@ -828,7 +825,7 @@ function PendingConfirmationCard({ item, onConfirm, onReject, busyKey }) {
         <div class="peer-card-head">
             <div class="peer-card-title">
                 <span class="peer-name">${item.callerName}</span>
-                <span class="peer-pill warn">Needs your confirmation</span>
+                <span class="peer-pill warn">Confirm fingerprint</span>
                 ${
                     item.ceiling?.sandboxOnly === true &&
                     html`<span class="peer-pill state-ready" data-peer-sandbox-only="true">
@@ -837,17 +834,15 @@ function PendingConfirmationCard({ item, onConfirm, onReject, busyKey }) {
                 }
             </div>
             <div class="small muted">
-                Compare this fingerprint with the connecting Pi Pocket before confirming. Expires
+                Compare this fingerprint with ${item.callerName} before confirming. Expires
                 ${" "}${formatWhen(item.expiresAt)}.
             </div>
         </div>
         <div class="peer-kv-box">
-            <div class="peer-kv-label small muted">Connecting machine's fingerprint</div>
+            <div class="peer-kv-label small muted">${item.callerName}'s fingerprint</div>
             <div class="peer-fp mono">${item.callerFingerprint}</div>
         </div>
-        <div class="small muted">
-            Grants: ${scopeSummary(item.ceiling)} · ${capSummary(item.ceiling)}
-        </div>
+        <div class="small muted">${briefAccessLine(item.ceiling)}</div>
         <div class="peer-actions-row">
             <button
                 type="button"
@@ -892,6 +887,7 @@ export function PeersSection({ onSubviewChange }) {
     function closeSubview() {
         setSubview(null);
         onSubviewChange?.(false);
+        void loadOverview();
     }
 
     useBack(subview !== null, closeSubview);
@@ -940,9 +936,124 @@ export function PeersSection({ onSubviewChange }) {
         }
     }
 
+    const localModelConfigKey = `${JSON.stringify(store.state.server?.subagentModels ?? [])}|${JSON.stringify(store.state.server?.defaultModel ?? null)}`;
+
     useEffect(() => {
         void loadOverview();
-    }, []);
+    }, [localModelConfigKey]);
+
+    // While B has open offers on the main Machines sheet, poll calmly so Pending confirmations appear automatically.
+    const openOffersCount = overview?.offers?.length ?? 0;
+
+    useEffect(() => {
+        if (!overview?.enabled || subview !== null || openOffersCount === 0) {
+            return undefined;
+        }
+
+        let cancelled = false;
+        let timer = null;
+
+        async function tick() {
+            if (cancelled) {
+                return;
+            }
+
+            if (typeof document === "undefined" || !document.hidden) {
+                await loadOverview();
+            }
+
+            if (!cancelled) {
+                timer = setTimeout(() => void tick(), 2000);
+            }
+        }
+
+        timer = setTimeout(() => void tick(), 2000);
+
+        return () => {
+            cancelled = true;
+
+            if (timer !== null) {
+                clearTimeout(timer);
+            }
+        };
+    }, [overview?.enabled, subview === null, openOffersCount > 0]);
+
+    // If any outgoing link on Machines is waiting for B's owner confirmation, auto-check calmly until Ready.
+    const awaitingLinkIdsKey = (overview?.outgoingStatuses ?? [])
+        .filter((status) => status.state === "awaiting_peer_owner")
+        .map((status) => status.linkId)
+        .join(",");
+
+    useEffect(() => {
+        if (!overview?.enabled || subview !== null || awaitingLinkIdsKey === "") {
+            return undefined;
+        }
+
+        const linkIds = awaitingLinkIdsKey.split(",").filter(Boolean);
+        let cancelled = false;
+        let timer = null;
+        let attempt = 0;
+
+        async function pollAwaiting() {
+            if (cancelled) {
+                return;
+            }
+
+            if (typeof document !== "undefined" && document.hidden) {
+                timer = setTimeout(() => void pollAwaiting(), 3000);
+
+                return;
+            }
+
+            let anyVerified = false;
+
+            for (const linkId of linkIds) {
+                if (cancelled) {
+                    return;
+                }
+
+                try {
+                    const res = await peersApi.probeOutgoing(linkId);
+
+                    if (res.ok) {
+                        anyVerified = true;
+                        notify("info", `${res.link.peerName} is ready.`);
+                    }
+                } catch {
+                    // Leave state calm; user can still check manually.
+                }
+            }
+
+            if (cancelled) {
+                return;
+            }
+
+            if (anyVerified) {
+                await loadOverview();
+                void refreshPeerSessions({ force: true });
+
+                return;
+            }
+
+            attempt += 1;
+
+            if (attempt < 30) {
+                const delay = Math.min(5000, 2000 + attempt * 500);
+
+                timer = setTimeout(() => void pollAwaiting(), delay);
+            }
+        }
+
+        timer = setTimeout(() => void pollAwaiting(), 2000);
+
+        return () => {
+            cancelled = true;
+
+            if (timer !== null) {
+                clearTimeout(timer);
+            }
+        };
+    }, [overview?.enabled, subview === null, awaitingLinkIdsKey]);
 
     // Refresh actual B-observed per-link spend whenever an outgoing link becomes ready.
     const readyLinkKey = (overview?.outgoingStatuses ?? [])
@@ -1077,7 +1188,7 @@ export function PeersSection({ onSubviewChange }) {
 
         try {
             await peersApi.revokeOffer(offerId);
-            notify("info", "Pairing offer revoked.");
+            notify("info", "Pairing code revoked.");
             await loadOverview();
         } catch (err) {
             setActionError(err instanceof Error ? err.message : String(err));
@@ -1094,12 +1205,12 @@ export function PeersSection({ onSubviewChange }) {
             const res = await peersApi.probeOutgoing(linkId);
 
             if (res.ok) {
-                notify("info", `Verified ${res.link.peerName}.`);
+                notify("info", `${res.link.peerName} is ready.`);
                 await handleRefreshSpend(linkId, true);
                 await loadOverview();
                 void refreshPeerSessions({ force: true });
             } else {
-                setActionError(res.message || "Peer probe did not succeed.");
+                setActionError(res.message || "Could not verify peer connection yet.");
                 await loadOverview();
             }
         } catch (err) {
@@ -1314,6 +1425,7 @@ export function PeersSection({ onSubviewChange }) {
     const pending = overview?.pendingConfirmations ?? [];
     const offers = overview?.offers ?? [];
     const folderCount = Object.keys(overview?.configuredFolders ?? {}).length;
+    const machineName = overview?.pairingDefaults?.machineName ?? "This Pi Pocket";
     const sandboxAvailable = overview?.sandboxAvailability?.available === true;
     const sandboxReason =
         overview?.sandboxAvailability?.reason ||
@@ -1322,10 +1434,9 @@ export function PeersSection({ onSubviewChange }) {
     return html`<section class="peers-section" data-part="peers-section">
         <div class="peer-section-head">
             <div>
-                <h3 class="peer-heading">Paired Pi Pockets (Peers)</h3>
+                <h3 class="peer-heading">Paired Pi Pockets</h3>
                 <p class="muted small">
-                    Link your own Pi Pocket servers with signed Ed25519 keys. No owner token,
-                    cookie, or model sign-in crosses a link. Works independently of SSH machines.
+                    Pair your own Pi Pocket machines to view and run sessions across them.
                 </p>
             </div>
             ${
@@ -1359,9 +1470,8 @@ export function PeersSection({ onSubviewChange }) {
                         !overview?.enabled
                             ? html`<div class="peer-disabled-box">
                                   <p class="small">
-                                      Peers is off by default. Turning it on creates this server's
-                                      Ed25519 identity key (<code>x.pocket-peers/identity.json</code>)
-                                      so you can pair with your other Pi Pockets.
+                                      Turn on Peers to connect <strong>${machineName}</strong> with
+                                      your other Pi Pockets.
                                   </p>
                                   ${
                                       overview?.error &&
@@ -1378,7 +1488,7 @@ export function PeersSection({ onSubviewChange }) {
                                       </button>
                                       <button
                                           type="button"
-                                          class="button"
+                                          class="button ghost"
                                           onClick=${() => openSubview({ type: "audit" })}
                                       >
                                           Activity log
@@ -1390,8 +1500,9 @@ export function PeersSection({ onSubviewChange }) {
                                       overview.identity &&
                                       html`<div class="peer-identity-box">
                                           <div class="peer-identity-head">
-                                              <span class="small muted">
-                                                  This server's peer fingerprint
+                                              <span class="small">
+                                                  <strong>${machineName}</strong>
+                                                  <span class="muted"> · fingerprint</span>
                                               </span>
                                               <button
                                                   type="button"
@@ -1428,57 +1539,7 @@ export function PeersSection({ onSubviewChange }) {
                                       >
                                           Let another Pi Pocket connect
                                       </button>
-                                      <button
-                                          type="button"
-                                          class="button"
-                                          disabled=${busyKey !== null || overview.storageFaulted}
-                                          onClick=${() => openSubview({ type: "folders" })}
-                                      >
-                                          Shared folders (${folderCount})
-                                      </button>
-                                      <button
-                                          type="button"
-                                          class="button"
-                                          onClick=${() => openSubview({ type: "audit" })}
-                                      >
-                                          Activity
-                                      </button>
-                                      <button
-                                          type="button"
-                                          class="button ghost"
-                                          disabled=${busyKey !== null}
-                                          onClick=${() => void loadOverview()}
-                                      >
-                                          Refresh
-                                      </button>
                                   </div>
-                                  <div
-                                      class=${`${sandboxAvailable ? "peer-info-box" : "peer-warn-box"} small`}
-                                      role="note"
-                                      data-peer-sandbox-availability=${
-                                          sandboxAvailable ? "available" : "unavailable"
-                                      }
-                                  >
-                                      <strong>
-                                          ${
-                                              sandboxAvailable
-                                                  ? "Peer sandbox-only mode available:"
-                                                  : "Peer sandbox-only mode unavailable:"
-                                          }
-                                      </strong>
-                                      ${" "}${
-                                          sandboxAvailable
-                                              ? "This server can run sandbox-only peer grants in empty offline Gondolin sandboxes (opt-in on Orchestrate offers or when narrowing)."
-                                              : sandboxReason
-                                      }
-                                  </div>
-                                  ${
-                                      overview.worktreeSafety?.safe === false &&
-                                      html`<div class="peer-warn-box small" role="note">
-                                          <strong>Peer git worktrees unavailable:</strong>
-                                          ${" "}${overview.worktreeSafety.reason}
-                                      </div>`
-                                  }
                                   ${actionError !== "" && html`<div class="error-box">${actionError}</div>`}
                                   ${
                                       pending.length > 0 &&
@@ -1505,7 +1566,7 @@ export function PeersSection({ onSubviewChange }) {
                                       offers.length > 0 &&
                                       html`<div class="peer-group">
                                           <h4 class="peer-subheading">
-                                              Open pairing offers (${offers.length})
+                                              Active pairing codes (${offers.length})
                                           </h4>
                                           <ul class="peer-mini-list">
                                               ${offers.map(
@@ -1536,153 +1597,195 @@ export function PeersSection({ onSubviewChange }) {
                                           </ul>
                                       </div>`
                                   }
-                                  <div class="peer-group">
-                                      <h4 class="peer-subheading">
-                                          Connected peers (${outgoingLinks.length})
-                                      </h4>
-                                      ${
-                                          outgoingLinks.length === 0
-                                              ? html`<p class="muted small">
-                                                    No outgoing peer links yet. Use "Connect to a Pi
-                                                    Pocket" with a one-time pairing string from
-                                                    another machine.
-                                                </p>`
-                                              : html`<ul class="peer-list">
-                                                    ${outgoingLinks.map(
-                                                        (link) => html`<${OutgoingPeerCard}
-                                                            key=${link.linkId}
-                                                            link=${link}
-                                                            status=${statusByLink.get(link.linkId)}
-                                                            observedSpend=${
-                                                                spendByLink[link.linkId] ?? null
-                                                            }
-                                                            spendState=${
-                                                                spendStatusByLink[link.linkId] ??
-                                                                "idle"
-                                                            }
-                                                            reportReceive=${
-                                                                overview?.reportReceive?.[
-                                                                    link.linkId
-                                                                ] ?? null
-                                                            }
-                                                            busyKey=${busyKey}
-                                                            onRefreshSpend=${(id) =>
-                                                                void handleRefreshSpend(id, true)}
-                                                            onProbe=${(id) => void handleProbe(id)}
-                                                            onUpdateAddress=${(target) =>
-                                                                openSubview({
-                                                                    type: "endpoint",
-                                                                    link: target,
-                                                                })}
-                                                            onToggleAgents=${(id, enabled) =>
-                                                                void handleToggleAgents(
-                                                                    id,
-                                                                    enabled,
-                                                                )}
-                                                            onToggleReceiveReports=${(
-                                                                id,
-                                                                enabled,
-                                                            ) =>
-                                                                void handleToggleReceiveReports(
-                                                                    id,
-                                                                    enabled,
-                                                                )}
-                                                            onUnlink=${(id) =>
-                                                                void handleUnlink(id)}
-                                                            onStartSession=${(id) =>
-                                                                openSheet({
-                                                                    type: "peer-start",
-                                                                    linkId: id,
-                                                                })}
-                                                        />`,
-                                                    )}
-                                                </ul>`
-                                      }
-                                  </div>
-                                  <div class="peer-group">
-                                      <h4 class="peer-subheading">
-                                          Peers allowed to reach this server (${incomingLinks.length})
-                                      </h4>
-                                      ${
-                                          incomingLinks.length === 0
-                                              ? html`<p class="muted small">
-                                                    No other Pi Pocket is paired to connect to this
-                                                    server.
-                                                </p>`
-                                              : html`<ul class="peer-list">
-                                                    ${incomingLinks.map(
-                                                        (link) => html`<${IncomingPeerCard}
-                                                            key=${link.linkId}
-                                                            link=${link}
-                                                            reportSend=${
-                                                                overview?.reportSend?.[
-                                                                    link.linkId
-                                                                ] ?? null
-                                                            }
-                                                            busyKey=${busyKey}
-                                                            onSaveSendReports=${(id, payload) =>
-                                                                void handleSaveSendReports(
-                                                                    id,
-                                                                    payload,
-                                                                )}
-                                                            onNarrow=${(target) =>
-                                                                openSubview({
-                                                                    type: "narrow",
-                                                                    link: target,
-                                                                })}
-                                                            onRevoke=${(id, stopRuns) =>
-                                                                void handleRevokeIncoming(
-                                                                    id,
-                                                                    stopRuns,
-                                                                )}
-                                                        />`,
-                                                    )}
-                                                </ul>`
-                                      }
-                                  </div>
-                                  <div class="peer-disable-footer">
-                                      ${
-                                          confirmDisable
-                                              ? html`<div class="peer-revoke-confirm">
-                                                    <p class="small">
-                                                        Disabling Peers immediately stops incoming
-                                                        peer access and outgoing relays without
-                                                        deleting saved links.
-                                                    </p>
-                                                    <div class="peer-actions-row">
-                                                        <button
+                                  ${
+                                      outgoingLinks.length > 0 &&
+                                      html`<div class="peer-group">
+                                          <h4 class="peer-subheading">
+                                              Connected machines (${outgoingLinks.length})
+                                          </h4>
+                                          <ul class="peer-list">
+                                              ${outgoingLinks.map(
+                                                  (link) => html`<${OutgoingPeerCard}
+                                                      key=${link.linkId}
+                                                      link=${link}
+                                                      status=${statusByLink.get(link.linkId)}
+                                                      observedSpend=${
+                                                          spendByLink[link.linkId] ?? null
+                                                      }
+                                                      spendState=${
+                                                          spendStatusByLink[link.linkId] ?? "idle"
+                                                      }
+                                                      reportReceive=${
+                                                          overview?.reportReceive?.[link.linkId] ??
+                                                          null
+                                                      }
+                                                      busyKey=${busyKey}
+                                                      onRefreshSpend=${(id) =>
+                                                          void handleRefreshSpend(id, true)}
+                                                      onProbe=${(id) => void handleProbe(id)}
+                                                      onUpdateAddress=${(target) =>
+                                                          openSubview({
+                                                              type: "endpoint",
+                                                              link: target,
+                                                          })}
+                                                      onToggleAgents=${(id, enabled) =>
+                                                          void handleToggleAgents(id, enabled)}
+                                                      onToggleReceiveReports=${(id, enabled) =>
+                                                          void handleToggleReceiveReports(
+                                                              id,
+                                                              enabled,
+                                                          )}
+                                                      onUnlink=${(id) => void handleUnlink(id)}
+                                                      onStartSession=${(id) =>
+                                                          openSheet({
+                                                              type: "peer-start",
+                                                              linkId: id,
+                                                          })}
+                                                  />`,
+                                              )}
+                                          </ul>
+                                      </div>`
+                                  }
+                                  ${
+                                      incomingLinks.length > 0 &&
+                                      html`<div class="peer-group">
+                                          <h4 class="peer-subheading">
+                                              Machines connected here (${incomingLinks.length})
+                                          </h4>
+                                          <ul class="peer-list">
+                                              ${incomingLinks.map(
+                                                  (link) => html`<${IncomingPeerCard}
+                                                      key=${link.linkId}
+                                                      link=${link}
+                                                      reportSend=${
+                                                          overview?.reportSend?.[link.linkId] ??
+                                                          null
+                                                      }
+                                                      busyKey=${busyKey}
+                                                      onSaveSendReports=${(id, payload) =>
+                                                          void handleSaveSendReports(id, payload)}
+                                                      onNarrow=${(target) =>
+                                                          openSubview({
+                                                              type: "narrow",
+                                                              link: target,
+                                                          })}
+                                                      onRevoke=${(id, stopRuns) =>
+                                                          void handleRevokeIncoming(id, stopRuns)}
+                                                  />`,
+                                              )}
+                                          </ul>
+                                      </div>`
+                                  }
+                                  ${
+                                      outgoingLinks.length === 0 &&
+                                      incomingLinks.length === 0 &&
+                                      pending.length === 0 &&
+                                      html`<p class="muted small">
+                                          No machines paired yet. Create a pairing code on the
+                                          machine you want to reach, then paste it here.
+                                      </p>`
+                                  }
+                                  <details
+                                      class="peer-advanced"
+                                      data-peer-machines-advanced="true"
+                                  >
+                                      <summary class="peer-advanced-summary small">
+                                          Tools & advanced
+                                      </summary>
+                                      <div class="peer-advanced-body">
+                                          <div class="peer-actions-row">
+                                              <button
+                                                  type="button"
+                                                  class="button small"
+                                                  disabled=${
+                                                      busyKey !== null || overview.storageFaulted
+                                                  }
+                                                  onClick=${() => openSubview({ type: "folders" })}
+                                              >
+                                                  Custom folders (${folderCount})
+                                              </button>
+                                              <button
+                                                  type="button"
+                                                  class="button small"
+                                                  onClick=${() => openSubview({ type: "audit" })}
+                                              >
+                                                  Activity
+                                              </button>
+                                              <button
+                                                  type="button"
+                                                  class="button small ghost"
+                                                  disabled=${busyKey !== null}
+                                                  onClick=${() => void loadOverview()}
+                                              >
+                                                  Refresh
+                                              </button>
+                                          </div>
+                                          <div
+                                              class="small muted"
+                                              data-peer-sandbox-availability=${
+                                                  sandboxAvailable ? "available" : "unavailable"
+                                              }
+                                          >
+                                              <strong>Sandbox-only mode: </strong>
+                                              ${
+                                                  sandboxAvailable
+                                                      ? "Available (Gondolin)"
+                                                      : sandboxReason
+                                              }
+                                          </div>
+                                          ${
+                                              overview.worktreeSafety?.safe === false &&
+                                              html`<div class="peer-warn-box small" role="note">
+                                                  <strong>Peer git worktrees unavailable:</strong>
+                                                  ${" "}${overview.worktreeSafety.reason}
+                                              </div>`
+                                          }
+                                          <div class="peer-disable-footer">
+                                              ${
+                                                  confirmDisable
+                                                      ? html`<div class="peer-revoke-confirm">
+                                                            <p class="small">
+                                                                Turning Peers off immediately stops
+                                                                incoming peer access and outgoing
+                                                                relays without deleting saved links.
+                                                            </p>
+                                                            <div class="peer-actions-row">
+                                                                <button
+                                                                    type="button"
+                                                                    class="button danger"
+                                                                    disabled=${busyKey !== null}
+                                                                    onClick=${() =>
+                                                                        void handleDisable()}
+                                                                >
+                                                                    ${
+                                                                        busyKey === "disable"
+                                                                            ? "Disabling…"
+                                                                            : "Confirm turn Peers off"
+                                                                    }
+                                                                </button>
+                                                                <button
+                                                                    type="button"
+                                                                    class="button"
+                                                                    disabled=${busyKey !== null}
+                                                                    onClick=${() =>
+                                                                        setConfirmDisable(false)}
+                                                                >
+                                                                    Cancel
+                                                                </button>
+                                                            </div>
+                                                        </div>`
+                                                      : html`<button
                                                             type="button"
-                                                            class="button danger"
+                                                            class="button small danger ghost"
                                                             disabled=${busyKey !== null}
-                                                            onClick=${() => void handleDisable()}
+                                                            onClick=${() => setConfirmDisable(true)}
                                                         >
-                                                            ${
-                                                                busyKey === "disable"
-                                                                    ? "Disabling…"
-                                                                    : "Confirm turn Peers off"
-                                                            }
-                                                        </button>
-                                                        <button
-                                                            type="button"
-                                                            class="button"
-                                                            disabled=${busyKey !== null}
-                                                            onClick=${() =>
-                                                                setConfirmDisable(false)}
-                                                        >
-                                                            Cancel
-                                                        </button>
-                                                    </div>
-                                                </div>`
-                                              : html`<button
-                                                    type="button"
-                                                    class="button danger ghost"
-                                                    disabled=${busyKey !== null}
-                                                    onClick=${() => setConfirmDisable(true)}
-                                                >
-                                                    Turn Peers off
-                                                </button>`
-                                      }
-                                  </div>
+                                                            Turn Peers off
+                                                        </button>`
+                                              }
+                                          </div>
+                                      </div>
+                                  </details>
                               </div>`
                     }`
         }
