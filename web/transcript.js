@@ -293,7 +293,7 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
             busy,
             conversationId,
             after,
-            prefs().showThinking === true,
+            prefs().showThinking,
             // Keep activity folded: a group drawn before the switch moved opens or folds with it.
             prefs().foldActivity === true,
             // Lessons in folded activity: cards under the line, or a badge on it.

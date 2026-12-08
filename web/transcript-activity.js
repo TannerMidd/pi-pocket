@@ -363,13 +363,12 @@ function callStatus({ result, slot, approval, decision, streaming, canRun, busy 
 }
 
 /** A thought, on the timeline: open it to read it. */
-function ThoughtStep({ block, streaming, reading }) {
-    // With Show thinking on, a thought once written shows its words (the live line shows the one being written).
+function ThoughtStep({ block, streaming, words }) {
+    // With Show thinking on Open, a thought once written shows its words (the live line shows the one being written).
     const [chosen, setChosen] = useState(null);
     const unrolled = useRef(-Infinity);
     // One whose words have not come yet (`partial`, as a session opens) opens once they have, if it was asked to.
-    const open =
-        !block.partial && (chosen ?? (reading && !streaming && Boolean(block.text?.trim())));
+    const open = !block.partial && (chosen ?? (words && !streaming && Boolean(block.text?.trim())));
 
     return html`<div
         class=${`step ${open ? "open" : ""}`}
@@ -964,8 +963,9 @@ export function ActivityGroup({
     // A thought alone is the group's own line, not a step under a line that says the same: it opens to its words,
     // which stay folded until asked for, as a thought on the timeline does.
     const lone = all.length === 1 && all[0].block.type === "thinking" ? all[0] : null;
-    // Show thinking on: thoughts show their words once written.
-    const reading = prefs().showThinking === true;
+    // Show thinking on Open: thoughts show their words once written, unless Keep activity folded holds them shut.
+    // Folded, an opened one does.
+    const words = prefs().showThinking === "open";
     const open = activityOpen({
         chosen: openedGroups.get(id),
         lone: lone && {
@@ -975,7 +975,7 @@ export function ActivityGroup({
         },
         live,
         newest,
-        reading,
+        words,
         // Appearance's Keep activity folded.
         fold: prefs().foldActivity === true,
     });
@@ -1147,8 +1147,8 @@ export function ActivityGroup({
 
                         return (
                             index >= hidden &&
-                            html`<${Memo} key=${key} deps=${[block, streaming, reading]}>
-                                <${ThoughtStep} block=${block} streaming=${streaming} reading=${reading} />
+                            html`<${Memo} key=${key} deps=${[block, streaming, words]}>
+                                <${ThoughtStep} block=${block} streaming=${streaming} words=${words} />
                             <//>`
                         );
                     }
