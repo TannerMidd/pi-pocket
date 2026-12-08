@@ -942,6 +942,7 @@ describe("DetachedJobsView private Chromium E2E", { skip: e2eSkip }, () => {
             await p.evaluate(
                 `[...document.querySelectorAll("button")].find((b) => b.textContent.includes("SSH machines")).click();`,
             );
+            await clickBtn(p, "More");
             await clickBtn(p, "Jobs");
             await until(
                 () =>

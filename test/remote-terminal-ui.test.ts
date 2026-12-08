@@ -1113,6 +1113,27 @@ describe("TerminalView private Chromium E2E", { skip: e2eSkip }, () => {
                         const row = [...document.querySelectorAll(".rm-sheet .rm-ssh-item")].find((li) =>
                             li.textContent.includes("Terminal Box"),
                         );
+                        return JSON.stringify(Boolean(row && [...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "More" && !b.disabled)));
+                        `,
+                    ),
+                "More button on Terminal Box",
+                15_000,
+            );
+            await page.evaluate(`
+                const row = [...document.querySelectorAll(".rm-sheet .rm-ssh-item")].find((li) =>
+                    li.textContent.includes("Terminal Box"),
+                );
+                const btn = [...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "More");
+                btn.click();
+            `);
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        page,
+                        `
+                        const row = [...document.querySelectorAll(".rm-sheet .rm-ssh-item")].find((li) =>
+                            li.textContent.includes("Terminal Box"),
+                        );
                         return JSON.stringify(Boolean(row && [...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "Terminal" && !b.disabled)));
                         `,
                     ),

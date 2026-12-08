@@ -48,6 +48,13 @@ function machineTestContextKey(machine, byId, ssh, jump, pocket) {
 const INTRO_TEXT =
     "A session on a machine runs Pi's tools there; the agent, your sign-ins, and your keys stay on this server; only you can steer such a session.";
 
+function moreElementSuffix(machineId) {
+    return String(machineId).replace(
+        /[^A-Za-z0-9_-]/g,
+        (ch) => `_${ch.codePointAt(0).toString(16)}_`,
+    );
+}
+
 function SshVersionBanner({ pocket, ssh }) {
     const { html } = pocket;
 
@@ -103,6 +110,7 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
     const [problems, setProblems] = useState([]);
     const [mcpWarning, setMcpWarning] = useState("");
     const [view, setViewState] = useState(null);
+    const [expandedActionsId, setExpandedActionsId] = useState(null);
     const [togglingId, setTogglingId] = useState(null);
     const [rowError, setRowError] = useState("");
 
@@ -113,6 +121,10 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
     viewRef.current = view;
 
     function setView(next) {
+        if (next !== null) {
+            setExpandedActionsId(null);
+        }
+
         setViewState(next);
         onSubviewChange?.(next !== null);
     }
@@ -219,6 +231,33 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
             setView(null);
         }
     }, [view, loading, byId, errorText]);
+
+    useEffect(() => {
+        if (expandedActionsId !== null && !byId.has(expandedActionsId)) {
+            setExpandedActionsId(null);
+        }
+    }, [expandedActionsId, byId]);
+
+    function handleMoreEscape(event, machineId, moreToggleId) {
+        if (
+            expandedActionsId !== machineId ||
+            event.key !== "Escape" ||
+            event.isComposing ||
+            event.keyCode === 229
+        ) {
+            return;
+        }
+
+        event.preventDefault();
+        event.stopPropagation();
+        setExpandedActionsId(null);
+
+        const toggle =
+            event.currentTarget?.closest?.(".rm-ssh-item")?.querySelector?.(".rm-more-toggle") ??
+            (typeof document !== "undefined" ? document.getElementById(moreToggleId) : null);
+
+        toggle?.focus();
+    }
 
     async function handleToggleEnabled(machine) {
         if (togglingId === machine.id) {
@@ -481,6 +520,10 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                                   !sshUnsupported && machine.enabled && machine.key === "none";
                               const keyChanged = machine.key === "changed";
                               const toggling = togglingId === machine.id;
+                              const moreOpen = expandedActionsId === machine.id;
+                              const moreSuffix = moreElementSuffix(machine.id);
+                              const moreId = `rm-more-${moreSuffix}`;
+                              const moreToggleId = `rm-more-toggle-${moreSuffix}`;
                               const statusClass =
                                   status.tone === "error"
                                       ? "small rm-err"
@@ -585,48 +628,14 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                                           </button>`
                                       }
                                       ${
-                                          canStart &&
+                                          !machine.enabled &&
                                           html`<button
                                               type="button"
                                               class="button"
-                                              onClick=${() =>
-                                                  setView({
-                                                      type: "preview",
-                                                      machineId: machine.id,
-                                                      machineSnapshot: machine,
-                                                  })}
+                                              disabled=${toggling}
+                                              onClick=${() => void handleToggleEnabled(machine)}
                                           >
-                                              Preview port
-                                          </button>`
-                                      }
-                                      ${
-                                          canStart &&
-                                          html`<button
-                                              type="button"
-                                              class="button"
-                                              onClick=${() =>
-                                                  setView({
-                                                      type: "terminal",
-                                                      machineId: machine.id,
-                                                      machineSnapshot: machine,
-                                                  })}
-                                          >
-                                              Terminal
-                                          </button>`
-                                      }
-                                      ${
-                                          canStart &&
-                                          html`<button
-                                              type="button"
-                                              class="button"
-                                              onClick=${() =>
-                                                  setView({
-                                                      type: "jobs",
-                                                      machineId: machine.id,
-                                                      machineSnapshot: machine,
-                                                  })}
-                                          >
-                                              Jobs
+                                              ${toggling ? "Updating…" : "Turn on"}
                                           </button>`
                                       }
                                       ${
@@ -646,20 +655,6 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                                               Test
                                           </button>`
                                       }
-                                      <button
-                                          type="button"
-                                          class="button"
-                                          disabled=${toggling}
-                                          onClick=${() => void handleToggleEnabled(machine)}
-                                      >
-                                          ${
-                                              toggling
-                                                  ? "Updating…"
-                                                  : machine.enabled
-                                                    ? "Turn off"
-                                                    : "Turn on"
-                                          }
-                                      </button>
                                       <button
                                           type="button"
                                           class="button"
@@ -686,29 +681,111 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                                       </button>
                                       <button
                                           type="button"
-                                          class="button"
+                                          id=${moreToggleId}
+                                          class="button rm-more-toggle"
+                                          data-machine-more=${machine.id}
+                                          aria-expanded=${moreOpen ? "true" : "false"}
+                                          aria-controls=${moreId}
                                           onClick=${() =>
-                                              setView({
-                                                  type: "edit",
-                                                  machineId: machine.id,
-                                                  machineSnapshot: machine,
-                                              })}
+                                              setExpandedActionsId((current) =>
+                                                  current === machine.id ? null : machine.id,
+                                              )}
+                                          onKeyDown=${(event) =>
+                                              handleMoreEscape(event, machine.id, moreToggleId)}
                                       >
-                                          Edit
-                                      </button>
-                                      <button
-                                          type="button"
-                                          class="button"
-                                          onClick=${() =>
-                                              setView({
-                                                  type: "remove",
-                                                  machineId: machine.id,
-                                                  machineSnapshot: machine,
-                                              })}
-                                      >
-                                          Remove
+                                          More
                                       </button>
                                   </div>
+                                  ${
+                                      moreOpen &&
+                                      html`<div
+                                          id=${moreId}
+                                          class="rm-actions rm-more-actions"
+                                          onKeyDown=${(event) =>
+                                              handleMoreEscape(event, machine.id, moreToggleId)}
+                                      >
+                                          ${
+                                              canStart &&
+                                              html`<button
+                                                  type="button"
+                                                  class="button"
+                                                  onClick=${() =>
+                                                      setView({
+                                                          type: "preview",
+                                                          machineId: machine.id,
+                                                          machineSnapshot: machine,
+                                                      })}
+                                              >
+                                                  Preview port
+                                              </button>`
+                                          }
+                                          ${
+                                              canStart &&
+                                              html`<button
+                                                  type="button"
+                                                  class="button"
+                                                  onClick=${() =>
+                                                      setView({
+                                                          type: "terminal",
+                                                          machineId: machine.id,
+                                                          machineSnapshot: machine,
+                                                      })}
+                                              >
+                                                  Terminal
+                                              </button>`
+                                          }
+                                          ${
+                                              canStart &&
+                                              html`<button
+                                                  type="button"
+                                                  class="button"
+                                                  onClick=${() =>
+                                                      setView({
+                                                          type: "jobs",
+                                                          machineId: machine.id,
+                                                          machineSnapshot: machine,
+                                                      })}
+                                              >
+                                                  Jobs
+                                              </button>`
+                                          }
+                                          ${
+                                              machine.enabled &&
+                                              html`<button
+                                                  type="button"
+                                                  class="button"
+                                                  disabled=${toggling}
+                                                  onClick=${() => void handleToggleEnabled(machine)}
+                                              >
+                                                  ${toggling ? "Updating…" : "Turn off"}
+                                              </button>`
+                                          }
+                                          <button
+                                              type="button"
+                                              class="button"
+                                              onClick=${() =>
+                                                  setView({
+                                                      type: "edit",
+                                                      machineId: machine.id,
+                                                      machineSnapshot: machine,
+                                                  })}
+                                          >
+                                              Edit
+                                          </button>
+                                          <button
+                                              type="button"
+                                              class="button"
+                                              onClick=${() =>
+                                                  setView({
+                                                      type: "remove",
+                                                      machineId: machine.id,
+                                                      machineSnapshot: machine,
+                                                  })}
+                                          >
+                                              Remove
+                                          </button>
+                                      </div>`
+                                  }
                               </li>`;
                           })}
                       </ul>`

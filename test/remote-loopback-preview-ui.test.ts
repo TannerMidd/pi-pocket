@@ -1552,6 +1552,7 @@ describe("LoopbackPreviewView private Chromium E2E", { skip: e2eSkip }, () => {
 
             await page.setViewport(MOBILE);
             await openMachinesSheet(page);
+            await clickMachineButton(page, "Loopback Box", "More");
             await clickMachineButton(page, "Loopback Box", "Preview port");
 
             await until(

@@ -190,6 +190,17 @@
     padding-right: 10px;
 }
 
+.rm-ssh-item > .rm-more-actions {
+    width: 100%;
+    padding-top: 6px;
+    border-top: 1px dashed var(--line);
+}
+
+.rm-more-toggle[aria-expanded="true"] {
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+}
+
 .rm-item.setting:last-child {
     border-bottom: 0;
 }

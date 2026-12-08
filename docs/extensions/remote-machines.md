@@ -113,7 +113,7 @@ The Machines sheet keeps this warning visible whenever remote MCP servers are li
 
 ## Loopback port preview
 
-On a ready, trusted POSIX SSH machine, you can open Menu → **Machines** → **Preview port** to inspect one HTTP response from a port listening on that remote machine's loopback interface (`127.0.0.1`).
+On a ready, trusted POSIX SSH machine, you can open Menu → **Machines** → **More** → **Preview port** to inspect one HTTP response from a port listening on that remote machine's loopback interface (`127.0.0.1`).
 
 > [!IMPORTANT]
 > **Preview is not browser hosting or port forwarding.** Loopback port preview is a deliberately limited, one-shot inert plain-text check (`GET http://127.0.0.1:<port>/`). It does not open any local or remote network listener, does not enable SSH port forwarding (`-L`/`-R`/`-D`), does not render HTML or interactive web pages, and does not provide a general localhost-browsing proxy.
@@ -127,7 +127,7 @@ On a ready, trusted POSIX SSH machine, you can open Menu → **Machines** → **
 
 ## Human terminal
 
-On a ready, trusted POSIX SSH machine, you can open Menu → **Machines** → **Terminal** for a short-lived human-owner terminal over that machine's existing pinned SSH `pi-env` connection (`openTerminal`).
+On a ready, trusted POSIX SSH machine, you can open Menu → **Machines** → **More** → **Terminal** for a short-lived human-owner terminal over that machine's existing pinned SSH `pi-env` connection (`openTerminal`).
 
 > [!IMPORTANT]
 > **Human-owner terminal only — inert plain text, no persistence, no agent access.** The terminal runs only when the live, unscoped owner explicitly confirms and opens it from the Machines sheet. Models, agents, peers, guests, viewers, and session-scoped users have no access and there is no agent tool for it.
@@ -140,7 +140,7 @@ On a ready, trusted POSIX SSH machine, you can open Menu → **Machines** → **
 
 ## Detached named jobs
 
-On a ready, trusted Linux SSH machine, you can open Menu → **Machines** → **Jobs** to check status, start, or stop a small owner-allowlisted set of already-installed Linux `systemd --user` services (up to 8 non-template `*.service` units per machine, stored locally in `x.pocket-remote/machines.json`). Because the remote OS user manager owns the service, a running detached job keeps running when the SSH connection drops.
+On a ready, trusted Linux SSH machine, you can open Menu → **Machines** → **More** → **Jobs** to check status, start, or stop a small owner-allowlisted set of already-installed Linux `systemd --user` services (up to 8 non-template `*.service` units per machine, stored locally in `x.pocket-remote/machines.json`). Because the remote OS user manager owns the service, a running detached job keeps running when the SSH connection drops.
 
 > [!IMPORTANT]
 > **Owner-only existing user services — no arbitrary commands, unit editing, or agent access.** Pi Pocket invokes only literal fixed `systemctl --user` commands (`show`, `start`, `stop`) for your explicitly allowlisted non-template `.service` unit names. Models, agents, peers, guests, viewers, and session-scoped users have no access and there is no agent tool for detached jobs.
