@@ -9,6 +9,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
 import { parseAddress } from "./remote-machines/address.ts";
+import { LoopbackPreviewManager } from "./remote-machines/loopback-preview.ts";
 import {
     createRemoteMcpTool,
     RemoteMcpManager,
@@ -340,11 +341,14 @@ export default function createRemoteMachines(
     } else {
         const runtime = createRemoteMachinesRuntime(host, options);
         const mcpManager = new RemoteMcpManager(runtime, options?.mcpLimits);
+        const previewManager = new LoopbackPreviewManager(runtime, options?.previewLimits);
         const unsubscribeMcp = runtime.onMcpInvalidate((machineId, serverId, reason) => {
             if (machineId === undefined) {
                 mcpManager.terminateActive(reason);
+                previewManager.terminateActive(reason);
             } else if (serverId === undefined) {
                 mcpManager.terminateMachine(machineId, reason);
+                previewManager.terminateMachine(machineId, reason);
             } else {
                 mcpManager.terminateServer(machineId, serverId, reason);
             }
@@ -354,6 +358,7 @@ export default function createRemoteMachines(
             typeof host.onOwnerAuthChanged === "function"
                 ? host.onOwnerAuthChanged(() => {
                       mcpManager.terminateActive("Owner authorization changed.");
+                      previewManager.terminateActive("Owner authorization changed.");
                   })
                 : () => {};
 
@@ -361,6 +366,7 @@ export default function createRemoteMachines(
         const unregisterProvider = host.registerWorkspaceProvider("ssh", runtime.provider);
         const disposeRoutes = registerMachineRoutes(web, runtime, {
             ...(options?.now === undefined ? {} : { now: options.now }),
+            previewManager,
         });
         const prompt = createRemotePromptSection(runtime, {
             ...(options?.now === undefined ? {} : { now: options.now }),
@@ -425,6 +431,7 @@ export default function createRemoteMachines(
             if (!host.closing()) {
                 unsubscribeMcp();
                 mcpManager.terminateAll("Remote machines extension unloaded.");
+                previewManager.terminateAll("Remote machines extension unloaded.");
                 runtime.close(true);
             }
         });

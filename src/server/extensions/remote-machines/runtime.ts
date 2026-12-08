@@ -47,6 +47,7 @@ import {
     type StoredMachine,
     type StoredPlatformName,
 } from "./registry.ts";
+import type { LoopbackPreviewLimits } from "./loopback-preview.ts";
 import type { RemoteMcpLimits } from "./mcp.ts";
 import { jumpAllowed, routeOf } from "./ssh-config.ts";
 import { detectSshVersion, type SshVersionInfo } from "./ssh-tools.ts";
@@ -89,6 +90,8 @@ export interface RemoteMachinesOptions {
     readonly connectionDeps?: Partial<MachineConnectionsDeps>;
     /** Optional Remote MCP timeout and budget overrides (for deterministic tests). */
     readonly mcpLimits?: RemoteMcpLimits;
+    /** Optional loopback preview timeout and budget overrides (for deterministic tests). */
+    readonly previewLimits?: LoopbackPreviewLimits;
 }
 
 /** Runtime handle shared by the `ssh` workspace provider, prompt section, hooks, and routes. */
@@ -143,6 +146,12 @@ export interface RemoteMachinesRuntime {
     mcpGeneration(machineId: string): string | undefined;
     /** Monotonic owner authorization generation incremented on `host.onOwnerAuthChanged`. */
     ownerAuthGeneration(): number;
+    /** Verify positive live unscoped owner identity via `host.roleOf` when available. */
+    isLiveUnscopedOwner(user: {
+        readonly id: string;
+        readonly role: string;
+        readonly sessions?: unknown;
+    }): boolean;
     /** Subscribe to owner authorization changes while this runtime is open. */
     onOwnerAuthChanged(listener: () => void): () => void;
     /**
@@ -1715,6 +1724,23 @@ export function createRemoteMachinesRuntime(
         notifyPolicyChanged,
         mcpGeneration,
         ownerAuthGeneration: () => ownerAuthGeneration,
+        isLiveUnscopedOwner: (user) => {
+            if (
+                closed ||
+                user.role !== "owner" ||
+                user.sessions !== undefined ||
+                typeof user.id !== "string" ||
+                user.id === ""
+            ) {
+                return false;
+            }
+
+            if (typeof host.roleOf === "function") {
+                return host.roleOf(user.id) === "owner";
+            }
+
+            return true;
+        },
         onOwnerAuthChanged,
         testTrustToken,
         onMcpInvalidate,

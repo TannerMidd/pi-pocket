@@ -9,6 +9,7 @@ import {
     jumpRouteLabel,
     machineStatus,
 } from "./api.js";
+import { LoopbackPreviewView } from "./loopback-preview-view.js";
 import { formatMcpServerCount, McpServersView } from "./mcp-view.js";
 import {
     ActivityView,
@@ -203,7 +204,7 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
     const jumpAllowed = jump?.allowed !== false;
 
     useEffect(() => {
-        if (view?.type !== "test") {
+        if (view?.type !== "test" && view?.type !== "preview") {
             return;
         }
 
@@ -290,6 +291,30 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                         }
                         onOpenKey=${() => setView({ type: "key", machineId: testMachine.id })}
                         onTested=${() => void loadMachines()}
+                        onBack=${() => setView(null)}
+                    />
+                </section>`;
+            }
+        }
+
+        if (view.type === "preview") {
+            const previewMachine = loading
+                ? (byId.get(view.machineId) ?? view.machineSnapshot ?? null)
+                : (byId.get(view.machineId) ?? null);
+
+            if (previewMachine !== null && errorText === "") {
+                return html`<section class="rm-section">
+                    <${LoopbackPreviewView}
+                        pocket=${pocket}
+                        api=${api}
+                        machine=${previewMachine}
+                        contextKey=${machineTestContextKey(previewMachine, byId, ssh, jump, pocket)}
+                        canPreview=${
+                            !sshUnsupported &&
+                            previewMachine.enabled &&
+                            previewMachine.key === "accepted" &&
+                            !previewMachine.unavailable
+                        }
                         onBack=${() => setView(null)}
                     />
                 </section>`;
@@ -495,6 +520,21 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                                                   })}
                                           >
                                               Forget the old key
+                                          </button>`
+                                      }
+                                      ${
+                                          canStart &&
+                                          html`<button
+                                              type="button"
+                                              class="button"
+                                              onClick=${() =>
+                                                  setView({
+                                                      type: "preview",
+                                                      machineId: machine.id,
+                                                      machineSnapshot: machine,
+                                                  })}
+                                          >
+                                              Preview port
                                           </button>`
                                       }
                                       ${

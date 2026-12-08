@@ -100,10 +100,12 @@ export type MachineEntry = ManagedMachineEntry | UserConfigMachineEntry;
 
 export type DisconnectReason = "closed by the app" | "lost" | "removed" | "turned off";
 
-/** Narrow stdio process-open options over an existing SSH `pi-env` daemon (no custom env/shell). */
+/** Narrow stdio process-open options over an existing SSH `pi-env` daemon (no shell, no host env). */
 export interface RemoteProcessOpenOptions {
     readonly cwd: string;
     readonly argv: readonly string[];
+    /** Optional fixed remote environment overrides (e.g. clearing proxy vars); never pass host env. */
+    readonly env?: Readonly<Record<string, string>>;
     readonly onStdout: (bytes: Uint8Array) => void;
     readonly onStderr?: (bytes: Uint8Array) => void;
     readonly signal?: AbortSignal;
@@ -1240,6 +1242,7 @@ export class MachineConnections {
             const opened = piEnvOpenProcess(pinnedSlot.connection, {
                 cwd: options.cwd,
                 argv: [...options.argv],
+                ...(options.env === undefined ? {} : { env: { ...options.env } }),
                 onStdout: options.onStdout,
                 ...(options.onStderr === undefined ? {} : { onStderr: options.onStderr }),
             });

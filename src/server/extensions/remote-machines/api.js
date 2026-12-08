@@ -309,6 +309,13 @@ export function createMachinesApi(pocket) {
         testMachine(id, signal) {
             return pocket.api(`machines/${encodeURIComponent(id)}/test`, {}, opt("POST", signal));
         },
+        previewLoopbackPort(id, port, confirmed, request, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/loopback-preview`,
+                { port, confirmed, request },
+                opt("POST", signal),
+            );
+        },
         listFolders(id, path, signal) {
             const query =
                 typeof path === "string" && path !== "" ? `?path=${encodeURIComponent(path)}` : "";

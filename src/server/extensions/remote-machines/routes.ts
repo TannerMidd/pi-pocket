@@ -20,6 +20,10 @@ import {
     hostKeyAlias,
     TailscaleCheckRequiredError,
 } from "./connections.ts";
+import {
+    type LoopbackPreviewRunner,
+    registerLoopbackPreviewRoute,
+} from "./loopback-preview-route.ts";
 import { POCKET_ID, PocketList, PocketListError } from "./pockets.ts";
 import {
     type AddMachineInput,
@@ -310,7 +314,10 @@ function actorOf(request: { readonly user: { readonly id: string; readonly name:
 export function registerMachineRoutes(
     web: ExtensionWeb,
     runtime: RemoteMachinesRuntime,
-    options?: { readonly now?: () => number },
+    options?: {
+        readonly now?: () => number;
+        readonly previewManager?: LoopbackPreviewRunner;
+    },
 ): () => void {
     const now = options?.now ?? (() => Date.now());
     const pendingScans = new Map<string, PendingScan>();
@@ -1972,7 +1979,15 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
+    const disposeLoopbackPreview =
+        options?.previewManager === undefined
+            ? () => {}
+            : registerLoopbackPreviewRoute(web, runtime, options.previewManager, {
+                  machineStamp: (id) => machineStamp(id),
+              });
+
     return () => {
+        disposeLoopbackPreview();
         pendingScans.clear();
         pendingCas.clear();
     };
