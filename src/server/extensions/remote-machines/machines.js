@@ -11,6 +11,7 @@ import {
 } from "./api.js";
 import { LoopbackPreviewView } from "./loopback-preview-view.js";
 import { formatMcpServerCount, McpServersView } from "./mcp-view.js";
+import { TerminalView } from "./terminal-view.js";
 import {
     ActivityView,
     FolderPickerView,
@@ -204,7 +205,7 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
     const jumpAllowed = jump?.allowed !== false;
 
     useEffect(() => {
-        if (view?.type !== "test" && view?.type !== "preview") {
+        if (view?.type !== "test" && view?.type !== "preview" && view?.type !== "terminal") {
             return;
         }
 
@@ -314,6 +315,36 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                             previewMachine.enabled &&
                             previewMachine.key === "accepted" &&
                             !previewMachine.unavailable
+                        }
+                        onBack=${() => setView(null)}
+                    />
+                </section>`;
+            }
+        }
+
+        if (view.type === "terminal") {
+            const terminalMachine = loading
+                ? (byId.get(view.machineId) ?? view.machineSnapshot ?? null)
+                : (byId.get(view.machineId) ?? null);
+
+            if (terminalMachine !== null && errorText === "") {
+                return html`<section class="rm-section">
+                    <${TerminalView}
+                        pocket=${pocket}
+                        api=${api}
+                        machine=${terminalMachine}
+                        contextKey=${machineTestContextKey(
+                            terminalMachine,
+                            byId,
+                            ssh,
+                            jump,
+                            pocket,
+                        )}
+                        canOpen=${
+                            !sshUnsupported &&
+                            terminalMachine.enabled &&
+                            terminalMachine.key === "accepted" &&
+                            !terminalMachine.unavailable
                         }
                         onBack=${() => setView(null)}
                     />
@@ -535,6 +566,21 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                                                   })}
                                           >
                                               Preview port
+                                          </button>`
+                                      }
+                                      ${
+                                          canStart &&
+                                          html`<button
+                                              type="button"
+                                              class="button"
+                                              onClick=${() =>
+                                                  setView({
+                                                      type: "terminal",
+                                                      machineId: machine.id,
+                                                      machineSnapshot: machine,
+                                                  })}
+                                          >
+                                              Terminal
                                           </button>`
                                       }
                                       ${

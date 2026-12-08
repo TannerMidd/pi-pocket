@@ -21,6 +21,7 @@ import {
     isConnectionLost,
     nodePlatform,
     openProcess as piEnvOpenProcess,
+    openTerminal as piEnvOpenTerminal,
     packagedDaemon,
     RemoteError,
     RemoteExecutionEnv,
@@ -120,6 +121,28 @@ export interface RemoteProcessHandle {
     close(): void;
 }
 
+/** Narrow PTY-open options over an existing SSH `pi-env` daemon (no caller-chosen program/env). */
+export interface RemoteTerminalOpenOptions {
+    readonly cwd: string;
+    readonly cols: number;
+    readonly rows: number;
+    /** Optional fixed remote environment overrides (e.g. `TERM: "dumb"`); never pass host env. */
+    readonly env?: Readonly<Record<string, string>>;
+    /** Optional internal/test fixed argv override; never exposed on HTTP routes. */
+    readonly argv?: readonly string[];
+    readonly onData: (bytes: Uint8Array) => void;
+    readonly signal?: AbortSignal;
+}
+
+/** Handle to one remote PTY started through `pi-env` `openTerminal`. */
+export interface RemoteTerminalHandle {
+    readonly pid: number;
+    readonly exited: Promise<number>;
+    write(data: Uint8Array | string): void;
+    resize(cols: number, rows: number): void;
+    close(): void;
+}
+
 /** Optional dependency overrides used by local unit tests (production uses `@earendil-works/pi-env`). */
 export interface MachineConnectionsDeps {
     readonly detectPlatform: (target: SshTarget) => Promise<RemotePlatform>;
@@ -143,6 +166,10 @@ export interface MachineConnectionsDeps {
         id: string,
         options: RemoteProcessOpenOptions,
     ) => Promise<RemoteProcessHandle>;
+    readonly openTerminal?: (
+        id: string,
+        options: RemoteTerminalOpenOptions,
+    ) => Promise<RemoteTerminalHandle>;
 }
 
 export interface MachineConnectionsOptions {
@@ -883,6 +910,7 @@ export class MachineConnections {
     readonly #trustRevision = new Map<string, number>();
     readonly #slots = new Map<string, ConnectionSlot>();
     readonly #activeProcesses = new Map<string, Set<RemoteProcessHandle>>();
+    readonly #activeTerminals = new Map<string, Set<RemoteTerminalHandle>>();
     /**
      * Changed-key latches keyed ONLY by the affected machine id whose pin in `known_hosts`
      * changed. Dependent destinations inherit the block dynamically through `#changedHostKeyErrorForRoute`.
@@ -919,6 +947,9 @@ export class MachineConnections {
             ...(options.deps?.openProcess === undefined
                 ? {}
                 : { openProcess: options.deps.openProcess }),
+            ...(options.deps?.openTerminal === undefined
+                ? {}
+                : { openTerminal: options.deps.openTerminal }),
         };
         this.#ssh = options.ssh;
         this.#onLog = options.onLog;
@@ -1314,36 +1345,193 @@ export class MachineConnections {
         return proc;
     }
 
-    #closeTrackedProcesses(id?: string): void {
-        if (id !== undefined) {
-            const tracked = this.#activeProcesses.get(id);
+    /**
+     * Start one short-lived PTY on remote machine `id` over `@earendil-works/pi-env`'s
+     * `openTerminal`, failing closed when the machine is disabled/untrusted/changed, non-POSIX, or
+     * the remote daemon does not negotiate PTY support. Never injects host `commandEnv` or falls
+     * back to local spawning.
+     */
+    async openTerminal(
+        id: string,
+        options: RemoteTerminalOpenOptions,
+    ): Promise<RemoteTerminalHandle> {
+        options.signal?.throwIfAborted();
+        const { snapshot } = this.#assertConnectAllowed(id);
 
-            if (tracked !== undefined) {
-                for (const proc of [...tracked]) {
+        let term: RemoteTerminalHandle;
+
+        if (this.#deps.openTerminal !== undefined) {
+            const opened = this.#deps.openTerminal(id, options);
+
+            if (options.signal === undefined) {
+                term = await opened;
+            } else {
+                try {
+                    term = await raceSignal(opened, options.signal);
+                } catch (error) {
+                    void opened
+                        .then((lateTerm) => {
+                            lateTerm.exited.catch(() => {});
+                            lateTerm.close();
+                        })
+                        .catch(() => {});
+
+                    throw error;
+                }
+            }
+        } else {
+            const guarded = this.#guardedConnection(id);
+            const info = await guarded.info(options.signal);
+
+            options.signal?.throwIfAborted();
+
+            const pinnedSlot = this.#slots.get(id);
+
+            if (pinnedSlot === undefined || this.#isObsoleteOrDisabled(id, snapshot)) {
+                this.#assertConnectAllowed(id, { expectedSnapshot: snapshot });
+
+                throw new RemoteError({
+                    code: "spawn_error",
+                    message: `Connection for remote machine "${id}" was closed or reconfigured.`,
+                    lost: true,
+                });
+            }
+
+            const detected = nodePlatform(info);
+
+            if (
+                detected.platform !== "linux" &&
+                detected.platform !== "darwin" &&
+                detected.platform !== "android"
+            ) {
+                throw new RemoteError({
+                    code: "not_supported",
+                    message:
+                        "Human terminal is only available on supported POSIX remote machines (Linux, macOS, Android/Termux).",
+                });
+            }
+
+            // `pi-env` protocol 1 ships `pty` as a core POSIX operation; older/custom daemons with
+            // protocol < 1 or explicit PTY refusal fail closed with `not_supported`.
+            if (typeof info.protocol !== "number" || info.protocol < 1) {
+                throw new RemoteError({
+                    code: "not_supported",
+                    message:
+                        "The remote pi-env daemon does not support PTY terminals; update the remote daemon.",
+                });
+            }
+
+            const opened = piEnvOpenTerminal(pinnedSlot.connection, {
+                cwd: options.cwd,
+                cols: options.cols,
+                rows: options.rows,
+                ...(options.argv === undefined ? {} : { argv: [...options.argv] }),
+                ...(options.env === undefined ? {} : { env: { ...options.env } }),
+                onData: options.onData,
+            });
+
+            if (options.signal === undefined) {
+                term = await opened;
+            } else {
+                const signal = options.signal;
+
+                try {
+                    term = await raceSignal(opened, signal);
+                } catch (error) {
+                    void opened
+                        .then((lateTerm) => {
+                            lateTerm.exited.catch(() => {});
+                            lateTerm.close();
+                        })
+                        .catch(() => {});
+
+                    throw error;
+                }
+            }
+
+            if (this.#slots.get(id) !== pinnedSlot) {
+                term.exited.catch(() => {});
+                term.close();
+
+                throw new RemoteError({
+                    code: "spawn_error",
+                    message: `Connection for remote machine "${id}" was closed or reconfigured.`,
+                    lost: true,
+                });
+            }
+        }
+
+        if (options.signal?.aborted || this.#isObsoleteOrDisabled(id, snapshot)) {
+            term.exited.catch(() => {});
+            term.close();
+            options.signal?.throwIfAborted();
+            this.#assertConnectAllowed(id, { expectedSnapshot: snapshot });
+
+            throw new RemoteError({
+                code: "spawn_error",
+                message: `Connection for remote machine "${id}" was closed or reconfigured.`,
+                lost: true,
+            });
+        }
+
+        let tracked = this.#activeTerminals.get(id);
+
+        if (tracked === undefined) {
+            tracked = new Set();
+            this.#activeTerminals.set(id, tracked);
+        }
+
+        tracked.add(term);
+        void term.exited
+            .catch(() => {})
+            .finally(() => {
+                const set = this.#activeTerminals.get(id);
+
+                set?.delete(term);
+
+                if (set !== undefined && set.size === 0) {
+                    this.#activeTerminals.delete(id);
+                }
+            });
+
+        return term;
+    }
+
+    #closeTrackedProcesses(id?: string): void {
+        const closeMap = (map: Map<string, Set<{ close(): void }>>): void => {
+            if (id !== undefined) {
+                const tracked = map.get(id);
+
+                if (tracked !== undefined) {
+                    for (const handle of [...tracked]) {
+                        try {
+                            handle.close();
+                        } catch {
+                            // Ignore close races during teardown.
+                        }
+                    }
+
+                    map.delete(id);
+                }
+
+                return;
+            }
+
+            for (const tracked of map.values()) {
+                for (const handle of [...tracked]) {
                     try {
-                        proc.close();
+                        handle.close();
                     } catch {
                         // Ignore close races during teardown.
                     }
                 }
-
-                this.#activeProcesses.delete(id);
             }
 
-            return;
-        }
+            map.clear();
+        };
 
-        for (const tracked of this.#activeProcesses.values()) {
-            for (const proc of [...tracked]) {
-                try {
-                    proc.close();
-                } catch {
-                    // Ignore close races during teardown.
-                }
-            }
-        }
-
-        this.#activeProcesses.clear();
+        closeMap(this.#activeProcesses);
+        closeMap(this.#activeTerminals);
     }
 
     /**

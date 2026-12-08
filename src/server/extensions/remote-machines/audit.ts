@@ -448,6 +448,19 @@ export class ToolExecTracker {
         this.#activeCounts.set(key, (this.#activeCounts.get(key) ?? 0) + 1);
     }
 
+    /** True when at least one tracked `bash` tool execution is currently in-flight on `machine`. */
+    hasActive(machine: string): boolean {
+        const prefix = `${machine}\0`;
+
+        for (const [key, count] of this.#activeCounts) {
+            if (count > 0 && key.startsWith(prefix)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * Mark a `bash` tool call as finished in `afterTool`.
      * Pass `consumeExec = true` when the tool actually executed (not when blocked before execution).

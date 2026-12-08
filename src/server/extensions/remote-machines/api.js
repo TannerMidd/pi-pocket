@@ -316,6 +316,41 @@ export function createMachinesApi(pocket) {
                 opt("POST", signal),
             );
         },
+        openTerminal(id, body, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/terminal/open`,
+                body,
+                opt("POST", signal),
+            );
+        },
+        readTerminal(id, body, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/terminal/read`,
+                body,
+                opt("POST", signal),
+            );
+        },
+        sendTerminalInput(id, body, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/terminal/input`,
+                body,
+                opt("POST", signal),
+            );
+        },
+        resizeTerminal(id, body, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/terminal/resize`,
+                body,
+                opt("POST", signal),
+            );
+        },
+        closeTerminal(id, body, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/terminal/close`,
+                body,
+                opt("POST", signal),
+            );
+        },
         listFolders(id, path, signal) {
             const query =
                 typeof path === "string" && path !== "" ? `?path=${encodeURIComponent(path)}` : "";

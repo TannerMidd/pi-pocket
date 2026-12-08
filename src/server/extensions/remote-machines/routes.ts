@@ -24,6 +24,7 @@ import {
     type LoopbackPreviewRunner,
     registerLoopbackPreviewRoute,
 } from "./loopback-preview-route.ts";
+import { registerTerminalRoutes, type RemoteTerminalRunner } from "./terminal-route.ts";
 import { POCKET_ID, PocketList, PocketListError } from "./pockets.ts";
 import {
     type AddMachineInput,
@@ -317,6 +318,7 @@ export function registerMachineRoutes(
     options?: {
         readonly now?: () => number;
         readonly previewManager?: LoopbackPreviewRunner;
+        readonly terminalManager?: RemoteTerminalRunner;
     },
 ): () => void {
     const now = options?.now ?? (() => Date.now());
@@ -1985,8 +1987,15 @@ export function registerMachineRoutes(
             : registerLoopbackPreviewRoute(web, runtime, options.previewManager, {
                   machineStamp: (id) => machineStamp(id),
               });
+    const disposeTerminal =
+        options?.terminalManager === undefined
+            ? () => {}
+            : registerTerminalRoutes(web, runtime, options.terminalManager, {
+                  machineStamp: (id) => machineStamp(id),
+              });
 
     return () => {
+        disposeTerminal();
         disposeLoopbackPreview();
         pendingScans.clear();
         pendingCas.clear();

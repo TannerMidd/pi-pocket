@@ -49,6 +49,7 @@ import {
 } from "./registry.ts";
 import type { LoopbackPreviewLimits } from "./loopback-preview.ts";
 import type { RemoteMcpLimits } from "./mcp.ts";
+import type { RemoteTerminalLimits } from "./terminal.ts";
 import { jumpAllowed, routeOf } from "./ssh-config.ts";
 import { detectSshVersion, type SshVersionInfo } from "./ssh-tools.ts";
 import { SerialQueue } from "./store.ts";
@@ -92,6 +93,8 @@ export interface RemoteMachinesOptions {
     readonly mcpLimits?: RemoteMcpLimits;
     /** Optional loopback preview timeout and budget overrides (for deterministic tests). */
     readonly previewLimits?: LoopbackPreviewLimits;
+    /** Optional human terminal timeout, budget, and test-only fixed-argv overrides. */
+    readonly terminalLimits?: RemoteTerminalLimits;
 }
 
 /** Runtime handle shared by the `ssh` workspace provider, prompt section, hooks, and routes. */
@@ -166,6 +169,14 @@ export interface RemoteMachinesRuntime {
     ): () => void;
     /** Immediately notify listeners to terminate active MCP calls for a machine, server, or all. */
     terminateMcp(machineId?: string, serverId?: string, reason?: string): void;
+    /** Record whether a conversation is currently running a Pi turn (for conservative busy checks). */
+    setConversationBusy(conversationId: number, busy: boolean): void;
+    /** True when any tracked Pi session turn or remote bash execution is currently active on `machineId`. */
+    hasBusySession(machineId: string): boolean;
+    /** Register a synchronous check for whether a human terminal is currently open on `machineId`. */
+    setTerminalActiveCheck(check: (machineId: string) => boolean): void;
+    /** Bump workspace generation when a human terminal opens or closes so pending M5 writes invalidate. */
+    notifyTerminalStateChanged(machineId: string): void;
     sshVersion(): Promise<SshVersionInfo>;
     sync(): void;
     close(flushExecFallbacks?: boolean): void;
@@ -427,6 +438,8 @@ export function createRemoteMachinesRuntime(
         number,
         { machineId: string; archived: boolean; updatedAt: number }
     >();
+    const busyConversations = new Set<number>();
+    let terminalActiveCheck: (machineId: string) => boolean = () => false;
     let lastFileStamp: string | undefined;
     let lastKnownHostsStamp: string | undefined;
     let lastStampCheckAt = 0;
@@ -666,6 +679,48 @@ export function createRemoteMachinesRuntime(
 
     const untrackSession = (conversationId: number): void => {
         trackedSessions.delete(conversationId);
+        busyConversations.delete(conversationId);
+    };
+
+    const setConversationBusy = (conversationId: number, busy: boolean): void => {
+        if (busy) {
+            busyConversations.add(conversationId);
+        } else {
+            busyConversations.delete(conversationId);
+        }
+    };
+
+    const hasBusySession = (machineId: string): boolean => {
+        if (execTracker.hasActive(machineId)) {
+            return true;
+        }
+
+        for (const cid of busyConversations) {
+            const cwd = host.cwdOf?.(cid as unknown as Parameters<PocketHost["cwdOf"]>[0]);
+
+            if (cwd !== undefined && cwd.startsWith("ssh://")) {
+                try {
+                    if (parseAddress(cwd).id === machineId) {
+                        return true;
+                    }
+                } catch {
+                    // Ignore malformed addresses.
+                }
+            } else if (trackedSessions.get(cid)?.machineId === machineId) {
+                return true;
+            }
+        }
+
+        return false;
+    };
+
+    const setTerminalActiveCheck = (check: (machineId: string) => boolean): void => {
+        terminalActiveCheck = check;
+    };
+
+    const notifyTerminalStateChanged = (machineId: string): void => {
+        stateGeneration += 1;
+        bumpMachineGeneration(machineId);
     };
 
     const postMachineActivity = async (
@@ -1632,6 +1687,12 @@ export function createRemoteMachinesRuntime(
                 return undefined;
             }
 
+            // Conservatively withhold M5 remote workspace writes while a human terminal is open on
+            // this machine so a terminal that `cd`s into a shared folder cannot race M5 mutations.
+            if (terminalActiveCheck(parsed.id)) {
+                return undefined;
+            }
+
             return {
                 revertChange: true,
                 switchLocalBranch: true,
@@ -1745,6 +1806,10 @@ export function createRemoteMachinesRuntime(
         testTrustToken,
         onMcpInvalidate,
         terminateMcp,
+        setConversationBusy,
+        hasBusySession,
+        setTerminalActiveCheck,
+        notifyTerminalStateChanged,
         sshVersion: () => {
             if (sshVersionPromise === undefined) {
                 sshVersionPromise = detectSshVersion(options?.ssh);
