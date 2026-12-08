@@ -24,8 +24,10 @@ const PRESETS = new Set<string>(["watch", "orchestrate", "drive"]);
 const OUTGOING_PAIR_KEYS = new Set(["pairingString", "allowTlsTerminatingTunnel", "agentsEnabled"]);
 const OUTGOING_ENDPOINT_KEYS = new Set(["endpoint", "allowTlsTerminatingTunnel"]);
 const OUTGOING_AGENTS_KEYS = new Set(["agentsEnabled"]);
+const OUTGOING_REPORTS_KEYS = new Set(["enabled"]);
 const INCOMING_REVOKE_KEYS = new Set(["stopPeerOriginRuns"]);
 const INCOMING_NARROW_KEYS = new Set(["ceiling"]);
+const INCOMING_REPORTS_KEYS = new Set(["enabled", "endpoint", "allowTlsTerminatingTunnel"]);
 const PENDING_CONFIRM_KEYS = new Set(["fingerprint", "folderBindings"]);
 const FOLDERS_SET_KEYS = new Set(["folders"]);
 
@@ -154,6 +156,14 @@ export async function peerManagementRoutes(
                 incomingLinks,
                 outgoingLinks: service !== undefined ? service.listOutgoingLinkViews() : [],
                 outgoingStatuses: healthy ? app.peerClient().listLinkStatuses() : [],
+                reportReceive:
+                    healthy && app.peerReportsInbox() !== undefined
+                        ? app.peerReportsInbox()!.listViews(service.listOutgoingLinks())
+                        : {},
+                reportSend:
+                    healthy && app.peerReportSender() !== undefined
+                        ? app.peerReportSender()!.listSendViews()
+                        : {},
                 configuredFolders: healthy ? (app.config.peerFolderBindings ?? {}) : {},
                 defaultModels: snapshotDefaultPeerModels(app.config.subagentModels),
                 worktreeSafety: app.peerWorktreeDestinationSafety(),
@@ -439,6 +449,70 @@ export async function peerManagementRoutes(
             });
         }
 
+        // GET /api/peers/links/:linkId/reports — B-side owner view of outbound status report config
+        if (section === "links" && action === "reports" && parts.length === 3 && method === "GET") {
+            const linkId = requireHex32(id, "link id");
+            const link = service.getIncomingLink(linkId);
+
+            if (link === undefined) {
+                throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Incoming peer link not found.");
+            }
+
+            const sender = app.peerReportSender();
+
+            if (sender === undefined) {
+                throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+            }
+
+            return json(response, 200, { linkId, send: sender.getSendView(linkId) });
+        }
+
+        // POST /api/peers/links/:linkId/reports — B-side owner opt-in/off to send status reports to pinned A
+        if (
+            section === "links" &&
+            action === "reports" &&
+            parts.length === 3 &&
+            method === "POST"
+        ) {
+            const linkId = requireHex32(id, "link id");
+            const body = await readJson<Record<string, unknown>>(request);
+
+            requireOnlyKeys(body, INCOMING_REPORTS_KEYS, "Incoming peer reports request");
+
+            if (typeof body.enabled !== "boolean") {
+                throw new HttpError(400, "enabled must be a boolean.");
+            }
+
+            if (
+                body.allowTlsTerminatingTunnel !== undefined &&
+                typeof body.allowTlsTerminatingTunnel !== "boolean"
+            ) {
+                throw new HttpError(400, "allowTlsTerminatingTunnel must be a boolean.");
+            }
+
+            const sender = app.peerReportSender();
+
+            if (sender === undefined) {
+                throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+            }
+
+            const disconnect = disconnectSignal(request, response);
+
+            try {
+                const send = await sender.configureSend({
+                    linkId,
+                    enabled: body.enabled,
+                    ...(body.endpoint === undefined ? {} : { endpoint: body.endpoint }),
+                    allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel === true,
+                    signal: disconnect.signal,
+                });
+
+                return json(response, 200, { linkId, send });
+            } finally {
+                disconnect.dispose();
+            }
+        }
+
         // ─── Home A outbound management & human relay routes (`/api/peers/outgoing/*`) ──
 
         // GET /api/peers/outgoing
@@ -579,6 +653,78 @@ export async function peerManagementRoutes(
             const link = service.setOutgoingAgentsEnabled(linkId, body.agentsEnabled);
 
             return json(response, 200, { link });
+        }
+
+        // GET /api/peers/outgoing/:linkId/reports — A-side owner read of received reports (never dials B)
+        if (
+            section === "outgoing" &&
+            action === "reports" &&
+            parts.length === 3 &&
+            method === "GET"
+        ) {
+            const linkId = requireHex32(id, "link id");
+            const link = service.getOutgoingLink(linkId);
+
+            if (link === undefined) {
+                throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Outgoing peer link not found.");
+            }
+
+            const inbox = app.peerReportsInbox();
+
+            if (inbox === undefined) {
+                throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+            }
+
+            return json(response, 200, {
+                linkId,
+                receive: inbox.getLinkView(linkId, { peerId: link.peerId }),
+            });
+        }
+
+        // POST /api/peers/outgoing/:linkId/reports — A-side local opt-in/off to receive reports (never dials B)
+        if (
+            section === "outgoing" &&
+            action === "reports" &&
+            parts.length === 3 &&
+            method === "POST"
+        ) {
+            const linkId = requireHex32(id, "link id");
+            const link = service.getOutgoingLink(linkId);
+
+            if (link === undefined) {
+                throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Outgoing peer link not found.");
+            }
+
+            const body = await readJson<Record<string, unknown>>(request);
+
+            requireOnlyKeys(body, OUTGOING_REPORTS_KEYS, "Outgoing peer reports request");
+
+            if (typeof body.enabled !== "boolean") {
+                throw new HttpError(400, "enabled must be a boolean.");
+            }
+
+            const inbox = app.peerReportsInbox();
+
+            if (inbox === undefined) {
+                throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+            }
+
+            const receive = inbox.setReceiveEnabled({
+                linkId,
+                peerId: link.peerId,
+                enabled: body.enabled,
+            });
+
+            service.recordReportAudit({
+                event: "reports.config_updated",
+                direction: "outgoing",
+                linkId: link.linkId,
+                peerId: link.peerId,
+                peerName: link.peerName,
+                reason: body.enabled ? "receive_enabled" : "receive_disabled",
+            });
+
+            return json(response, 200, { linkId, receive });
         }
 
         // POST /api/peers/outgoing/:linkId/probe — signed empty probe to verify reachability & confirmation

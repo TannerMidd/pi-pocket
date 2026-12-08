@@ -32,6 +32,7 @@ import {
     DEFAULT_LOCAL_PEER_CAPABILITIES,
     DEFAULT_PEER_ENTRIES_PAGE,
     DEFAULT_PEER_EVENTS_PAGE,
+    encodePeerReportAck,
     isLowerHex64,
     isPlainRecord,
     MAX_PAIR_REQUEST_BYTES,
@@ -42,11 +43,14 @@ import {
     MAX_PEER_EVENT_POLL_WAIT_MS,
     MAX_PEER_EVENTS_PAGE,
     MAX_PEER_MESSAGE_BODY_BYTES,
+    MAX_PEER_REPORT_ACK_BYTES,
+    MAX_PEER_REPORT_BODY_BYTES,
     MAX_PEER_START_BODY_BYTES,
     MAX_PEER_TRANSFER_BODY_BYTES,
     MAX_PEER_TRANSFER_RECONCILE_BODY_BYTES,
     MAX_RESPONSE_BYTES,
     parseBoundedJson,
+    parsePeerReportPayload,
     type PeerApprovalDecideRequest,
     type PeerArchiveRequest,
     type PeerAuditOp,
@@ -149,6 +153,7 @@ const PUBLIC_PEER_ERROR_MESSAGES: Readonly<Record<PeerProtocolErrorCode, string>
     TRANSFER_SECRET_REJECTED:
         "Transferred content was rejected due to secret or credential checks.",
     SOURCE_MODIFIED: "Source session changed before transfer confirmation.",
+    REPORTS_DISABLED: "Peer status reports are disabled.",
 });
 
 function publicPeerErrorMessage(code: PeerProtocolErrorCode): string {
@@ -208,7 +213,7 @@ interface PeerOperationSpec {
     readonly op: Exclude<PeerAuditOp, "peer.unknown">;
     readonly path: string;
     readonly method: PeerHttpMethod;
-    readonly auth: "public" | "pair" | "signed";
+    readonly auth: "public" | "pair" | "signed" | "report";
     readonly scope?: PeerScope;
     readonly maxBodyBytes: number;
     readonly allowQuery: boolean;
@@ -269,6 +274,19 @@ const STATIC_PEER_OPERATIONS: ReadonlyMap<
                 method: "POST",
                 auth: "signed",
                 maxBodyBytes: 0,
+                allowQuery: false,
+            },
+        },
+    ],
+    [
+        "/peer/v1/reports",
+        {
+            POST: {
+                op: "peer.reports.deliver",
+                path: "/peer/v1/reports",
+                method: "POST",
+                auth: "report",
+                maxBodyBytes: MAX_PEER_REPORT_BODY_BYTES,
                 allowQuery: false,
             },
         },
@@ -1164,6 +1182,131 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                 }
 
                 return sendPeerJson(response, 400, { error: "Pairing request rejected." });
+            }
+        }
+
+        // Strictly one-way opt-in status/completion reports mapped back to A's matching outgoing link.
+        if (spec.auth === "report") {
+            let verifiedReport: ReturnType<typeof service.verifyOutgoingReportRequest>;
+
+            try {
+                verifiedReport = service.verifyOutgoingReportRequest({
+                    method: spec.method,
+                    path: spec.path,
+                    query: rawQuery,
+                    headers: request.headers,
+                    rawBody,
+                    maxBodyBytes: spec.maxBodyBytes,
+                });
+            } catch (error) {
+                if (error instanceof PeerProtocolError) {
+                    return sendPeerJson(
+                        response,
+                        error.status,
+                        {
+                            error: publicPeerErrorMessage(error.code),
+                            code: error.code,
+                        },
+                        error.status === 413 ? { connection: "close" } : {},
+                    );
+                }
+
+                return sendPeerJson(response, 401, { error: "Unauthorized peer report." });
+            }
+
+            const { verified, link } = verifiedReport;
+
+            const sendSignedReportBytes = (status: number, bytes: Buffer): void => {
+                const signed = service.signOutgoingReportResponse({
+                    callerPeerId: verified.callerPeerId,
+                    linkId: link.linkId,
+                    requestNonce: verified.nonce,
+                    status,
+                    rawBody: bytes,
+                    maxBodyBytes: MAX_PEER_REPORT_ACK_BYTES,
+                });
+
+                sendRawJson(response, status, bytes, signed.headers);
+            };
+
+            const sendSignedReportError = (status: number, code: PeerProtocolErrorCode): void => {
+                const bytes = Buffer.from(
+                    JSON.stringify({
+                        error: publicPeerErrorMessage(code),
+                        code,
+                    }),
+                    "utf8",
+                );
+
+                sendSignedReportBytes(status, bytes);
+            };
+
+            try {
+                const inbox = app.peerReportsInbox();
+
+                if (inbox === undefined) {
+                    throw new PeerProtocolError(
+                        "REPORTS_DISABLED",
+                        403,
+                        "Peer status reports are disabled.",
+                    );
+                }
+
+                const payload = parsePeerReportPayload(verified.rawBody, {
+                    linkId: link.linkId,
+                    senderPeerId: link.peerId,
+                    receiverPeerId: service.publicIdentity().id,
+                });
+
+                if (payload.kind === "verify") {
+                    const ack = inbox.verifyHandshake({
+                        linkId: link.linkId,
+                        senderPeerId: link.peerId,
+                    });
+
+                    service.recordReportAudit({
+                        event: "reports.received",
+                        direction: "outgoing",
+                        linkId: link.linkId,
+                        peerId: link.peerId,
+                        peerName: link.peerName,
+                        reason: "verified",
+                    });
+
+                    return sendSignedReportBytes(200, encodePeerReportAck(ack));
+                }
+
+                const { ack } = inbox.ingestReport({
+                    payload,
+                    expectedPeerId: link.peerId,
+                });
+
+                service.recordReportAudit({
+                    event: "reports.received",
+                    direction: "outgoing",
+                    linkId: link.linkId,
+                    peerId: link.peerId,
+                    peerName: link.peerName,
+                    reason: ack.disposition,
+                });
+
+                return sendSignedReportBytes(200, encodePeerReportAck(ack));
+            } catch (error) {
+                const protocolError =
+                    error instanceof PeerProtocolError
+                        ? error
+                        : new PeerProtocolError("INVALID_INPUT", 400, "Invalid peer report.");
+
+                service.recordReportAudit({
+                    event: "reports.refused",
+                    direction: "outgoing",
+                    linkId: link.linkId,
+                    peerId: link.peerId,
+                    peerName: link.peerName,
+                    code: protocolError.code,
+                });
+
+                return sendSignedReportError(protocolError.status, protocolError.code);
             }
         }
 

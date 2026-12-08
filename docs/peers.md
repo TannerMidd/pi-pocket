@@ -2,7 +2,7 @@
 
 Peers lets you link your own Pi Pocket servers on different machines so you—and optionally your Team leads and PiP—can see, drive, and orchestrate sessions across them from one single-origin app.
 
-Each link is **one-way**: home server **A** calls peer server **B**; **B** never calls **A** and stores no address or credential for **A**. For two-way access, create one link in each direction. Links never chain (strictly **one hop**).
+Each link is **one-way**: home server **A** calls peer server **B**; **B** never calls **A** and stores no address or credential for **A** (unless both owners separately opt into [one-way status reports](#one-way-opt-in-status-reports), where **B** sends bounded enum-only status updates to an explicit address entered by **B**'s owner). For two-way access, create one link in each direction. Links never chain (strictly **one hop**).
 
 Peers is **off by default**, **owner only**, and works **independently of the optional Remote machines (SSH) extension**. Guests, viewers, and one-session invitees cannot manage paired Pi Pockets or steer remote sessions over a peer link (there is no guest-steering grant on paired Pi Pockets; legitimate authenticated peer principals carrying authorized owner work from a paired server continue to work within their link ceiling).
 
@@ -138,6 +138,17 @@ An owner on **A** can move an eligible idle local session (ordinary local sessio
 - **Two-step preview and human confirmation:** **A** scans a bounded recent window of portable user/assistant text (never system prompts, tool calls/results, thinking blocks, attachments, uploads, credentials, or internal docs; `HiddenValues` redaction and secret screening run before export) plus optional safe tracked text Git changes (refusing untracked files, conflicts, symlinks, submodules, binaries, `.git`/`.gitmodules`/`.gitattributes`, and secret/env files). The **Move session** sheet shows the exact destination machine, folder label, model, and included/excluded summary, and binds them with a fresh source anchor hash on confirmation.
 - **Independent validation & idle import on B:** **B** enforces a strict 2 MiB signed request body cap before parsing, independently validates all bounds, patch headers/modes/paths, secrets, and applied worktree contents inside a private (`0700`) **B**-managed worktree checked out at the locally present base commit with external Git drivers disabled, then atomically creates an idle `peerOrigin` session importing history strictly as context (no model dispatch, zero spend) with idempotent receipt deduplication so retries never create duplicate sessions or branches.
 - **Source preservation & drift-safe archiving:** **A** never auto-deletes the local source session. If arrival is uncertain or the source changed, **A** preserves the source and offers same-operation retry/reconciliation; archiving the source happens only on explicit owner choice after verified signed success on **B** and zero source drift.
+
+## One-way opt-in status reports
+
+When a paired peer **B** sits behind a NAT or firewall that allows outbound connections to **A** while **A** cannot dial **B** directly, both owners can explicitly opt into **one-way status reports** (`POST /peer/v1/reports`) for that link.
+
+- **Dual explicit opt-in (off by default):** Neither side sends or accepts reports until both owners turn it on. On **A**, toggling **Receive status reports** in **Machines** is strictly local and never dials **B**. On **B**, enabling **Send status reports** requires **B**'s owner to enter **A**'s explicit HTTPS address (or loopback `http://` for local testing, with the same TLS-terminating tunnel warning and opt-in as pairing).
+- **Pinned identity verification before metadata:** Before sending any run or session metadata, **B** sends a signed zero-metadata `"verify"` handshake to **A** and confirms **A**'s pinned Ed25519 identity key. Unknown fields, mismatched peer IDs or link IDs, and unverified endpoints fail closed.
+- **Strictly enum-only, same-link peer-origin runs:** **B** sends only bounded enum status and completion updates (`working`, `waiting`, `done`, `failed`, `aborted`, optional closed `stopBy` enum, session number, timestamps, and active run count) for eligible `peerOrigin` runs started by that exact link. No prompts, transcripts, tool output, file paths, commands, reverse tunnels, callbacks, or agent-injected inputs ever cross the report channel.
+- **Distinct from live control:** In **A**'s **Machines** sheet and unreachable peer-list fallback, incoming reports render read-only under **Reported status (not live control)** with no live send, stop, open, or approval controls.
+- **Unknown, stale, and bounded retention semantics:** Before the first report arrives, status stays **unknown** ("Waiting for reports"). If **B** stops reporting or goes offline, **A** displays the last received timestamp rather than implying live state. Reports use bounded 7-day retention and capped retries.
+- **Immediate disable & fail-closed:** Either owner can disable reporting immediately in **Machines** (hiding reported status on **A** or stopping outbound delivery on **B** at once). Revoking, narrowing away access, link expiry, or turning **Peers off** stops and rejects reports fail-closed.
 
 ## Spend, limits, narrowing, revocation, and recovery
 

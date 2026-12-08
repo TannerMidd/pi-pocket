@@ -364,7 +364,22 @@ export async function peerRelayRoutes(
                 return true;
             }
 
-            json(response, 200, result);
+            const inbox = app.peerReportsInbox();
+            const service = app.peerService();
+            const peers = result.peers.map((group) => {
+                const link = service?.getOutgoingLink(group.linkId);
+                const view =
+                    inbox !== undefined && link !== undefined
+                        ? inbox.getLinkView(group.linkId, { peerId: link.peerId })
+                        : undefined;
+
+                return {
+                    ...group,
+                    reportReceive: view?.enabled === true ? view : null,
+                };
+            });
+
+            json(response, 200, { ...result, peers });
 
             return true;
         } catch (error) {

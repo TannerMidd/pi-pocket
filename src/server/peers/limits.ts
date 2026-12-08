@@ -30,6 +30,12 @@ export const PEER_REPLAY_FILE = "replay.sqlite";
 /** Redacted rotating JSONL audit log inside `PEER_STORAGE_DIR` (0600, 5 MiB rotation). */
 export const PEER_AUDIT_FILE = "audit.jsonl";
 
+/** Persisted opt-in report send/receive configuration inside `PEER_STORAGE_DIR` (0600). */
+export const PEER_REPORTS_CONFIG_FILE = "reports-config.json";
+
+/** Persisted A-side received report inbox & dedup store inside `PEER_STORAGE_DIR` (0600). */
+export const PEER_REPORTS_INBOX_FILE = "reports-inbox.json";
+
 /** Core route prefix for peer-to-peer calls (§E). */
 export const PEER_ROUTE_PREFIX = "/peer/v1/";
 
@@ -78,6 +84,10 @@ export const MAX_PEER_MESSAGE_BODY_BYTES = 128 * 1024;
 export const MAX_PEER_CONTROL_BODY_BYTES = 4 * 1024;
 export const MAX_PEER_APPROVAL_ANSWER_BYTES = 1024;
 export const MAX_PEER_APPROVAL_DECIDE_RESPONSE_BYTES = 2 * 1024;
+export const MAX_PEER_REPORT_BODY_BYTES = 4 * 1024;
+export const MAX_PEER_REPORT_ACK_BYTES = 1024;
+export const MAX_PEER_REPORTS_CONFIG_BYTES = 64 * 1024;
+export const MAX_PEER_REPORTS_INBOX_BYTES = 256 * 1024;
 export const MAX_PEER_APPROVALS_RESPONSE_BYTES = 256 * 1024;
 export const MAX_PEER_APPROVALS_LIST = 32;
 export const MAX_PEER_APPROVAL_SUBJECT_BYTES = 4 * 1024;
@@ -247,7 +257,8 @@ export type PeerProtocolErrorCode =
     | "TRANSFER_COMMIT_MISSING"
     | "TRANSFER_PATCH_REJECTED"
     | "TRANSFER_SECRET_REJECTED"
-    | "SOURCE_MODIFIED";
+    | "SOURCE_MODIFIED"
+    | "REPORTS_DISABLED";
 
 export type PeerHttpStatus = 400 | 401 | 403 | 404 | 409 | 413 | 429 | 502 | 503 | 504;
 
