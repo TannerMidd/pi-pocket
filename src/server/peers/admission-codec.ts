@@ -23,6 +23,7 @@ import type {
     PeerStopReceiptResult,
 } from "../docs.ts";
 import { isThinkingLevel } from "../models.ts";
+import { isSafePeerWorktreeBranch } from "./fence.ts";
 import {
     DOMAIN_OPERATION_INTENT,
     DOMAIN_OPERATION_KEY,
@@ -43,6 +44,7 @@ import {
     validatePeerDisplayName,
     validatePeerModelId,
 } from "./limits.ts";
+import type { PeerCallerRole } from "./wire.ts";
 
 export const PEER_MUTATION_OPS = ["start", "message", "stop", "archive"] as const;
 
@@ -58,13 +60,16 @@ const CANONICAL_OPERATION_KEY_RE = new RegExp(
 
 const START_PAYLOAD_KEYS = new Set(["folder", "model", "message", "title", "thinking", "worktree"]);
 const MESSAGE_PAYLOAD_KEYS = new Set(["text", "mode"]);
-const STOP_PAYLOAD_KEYS = new Set<string>();
+const STOP_PAYLOAD_KEYS = new Set(["expectedSubmissionIds", "requireControlledRun"]);
 const ARCHIVE_PAYLOAD_KEYS = new Set(["archived"]);
+
+const MAX_EXPECTED_SUBMISSION_IDS = 16;
+const POSITIVE_INT_STRING_RE = /^[1-9][0-9]{0,14}$/;
 
 const START_REQUEST_KEYS = new Set(["op", "operationKey", "payload"]);
 const TARGETED_REQUEST_KEYS = new Set(["op", "sessionId", "operationKey", "payload"]);
 
-const START_RESULT_KEYS = new Set(["op", "sessionId", "submissionId"]);
+const START_RESULT_KEYS = new Set(["op", "sessionId", "submissionId", "worktreeBranch"]);
 const MESSAGE_RESULT_KEYS = new Set(["op", "sessionId", "submissionId"]);
 const STOP_RESULT_KEYS = new Set(["op", "sessionId", "stopped", "withdrawn"]);
 const ARCHIVE_RESULT_KEYS = new Set(["op", "sessionId", "archived", "repeating"]);
@@ -93,8 +98,14 @@ export interface PeerMessagePayload {
     readonly mode: "steer" | "followUp";
 }
 
-/** Strict bounded payload for `stop`: empty object (no arbitrary arguments). */
-export type PeerStopPayload = Readonly<Record<string, never>>;
+/**
+ * Strict bounded payload for `stop`: empty for ordinary human stop, or bound to exact controlled
+ * submission IDs (`expectedSubmissionIds`) with optional `requireControlledRun` for exact-run Stop.
+ */
+export interface PeerStopPayload {
+    readonly expectedSubmissionIds?: readonly string[];
+    readonly requireControlledRun?: boolean;
+}
 
 /** Strict bounded payload for `archive`: boolean archive toggle only. */
 export interface PeerArchivePayload {
@@ -330,7 +341,7 @@ export function validatePeerMessagePayload(value: unknown): PeerMessagePayload {
     return Object.freeze({ text, mode });
 }
 
-/** Strictly validate a `stop` payload: empty object only. */
+/** Strictly validate a `stop` payload: empty or bound to exact controlled submission IDs. */
 export function validatePeerStopPayload(value: unknown): PeerStopPayload {
     if (value === undefined) {
         return Object.freeze({});
@@ -342,7 +353,63 @@ export function validatePeerStopPayload(value: unknown): PeerStopPayload {
 
     assertAllowedKeys(value, STOP_PAYLOAD_KEYS, "Stop payload");
 
-    return Object.freeze({});
+    let expectedSubmissionIds: readonly string[] | undefined;
+
+    if (value.expectedSubmissionIds !== undefined) {
+        if (
+            !Array.isArray(value.expectedSubmissionIds) ||
+            value.expectedSubmissionIds.length > MAX_EXPECTED_SUBMISSION_IDS
+        ) {
+            throw new PeerProtocolError(
+                "INVALID_INPUT",
+                400,
+                `Stop expectedSubmissionIds must be an array of at most ${MAX_EXPECTED_SUBMISSION_IDS} ids.`,
+            );
+        }
+
+        const deduped = new Set<string>();
+
+        for (const item of value.expectedSubmissionIds) {
+            if (typeof item !== "string" || !POSITIVE_INT_STRING_RE.test(item)) {
+                throw new PeerProtocolError(
+                    "INVALID_INPUT",
+                    400,
+                    "Stop expectedSubmissionIds entries must be positive integer strings.",
+                );
+            }
+
+            deduped.add(item);
+        }
+
+        expectedSubmissionIds = Object.freeze([...deduped].sort());
+    }
+
+    let requireControlledRun: boolean | undefined;
+
+    if (value.requireControlledRun !== undefined) {
+        if (typeof value.requireControlledRun !== "boolean") {
+            throw new PeerProtocolError(
+                "INVALID_INPUT",
+                400,
+                "Stop requireControlledRun must be a boolean.",
+            );
+        }
+
+        if (value.requireControlledRun && expectedSubmissionIds === undefined) {
+            throw new PeerProtocolError(
+                "INVALID_INPUT",
+                400,
+                "Stop requireControlledRun requires expectedSubmissionIds.",
+            );
+        }
+
+        requireControlledRun = value.requireControlledRun;
+    }
+
+    return Object.freeze({
+        ...(expectedSubmissionIds === undefined ? {} : { expectedSubmissionIds }),
+        ...(requireControlledRun === undefined ? {} : { requireControlledRun }),
+    });
 }
 
 /** Strictly validate an `archive` payload: exact optional `archived` boolean only. */
@@ -442,10 +509,15 @@ export function derivePeerOperationKey(
 
 /**
  * Compute the canonical SHA-256 intent digest binding the operation, target session, canonical
- * operation key token, and every validated payload field (never stored in plaintext).
+ * operation key token, caller role (`"person"` vs `"agent"`), and every validated payload field
+ * (never stored in plaintext).
  */
-export function hashPeerMutationIntent(request: PeerMutationRequest): string {
+export function hashPeerMutationIntent(
+    request: PeerMutationRequest,
+    role: PeerCallerRole = "person",
+): string {
     const valid = validatePeerMutationRequest(request);
+    const roleSuffix: readonly string[] = role === "agent" ? ["agent"] : [];
 
     if (valid.op === "start") {
         return sha256Hex(
@@ -459,6 +531,7 @@ export function hashPeerMutationIntent(request: PeerMutationRequest): string {
                 valid.payload.title ?? null,
                 valid.payload.thinking ?? null,
                 valid.payload.worktree,
+                ...roleSuffix,
             ]),
         );
     }
@@ -471,16 +544,30 @@ export function hashPeerMutationIntent(request: PeerMutationRequest): string {
                 valid.operationKey,
                 valid.payload.text,
                 valid.payload.mode,
+                ...roleSuffix,
             ]),
         );
     }
 
     if (valid.op === "stop") {
+        // Preserve exact M3 human stop hash when no controlled-run binding fields are present.
+        const boundFields: readonly (string | boolean)[] =
+            valid.payload.expectedSubmissionIds === undefined &&
+            valid.payload.requireControlledRun === undefined
+                ? []
+                : [
+                      "bound",
+                      valid.payload.requireControlledRun === true,
+                      ...(valid.payload.expectedSubmissionIds ?? []),
+                  ];
+
         return sha256Hex(
             encodeCanonicalFrame(DOMAIN_OPERATION_INTENT, [
                 "stop",
                 valid.sessionId,
                 valid.operationKey,
+                ...boundFields,
+                ...roleSuffix,
             ]),
         );
     }
@@ -491,6 +578,7 @@ export function hashPeerMutationIntent(request: PeerMutationRequest): string {
             valid.sessionId,
             valid.operationKey,
             valid.payload.archived,
+            ...roleSuffix,
         ]),
     );
 }
@@ -529,11 +617,25 @@ export function validateCompactReceiptResult(
             raw.submissionId === undefined
                 ? undefined
                 : validateBoundedReceiptId(raw.submissionId, "Start submissionId");
+        let worktreeBranch: string | undefined;
+
+        if (raw.worktreeBranch !== undefined) {
+            if (!isSafePeerWorktreeBranch(raw.worktreeBranch)) {
+                throw new PeerProtocolError(
+                    "INVALID_INPUT",
+                    400,
+                    "Start receipt worktreeBranch is invalid.",
+                );
+            }
+
+            worktreeBranch = raw.worktreeBranch;
+        }
 
         return {
             op: "start",
             sessionId,
             ...(submissionId === undefined ? {} : { submissionId }),
+            ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
         };
     }
 
@@ -612,6 +714,8 @@ export function validateStopStage(
     sessionId: number,
     callerPeerId: PeerId,
     raw: unknown,
+    role: PeerCallerRole = "person",
+    expectedSubmissionIds?: readonly string[],
 ): {
     readonly targetRunTaskId: number | null;
     readonly targetQueuedIds: number[];
@@ -649,6 +753,10 @@ export function validateStopStage(
             targetQueuedIds,
             withdrawn,
             callerPeerId,
+            role,
+            ...(expectedSubmissionIds === undefined
+                ? {}
+                : { expectedSubmissionIds: [...expectedSubmissionIds] }),
         },
     };
 }

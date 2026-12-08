@@ -442,6 +442,8 @@ export function signPeerRequest(input: SignPeerRequestInput): SignedPeerRequest 
 export interface PinnedLinkKey {
     readonly callerPeerId: PeerId;
     readonly callerPublicKey: string;
+    /** Must be explicitly `true` to permit agent calls on this link (`false` or `undefined` fails closed). */
+    readonly allowAgents?: boolean;
 }
 
 export interface VerifyPeerRequestInput {
@@ -596,7 +598,7 @@ export function verifyPeerRequest(input: VerifyPeerRequestInput): VerifiedPeerRe
     // Record nonce only after Ed25519 verification succeeds; retain through full validity window.
     input.replayCache.accept(replayKey, Math.max(nowMs, timestampMs) + windowMs);
 
-    if (role === "agent" && input.allowAgentRole !== true) {
+    if (role === "agent" && (input.allowAgentRole !== true || pinned.allowAgents !== true)) {
         throw new PeerProtocolError(
             "ROLE_FORBIDDEN",
             403,

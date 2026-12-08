@@ -10,7 +10,7 @@ import { type ManagedFolderProof, ManagedStorage } from "./managed-storage.ts";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, homedir, hostname, loadavg } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import {
@@ -70,13 +70,15 @@ import {
     createPeerPrincipal,
     createPeerQueueTask,
     createPeerSteerTask,
-    evaluatePeerSessionAccess,
-    hasPeerScope,
+    createPeerWorkerFollowTask,
+    evaluatePeerIncomingOperationAccess,
     isPeerPrincipalId,
+    looksLikePeerAddress,
     PEER_PRINCIPAL_PREFIX,
     PeerAuditLog,
     type PeerAuditRecord,
     PeerClient,
+    PeerApprovalsBridge,
     PeerEventFeed,
     type PeerId,
     peerIdsEqual,
@@ -85,15 +87,25 @@ import {
     type PeerPrincipal,
     peerPrincipalId,
     PeerProtocolError,
+    DEFAULT_LOCAL_PEER_CAPABILITIES,
+    PEER_CAPABILITY_WORKTREE_V1,
     type PeerPublicIdentity,
+    inspectAncestryPeerOrigin,
+    PeerAgentReadService,
+    PeerAgentSessionsService,
+    type PeerAgentSessionsLimits,
     type PeerQueueLimits,
     type PeerQueueTask,
     type PeerSteerTask,
     type PeerRelayLimits,
+    PeerRunOutcomesJournal,
+    type PeerRunOutcomesOptions,
     PeerService,
     type PeerServiceTimer,
     type PeerSessionSubject,
     type PeerTransport,
+    type PeerWorkerFollowOptions,
+    type PeerWorkerFollowTask,
     promoteSurvivingInbox,
     pruneInvalidPeerQueues,
     resolvePeerAllowedModels,
@@ -103,7 +115,7 @@ import {
     validatePeerDisplayName,
     validatePeerFolderBindings,
 } from "./peers/index.ts";
-import { type PeerRequestOp, requestPerson } from "./requests.ts";
+import { type PeerRequestOp, type PeerRequestRole, requestPerson } from "./requests.ts";
 import { sweepAssets } from "./artifacts.ts";
 import { Attribution, type Missing } from "./attribution.ts";
 import { Browsers } from "./browser.ts";
@@ -113,6 +125,12 @@ import { Commands } from "./commands.ts";
 import { ExtensionCompaction } from "./extension-compaction.ts";
 import { ExtensionSessions } from "./extension-sessions.ts";
 import { isolatedToolBlock } from "./isolated-workspace.ts";
+import {
+    checkWorktreeDestinationSafety,
+    inspectEligibleLocalGitRepoRootSync,
+    type Worktree,
+    type WorktreeDestinationSafety,
+} from "./worktrees.ts";
 import { LinkedSessions } from "./linked-sessions.ts";
 import { removeAvatar, saveAvatar } from "./avatars.ts";
 import { APP_ROOT, ConfigStore, helloUser, modulesWith, type User } from "./config.ts";
@@ -131,6 +149,7 @@ import {
     PeerAdmissionDoc,
     type PeerOrigin,
     PeerQueueDoc,
+    PeerWorkerProxiesDoc,
     RunFailureDoc,
     type RunStop,
     type RemovedSession,
@@ -536,6 +555,14 @@ export interface OpenOptions {
     peerTimers?: PeerServiceTimer;
     /** Optional narrower durable peer queue caps (per conversation/link items, bytes, batch scan). */
     peerQueueLimits?: Partial<PeerQueueLimits>;
+    /** Optional validated server display name for Peers (defaults to OS hostname). */
+    peerDisplayName?: string;
+    /** Optional durable B-side peer run-outcomes retention/clock overrides for tests. */
+    peerRunOutcomesOptions?: PeerRunOutcomesOptions;
+    /** Optional durable A-side remote worker follower poll/backoff/cutoff overrides for tests. */
+    peerWorkerFollowOptions?: PeerWorkerFollowOptions;
+    /** Optional A-side pending-call / proxy admission cap overrides for tests. */
+    peerAgentSessionsLimits?: PeerAgentSessionsLimits;
 }
 
 type GenerationDispatchPermit =
@@ -558,6 +585,7 @@ type GenerationDispatchPermit =
           readonly linkId: string;
           readonly principalId: string;
           readonly callerPeerId: PeerId;
+          readonly role: PeerRequestRole;
           readonly ops: readonly PeerRequestOp[];
           readonly service: PeerService;
           readonly generation: number;
@@ -598,15 +626,25 @@ export class PocketApp {
     readonly #rawPeerFolderBindings: Readonly<Record<string, string>> | undefined;
     readonly #peerTimers: PeerServiceTimer | undefined;
     readonly #peerQueueLimits: PeerQueueLimits;
+    readonly #peerDisplayName: string | undefined;
+    readonly #peerRunOutcomesOptions: PeerRunOutcomesOptions | undefined;
     #peerFolderBindingsCache: ReadonlyMap<string, string> | undefined;
     #peerClient: PeerClient | undefined;
+    readonly peerAgentRead = new PeerAgentReadService(this);
+    readonly peerAgentSessions: PeerAgentSessionsService;
     #peerEvents: PeerEventFeed | undefined;
+    #peerApprovals: PeerApprovalsBridge | undefined;
+    #peerRunOutcomes: PeerRunOutcomesJournal | undefined;
+    /** Active `LiveDoc.run.inputs` submission IDs tracked per busy conversation for durable run-end journaling. */
+    readonly #activeRunSubmissions = new Map<ConversationId, readonly string[]>();
     /** Lazily constructed internal B-side human peer start/message delivery adapter (no live HTTP route yet). */
     #peerMutations: PeerMutationDelivery | undefined;
     /** Durable background courier draining conversation-scoped `PeerQueueDoc` one peer link at a time. */
     readonly peerQueueTask: PeerQueueTask;
     /** Durable `afterTools` task delivering exact-task-scoped same-link peer steers at safe tool boundaries. */
     readonly peerSteerTask: PeerSteerTask;
+    /** Durable A-side outbound follower task pulling terminal outcomes and spend from B per remote worker. */
+    readonly peerWorkerFollowTask: PeerWorkerFollowTask;
     /** Conversations currently holding queued peer inputs in `PeerQueueDoc`. */
     readonly #peerQueued = new Set<ConversationId>();
     /** Active B-side peer lifecycle cleanup promises tracked for flush and clean shutdown. */
@@ -862,6 +900,12 @@ export class PocketApp {
         this.#rawPeerFolderBindings = options.peerFolderBindings;
         this.#peerTimers = options.peerTimers;
         this.#peerQueueLimits = resolvePeerQueueLimits(options.peerQueueLimits);
+        this.#peerDisplayName = options.peerDisplayName;
+        this.#peerRunOutcomesOptions = options.peerRunOutcomesOptions;
+        this.peerAgentSessions = new PeerAgentSessionsService(
+            this,
+            options.peerAgentSessionsLimits,
+        );
         this.#harnessTelemetry = {
             startSpan: async (spanOptions, callback) => {
                 if (
@@ -915,6 +959,10 @@ export class PocketApp {
         this.canonicalDataDir = this.managedStorage.canonicalDataDir;
         this.peerQueueTask = createPeerQueueTask(this);
         this.peerSteerTask = createPeerSteerTask(this);
+        this.peerWorkerFollowTask = createPeerWorkerFollowTask(
+            this,
+            options.peerWorkerFollowOptions,
+        );
         this.#lockFile = join(options.dataDir, "harness.lock");
         this.#log = options.log ?? ((line) => console.log(line));
         this.cacheKeeper = new CacheKeeper({
@@ -1288,10 +1336,19 @@ export class PocketApp {
             try {
                 this.#ensurePeerService().enable();
                 this.#peerEvents = new PeerEventFeed(this);
+                this.#peerApprovals = new PeerApprovalsBridge(this);
+                this.#peerRunOutcomes = new PeerRunOutcomesJournal(
+                    this,
+                    this.#peerRunOutcomesOptions,
+                );
                 this.#peersStartupError = undefined;
             } catch (error) {
                 this.#peerEvents?.dispose();
                 this.#peerEvents = undefined;
+                this.#peerApprovals?.dispose();
+                this.#peerApprovals = undefined;
+                this.#peerRunOutcomes?.dispose();
+                this.#peerRunOutcomes = undefined;
                 this.#peersStartupError = describe(error);
                 this.#log(`Peers failed to start: ${this.#peersStartupError}`);
             }
@@ -1342,6 +1399,7 @@ export class PocketApp {
                     this.extensionCommands.task,
                     this.peerQueueTask,
                     this.peerSteerTask,
+                    this.peerWorkerFollowTask,
                 ],
                 // Core security hooks: isolate untrusted workspaces before tool execution, enforce peer
                 // payer isolation / live authorization / spend limits before provider requests/tools,
@@ -1433,6 +1491,42 @@ export class PocketApp {
                                         block: "Peer-requested turns cannot create external share questions.",
                                     };
                                 }
+
+                                if (
+                                    this.attribution
+                                        .peerRolesOf(api.conversationId)
+                                        .includes("agent")
+                                ) {
+                                    const args =
+                                        call.arguments !== null &&
+                                        typeof call.arguments === "object" &&
+                                        !Array.isArray(call.arguments)
+                                            ? (call.arguments as Record<string, unknown>)
+                                            : {};
+
+                                    if (
+                                        call.name === "team" &&
+                                        (args.action === "start" ||
+                                            args.on !== undefined ||
+                                            looksLikePeerAddress(args.to))
+                                    ) {
+                                        return {
+                                            block: "Remote peer workers cannot delegate sessions or use peer links.",
+                                        };
+                                    }
+
+                                    if (call.name === "subagent" && args.action === "spawn") {
+                                        return {
+                                            block: "Remote peer workers cannot spawn subagents.",
+                                        };
+                                    }
+
+                                    if (call.name === "approvals") {
+                                        return {
+                                            block: "Remote peer workers cannot approve or manage approvals.",
+                                        };
+                                    }
+                                }
                             }
 
                             if (
@@ -1447,8 +1541,10 @@ export class PocketApp {
                                         : {};
 
                                 if (
-                                    typeof args.cwd === "string" &&
-                                    this.workspaceScheme(args.cwd.trim()) !== undefined
+                                    (typeof args.cwd === "string" &&
+                                        this.workspaceScheme(args.cwd.trim()) !== undefined) ||
+                                    (typeof args.folder === "string" &&
+                                        this.workspaceScheme(args.folder.trim()) !== undefined)
                                 ) {
                                     return {
                                         block: "Peer-origin sessions cannot use remote or sandbox workspaces.",
@@ -1456,12 +1552,17 @@ export class PocketApp {
                                 }
 
                                 if (
-                                    call.name === "team" &&
-                                    args.action === "start" &&
-                                    args.on !== undefined
+                                    (call.name === "team" ||
+                                        call.name === "sessions" ||
+                                        call.name.startsWith("session_") ||
+                                        call.name === "approvals" ||
+                                        call.name === "repo_watch") &&
+                                    (args.on !== undefined ||
+                                        looksLikePeerAddress(args.to) ||
+                                        looksLikePeerAddress(args.handle))
                                 ) {
                                     return {
-                                        block: "Peer-origin sessions cannot start remote team sessions on other machines.",
+                                        block: "Peer-origin sessions cannot use remote peer machines.",
                                     };
                                 }
 
@@ -1469,6 +1570,38 @@ export class PocketApp {
                                     return {
                                         block: "Peer-origin sessions cannot use other peer links.",
                                     };
+                                }
+                            } else {
+                                const args =
+                                    call.arguments !== null &&
+                                    typeof call.arguments === "object" &&
+                                    !Array.isArray(call.arguments)
+                                        ? (call.arguments as Record<string, unknown>)
+                                        : {};
+
+                                if (
+                                    (args.on !== undefined ||
+                                        looksLikePeerAddress(args.to) ||
+                                        looksLikePeerAddress(args.handle)) &&
+                                    (call.name === "team" ||
+                                        call.name === "sessions" ||
+                                        call.name.startsWith("session_") ||
+                                        call.name === "approvals" ||
+                                        call.name === "repo_watch")
+                                ) {
+                                    const ancestry = inspectAncestryPeerOrigin(
+                                        Number(this.rootOf(api.conversationId)),
+                                        this.#sessions,
+                                    );
+
+                                    if (ancestry !== "none") {
+                                        return {
+                                            block:
+                                                ancestry === "peer_origin"
+                                                    ? "Descendants of peer-origin sessions cannot use remote peer machines."
+                                                    : "Session ancestry could not be verified safely for remote peer access.",
+                                        };
+                                    }
                                 }
                             }
 
@@ -1616,6 +1749,7 @@ export class PocketApp {
 
         this.background.startSweeping();
         await this.spend.load(conversations);
+        await this.#peerRunOutcomes?.loadAndRecover(storage);
 
         // An observer that throws is detached for good: one commit's error must not stop the app hearing of the rest.
         const commits = this.harness.observeCommits({
@@ -1750,6 +1884,10 @@ export class PocketApp {
 
                 if (live?.run !== undefined) {
                     this.#busy.set(id, live.run.taskId);
+                    this.#activeRunSubmissions.set(
+                        id,
+                        live.run.inputs.map((subId) => String(subId)),
+                    );
                     const started = await this.#storageEntryTime(storage, live.run.first);
 
                     if (started !== undefined) {
@@ -1823,6 +1961,16 @@ export class PocketApp {
         const abortedNow = new Set<ConversationId>();
         // The submissions this commit settled, and the conversations it touched: assistant turns wake after it.
         const settledNow = new Map<ConversationId, Set<number>>();
+        const settledDetailsNow = new Map<
+            ConversationId,
+            {
+                readonly id: number;
+                readonly status: "done" | "unanswered";
+                readonly entry?: number;
+                readonly answer?: number;
+                readonly requestId?: string;
+            }[]
+        >();
         const entryTimes = new Map<EntryId, number>();
         const touched = new Set<ConversationId>();
 
@@ -1850,6 +1998,22 @@ export class PocketApp {
 
                 settled.add(Number(change.value.id));
                 settledNow.set(change.value.conversationId, settled);
+                const details = settledDetailsNow.get(change.value.conversationId) ?? [];
+
+                details.push({
+                    id: Number(change.value.id),
+                    status: change.value.status,
+                    ...(change.value.entry === undefined
+                        ? {}
+                        : { entry: Number(change.value.entry) }),
+                    ...(change.value.status === "done"
+                        ? { answer: Number(change.value.answer) }
+                        : {}),
+                    ...(change.value.requestId === undefined
+                        ? {}
+                        : { requestId: change.value.requestId }),
+                });
+                settledDetailsNow.set(change.value.conversationId, details);
             }
 
             const text = failureText(change.value.status, change.value.reason, change.value.detail);
@@ -1869,7 +2033,12 @@ export class PocketApp {
                 change.record.kind === SpendDoc.definition.kind &&
                 change.kind === "change"
             ) {
-                this.spend.countedChanged(change.value as { people: Record<string, number> });
+                this.spend.countedChanged(
+                    change.value as {
+                        people: Record<string, number>;
+                        peerSessions?: Record<string, Record<string, number>>;
+                    },
+                );
                 alreadyPaid = true;
             }
         }
@@ -1946,7 +2115,28 @@ export class PocketApp {
                 }
 
                 if (
-                    this.#documentCommitted(change, failedNow, abortedNow, settledNow, entryTimes)
+                    change.record.kind === PeerWorkerProxiesDoc.definition.kind &&
+                    change.conversationId !== undefined
+                ) {
+                    this.spend.remoteSpendChanged(
+                        change.conversationId,
+                        change.kind === "change"
+                            ? (change.value as {
+                                  items?: Readonly<Record<string, { countedSpendUsd?: number }>>;
+                              })
+                            : null,
+                    );
+                }
+
+                if (
+                    this.#documentCommitted(
+                        change,
+                        failedNow,
+                        abortedNow,
+                        settledNow,
+                        settledDetailsNow,
+                        entryTimes,
+                    )
                 ) {
                     sessionsChanged = true;
                 }
@@ -2092,6 +2282,16 @@ export class PocketApp {
         failedNow: ReadonlyMap<ConversationId, string>,
         abortedNow: ReadonlySet<ConversationId>,
         settledNow: ReadonlyMap<ConversationId, ReadonlySet<number>>,
+        settledDetailsNow: ReadonlyMap<
+            ConversationId,
+            readonly {
+                readonly id: number;
+                readonly status: "done" | "unanswered";
+                readonly entry?: number;
+                readonly answer?: number;
+                readonly requestId?: string;
+            }[]
+        >,
         entryTimes: ReadonlyMap<EntryId, number>,
     ): boolean {
         const kind = change.record.kind;
@@ -2132,8 +2332,14 @@ export class PocketApp {
             const wasBusy = this.#busy.has(id);
             const busy = run !== undefined;
 
+            const previousRunSubmissions = this.#activeRunSubmissions.get(id) ?? [];
+
             if (run !== undefined) {
                 this.#busy.set(id, run.taskId);
+                this.#activeRunSubmissions.set(
+                    id,
+                    run.inputs.map((subId) => String(subId)),
+                );
 
                 if (!wasBusy) {
                     this.#runAt.set(id, Date.now());
@@ -2142,6 +2348,7 @@ export class PocketApp {
                 this.#readRunStart(id, run, entryTimes);
             } else {
                 this.#busy.delete(id);
+                this.#activeRunSubmissions.delete(id);
                 this.#runAt.delete(id);
                 this.#runFirst.delete(id);
             }
@@ -2179,6 +2386,61 @@ export class PocketApp {
 
                     this.#endedAt.set(id, at);
                     this.#endedBy.set(id, { at, settled: settledNow.get(id) ?? new Set() });
+
+                    // Persist durable terminal outcome for peerOrigin root sessions (7d / 500 per link).
+                    const peerOrigin = this.#sessions[String(id)]?.peerOrigin;
+
+                    if (
+                        peerOrigin !== undefined &&
+                        this.#sessions[String(id)]?.pip === undefined &&
+                        this.#peerRunOutcomes !== undefined
+                    ) {
+                        const details = settledDetailsNow.get(id) ?? [];
+                        const subIds =
+                            previousRunSubmissions.length > 0
+                                ? previousRunSubmissions
+                                : details.map((item) => String(item.id));
+                        let answerEntryId: number | undefined;
+                        let lastInputEntryId: number | undefined;
+
+                        for (const item of details) {
+                            if (item.answer !== undefined) {
+                                answerEntryId =
+                                    answerEntryId === undefined
+                                        ? item.answer
+                                        : Math.max(answerEntryId, item.answer);
+                            }
+
+                            if (item.entry !== undefined) {
+                                lastInputEntryId =
+                                    lastInputEntryId === undefined
+                                        ? item.entry
+                                        : Math.max(lastInputEntryId, item.entry);
+                            }
+                        }
+
+                        const isPeerAttributed =
+                            subIds.length > 0 &&
+                            subIds.every((subStr) => {
+                                const subNum = Number(subStr);
+                                const detailReq = details.find((d) => d.id === subNum)?.requestId;
+                                const reqId = detailReq ?? this.attribution.requestIdOf(subNum);
+                                const parsed = requestPerson(reqId);
+
+                                return parsed?.peer === true && parsed.linkId === peerOrigin.linkId;
+                            });
+
+                        this.#peerRunOutcomes.scheduleRecordRunEnded({
+                            sessionId: Number(id),
+                            linkId: peerOrigin.linkId,
+                            outcome,
+                            submissionIds: subIds,
+                            ...(answerEntryId === undefined ? {} : { answerEntryId }),
+                            ...(lastInputEntryId === undefined ? {} : { lastInputEntryId }),
+                            ...(stop === undefined ? {} : { stopBy: stop.by }),
+                            isPeerAttributed,
+                        });
+                    }
                 }
 
                 // For extensions (`host.on`): PiP's runs are its person's alone.
@@ -3732,6 +3994,7 @@ export class PocketApp {
         id: ConversationId,
         principalId: string | undefined,
         requiredScope?: PeerRequestOp,
+        requiredRole?: PeerRequestRole,
     ): boolean {
         if (!isPeerPrincipalId(principalId)) {
             return false;
@@ -3759,26 +4022,30 @@ export class PocketApp {
 
                       return activeScopes.length > 0 ? activeScopes : ["message"];
                   })();
+        const roles: readonly PeerRequestRole[] =
+            requiredRole !== undefined
+                ? [requiredRole]
+                : (() => {
+                      const activeRoles = this.attribution.peerRolesOf(id);
 
-        for (const scope of scopes) {
-            if (!hasPeerScope(principal, scope)) {
-                return false;
-            }
-        }
-
+                      return activeRoles.length > 0 ? activeRoles : ["person"];
+                  })();
         const root = this.rootOf(id);
         const subject = this.peerSessionSubject(root);
 
-        if (!evaluatePeerSessionAccess(principal, subject).allowed) {
-            return false;
-        }
-
-        if (
-            scopes.includes("start") &&
-            (subject.peerOrigin?.linkId !== principal.linkId ||
-                subject.peerOrigin?.principalId !== principal.id)
-        ) {
-            return false;
+        for (const role of roles) {
+            for (const scope of scopes) {
+                if (
+                    !evaluatePeerIncomingOperationAccess({
+                        principal,
+                        role,
+                        operation: scope,
+                        subject,
+                    }).allowed
+                ) {
+                    return false;
+                }
+            }
         }
 
         if (root !== id && this.workspaceScheme(this.cwdOf(id)) !== undefined) {
@@ -3815,6 +4082,7 @@ export class PocketApp {
         }
 
         const scope = this.attribution.peerScopeOf(id);
+        const role = this.attribution.peerRoleOf(id) ?? "person";
         const turnEntry = this.attribution.requesterEntryOf(id);
 
         if (scope === undefined || turnEntry === undefined) {
@@ -3830,7 +4098,7 @@ export class PocketApp {
         const linkId = principalId!.slice(PEER_PRINCIPAL_PREFIX.length);
         const link = service.getIncomingLink(linkId);
 
-        if (link === undefined || !this.canPeerRunConversation(id, principalId, scope)) {
+        if (link === undefined || !this.canPeerRunConversation(id, principalId, scope, role)) {
             return undefined;
         }
 
@@ -3838,13 +4106,14 @@ export class PocketApp {
             principalId: principalId!,
             peerId: link.peerId,
             scope,
+            role,
             turnEntry,
         });
     }
 
     /**
-     * Verify that the originally captured peer link, pinned peer identity, scope, target session,
-     * and active turn/payer are still authorized right now for a local Lancet Guard decision on B.
+     * Verify that the originally captured peer link, pinned peer identity, scope, role, target
+     * session, and active turn/payer are still authorized right now for a local Lancet Guard decision on B.
      */
     isPeerGuardAuthorized(id: ConversationId, pinned: PeerGuardContext | undefined): boolean {
         if (
@@ -3852,6 +4121,7 @@ export class PocketApp {
             this.rootOf(id) !== id ||
             !isPeerPrincipalId(pinned.principalId) ||
             (pinned.scope !== "start" && pinned.scope !== "message") ||
+            (pinned.role !== undefined && pinned.role !== "person" && pinned.role !== "agent") ||
             !Number.isSafeInteger(pinned.turnEntry) ||
             pinned.turnEntry < 0 ||
             typeof pinned.peerId !== "string" ||
@@ -3860,9 +4130,12 @@ export class PocketApp {
             return false;
         }
 
+        const pinnedRole: PeerRequestRole = pinned.role ?? "person";
+
         if (
             this.attribution.requesterOf(id) !== pinned.principalId ||
             this.attribution.peerScopeOf(id) !== pinned.scope ||
+            (this.attribution.peerRoleOf(id) ?? "person") !== pinnedRole ||
             this.attribution.requesterEntryOf(id) !== pinned.turnEntry
         ) {
             return false;
@@ -3889,7 +4162,7 @@ export class PocketApp {
             return false;
         }
 
-        return this.canPeerRunConversation(id, pinned.principalId, pinned.scope);
+        return this.canPeerRunConversation(id, pinned.principalId, pinned.scope, pinnedRole);
     }
 
     /**
@@ -5286,13 +5559,27 @@ export class PocketApp {
 
             await this.harness
                 .commit(async (tx) => {
-                    (await tx.doc(DecisionsDoc, conversationId)).calls[callId] = {
+                    const decisions = await tx.doc(DecisionsDoc, conversationId);
+
+                    decisions.calls[callId] = {
                         allow,
                         by: user.name,
                         userId: user.id,
                         at: Date.now(),
                         ...(request.form === undefined ? {} : { ask: true as const }),
                     };
+
+                    if (decisions.peerIntents !== undefined) {
+                        for (const [challenge, intent] of Object.entries(decisions.peerIntents)) {
+                            if (intent.approvalId === request.id || intent.callId === callId) {
+                                delete decisions.peerIntents[challenge];
+                            }
+                        }
+
+                        if (Object.keys(decisions.peerIntents).length === 0) {
+                            delete decisions.peerIntents;
+                        }
+                    }
                 }, context)
                 .catch((error: unknown) => this.#log(`decision not recorded: ${describe(error)}`));
         }
@@ -5592,7 +5879,12 @@ export class PocketApp {
             }
 
             const authorized = permit.ops.every((op) =>
-                this.canPeerRunConversation(permit.conversationId, permit.principalId, op),
+                this.canPeerRunConversation(
+                    permit.conversationId,
+                    permit.principalId,
+                    op,
+                    permit.role,
+                ),
             );
 
             if (!authorized) {
@@ -5654,6 +5946,7 @@ export class PocketApp {
             const live = await this.harness.snapshot(LiveDoc, id, hookContext);
             const inputs = live?.run?.inputs ?? [];
             const peerOpsByPrincipal = new Map<string, Set<PeerRequestOp>>();
+            const peerRolesByPrincipal = new Map<string, Set<PeerRequestRole>>();
             let hasLocal = false;
             let localPayer: string | undefined;
 
@@ -5667,9 +5960,13 @@ export class PocketApp {
 
                 if (person?.peer === true) {
                     const ops = peerOpsByPrincipal.get(person.userId) ?? new Set<PeerRequestOp>();
+                    const roles =
+                        peerRolesByPrincipal.get(person.userId) ?? new Set<PeerRequestRole>();
 
                     ops.add(person.peerOp);
+                    roles.add(person.peerRole);
                     peerOpsByPrincipal.set(person.userId, ops);
+                    peerRolesByPrincipal.set(person.userId, roles);
                 } else {
                     hasLocal = true;
 
@@ -5689,6 +5986,19 @@ export class PocketApp {
             if (peerOpsByPrincipal.size === 1) {
                 const [firstPeer] = peerOpsByPrincipal.entries();
                 const [principalId, ops] = firstPeer!;
+                const roles = peerRolesByPrincipal.get(principalId) ?? new Set<PeerRequestRole>();
+
+                if (roles.size !== 1) {
+                    const reason =
+                        "Mixed person and agent peer inputs cannot share a model request.";
+
+                    await deny(
+                        reason,
+                        this.#stopUnauthorizedGeneration(id, taskId, reason, principalId),
+                    );
+                }
+
+                const [role] = roles;
                 const linkId = principalId.slice(PEER_PRINCIPAL_PREFIX.length);
                 const service = this.peerService();
                 const link =
@@ -5697,7 +6007,7 @@ export class PocketApp {
                         : undefined;
                 const authorized =
                     link !== undefined &&
-                    [...ops].every((op) => this.canPeerRunConversation(id, principalId, op));
+                    [...ops].every((op) => this.canPeerRunConversation(id, principalId, op, role));
 
                 if (!authorized || service === undefined || link === undefined) {
                     const reason =
@@ -5727,6 +6037,7 @@ export class PocketApp {
                         linkId,
                         principalId,
                         callerPeerId: link!.peerId,
+                        role: role!,
                         ops: [...ops],
                         service: service!,
                         generation: service!.generation,
@@ -6334,11 +6645,71 @@ export class PocketApp {
         return this.peersEnabled ? this.#peerEvents : undefined;
     }
 
-    /** Immutable `peerOrigin` stamp for a session or any of its subagent descendants, if any. */
+    /** Active B-side human approval relay bridge when Peers is enabled, or `undefined` when off. */
+    peerApprovals(): PeerApprovalsBridge | undefined {
+        return this.peersEnabled ? this.#peerApprovals : undefined;
+    }
+
+    /** Active durable B-side peer run-outcomes journal when Peers is enabled, or `undefined` when off. */
+    peerRunOutcomes(): PeerRunOutcomesJournal | undefined {
+        return this.peersEnabled ? this.#peerRunOutcomes : undefined;
+    }
+
+    /** Immutable `peerOrigin` stamp for a session, its subagents, or any fork/linked ancestor. */
     peerOriginOf(id: ConversationId): PeerOrigin | undefined {
         const root = this.rootOf(id);
+        const direct =
+            this.#sessions[String(root)]?.peerOrigin ?? this.#sessions[String(id)]?.peerOrigin;
 
-        return this.#sessions[String(root)]?.peerOrigin ?? this.#sessions[String(id)]?.peerOrigin;
+        if (direct !== undefined) {
+            return direct;
+        }
+
+        const visited = new Set<number>([Number(root), Number(id)]);
+        const queue: number[] = [];
+        const startMeta = this.#sessions[String(root)] ?? this.#sessions[String(id)];
+
+        if (startMeta?.linkedFrom !== undefined) {
+            queue.push(startMeta.linkedFrom.id);
+        }
+
+        if (startMeta?.forkedFrom !== undefined) {
+            queue.push(startMeta.forkedFrom.id);
+        }
+
+        let hops = 0;
+
+        while (queue.length > 0 && hops < 64) {
+            const nextId = queue.shift()!;
+
+            hops += 1;
+
+            if (visited.has(nextId)) {
+                continue;
+            }
+
+            visited.add(nextId);
+
+            const ancestor = this.#sessions[String(nextId)];
+
+            if (ancestor === undefined) {
+                continue;
+            }
+
+            if (ancestor.peerOrigin !== undefined) {
+                return ancestor.peerOrigin;
+            }
+
+            if (ancestor.linkedFrom !== undefined) {
+                queue.push(ancestor.linkedFrom.id);
+            }
+
+            if (ancestor.forkedFrom !== undefined) {
+                queue.push(ancestor.forkedFrom.id);
+            }
+        }
+
+        return undefined;
     }
 
     /** True iff `id` (or its root session) originated from a peer link. */
@@ -6477,6 +6848,76 @@ export class PocketApp {
         });
     }
 
+    /** Verify B's managed `worktrees/` destination confinement and private permissions (`0700`). */
+    peerWorktreeDestinationSafety(): WorktreeDestinationSafety {
+        return checkWorktreeDestinationSafety(this.managedStorage);
+    }
+
+    /**
+     * Advertised capabilities for `GET /peer/v1/descriptor`.
+     * Keeps `peer.worktree.v1` OFF whenever B's managed worktree destination safety cannot be guaranteed.
+     */
+    peerAdvertisedCapabilities(): readonly string[] {
+        if (this.peerWorktreeDestinationSafety().safe) {
+            return DEFAULT_LOCAL_PEER_CAPABILITIES;
+        }
+
+        return Object.freeze(
+            DEFAULT_LOCAL_PEER_CAPABILITIES.filter((cap) => cap !== PEER_CAPABILITY_WORKTREE_V1),
+        );
+    }
+
+    /** Verify that a B-managed peer worktree folder stays pinned inside `ManagedStorage`'s `worktrees/` root. */
+    verifyPeerWorktreeFolder(worktree: Pick<Worktree, "path">): string {
+        const safety = this.peerWorktreeDestinationSafety();
+
+        if (!safety.safe) {
+            throw new PeerProtocolError(
+                "STORAGE_DAMAGED",
+                503,
+                "Worktree destination safety cannot be guaranteed on this server.",
+            );
+        }
+
+        const name = basename(worktree.path);
+
+        if (
+            !name ||
+            name === "." ||
+            name === ".." ||
+            (worktree.path !== join(this.dataDir, "worktrees", name) &&
+                worktree.path !== join(safety.root, name))
+        ) {
+            throw new PeerProtocolError(
+                "FOLDER_FORBIDDEN",
+                403,
+                "Worktree path is outside the managed worktrees directory.",
+            );
+        }
+
+        let verified: string | undefined;
+
+        try {
+            verified = this.managedStorage.folder("worktrees", name);
+        } catch {
+            throw new PeerProtocolError(
+                "STORAGE_DAMAGED",
+                503,
+                "Managed worktree directory identity could not be verified.",
+            );
+        }
+
+        if (verified === undefined) {
+            throw new PeerProtocolError(
+                "FOLDER_FORBIDDEN",
+                403,
+                "Managed worktree directory is missing.",
+            );
+        }
+
+        return verified;
+    }
+
     /** Explicit owner-configured startup local folder bindings for peer `start` scope (default-deny: empty). */
     peerFolderBindings(): ReadonlyMap<string, string> {
         this.#peerFolderBindingsCache ??= validatePeerFolderBindings(this.#rawPeerFolderBindings, {
@@ -6567,6 +7008,15 @@ export class PocketApp {
 
         this.#peerEvents?.dispose();
         this.#peerEvents = new PeerEventFeed(this);
+        this.#peerApprovals?.dispose();
+        this.#peerApprovals = new PeerApprovalsBridge(this);
+        this.#peerRunOutcomes?.dispose();
+        this.#peerRunOutcomes = new PeerRunOutcomesJournal(this, this.#peerRunOutcomesOptions);
+
+        if (this.harness !== undefined) {
+            void this.#peerRunOutcomes.loadAndRecover().catch(() => {});
+        }
+
         this.#peersStartupError = undefined;
         this.#pinPeerFolderBindingsIfPossible();
         void this.#refreshClients((user) => user.role === "owner");
@@ -6618,6 +7068,8 @@ export class PocketApp {
         }
 
         this.#peerEvents?.abortLinkPollers(updated.linkId);
+        this.#peerApprovals?.invalidateLink(updated.linkId);
+        this.#peerRunOutcomes?.abortLinkPollers(updated.linkId);
 
         const cleanupFailures: ("queue_prune" | "pending_recovery")[] = [];
 
@@ -6719,6 +7171,8 @@ export class PocketApp {
         }
 
         this.#peerEvents?.abortLinkPollers(linkId);
+        this.#peerApprovals?.invalidateLink(linkId);
+        this.#peerRunOutcomes?.abortLinkPollers(linkId);
 
         let stoppedRuns = 0;
         let failedRunStops = 0;
@@ -6748,6 +7202,8 @@ export class PocketApp {
                 const recovered = await this.#recoverPendingPeerMutationsIfAny(linkId, {
                     waitForTask: false,
                 });
+
+                await this.#peerRunOutcomes?.retireLink(linkId);
 
                 if (!recovered) {
                     cleanupFailures.push("pending_recovery");
@@ -6834,6 +7290,8 @@ export class PocketApp {
         if (expired.incoming.length > 0) {
             for (const link of expired.incoming) {
                 this.#peerEvents?.abortLinkPollers(link.linkId);
+                this.#peerApprovals?.invalidateLink(link.linkId);
+                this.#peerRunOutcomes?.abortLinkPollers(link.linkId);
             }
 
             await this.#trackPeerLifecycleOp(async () => {
@@ -6842,6 +7300,7 @@ export class PocketApp {
                     await this.#recoverPendingPeerMutationsIfAny(link.linkId, {
                         waitForTask: false,
                     });
+                    await this.#peerRunOutcomes?.retireLink(link.linkId);
                 }
             });
         }
@@ -6857,7 +7316,12 @@ export class PocketApp {
             this.#peersStartupError = undefined;
             this.#peerEvents?.dispose();
             this.#peerEvents = undefined;
+            this.#peerApprovals?.dispose();
+            this.#peerApprovals = undefined;
+            this.#peerRunOutcomes?.dispose();
+            this.#peerRunOutcomes = undefined;
             this.#peerClient?.clearCaches();
+            this.peerAgentRead.clear();
             this.#peers?.disable();
             void this.#refreshClients((user) => user.role === "owner");
         }
@@ -6917,9 +7381,17 @@ export class PocketApp {
                 return true;
             }
 
-            let hasPending = false;
+            let hasPending =
+                snapshot.stagedWorktrees !== undefined &&
+                Object.values(snapshot.stagedWorktrees).some(
+                    (entry) => linkId === undefined || entry.linkId === linkId,
+                );
 
             for (const [entryLinkId, state] of Object.entries(snapshot.links)) {
+                if (hasPending) {
+                    break;
+                }
+
                 if (linkId !== undefined && entryLinkId !== linkId) {
                     continue;
                 }
@@ -6963,6 +7435,10 @@ export class PocketApp {
         if (event.kind === "service.disabled") {
             this.#peerEvents?.dispose();
             this.#peerEvents = undefined;
+            this.#peerApprovals?.dispose();
+            this.#peerApprovals = undefined;
+            this.#peerRunOutcomes?.dispose();
+            this.#peerRunOutcomes = undefined;
             void this.#trackPeerLifecycleOp(async () => {
                 if (this.peersEnabled || this.#peers?.generation !== event.generation) {
                     return;
@@ -6985,6 +7461,9 @@ export class PocketApp {
 
         if (event.kind === "service.faulted") {
             this.#peerEvents?.abortAllPollers();
+            this.#peerApprovals?.dispose();
+            this.#peerApprovals = undefined;
+            this.#peerRunOutcomes?.abortAllPollers();
             void this.#trackPeerLifecycleOp(async () => {
                 if (
                     this.#peers?.generation !== event.generation ||
@@ -7013,6 +7492,8 @@ export class PocketApp {
 
         if (event.kind === "link.narrowed" || event.kind === "link.revoked") {
             this.#peerEvents?.abortLinkPollers(event.linkId);
+            this.#peerApprovals?.invalidateLink(event.linkId);
+            this.#peerRunOutcomes?.abortLinkPollers(event.linkId);
 
             if (!this.#explicitPeerLifecycleLinks.has(event.linkId)) {
                 void this.#trackPeerLifecycleOp(async () => {
@@ -7021,6 +7502,10 @@ export class PocketApp {
                     }
 
                     await pruneInvalidPeerQueues(this, { linkId: event.linkId });
+
+                    if (event.kind === "link.revoked") {
+                        await this.#peerRunOutcomes?.retireLink(event.linkId);
+                    }
                 });
             }
 
@@ -7029,6 +7514,8 @@ export class PocketApp {
 
         if (event.kind === "link.expired") {
             this.#peerEvents?.abortLinkPollers(event.linkId);
+            this.#peerApprovals?.invalidateLink(event.linkId);
+            this.#peerRunOutcomes?.abortLinkPollers(event.linkId);
 
             if (!this.#inExplicitPeerExpiry) {
                 void this.#trackPeerLifecycleOp(async () => {
@@ -7037,6 +7524,7 @@ export class PocketApp {
                     }
 
                     await pruneInvalidPeerQueues(this, { linkId: event.linkId });
+                    await this.#peerRunOutcomes?.retireLink(event.linkId);
 
                     if (event.triggeredByTimer && this.#peers?.generation === event.generation) {
                         await this.#recoverPendingPeerMutationsIfAny(event.linkId, {
@@ -7053,7 +7541,10 @@ export class PocketApp {
             let displayName = "Pi Pocket";
 
             try {
-                displayName = validatePeerDisplayName(hostname(), "Server display name");
+                displayName = validatePeerDisplayName(
+                    this.#peerDisplayName ?? hostname(),
+                    "Server display name",
+                );
             } catch {
                 // Fall back to a safe one-line default if the OS hostname contains invalid chars.
             }
@@ -7071,6 +7562,8 @@ export class PocketApp {
                         checkLocalDirectory: (path) => this.workspace.checkDirectory(path),
                     }),
                 defaultFolderBindings: () => this.configuredPeerFolderBindings(),
+                fallbackStartupFolderBindings: () => this.peerFolderBindings(),
+                inspectWorktreeRepoRoot: (dir) => inspectEligibleLocalGitRepoRootSync(dir).eligible,
                 onLifecycleEvent: (event) => this.#onPeerLifecycleEvent(event),
             });
         }
@@ -7079,6 +7572,11 @@ export class PocketApp {
     }
 
     // ─── Shutdown ───────────────────────────────────────────────────────────
+
+    /** Whether `close()` has started tearing down this server. */
+    get isClosing(): boolean {
+        return this.#closingStarted;
+    }
 
     close(): Promise<void> {
         this.#closingStarted = true;
@@ -7117,7 +7615,13 @@ export class PocketApp {
             this.localClassifier.close();
             this.#peerEvents?.dispose();
             this.#peerEvents = undefined;
+            this.#peerApprovals?.dispose();
+            this.#peerApprovals = undefined;
+            await this.#peerRunOutcomes?.flushPendingWrites();
+            this.#peerRunOutcomes?.dispose();
+            this.#peerRunOutcomes = undefined;
             this.#peerClient?.clearCaches();
+            this.peerAgentRead.clear();
             this.#peers?.dispose();
 
             // Modules' cleanups may wait (closing a connection), but not for long: the rest must close too.

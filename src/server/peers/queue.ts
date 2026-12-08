@@ -48,11 +48,11 @@ import { type PeerRequestOp, requestPerson } from "../requests.ts";
 import { canRequeue } from "../resend.ts";
 import {
     createPeerPrincipal,
-    evaluatePeerSessionAccess,
-    hasPeerScope,
+    evaluatePeerIncomingOperationAccess,
     resolvePeerAllowedModels,
 } from "./fence.ts";
 import { type PeerId, peerIdsEqual } from "./identity.ts";
+import type { PeerCallerRole } from "./wire.ts";
 import {
     DEFAULT_MAX_PEER_QUEUE_BATCH_SCAN,
     DEFAULT_MAX_PEER_QUEUE_BYTES_PER_CONVERSATION,
@@ -83,6 +83,7 @@ export interface VerifiedActivePeerRun {
     readonly linkId: string;
     readonly principalId: string;
     readonly callerPeerId: PeerId;
+    readonly role: PeerCallerRole;
     readonly ops: readonly PeerRequestOp[];
 }
 
@@ -200,6 +201,7 @@ export async function verifyExclusivePeerRunInTx(
             readonly linkId: string;
             readonly principalId: string;
             readonly callerPeerId: string;
+            readonly role?: PeerCallerRole;
         };
         readonly requireAfterToolsPhase?: boolean;
     } = {},
@@ -241,6 +243,7 @@ export async function verifyExclusivePeerRunInTx(
 
     let activeLinkId: string | undefined;
     let activePrincipalId: string | undefined;
+    let activeRole: PeerCallerRole | undefined;
     const ops = new Set<PeerRequestOp>();
 
     for (const submissionId of run.inputs) {
@@ -264,21 +267,27 @@ export async function verifyExclusivePeerRunInTx(
         if (activeLinkId === undefined) {
             activeLinkId = person.linkId;
             activePrincipalId = person.userId;
-        } else if (person.linkId !== activeLinkId || person.userId !== activePrincipalId) {
+            activeRole = person.peerRole;
+        } else if (
+            person.linkId !== activeLinkId ||
+            person.userId !== activePrincipalId ||
+            person.peerRole !== activeRole
+        ) {
             return undefined;
         }
 
         ops.add(person.peerOp);
     }
 
-    if (activeLinkId === undefined || activePrincipalId === undefined) {
+    if (activeLinkId === undefined || activePrincipalId === undefined || activeRole === undefined) {
         return undefined;
     }
 
     if (
         options.expected !== undefined &&
         (activeLinkId !== options.expected.linkId ||
-            activePrincipalId !== options.expected.principalId)
+            activePrincipalId !== options.expected.principalId ||
+            (options.expected.role !== undefined && activeRole !== options.expected.role))
     ) {
         return undefined;
     }
@@ -301,6 +310,7 @@ export async function verifyExclusivePeerRunInTx(
         linkId: activeLinkId,
         principalId: activePrincipalId,
         callerPeerId: link.peerId,
+        role: activeRole,
         ops: [...ops],
     };
 }
@@ -494,8 +504,9 @@ export function isPeerQueuedItemAuthorizedInTx(
     }
 
     const principal = createPeerPrincipal(link);
+    const itemRole: PeerCallerRole = item.role ?? "person";
 
-    if (principal.id !== item.principalId || !hasPeerScope(principal, item.op)) {
+    if (principal.id !== item.principalId) {
         return false;
     }
 
@@ -528,14 +539,13 @@ export function isPeerQueuedItemAuthorizedInTx(
         peerOrigin: meta.peerOrigin,
     };
 
-    if (!evaluatePeerSessionAccess(principal, subject).allowed) {
-        return false;
-    }
-
     if (
-        item.op === "start" &&
-        (meta.peerOrigin?.linkId !== principal.linkId ||
-            meta.peerOrigin?.principalId !== principal.id)
+        !evaluatePeerIncomingOperationAccess({
+            principal,
+            role: itemRole,
+            operation: item.op,
+            subject,
+        }).allowed
     ) {
         return false;
     }
@@ -789,7 +799,12 @@ export function createPeerSteerTask(app: PocketApp): PeerSteerTask {
                     const activeRunAuthorized =
                         verifiedRun !== undefined &&
                         verifiedRun.ops.every((op) =>
-                            app.canPeerRunConversation(cid, verifiedRun.principalId, op),
+                            app.canPeerRunConversation(
+                                cid,
+                                verifiedRun.principalId,
+                                op,
+                                verifiedRun.role,
+                            ),
                         ) &&
                         app.spend.heldBack(cid, verifiedRun.principalId) === undefined;
                     const modes = readQueueModes(app);
@@ -815,6 +830,7 @@ export function createPeerSteerTask(app: PocketApp): PeerSteerTask {
                         const matchesActiveRun =
                             activeRunAuthorized &&
                             item.op === "message" &&
+                            (item.role ?? "person") === verifiedRun.role &&
                             item.linkId === verifiedRun.linkId &&
                             item.principalId === verifiedRun.principalId &&
                             safePeerIdsEqual(item.callerPeerId, verifiedRun.callerPeerId);
@@ -981,7 +997,8 @@ export function createPeerQueueTask(app: PocketApp): PeerQueueTask {
 
                                 if (
                                     next.linkId !== item.linkId ||
-                                    next.callerPeerId !== item.callerPeerId
+                                    next.callerPeerId !== item.callerPeerId ||
+                                    (next.role ?? "person") !== (item.role ?? "person")
                                 ) {
                                     break;
                                 }

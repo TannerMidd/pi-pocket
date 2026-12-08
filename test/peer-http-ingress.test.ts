@@ -287,16 +287,20 @@ describe("M3 slice 2b.1: PocketApp lifecycle, owner management, and /peer/v1/* i
 
         const desc = (await descRes.json()) as { peerId: string; capabilities: string[] };
 
+        const worktreeSafe = app1.peerWorktreeDestinationSafety().safe;
+        const expectedCapabilities = worktreeSafe
+            ? [...PEER_ADVERTISED_CAPABILITIES]
+            : PEER_ADVERTISED_CAPABILITIES.filter((cap) => cap !== "peer.worktree.v1");
+
+        assert.equal(worktreeSafe, process.platform !== "win32");
         assert.equal(desc.peerId, id1.id);
-        assert.deepEqual(desc.capabilities, [...PEER_ADVERTISED_CAPABILITIES]);
+        assert.deepEqual(desc.capabilities, expectedCapabilities);
+        assert.deepEqual(desc.capabilities, [...app1.peerAdvertisedCapabilities()]);
         assert.equal(desc.capabilities.includes(PEER_CAPABILITY_SESSIONS_V1), true);
-        assert.equal(
-            desc.capabilities.some(
-                (cap) =>
-                    cap.includes("worktree") || cap.includes("approve") || cap.includes("agent"),
-            ),
-            false,
-        );
+        assert.equal(desc.capabilities.includes("peer.agent.read.v1"), true);
+        assert.equal(desc.capabilities.includes("peer.agent.orchestrate.v1"), true);
+        assert.equal(desc.capabilities.includes("peer.approve.v1"), true);
+        assert.equal(desc.capabilities.includes("peer.worktree.v1"), worktreeSafe);
         assert.equal("version" in desc, false);
 
         // Restart PocketApp -> still enabled with same identity

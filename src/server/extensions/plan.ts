@@ -16,6 +16,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { PlanDoc } from "../docs.ts";
 import type { PocketHost } from "../host.ts";
+import { isPeerWorkerAddress } from "../peers/agent-read.ts";
 import { BUILT_IN_TOOLS } from "../reload.ts";
 
 const PLANNING = `Plan mode is on. Read and explore, then propose a plan; change nothing yet. You can use read, artifact, read-only actions of team (list, read), memory (list), schedule (list), background (list, jobs, output, runtime), and design_system (read, validate), the browser to look at pages (not to click, type, or run scripts in them), and bash for simple read-only commands such as ls, cat, grep, find, and git status/log/diff/show, without redirects, globs, variables, or command substitution, and tools marked read-only. Subagents inherit plan mode and can explore under the same restrictions. Writing, editing, and other commands are blocked until a person approves the plan. End your answer with the plan as a short numbered list.`;
@@ -285,8 +286,19 @@ export function blockedInPlanMode(
         return undefined;
     }
 
-    // Read-only inspection actions on built-in tools (keeping write/start/send/mutate actions blocked).
-    if (tool === "team" && (args.action === "list" || args.action === "read")) {
+    // Read-only inspection actions on built-in tools; safe-direction stop in plan mode applies ONLY to
+    // owned remote peer workers (`peerw:...`), where `peerAgentSessions.stop` and B's mutation transaction
+    // enforce exact controlled-run verification. Local `team stop` and local `session_stop` remain blocked.
+    if (
+        tool === "team" &&
+        (args.action === "list" ||
+            args.action === "read" ||
+            (args.action === "stop" && isPeerWorkerAddress(args.to)))
+    ) {
+        return undefined;
+    }
+
+    if (tool === "session_stop" && isPeerWorkerAddress(args.handle)) {
         return undefined;
     }
 

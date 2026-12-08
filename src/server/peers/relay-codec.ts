@@ -16,6 +16,21 @@
  *   with `link.ceiling.scopes`, discovered folders intersect with `link.ceiling.folders`, and
  *   discovered models intersect with `link.ceiling.models`.
  */
+import type { PeerRunStopBy } from "../docs.ts";
+import type { HiddenValues } from "../hidden.ts";
+import {
+    computePeerApprovalPayloadHash,
+    evaluateExactSafeApprovalDisplay,
+    PEER_APPROVAL_LOCAL_ONLY_REASONS,
+    PEER_APPROVAL_TOOLS,
+    type PeerApprovalDecideRequest,
+    type PeerApprovalDecideResponse,
+    type PeerApprovalDecision,
+    type PeerApprovalItem,
+    type PeerApprovalLocalOnlyReason,
+    type PeerApprovalsListResponse,
+    type PeerApprovalTool,
+} from "./approvals.ts";
 import {
     parsePeerOperationKey,
     type PeerArchivePayload,
@@ -24,31 +39,30 @@ import {
     type PeerMessageRequest,
     type PeerStartPayload,
     type PeerStartRequest,
+    type PeerStopPayload,
     type PeerStopRequest,
     validatePeerArchivePayload,
     validatePeerMessagePayload,
     validatePeerStartPayload,
+    validatePeerStopPayload,
     validatePositiveSessionId,
 } from "./admission-codec.ts";
-import {
-    PEER_CAPABILITY_EVENTS_V1,
-    PEER_CAPABILITY_FENCE_V1,
-    PEER_CAPABILITY_READ_V1,
-    PEER_CAPABILITY_SESSIONS_V1,
-    PEER_CAPABILITY_SPEND_V1,
-    type PeerCeiling,
-} from "./descriptor.ts";
-import { normalizePeerEndpoint } from "./endpoint.ts";
-import type { PeerFolderDescriptor } from "./fence.ts";
+import { negotiatePeerCapabilities, type PeerCeiling } from "./descriptor.ts";
+import { normalizePeerEndpoint, type PeerHeaderMap } from "./endpoint.ts";
+import { isSafePeerWorktreeBranch, type PeerFolderDescriptor } from "./fence.ts";
 import type { PeerId } from "./identity.ts";
 import {
     assertAllowedKeys,
     assertSafeNonNegativeInt,
     FORBIDDEN_PEER_TEXT,
+    isLowerHex64,
     isPlainRecord,
     MAX_EVENT_BYTES,
     MAX_FOLDERS,
     MAX_MODELS,
+    MAX_PEER_APPROVAL_DECIDE_RESPONSE_BYTES,
+    MAX_PEER_APPROVALS_LIST,
+    MAX_PEER_APPROVALS_RESPONSE_BYTES,
     MAX_PEER_CURSOR_LENGTH,
     MAX_PEER_DISCOVERY_RESPONSE_BYTES,
     MAX_PEER_ENTRIES_PAGE,
@@ -56,6 +70,7 @@ import {
     MAX_PEER_ERROR_RESPONSE_BYTES,
     MAX_PEER_EVENTS_PAGE,
     MAX_PEER_MUTATION_RESPONSE_BYTES,
+    MAX_PEER_RETRY_AFTER_MS,
     MAX_PEER_SESSIONS_LIST,
     MAX_PEER_SPEND_RESPONSE_BYTES,
     MAX_RESPONSE_BYTES,
@@ -79,6 +94,7 @@ import {
     type PeerFoldersResponse,
     type PeerModelDescriptor,
     type PeerModelsResponse,
+    type PeerSessionSpendPoint,
     type PeerSessionsListResponse,
     type PeerSessionSummary,
     type PeerStateEvent,
@@ -111,8 +127,26 @@ const SESSION_SUMMARY_KEYS = new Set([
     "step",
     "failure",
     "endedAt",
+    "activeRunSubmissionIds",
+    "spendUsd",
+    "stopBy",
+    "worktreeBranch",
 ]);
 const SESSION_STATUSES = new Set<string>(["working", "waiting", "failed", "stopped", "idle"]);
+const STOP_BY_VALUES = new Set<string>([
+    "person",
+    "lead",
+    "spend",
+    "interrupt",
+    "access",
+    "deadline",
+    "unknown",
+]);
+const POSITIVE_INT_STRING_RE = /^[1-9][0-9]{0,14}$/;
+const MAX_SUBMISSION_IDS_PER_EVENT = 32;
+const MAX_SESSION_SPEND_POINTS = 100;
+const MAX_FINAL_TEXT_CHARS = 6_000;
+const MAX_FINAL_TEXT_BYTES = 24 * 1024;
 
 const ENTRIES_RESPONSE_KEYS = new Set(["sessionId", "entries", "nextAfter", "hasMore"]);
 const USER_ENTRY_KEYS = new Set(["id", "kind", "text", "truncated", "hasAttachments", "at"]);
@@ -140,7 +174,8 @@ const TOOL_SUMMARY_ENTRY_KEYS = new Set([
 const NOTICE_ENTRY_KEYS = new Set(["id", "kind", "category", "text", "truncated", "at"]);
 const NOTICE_CATEGORIES = new Set<string>(["compaction", "reset", "note", "command", "shell"]);
 
-const EVENTS_RESPONSE_KEYS = new Set(["events", "nextCursor", "hasMore", "reset"]);
+const EVENTS_RESPONSE_KEYS = new Set(["events", "nextCursor", "hasMore", "reset", "sessionSpend"]);
+const SESSION_SPEND_POINT_KEYS = new Set(["sessionId", "spendUsd"]);
 const EVENT_ITEM_KEYS = new Set([
     "seq",
     "type",
@@ -150,6 +185,13 @@ const EVENT_ITEM_KEYS = new Set([
     "archived",
     "outcome",
     "failure",
+    "entryId",
+    "submissionIds",
+    "stopBy",
+    "finalText",
+    "finalTextTruncated",
+    "runCostUsd",
+    "sessionSpendUsd",
 ]);
 const EVENT_TYPES = new Set<string>([
     "session.created",
@@ -162,7 +204,7 @@ const EVENT_TYPES = new Set<string>([
 const EVENT_OUTCOMES = new Set<string>(["done", "failed", "aborted"]);
 
 const FOLDERS_RESPONSE_KEYS = new Set(["folders"]);
-const FOLDER_ITEM_KEYS = new Set(["label"]);
+const FOLDER_ITEM_KEYS = new Set(["label", "worktree"]);
 const MODELS_RESPONSE_KEYS = new Set(["models"]);
 const MODEL_ITEM_KEYS = new Set(["id", "provider", "modelId", "name"]);
 const SPEND_RESPONSE_KEYS = new Set([
@@ -177,7 +219,7 @@ const SPEND_RESPONSE_KEYS = new Set([
     "observedAt",
 ]);
 
-const START_REPLY_KEYS = new Set(["op", "sessionId", "submissionId", "status"]);
+const START_REPLY_KEYS = new Set(["op", "sessionId", "submissionId", "status", "worktreeBranch"]);
 const MESSAGE_REPLY_KEYS = new Set(["op", "sessionId", "submissionId", "status"]);
 const STOP_REPLY_KEYS = new Set(["op", "sessionId", "stopped", "withdrawn", "status"]);
 const ARCHIVE_REPLY_KEYS = new Set(["op", "sessionId", "archived", "repeating", "status"]);
@@ -193,7 +235,11 @@ const RELAY_START_INPUT_KEYS = new Set([
     "worktree",
 ]);
 const RELAY_MESSAGE_INPUT_KEYS = new Set(["operationKey", "text", "mode"]);
-const RELAY_STOP_INPUT_KEYS = new Set(["operationKey"]);
+const RELAY_STOP_INPUT_KEYS = new Set([
+    "operationKey",
+    "expectedSubmissionIds",
+    "requireControlledRun",
+]);
 const RELAY_ARCHIVE_INPUT_KEYS = new Set(["operationKey", "archived"]);
 
 /** Safe locally synthesized link to open the remote Pi Pocket or one session in B's own origin (rule 49). */
@@ -215,8 +261,8 @@ export interface PeerEffectiveActions {
     readonly canMessage: boolean;
     readonly canStop: boolean;
     readonly canArchive: boolean;
-    readonly canApprove: false;
-    readonly canWorktree: false;
+    readonly canApprove: boolean;
+    readonly canWorktree: boolean;
 }
 
 /** Narrow typed B-observed per-link spend and limit-usage DTO (never confuses cap with actual spend). */
@@ -249,6 +295,7 @@ export interface RelayedPeerSessionSummary extends PeerSessionSummary {
         readonly canMessage: boolean;
         readonly canStop: boolean;
         readonly canArchive: boolean;
+        readonly canApprove: boolean;
     };
 }
 
@@ -257,6 +304,7 @@ export interface ParsedPeerStartReply {
     readonly sessionId: number;
     readonly submissionId?: string;
     readonly status: PeerMutationOutcomeStatus;
+    readonly worktreeBranch?: string;
 }
 
 export interface ParsedPeerMessageReply {
@@ -451,6 +499,17 @@ const REMOTE_ERROR_MAP: Readonly<
         status: 409,
         message: "Remote peer cancelled the wait.",
     },
+    APPROVAL_STALE: {
+        code: "APPROVAL_STALE",
+        status: 409,
+        message: "That approval is no longer pending on the remote peer.",
+    },
+    APPROVAL_LOCAL_ONLY: {
+        code: "APPROVAL_LOCAL_ONLY",
+        status: 409,
+        message:
+            "This approval cannot be displayed safely in full here and must be answered on the remote peer.",
+    },
 });
 
 /** Fail-closed helper for any malformed or policy-violating reply from B (even when signed). */
@@ -599,48 +658,25 @@ export function computePeerEffectiveActions(
     ceiling: PeerCeiling,
     capabilities: readonly string[] | null,
 ): PeerEffectiveActions {
-    if (capabilities === null) {
-        return Object.freeze({
-            hasFenceCapability: false,
-            capabilitiesKnown: false,
-            canList: false,
-            canRead: false,
-            canEvents: false,
-            canSpend: false,
-            canStart: false,
-            canMessage: false,
-            canStop: false,
-            canArchive: false,
-            canApprove: false,
-            canWorktree: false,
-        });
-    }
-
-    const capSet = new Set(capabilities);
-    const hasFenceCapability = capSet.has(PEER_CAPABILITY_FENCE_V1);
-    const hasRead = hasFenceCapability && capSet.has(PEER_CAPABILITY_READ_V1);
-    const hasEvents = hasFenceCapability && capSet.has(PEER_CAPABILITY_EVENTS_V1);
-    const hasSpend = hasFenceCapability && capSet.has(PEER_CAPABILITY_SPEND_V1);
-    const hasSessions = hasFenceCapability && capSet.has(PEER_CAPABILITY_SESSIONS_V1);
-    const scopes = new Set(ceiling.scopes);
+    const negotiated = negotiatePeerCapabilities({
+        remoteAdvertised: capabilities,
+        ceiling,
+        agentsEnabled: false,
+    });
 
     return Object.freeze({
-        hasFenceCapability,
-        capabilitiesKnown: true,
-        canList: hasRead && scopes.has("list"),
-        canRead: hasRead && scopes.has("read"),
-        canEvents: hasEvents && scopes.has("list"),
-        canSpend: hasSpend && scopes.has("list"),
-        canStart:
-            hasSessions &&
-            scopes.has("start") &&
-            ceiling.folders.length > 0 &&
-            ceiling.models.length > 0,
-        canMessage: hasSessions && scopes.has("message"),
-        canStop: hasSessions && scopes.has("stop"),
-        canArchive: hasSessions && scopes.has("stop"),
-        canApprove: false,
-        canWorktree: false,
+        hasFenceCapability: negotiated.hasFence,
+        capabilitiesKnown: negotiated.capabilitiesKnown,
+        canList: negotiated.human.canList,
+        canRead: negotiated.human.canRead,
+        canEvents: negotiated.human.canEvents,
+        canSpend: negotiated.human.canSpend,
+        canStart: negotiated.human.canStart,
+        canMessage: negotiated.human.canMessage,
+        canStop: negotiated.human.canStop,
+        canArchive: negotiated.human.canArchive,
+        canApprove: negotiated.human.canApprove,
+        canWorktree: negotiated.human.canWorktree,
     });
 }
 
@@ -687,8 +723,52 @@ export function enrichRelayedSessionSummary(
             canMessage: actions.canMessage && inReach,
             canStop: actions.canStop && inReach,
             canArchive: actions.canArchive && inReach,
+            canApprove: actions.canApprove && summary.ownOrigin,
         }),
     });
+}
+
+/**
+ * Parse a `Retry-After` response header (delta-seconds or HTTP-date) into bounded milliseconds.
+ * Clamped to `[0, MAX_PEER_RETRY_AFTER_MS]` so a malicious or misconfigured peer cannot pin A forever.
+ */
+export function parsePeerRetryAfterMs(headers: PeerHeaderMap, nowMs: number): number | undefined {
+    let rawHeader: string | undefined;
+
+    for (const [key, value] of Object.entries(headers)) {
+        if (key.toLowerCase() === "retry-after" && value !== undefined) {
+            rawHeader = Array.isArray(value) ? value[0] : value;
+            break;
+        }
+    }
+
+    if (typeof rawHeader !== "string") {
+        return undefined;
+    }
+
+    const trimmed = rawHeader.trim();
+
+    if (trimmed.length === 0 || trimmed.length > 64) {
+        return undefined;
+    }
+
+    if (/^\d+$/.test(trimmed)) {
+        const seconds = Number(trimmed);
+
+        if (!Number.isFinite(seconds) || seconds < 0) {
+            return undefined;
+        }
+
+        return Math.min(MAX_PEER_RETRY_AFTER_MS, Math.round(seconds * 1_000));
+    }
+
+    const parsedDate = Date.parse(trimmed);
+
+    if (!Number.isFinite(parsedDate)) {
+        return undefined;
+    }
+
+    return Math.min(MAX_PEER_RETRY_AFTER_MS, Math.max(0, Math.round(parsedDate - nowMs)));
 }
 
 /**
@@ -699,12 +779,14 @@ export function mapRemoteErrorResponse(
     status: number,
     rawBody: Uint8Array,
     signed: boolean,
+    retryAfterMs?: number,
 ): {
     readonly error: PeerProtocolError;
     readonly invalidateDiscovery: boolean;
     readonly linkRejected: boolean;
     readonly protocolDefect: boolean;
 } {
+    const retryOpts = retryAfterMs === undefined ? undefined : { retryAfterMs };
     let remoteCode: PeerProtocolErrorCode | undefined;
 
     if (rawBody.byteLength > 0 && rawBody.byteLength <= MAX_PEER_ERROR_RESPONSE_BYTES) {
@@ -731,7 +813,12 @@ export function mapRemoteErrorResponse(
         const mapped = REMOTE_ERROR_MAP[remoteCode]!;
 
         return {
-            error: new PeerProtocolError(mapped.code, mapped.status, mapped.message),
+            error: new PeerProtocolError(
+                mapped.code,
+                mapped.status,
+                mapped.message,
+                mapped.status === 429 || mapped.status === 503 ? retryOpts : undefined,
+            ),
             invalidateDiscovery: mapped.invalidateDiscovery === true,
             linkRejected: mapped.linkRejected === true,
             protocolDefect: false,
@@ -795,7 +882,12 @@ export function mapRemoteErrorResponse(
 
     if (status === 429) {
         return {
-            error: new PeerProtocolError("RATE_LIMITED", 429, "Remote peer rate limit exceeded."),
+            error: new PeerProtocolError(
+                "RATE_LIMITED",
+                429,
+                "Remote peer rate limit exceeded.",
+                retryOpts,
+            ),
             invalidateDiscovery: false,
             linkRejected: false,
             protocolDefect: false,
@@ -821,6 +913,7 @@ export function mapRemoteErrorResponse(
                 "REMOTE_REJECTED",
                 503,
                 "Remote peer is temporarily unavailable.",
+                retryOpts,
             ),
             invalidateDiscovery: false,
             linkRejected: false,
@@ -850,15 +943,6 @@ export function validateRelayStartInput(raw: unknown): PeerStartRequest {
     assertAllowedKeys(raw, RELAY_START_INPUT_KEYS, "Start request");
 
     const operationKey = parsePeerOperationKey(raw.operationKey).token;
-
-    if (raw.worktree === true) {
-        throw new PeerProtocolError(
-            "INVALID_INPUT",
-            400,
-            "Remote worktree starts are not supported in P1.",
-        );
-    }
-
     const payload: PeerStartPayload = validatePeerStartPayload({
         folder: raw.folder,
         model: raw.model,
@@ -904,12 +988,20 @@ export function validateRelayStopInput(sessionId: unknown, raw: unknown): PeerSt
     assertAllowedKeys(raw, RELAY_STOP_INPUT_KEYS, "Stop request");
 
     const operationKey = parsePeerOperationKey(raw.operationKey).token;
+    const payload: PeerStopPayload = validatePeerStopPayload({
+        ...(raw.expectedSubmissionIds === undefined
+            ? {}
+            : { expectedSubmissionIds: raw.expectedSubmissionIds }),
+        ...(raw.requireControlledRun === undefined
+            ? {}
+            : { requireControlledRun: raw.requireControlledRun }),
+    });
 
     return Object.freeze({
         op: "stop",
         sessionId: validSessionId,
         operationKey,
-        payload: Object.freeze({}),
+        payload,
     });
 }
 
@@ -1014,6 +1106,65 @@ export function parseVerifiedSessionsListReply(
         }
 
         const endedAt = requireNullableNonNegInt(rawItem.endedAt, "session.endedAt");
+        let activeRunSubmissionIds: readonly string[] | undefined;
+
+        if (rawItem.activeRunSubmissionIds !== undefined) {
+            if (
+                !Array.isArray(rawItem.activeRunSubmissionIds) ||
+                rawItem.activeRunSubmissionIds.length > MAX_SUBMISSION_IDS_PER_EVENT
+            ) {
+                unverified("Peer session activeRunSubmissionIds is invalid or oversized.");
+            }
+
+            const ids: string[] = [];
+
+            for (const sub of rawItem.activeRunSubmissionIds) {
+                if (typeof sub !== "string" || !POSITIVE_INT_STRING_RE.test(sub)) {
+                    unverified("Peer session activeRunSubmissionIds entry is invalid.");
+                }
+
+                ids.push(sub);
+            }
+
+            activeRunSubmissionIds = Object.freeze(ids);
+        }
+
+        let spendUsd: number | undefined;
+
+        if (rawItem.spendUsd !== undefined) {
+            if (
+                typeof rawItem.spendUsd !== "number" ||
+                !Number.isFinite(rawItem.spendUsd) ||
+                rawItem.spendUsd < 0 ||
+                rawItem.spendUsd > MAX_SPEND_USD_LIMIT
+            ) {
+                unverified("Peer session spendUsd is invalid or negative.");
+            }
+
+            spendUsd = Math.round(rawItem.spendUsd * 1_000_000) / 1_000_000;
+        }
+
+        let stopBy: PeerRunStopBy | undefined;
+
+        if (rawItem.stopBy !== undefined) {
+            if (typeof rawItem.stopBy !== "string" || !STOP_BY_VALUES.has(rawItem.stopBy)) {
+                unverified("Peer session stopBy is invalid.");
+            }
+
+            stopBy = rawItem.stopBy as PeerRunStopBy;
+        }
+
+        let worktreeBranch: string | undefined;
+
+        if (rawItem.worktreeBranch !== undefined) {
+            if (!isSafePeerWorktreeBranch(rawItem.worktreeBranch)) {
+                unverified("Peer session worktreeBranch is invalid.");
+            }
+
+            if (ownOrigin) {
+                worktreeBranch = rawItem.worktreeBranch;
+            }
+        }
 
         sessions.push(
             Object.freeze({
@@ -1030,6 +1181,10 @@ export function parseVerifiedSessionsListReply(
                 step,
                 failure,
                 endedAt,
+                ...(activeRunSubmissionIds === undefined ? {} : { activeRunSubmissionIds }),
+                ...(spendUsd === undefined ? {} : { spendUsd }),
+                ...(stopBy === undefined ? {} : { stopBy }),
+                ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
             }),
         );
     }
@@ -1326,6 +1481,100 @@ export function parseVerifiedEventsReply(
             }
         }
 
+        let entryId: number | null | undefined;
+
+        if (rawItem.entryId !== undefined) {
+            entryId =
+                rawItem.entryId === null
+                    ? null
+                    : requirePositiveInt(rawItem.entryId, "event.entryId");
+        }
+
+        let submissionIds: readonly string[] | undefined;
+
+        if (rawItem.submissionIds !== undefined) {
+            if (
+                !Array.isArray(rawItem.submissionIds) ||
+                rawItem.submissionIds.length > MAX_SUBMISSION_IDS_PER_EVENT
+            ) {
+                unverified("Peer event submissionIds is invalid or oversized.");
+            }
+
+            const ids: string[] = [];
+
+            for (const sub of rawItem.submissionIds) {
+                if (typeof sub !== "string" || !POSITIVE_INT_STRING_RE.test(sub)) {
+                    unverified("Peer event submissionIds entry is invalid.");
+                }
+
+                ids.push(sub);
+            }
+
+            submissionIds = Object.freeze(ids);
+        }
+
+        let stopBy: PeerRunStopBy | undefined;
+
+        if (rawItem.stopBy !== undefined) {
+            if (typeof rawItem.stopBy !== "string" || !STOP_BY_VALUES.has(rawItem.stopBy)) {
+                unverified("Peer event stopBy is invalid.");
+            }
+
+            stopBy = rawItem.stopBy as PeerRunStopBy;
+        }
+
+        let finalText: string | undefined;
+        let finalTextTruncated =
+            rawItem.finalTextTruncated === undefined
+                ? undefined
+                : requireBool(rawItem.finalTextTruncated, "event.finalTextTruncated");
+
+        if (rawItem.finalText !== undefined) {
+            const rawFinal = requireString(rawItem.finalText, "event.finalText");
+            const sanitized = sanitizePeerPlainText(rawFinal, MAX_FINAL_TEXT_BYTES, redact);
+            const chars = [...sanitized.text];
+            const clipped =
+                chars.length > MAX_FINAL_TEXT_CHARS
+                    ? chars.slice(0, MAX_FINAL_TEXT_CHARS).join("")
+                    : sanitized.text;
+
+            finalText = clipped;
+
+            if (sanitized.truncated || chars.length > MAX_FINAL_TEXT_CHARS) {
+                finalTextTruncated = true;
+            }
+        }
+
+        let runCostUsd: number | undefined;
+
+        if (rawItem.runCostUsd !== undefined) {
+            if (
+                typeof rawItem.runCostUsd !== "number" ||
+                !Number.isFinite(rawItem.runCostUsd) ||
+                rawItem.runCostUsd < 0 ||
+                rawItem.runCostUsd > MAX_SPEND_USD_LIMIT
+            ) {
+                unverified("Peer event runCostUsd is invalid or negative.");
+            }
+
+            runCostUsd = Math.round(rawItem.runCostUsd * 1_000_000) / 1_000_000;
+        }
+
+        let sessionSpendUsd: number | undefined;
+
+        if (rawItem.sessionSpendUsd !== undefined) {
+            if (
+                typeof rawItem.sessionSpendUsd !== "number" ||
+                !Number.isFinite(rawItem.sessionSpendUsd) ||
+                rawItem.sessionSpendUsd < 0 ||
+                rawItem.sessionSpendUsd > MAX_SPEND_USD_LIMIT
+            ) {
+                unverified("Peer event sessionSpendUsd is invalid or negative.");
+            }
+
+            sessionSpendUsd = Math.round(rawItem.sessionSpendUsd * 1_000_000) / 1_000_000;
+        }
+
         events.push(
             Object.freeze({
                 seq,
@@ -1336,8 +1585,60 @@ export function parseVerifiedEventsReply(
                 ...(archived === undefined ? {} : { archived }),
                 ...(outcome === undefined ? {} : { outcome }),
                 ...(failure === undefined ? {} : { failure }),
+                ...(entryId === undefined ? {} : { entryId }),
+                ...(submissionIds === undefined ? {} : { submissionIds }),
+                ...(stopBy === undefined ? {} : { stopBy }),
+                ...(finalText === undefined ? {} : { finalText }),
+                ...(finalTextTruncated === undefined ? {} : { finalTextTruncated }),
+                ...(runCostUsd === undefined ? {} : { runCostUsd }),
+                ...(sessionSpendUsd === undefined ? {} : { sessionSpendUsd }),
             }),
         );
+    }
+
+    let sessionSpend: readonly PeerSessionSpendPoint[] | undefined;
+
+    if (parsed.sessionSpend !== undefined) {
+        if (
+            !Array.isArray(parsed.sessionSpend) ||
+            parsed.sessionSpend.length > MAX_SESSION_SPEND_POINTS
+        ) {
+            unverified("Peer events sessionSpend is invalid or oversized.");
+        }
+
+        const points: PeerSessionSpendPoint[] = [];
+
+        for (const rawPoint of parsed.sessionSpend) {
+            if (!isPlainRecord(rawPoint)) {
+                unverified("Peer events sessionSpend point must be an object.");
+            }
+
+            try {
+                assertAllowedKeys(rawPoint, SESSION_SPEND_POINT_KEYS, "Peer session spend point");
+            } catch {
+                unverified("Peer events sessionSpend point contains an unexpected field.");
+            }
+
+            const sessionId = requirePositiveInt(rawPoint.sessionId, "sessionSpend.sessionId");
+
+            if (
+                typeof rawPoint.spendUsd !== "number" ||
+                !Number.isFinite(rawPoint.spendUsd) ||
+                rawPoint.spendUsd < 0 ||
+                rawPoint.spendUsd > MAX_SPEND_USD_LIMIT
+            ) {
+                unverified("Peer events sessionSpend.spendUsd is invalid or negative.");
+            }
+
+            points.push(
+                Object.freeze({
+                    sessionId,
+                    spendUsd: Math.round(rawPoint.spendUsd * 1_000_000) / 1_000_000,
+                }),
+            );
+        }
+
+        sessionSpend = Object.freeze(points);
     }
 
     return Object.freeze({
@@ -1345,6 +1646,7 @@ export function parseVerifiedEventsReply(
         nextCursor,
         hasMore,
         reset,
+        ...(sessionSpend === undefined ? {} : { sessionSpend }),
     });
 }
 
@@ -1386,12 +1688,18 @@ export function parseVerifiedFoldersReply(
             unverified("Peer folder label is invalid.");
         }
 
+        if (rawItem.worktree !== undefined && typeof rawItem.worktree !== "boolean") {
+            unverified("Peer folder worktree flag must be a boolean.");
+        }
+
         if (!allowedLabels.has(label) || seen.has(label)) {
             continue;
         }
 
+        const worktree = rawItem.worktree === true && link.ceiling.allowWorktree === true;
+
         seen.add(label);
-        folders.push(Object.freeze({ label }));
+        folders.push(Object.freeze(worktree ? { label, worktree: true } : { label }));
     }
 
     folders.sort((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0));
@@ -1493,12 +1801,22 @@ export function parseVerifiedStartReply(
             ? undefined
             : requireBoundedId(parsed.submissionId, "start.submissionId");
     const status = requireMutationStatus(parsed.status, "start.status");
+    let worktreeBranch: string | undefined;
+
+    if (parsed.worktreeBranch !== undefined) {
+        if (!isSafePeerWorktreeBranch(parsed.worktreeBranch)) {
+            unverified("Peer start reply worktreeBranch is invalid.");
+        }
+
+        worktreeBranch = parsed.worktreeBranch;
+    }
 
     return Object.freeze({
         op: "start",
         sessionId,
         ...(submissionId === undefined ? {} : { submissionId }),
         status,
+        ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
     });
 }
 
@@ -1593,17 +1911,39 @@ export function parseVerifiedArchiveReply(
     });
 }
 
-/** Strict query validator for `listSessionEntries` on A. */
+/** Strict query validator for `listSessionEntries` / `listSessionEntriesAsAgent` on A. */
 export function buildCanonicalEntriesQuery(options: {
     readonly after?: number;
+    readonly before?: number;
     readonly limit?: number;
+    readonly tail?: boolean;
 }): string {
+    const tail = options.tail === true;
+
+    if (tail && options.after !== undefined) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "after cannot be combined with tail.");
+    }
+
+    if (!tail && options.before !== undefined) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "before requires tail.");
+    }
+
     const parts: string[] = [];
 
     if (options.after !== undefined) {
         const after = assertSafeNonNegativeInt(options.after, "after");
 
         parts.push(`after=${after}`);
+    }
+
+    if (options.before !== undefined) {
+        const before = assertSafeNonNegativeInt(options.before, "before");
+
+        if (before < 1) {
+            throw new PeerProtocolError("INVALID_INPUT", 400, "before must be a positive integer.");
+        }
+
+        parts.push(`before=${before}`);
     }
 
     if (options.limit !== undefined) {
@@ -1620,7 +1960,11 @@ export function buildCanonicalEntriesQuery(options: {
         parts.push(`limit=${limit}`);
     }
 
-    // Already sorted alphabetically: "after" < "limit"
+    if (tail) {
+        parts.push("tail=1");
+    }
+
+    // Already sorted alphabetically: "after" < "before" < "limit" < "tail"
     return parts.join("&");
 }
 
@@ -1765,5 +2109,309 @@ export function parseVerifiedSpendReply(
         messagesInHour,
         maxMessagesPerHour,
         observedAt,
+    });
+}
+
+const APPROVALS_RESPONSE_KEYS = new Set(["approvals", "truncated"]);
+const DISPLAYABLE_APPROVAL_ITEM_KEYS = new Set([
+    "displayable",
+    "challenge",
+    "payloadHash",
+    "sessionId",
+    "tool",
+    "subject",
+    "reason",
+    "score",
+    "createdAt",
+]);
+const LOCAL_ONLY_APPROVAL_ITEM_KEYS = new Set([
+    "displayable",
+    "sessionId",
+    "tool",
+    "createdAt",
+    "localOnlyReason",
+]);
+const APPROVAL_DECIDE_INPUT_KEYS = new Set(["sessionId", "decision", "payloadHash"]);
+const APPROVAL_DECIDE_REPLY_KEYS = new Set(["ok", "sessionId", "decision", "status"]);
+const APPROVAL_TOOL_SET = new Set<string>(PEER_APPROVAL_TOOLS);
+const LOCAL_ONLY_REASON_SET = new Set<string>(PEER_APPROVAL_LOCAL_ONLY_REASONS);
+
+/** Build canonical query string for `GET /peer/v1/approvals?sessionId=`. */
+export function buildCanonicalApprovalsQuery(
+    options: { readonly sessionId?: number } = {},
+): string {
+    if (options.sessionId === undefined) {
+        return "";
+    }
+
+    return `sessionId=${validatePositiveSessionId(options.sessionId)}`;
+}
+
+/** Validate owner-supplied approval decision input on A before signing and sending to B. */
+export function validateRelayApprovalDecideInput(
+    challenge: unknown,
+    rawInput: unknown,
+): PeerApprovalDecideRequest {
+    if (!isLowerHex64(challenge)) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Invalid approval challenge.");
+    }
+
+    if (!isPlainRecord(rawInput)) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Approval decision must be an object.");
+    }
+
+    assertAllowedKeys(rawInput, APPROVAL_DECIDE_INPUT_KEYS, "Approval decision");
+
+    const sessionId = validatePositiveSessionId(rawInput.sessionId);
+
+    if (rawInput.decision !== "allow" && rawInput.decision !== "deny") {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Approval decision must be 'allow' or 'deny'.",
+        );
+    }
+
+    if (!isLowerHex64(rawInput.payloadHash)) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Invalid approval payload hash.");
+    }
+
+    return Object.freeze({
+        challenge,
+        sessionId,
+        decision: rawInput.decision,
+        payloadHash: rawInput.payloadHash,
+    });
+}
+
+/**
+ * Validate a signed `GET /peer/v1/approvals` reply fail-closed on A (rules 43, 48).
+ * Independently verifies exact safe display and exact `payloadHash` match; downgrades to
+ * `displayable: false` if A's own `HiddenValues` would redact the text.
+ */
+export function parseVerifiedApprovalsReply(
+    rawBody: Uint8Array,
+    options: {
+        readonly expectedSessionId?: number;
+        readonly hidden?: Pick<HiddenValues, "replace">;
+        readonly maxBytes?: number;
+    } = {},
+): PeerApprovalsListResponse {
+    const parsed = parseReplyObject(
+        rawBody,
+        options.maxBytes ?? MAX_PEER_APPROVALS_RESPONSE_BYTES,
+        APPROVALS_RESPONSE_KEYS,
+        "Peer approvals response",
+    );
+
+    if (!Array.isArray(parsed.approvals)) {
+        unverified("Peer approvals response must contain an approvals array.");
+    }
+
+    if (parsed.approvals.length > MAX_PEER_APPROVALS_LIST) {
+        unverified(`Peer approvals list exceeds the ${MAX_PEER_APPROVALS_LIST}-item cap.`);
+    }
+
+    const truncated = requireBool(parsed.truncated, "Peer approvals truncated");
+    const items: PeerApprovalItem[] = [];
+
+    for (const rawItem of parsed.approvals) {
+        if (!isPlainRecord(rawItem)) {
+            unverified("Peer approval item must be a JSON object.");
+        }
+
+        const displayable = requireBool(rawItem.displayable, "Approval displayable");
+
+        if (displayable) {
+            try {
+                assertAllowedKeys(
+                    rawItem,
+                    DISPLAYABLE_APPROVAL_ITEM_KEYS,
+                    "Displayable peer approval",
+                );
+            } catch {
+                unverified("Displayable peer approval contains an unexpected field.");
+            }
+
+            if (!isLowerHex64(rawItem.challenge)) {
+                unverified("Peer approval challenge is invalid.");
+            }
+
+            if (!isLowerHex64(rawItem.payloadHash)) {
+                unverified("Peer approval payloadHash is invalid.");
+            }
+
+            const sessionId = requirePositiveInt(rawItem.sessionId, "Approval sessionId");
+
+            if (
+                options.expectedSessionId !== undefined &&
+                sessionId !== options.expectedSessionId
+            ) {
+                unverified("Peer approval sessionId does not match requested session.");
+            }
+
+            if (typeof rawItem.tool !== "string" || !APPROVAL_TOOL_SET.has(rawItem.tool)) {
+                unverified("Peer approval tool is invalid.");
+            }
+
+            const tool = rawItem.tool as PeerApprovalTool;
+            const subject = requireString(rawItem.subject, "Approval subject");
+            const reason = requireString(rawItem.reason, "Approval reason");
+            const createdAt = requireNonNegInt(rawItem.createdAt, "Approval createdAt");
+            let score: number | null;
+
+            if (rawItem.score === null) {
+                score = null;
+            } else if (typeof rawItem.score === "number" && Number.isFinite(rawItem.score)) {
+                score = Math.round(rawItem.score * 1_000_000) / 1_000_000;
+            } else {
+                unverified("Peer approval score is invalid.");
+            }
+
+            // Independently enforce exact safe display on A (fail closed on unsafe wire payloads).
+            const safeWire = evaluateExactSafeApprovalDisplay({ subject, reason });
+
+            if (!safeWire.ok) {
+                unverified(
+                    `Peer sent a displayable approval that failed exact safe display (${safeWire.reason}).`,
+                );
+            }
+
+            // Independently verify B's exact payloadHash matches the exact displayed fields.
+            const expectedHash = computePeerApprovalPayloadHash({
+                sessionId,
+                tool,
+                subject,
+                reason,
+                score,
+                createdAt,
+            });
+
+            if (expectedHash !== rawItem.payloadHash) {
+                unverified("Peer approval payloadHash does not match displayed payload.");
+            }
+
+            // If A's own HiddenValues would redact the text, refuse remote display and direct to B.
+            if (options.hidden !== undefined) {
+                if (
+                    options.hidden.replace(subject, 0) !== subject ||
+                    options.hidden.replace(reason, 0) !== reason
+                ) {
+                    items.push(
+                        Object.freeze({
+                            displayable: false,
+                            sessionId,
+                            tool,
+                            createdAt,
+                            localOnlyReason: "hidden_value",
+                        }),
+                    );
+                    continue;
+                }
+            }
+
+            const item: PeerApprovalItem = Object.freeze({
+                displayable: true,
+                challenge: rawItem.challenge,
+                payloadHash: rawItem.payloadHash,
+                sessionId,
+                tool,
+                subject,
+                reason,
+                score,
+                createdAt,
+            });
+
+            assertItemByteBound(item, "Peer approval item");
+            items.push(item);
+        } else {
+            try {
+                assertAllowedKeys(
+                    rawItem,
+                    LOCAL_ONLY_APPROVAL_ITEM_KEYS,
+                    "Local-only peer approval",
+                );
+            } catch {
+                unverified("Local-only peer approval contains an unexpected field.");
+            }
+
+            const sessionId = requirePositiveInt(rawItem.sessionId, "Approval sessionId");
+
+            if (
+                options.expectedSessionId !== undefined &&
+                sessionId !== options.expectedSessionId
+            ) {
+                unverified("Peer approval sessionId does not match requested session.");
+            }
+
+            if (typeof rawItem.tool !== "string" || !APPROVAL_TOOL_SET.has(rawItem.tool)) {
+                unverified("Peer approval tool is invalid.");
+            }
+
+            const tool = rawItem.tool as PeerApprovalTool;
+            const createdAt = requireNonNegInt(rawItem.createdAt, "Approval createdAt");
+
+            if (
+                typeof rawItem.localOnlyReason !== "string" ||
+                !LOCAL_ONLY_REASON_SET.has(rawItem.localOnlyReason)
+            ) {
+                unverified("Peer approval localOnlyReason is invalid.");
+            }
+
+            items.push(
+                Object.freeze({
+                    displayable: false,
+                    sessionId,
+                    tool,
+                    createdAt,
+                    localOnlyReason: rawItem.localOnlyReason as PeerApprovalLocalOnlyReason,
+                }),
+            );
+        }
+    }
+
+    return Object.freeze({
+        approvals: Object.freeze(items),
+        truncated,
+    });
+}
+
+/** Validate a signed `POST /peer/v1/approvals/:challenge` reply fail-closed on A. */
+export function parseVerifiedApprovalDecideReply(
+    rawBody: Uint8Array,
+    expectedSessionId: number,
+    expectedDecision: PeerApprovalDecision,
+    maxBytes = MAX_PEER_APPROVAL_DECIDE_RESPONSE_BYTES,
+): PeerApprovalDecideResponse {
+    const parsed = parseReplyObject(
+        rawBody,
+        maxBytes,
+        APPROVAL_DECIDE_REPLY_KEYS,
+        "Peer approval decision reply",
+    );
+
+    if (parsed.ok !== true) {
+        unverified("Peer approval decision reply ok must be true.");
+    }
+
+    const sessionId = requirePositiveInt(parsed.sessionId, "Approval decision sessionId");
+
+    if (sessionId !== expectedSessionId) {
+        unverified("Peer approval decision sessionId does not match request.");
+    }
+
+    if (parsed.decision !== expectedDecision) {
+        unverified("Peer approval decision reply does not match requested decision.");
+    }
+
+    if (parsed.status !== "decided") {
+        unverified("Peer approval decision reply status must be 'decided'.");
+    }
+
+    return Object.freeze({
+        ok: true,
+        sessionId,
+        decision: expectedDecision,
+        status: "decided",
     });
 }

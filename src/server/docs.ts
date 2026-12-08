@@ -620,8 +620,33 @@ export const TurnsDoc = defineDoc<Turns>({
 /** `ask`: an extension's question (`host.ask`), answered or declined rather than allowed or denied. Since 0.22.0. */
 export type Decision = { allow: boolean; by: string; userId: string; at: number; ask?: true };
 
+/**
+ * Durable pre-consume intent for an in-flight remote peer approval decision.
+ * NOT an effective grant on replay, restart, replacement, or revocation: binds the exact
+ * challenge, origin, session, task, call, and peer principal before releasing the live guard,
+ * and is cleared once settled. Never carries command text, guard reason, or secrets.
+ */
+export type PeerApprovalIntent = {
+    readonly challenge: string;
+    readonly linkId: string;
+    readonly peerId: string;
+    readonly principalId: string;
+    readonly by: string;
+    readonly sessionId: number;
+    readonly approvalId: string;
+    readonly taskId: number;
+    readonly callId: string;
+    readonly tool: string;
+    readonly allow: boolean;
+    readonly payloadHash: string;
+    readonly at: number;
+};
+
 /** Who allowed or denied each tool call Lancet Guard asked about, by tool call id. */
-export const DecisionsDoc = defineDoc<{ calls: Record<string, Decision> }>({
+export const DecisionsDoc = defineDoc<{
+    calls: Record<string, Decision>;
+    peerIntents?: Record<string, PeerApprovalIntent>;
+}>({
     kind: "pocket.decisions",
     version: 1,
     ...rebased,
@@ -844,6 +869,11 @@ export const GoalDoc = defineDoc<{ goal?: Goal }>({
 export const SpendDoc = defineDoc<{
     people: Record<string, number>;
     counted: Record<string, number>;
+    /**
+     * Exact durable per-peer-link, per-root-session cumulative peer-paid USD (`linkId -> rootSessionId -> usd`),
+     * updated atomically with `counted` and `people` for `peer:<linkId>` work in own `peerOrigin` sessions.
+     */
+    peerSessions?: Record<string, Record<string, number>>;
 }>({
     kind: "pocket.spend",
     version: 1,
@@ -1241,6 +1271,8 @@ export type PeerStartReceiptResult = {
     op: "start";
     sessionId: number;
     submissionId?: string;
+    /** Safe B-controlled `pocket/...` branch name when started in a B-managed git worktree. */
+    worktreeBranch?: string;
 };
 
 /** Compact message receipt payload (never stores message text or credentials). */
@@ -1289,11 +1321,17 @@ export type PeerPendingRecovery =
           withdrawn?: number;
           /** Pinned caller peer id so startup/explicit recovery verifies identity without A resending. */
           callerPeerId?: string;
+          /** Pinned caller role (`"person"` or `"agent"`) bound to this pending stop. */
+          role?: "person" | "agent";
+          /** Exact controlled submission IDs bound to this stop (for successor-round verification). */
+          expectedSubmissionIds?: string[];
       };
 
 /** One durable peer mutation receipt keyed by `sha256(callerPeerId, linkId, canonicalOpKey)` inside `pocket.sqlite`. */
 export type PeerMutationReceipt = {
     op: PeerMutationOp;
+    /** Pinned caller role (`"person"` or `"agent"`); omitted on legacy M3 human receipts (defaults to `"person"`). */
+    role?: "person" | "agent";
     targetSessionId: number | null;
     issuedAtMs: number;
     acceptedAtMs: number;
@@ -1336,10 +1374,23 @@ export type PeerLinkAdmissionState = {
     accounting: PeerLinkAccounting;
 };
 
+/** Staged B-managed peer worktree tracked between pre-creation and Commit 1 for crash-safe orphan cleanup. */
+export type PeerStagedWorktree = {
+    name: string;
+    branch: string;
+    path: string;
+    source: string;
+    linkId: string;
+    durableKey: string;
+    createdAtMs: number;
+};
+
 export type PeerAdmissionState = {
     /** Persisted server-side monotone clock watermark (never moves backward across restarts). */
     monotoneNowMs: number;
     links: Record<string, PeerLinkAdmissionState>;
+    /** B-managed worktrees staged before Commit 1 and removed atomically on session attach or orphan sweep. */
+    stagedWorktrees?: Record<string, PeerStagedWorktree>;
 };
 
 /**
@@ -1363,6 +1414,8 @@ export const PeerAdmissionDoc = defineDoc<PeerAdmissionState>({
 export type PeerPendingStartInput = {
     linkId: string;
     callerPeerId: string;
+    /** Pinned caller role (`"person"` or `"agent"`); omitted on legacy M3 human records (defaults to `"person"`). */
+    role?: "person" | "agent";
     durableKey: string;
     initialRequestId: string;
     folderLabel: string;
@@ -1371,6 +1424,12 @@ export type PeerPendingStartInput = {
     /** B-formatted, machine-marked, defanged initial user message text. */
     content: string;
     createdAtMs: number;
+    /** True when this start created a B-managed git worktree (never falls back to source cwd). */
+    worktree?: boolean;
+    /** Safe B-controlled `pocket/...` branch name for a worktree start. */
+    worktreeBranch?: string;
+    /** B-only pinned canonical git repository root for a worktree start. */
+    worktreeSource?: string;
 };
 
 /**
@@ -1397,11 +1456,13 @@ export const PeerStartInputDoc = defineDoc<{ pending?: PeerPendingStartInput }>(
 export type PeerQueuedItem = {
     /** Real Pi Durable submission id created in `status: "queued"` at admission. */
     submissionId: number;
-    /** Exact peer request id (`peer:<linkId>:<start|msg>.<key>`). */
+    /** Exact peer request id (`peer:<linkId>:<start|msg|astart|amsg>.<key>`). */
     requestId: string;
     linkId: string;
     principalId: string;
     callerPeerId: string;
+    /** Pinned caller role (`"person"` or `"agent"`); omitted on legacy M3 human records (defaults to `"person"`). */
+    role?: "person" | "agent";
     op: "start" | "message";
     mode: "followUp" | "steer";
     /** B-formatted, machine-marked, defanged peer message text. */
@@ -1432,4 +1493,240 @@ export const PeerQueueDoc = defineDoc<{
     history: "latest",
     fork: "initial",
     initial: () => ({ items: [] }),
+});
+
+/**
+ * Durable A-side source-family proxy record for one remote worker session started by this A source
+ * conversation on a paired peer B. Never leaks B's numeric session id into A's transcript; `fork: "initial"`
+ * ensures forks start clean and never inherit another conversation's remote workers.
+ */
+export type PeerWorkerProxy = {
+    /** Opaque durable source-bound worker address (`peerw:<16-hex>`). */
+    address: string;
+    /** Source class that created this proxy (`linked_session` or `pip`). */
+    sourceClass: "linked_session" | "pip";
+    /** Owner user id on A who originated this worker. */
+    requesterId: string;
+    /** Pinned outgoing link id on A (32 lowercase hex). */
+    linkId: string;
+    /** Pinned remote peer id on B. */
+    peerId: string;
+    /** Sanitized one-line display name of B (display text only; never authorization authority). */
+    peerName: string;
+    /** Remote session id on B (internal only; never emitted as local `/s/ID`). */
+    remoteSessionId: number;
+    /** B-approved folder label used to start this worker (no host path). */
+    folder: string;
+    /** B-approved model spec used to start this worker. */
+    model: string;
+    /** Sanitized one-line title of the worker. */
+    title: string;
+    createdAt: number;
+    updatedAt: number;
+    /** Cached archive flag updated on archive calls or live list refresh. */
+    archived?: boolean;
+    /**
+     * Whether this source initiated a run that may still be active on B. Always cross-checked
+     * against live B run identity (`controlledSubmissionIds`) before allowing controlled-run Stop.
+     */
+    controlledRunActive?: boolean;
+    /** Exact unsettled B submission IDs originated by this source (verifiable run identity). */
+    controlledSubmissionIds?: string[];
+    /** Submission IDs explicitly stopped by manual lead `team stop` (suppresses redundant stop report). */
+    suppressedStopSubmissionIds?: string[];
+    /**
+     * Partial-withdrawal stop records (`0 < withdrawn < tracked`) reconciled once the remaining
+     * non-withdrawn IDs in `submissionIds` settle independently via `run.ended`.
+     */
+    pendingWithdrawnStops?: {
+        submissionIds: string[];
+        withdrawn: number;
+    }[];
+    /** Durable A-side follower task id (`pocket.peer-worker-follow`), when live. */
+    followTaskId?: number;
+    /** Durable B event cursor persisted by this worker's follower across restarts. */
+    followCursor?: string;
+    /** Whether automatic run-end reports are enabled for this worker. */
+    reportEnabled?: boolean;
+    /** Monotonic cumulative B-attributed USD spend already counted against this source's budget on A. */
+    countedSpendUsd?: number;
+    /** Bounded recent durable report delivery keys already delivered to this source (once-only dedup). */
+    deliveredReportKeys?: string[];
+    /** Durable terminal follower failure reason once ended permanently (e.g. 401/revoke or 24h offline). */
+    followTerminalError?: string;
+    /** Timestamp when this worker's peer first became unreachable in the current outage streak. */
+    offlineSince?: number;
+    /** Best-effort cached status from the last live observation. */
+    lastStatus?: "working" | "waiting" | "failed" | "stopped" | "idle";
+    /** Safe B-controlled `pocket/...` branch name when started in a B-managed git worktree (never a B path). */
+    worktreeBranch?: string;
+};
+
+/**
+ * Conversation-scoped durable A-side registry of owned remote worker proxies (`fork: "initial"`).
+ * Stored data: never rename the kind or change these settings.
+ */
+export const PeerWorkerProxiesDoc = defineDoc<{
+    items: Record<string, PeerWorkerProxy>;
+}>({
+    kind: "pocket.peer-worker-proxies",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ items: {} }),
+});
+
+/** Compact A-side settled result for a per-tool peer worker mutation (no prompt text or secrets). */
+export type PeerWorkerCallResult =
+    | {
+          op: "start";
+          address: string;
+          machine: string;
+          folder: string;
+          model: string;
+          title: string;
+          submissionId?: string;
+          worktreeBranch?: string;
+      }
+    | {
+          op: "message";
+          address: string;
+          machine: string;
+          submissionId: string;
+      }
+    | {
+          op: "stop";
+          address: string;
+          machine: string;
+          stopped: boolean;
+          withdrawn: number;
+      }
+    | {
+          op: "archive";
+          address: string;
+          machine: string;
+          archived: boolean;
+          repeating: number;
+      };
+
+/**
+ * Durable A-side per-tool invocation receipt binding `(sourceConversationId, surface, callKey)` to
+ * one canonical B operation key, intent hash, pinned link/peer/worker, and compact settled result.
+ * Persisted BEFORE any network call so crashes, timeouts, and restarts reuse the exact same key.
+ */
+export type PeerWorkerCallRecord = {
+    op: PeerMutationOp;
+    surface: "team" | "pip";
+    requesterId: string;
+    linkId: string;
+    peerId: string;
+    /** Canonical `<issuedAtMs>.<id>` operation key sent to B; reused across retries/restarts. */
+    operationKey: string;
+    /** SHA-256 intent digest binding role, source, surface, link, peer, op, target, and payload. */
+    intentHash: string;
+    /** Pre-allocated or target durable proxy address (`peerw:<16-hex>`). */
+    proxyAddress: string;
+    /** Known target remote session id (filled on `start` completion). */
+    remoteSessionId?: number;
+    /** Immutable stop execution parameters saved at reservation for safe retry/recovery. */
+    stopIntent?: {
+        expectedSubmissionIds: string[];
+        requireControlledRun: boolean;
+        /** Whether this Team stop currently holds a `suppressedStopSubmissionIds` reservation. */
+        suppressReport?: boolean;
+    };
+    status: "pending" | "completed";
+    createdAt: number;
+    updatedAt: number;
+    result?: PeerWorkerCallResult;
+};
+
+/**
+ * Conversation-scoped durable A-side per-tool peer invocation receipts (`fork: "initial"`).
+ * Stored data: never rename the kind or change these settings.
+ */
+export const PeerWorkerCallsDoc = defineDoc<{
+    items: Record<string, PeerWorkerCallRecord>;
+}>({
+    kind: "pocket.peer-worker-calls",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ items: {} }),
+});
+
+/** Safe closed enum describing why a remote worker run was aborted on server B. */
+export type PeerRunStopBy =
+    "person" | "lead" | "spend" | "interrupt" | "access" | "deadline" | "unknown";
+
+/**
+ * One durable B-side terminal run outcome retained per link (7 days / newest 500 per link) for
+ * agent orchestration followers (§F, rules 43, 45, 46). Never stores raw tool outputs, tool args,
+ * thinking blocks, host paths, or raw provider error strings.
+ */
+export type PeerDurableRunOutcome = {
+    /** Monotonic per-link sequence number (1, 2, ...), durable across B restarts. */
+    seq: number;
+    /** Remote session id on B (own-origin only for agent followers). */
+    sessionId: number;
+    /** Effective monotone timestamp when the run ended. */
+    at: number;
+    outcome: "done" | "failed" | "aborted";
+    /** Stable entry anchor on B (answer entry id or last input entry id) for once-only delivery keys. */
+    entryId: number | null;
+    /** Exact B submission IDs that belonged to this run (verifiable run identity). */
+    submissionIds: string[];
+    /** Safe closed stop-actor enum when `outcome === "aborted"`. */
+    stopBy?: PeerRunStopBy;
+    /** Bounded assistant text captured at run end (re-redacted against current HiddenValues at read time). */
+    finalText?: string;
+    /** Whether `finalText` exceeded the bounded capture cap. */
+    finalTextTruncated?: boolean;
+    /** Non-negative attributed USD cost spent during this run. */
+    runCostUsd: number;
+    /** Monotonic cumulative B-attributed USD spend of this session for this link as of run end. */
+    sessionSpendUsd: number;
+};
+
+/** Per-link durable terminal run-outcome journal on server B. */
+export type PeerLinkRunOutcomeJournal = {
+    /** Durable random epoch per link lifetime (survives B restarts). */
+    epoch: string;
+    /** Last assigned sequence number for this link (starts at 0). */
+    nextSeq: number;
+    /** Highest sequence number evicted by retention (7-day TTL or 500-entry cap); 0 if none. */
+    prunedThroughSeq: number;
+    /** Retained terminal outcomes, ascending by `seq`. */
+    items: PeerDurableRunOutcome[];
+    /** Per-session cumulative peer-attributed USD spend tracked for non-negative deltas. */
+    sessionSpend: Record<string, number>;
+    /**
+     * Pre-upgrade durable peer-paid baseline per session (`sessionId -> usd`) for sessions whose
+     * historical `sessionSpend` predated atomic `SpendDoc.peerSessions` tracking (0 for new sessions).
+     */
+    legacySessionSpendBase?: Record<string, number>;
+    /** Bounded recent recorded run anchors (`<sessionId>:<anchor>`) preventing duplicate recovery writes. */
+    recordedRuns: string[];
+};
+
+export type PeerRunOutcomesState = {
+    /** Persisted server-side monotone clock watermark (immune to backward clock jumps). */
+    monotoneNowMs: number;
+    links: Record<string, PeerLinkRunOutcomeJournal>;
+};
+
+/**
+ * Durable B-side per-link terminal run outcomes, spend watermarks, and cursor state (7 days /
+ * newest 500 per link). Stored data: never rename the kind or change its scope.
+ */
+export const PeerRunOutcomesDoc = defineDoc<PeerRunOutcomesState>({
+    kind: "pocket.peer-run-outcomes",
+    version: 1,
+    ...rebased,
+    scope: "session",
+    initial: () => ({ monotoneNowMs: 0, links: {} }),
 });

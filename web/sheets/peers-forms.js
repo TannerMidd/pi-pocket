@@ -19,27 +19,55 @@ const PRESETS = [
         id: "drive",
         name: "Drive",
         badge: "Suggested",
-        summary: "List, read, start, message, stop · all ordinary sessions on this machine",
+        summary:
+            "List, read, start, message, stop · all ordinary sessions · agents allowed by default (approvals & worktrees off)",
         scopes: ["list", "read", "start", "message", "stop"],
         reach: "all",
+        allowAgents: true,
     },
     {
         id: "orchestrate",
         name: "Orchestrate",
         badge: null,
-        summary: "List, read, start, message, stop · only sessions this link starts",
+        summary:
+            "List, read, start, message, stop · only sessions this link starts · agents allowed by default (approvals & worktrees off)",
         scopes: ["list", "read", "start", "message", "stop"],
         reach: "own",
+        allowAgents: true,
     },
     {
         id: "watch",
         name: "Watch",
         badge: "Read-only",
-        summary: "List and read all ordinary sessions · changes nothing",
+        summary: "List and read all ordinary sessions · changes nothing · people only by default",
         scopes: ["list", "read"],
         reach: "all",
+        allowAgents: false,
     },
 ];
+
+function describeAgentScopes(scopes) {
+    const list = Array.isArray(scopes) ? scopes : [];
+    const workerOps = [];
+
+    if (list.includes("start")) {
+        workerOps.push("started");
+    }
+
+    if (list.includes("message")) {
+        workerOps.push("messaged");
+    }
+
+    if (list.includes("stop")) {
+        workerOps.push("stopped", "archived");
+    }
+
+    if (workerOps.length > 0) {
+        return `own workers can be ${workerOps.join(", ")} as scoped`;
+    }
+
+    return "no worker mutations granted by current scopes (list/read only as scoped)";
+}
 
 const ALL_SCOPES = [
     ["list", "List sessions"],
@@ -103,7 +131,10 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     const [allowTunnel, setAllowTunnel] = useState(false);
     const [preset, setPreset] = useState(initialPreset.id);
     const [scopes, setScopes] = useState([...initialPreset.scopes]);
+    const [allowApprove, setAllowApprove] = useState(false);
+    const [allowWorktree, setAllowWorktree] = useState(false);
     const [reach, setReach] = useState(initialPreset.reach);
+    const [allowAgents, setAllowAgents] = useState(initialPreset.allowAgents === true);
     const [folderRows, setFolderRows] = useState(() =>
         Object.entries(configuredFolders).map(([label, path]) => ({
             label,
@@ -138,7 +169,10 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
 
         setPreset(chosen.id);
         setScopes([...chosen.scopes]);
+        setAllowApprove(false);
+        setAllowWorktree(false);
         setReach(chosen.reach);
+        setAllowAgents(chosen.allowAgents === true);
     }
 
     function toggleScope(scope) {
@@ -251,12 +285,16 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
         setSubmitting(true);
         setError("");
 
+        const effectiveScopes = allowApprove
+            ? [...scopes.filter((item) => item !== "approve"), "approve"]
+            : scopes.filter((item) => item !== "approve");
+
         try {
             const reply = await peersApi.createOffer({
                 endpoint: endpoint.trim(),
                 allowTlsTerminatingTunnel: tunnelLabel !== null && allowTunnel,
                 ceiling: {
-                    scopes,
+                    scopes: effectiveScopes,
                     reach,
                     folders: selectedFolderLabels,
                     models: selectedModels,
@@ -264,7 +302,10 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                     maxRunningSessions: parsedRunning,
                     maxStartsPerHour: parsedStarts,
                     maxMessagesPerHour: parsedMessages,
-                    allowAgents: false,
+                    allowAgents,
+                    ...(allowWorktree && effectiveScopes.includes("start")
+                        ? { allowWorktree: true }
+                        : {}),
                 },
                 ...(selectedFolderLabels.length > 0 ? { folderBindings } : {}),
                 ttlMs: Math.round(parsedTtl * 60_000),
@@ -429,10 +470,56 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                         </label>`,
                     )}
                 </div>
+            </fieldset>
+            <fieldset class="peer-fieldset">
+                <legend class="small">Remote Lancet Guard approvals (opt-in only)</legend>
+                <label class="peer-check-row">
+                    <input
+                        type="checkbox"
+                        data-peer-approve-opt-in="true"
+                        checked=${allowApprove}
+                        onChange=${(event) => setAllowApprove(event.currentTarget.checked)}
+                    />
+                    <span class="small">
+                        Allow the paired server's human owner to answer Lancet Guard approvals
+                        (<code>approve</code>)
+                    </span>
+                </label>
                 <p class="muted small">
-                    Approvals through the relay are not available in P1 (shown as a notice with an
-                    Open link).
+                    Off in every preset by default. Grants only the paired server's authenticated
+                    human owner (never agents or guests) the ability to Allow or Deny Lancet Guard
+                    requests in sessions started by this link when the exact command and reason can
+                    be displayed safely. Existing links never gain this; you can turn it off
+                    immediately via Narrow permissions.
                 </p>
+            </fieldset>
+            <fieldset class="peer-fieldset">
+                <legend class="small">Git worktree starts (opt-in only)</legend>
+                <label class="peer-check-row">
+                    <input
+                        type="checkbox"
+                        data-peer-worktree-opt-in="true"
+                        checked=${allowWorktree && scopes.includes("start")}
+                        disabled=${!scopes.includes("start") || overview?.worktreeSafety?.safe === false}
+                        onChange=${(event) => setAllowWorktree(event.currentTarget.checked)}
+                    />
+                    <span class="small">
+                        Allow isolated B-managed git worktree starts in pinned git repository roots
+                    </span>
+                </label>
+                ${
+                    overview?.worktreeSafety?.safe === false
+                        ? html`<p class="error-box small">
+                              Worktree capability is currently off on this server:
+                              ${" "}${overview.worktreeSafety.reason}
+                          </p>`
+                        : html`<p class="muted small">
+                              Off in every preset by default. Only selected folders that are actual
+                              local git repository roots are eligible (subfolders never expose
+                              parent repositories or siblings). Existing links never gain this; you
+                              can turn it off immediately via Narrow permissions.
+                          </p>`
+                }
             </fieldset>
             <fieldset class="peer-fieldset">
                 <legend class="small">Session reach</legend>
@@ -457,6 +544,30 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                     />
                     <span class="small">Only sessions this peer link starts</span>
                 </label>
+            </fieldset>
+            <fieldset class="peer-fieldset">
+                <legend class="small">Agent access ceiling</legend>
+                <label class="peer-check-row">
+                    <input
+                        type="checkbox"
+                        checked=${allowAgents}
+                        onChange=${(event) => setAllowAgents(event.currentTarget.checked)}
+                    />
+                    <span class="small">
+                        Allow agents on the connecting machine to use this link
+                    </span>
+                </label>
+                <p class="muted small">
+                    Selected by default in Drive and Orchestrate, off in Watch. When enabled on both
+                    machines (the connecting machine defaults this on only when both
+                    <code>allowAgents</code> and <code>start</code> are granted), the owner's PiP
+                    and local Team leads can use this link as scoped:
+                    ${" "}${describeAgentScopes(scopes)}; ordinary in-reach reads are allowed only
+                    from an eligible owner-only source (shared leads cannot read unrelated sessions;
+                    excludes PiP, workspaces, and other peers' sessions); and agents never approve
+                    Lancet Guard requests. You can turn this off later via Narrow permissions
+                    without re-pairing, never back on.
+                </p>
             </fieldset>
             ${
                 allowsDrive &&
@@ -731,6 +842,14 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
                 <div class="small muted">
                     Granted scopes: ${(link.ceiling?.scopes ?? []).join(", ") || "none"} · Reach:
                     ${" "}${link.ceiling?.reach === "all" ? "all ordinary sessions" : "own sessions"}
+                    ${" "}· Agents:
+                    ${" "}${
+                        link.ceiling?.allowAgents === true
+                            ? link.agentsEnabled === true
+                                ? "allowed (on)"
+                                : "allowed by peer (off here)"
+                            : "off (people only)"
+                    }
                 </div>
             </div>
             ${probeMessage !== "" && html`<div class="peer-info-box">${probeMessage}</div>`}
@@ -958,6 +1077,8 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
     const [maxRunning, setMaxRunning] = useState(String(c.maxRunningSessions));
     const [maxStarts, setMaxStarts] = useState(String(c.maxStartsPerHour));
     const [maxMessages, setMaxMessages] = useState(String(c.maxMessagesPerHour));
+    const [allowAgents, setAllowAgents] = useState(c.allowAgents === true);
+    const [allowWorktree, setAllowWorktree] = useState(c.allowWorktree === true);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
 
@@ -996,7 +1117,10 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                 maxRunningSessions: Number(maxRunning),
                 maxStartsPerHour: Number(maxStarts),
                 maxMessagesPerHour: Number(maxMessages),
-                allowAgents: false,
+                allowAgents: c.allowAgents === true && allowAgents,
+                ...(c.allowWorktree === true && allowWorktree && scopes.includes("start")
+                    ? { allowWorktree: true }
+                    : {}),
             });
 
             notify(
@@ -1028,6 +1152,7 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                         (scope) => html`<label key=${scope} class="peer-check-row">
                             <input
                                 type="checkbox"
+                                data-narrow-scope=${scope}
                                 checked=${scopes.includes(scope)}
                                 onChange=${() =>
                                     setScopes((prev) =>
@@ -1036,10 +1161,23 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                                             : [...prev, scope],
                                     )}
                             />
-                            <span class="small">${scope}</span>
+                            <span class="small">
+                                ${
+                                    scope === "approve"
+                                        ? "approve (Lancet Guard approvals — unchecking revokes immediately)"
+                                        : scope
+                                }
+                            </span>
                         </label>`,
                     )}
                 </div>
+                ${
+                    !c.scopes.includes("approve") &&
+                    html`<p class="muted small">
+                        Remote Lancet Guard approvals are off on this link (cannot be added without
+                        a new pairing).
+                    </p>`
+                }
             </fieldset>
             <fieldset class="peer-fieldset">
                 <legend class="small">Reach</legend>
@@ -1064,6 +1202,62 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                     />
                     <span class="small">Own sessions only</span>
                 </label>
+            </fieldset>
+            <fieldset class="peer-fieldset">
+                <legend class="small">Git worktree starts</legend>
+                ${
+                    c.allowWorktree === true
+                        ? html`<label class="peer-check-row">
+                                  <input
+                                      type="checkbox"
+                                      data-narrow-worktree="true"
+                                      checked=${allowWorktree && scopes.includes("start")}
+                                      disabled=${!scopes.includes("start")}
+                                      onChange=${(event) =>
+                                          setAllowWorktree(event.currentTarget.checked)}
+                                  />
+                                  <span class="small">
+                                      Allow git worktree starts in pinned git repository roots
+                                  </span>
+                              </label>
+                              <p class="muted small">
+                                  Unchecking immediately disables worktree starts on this link and
+                                  cannot be re-enabled without a new pairing.
+                              </p>`
+                        : html`<p class="muted small">
+                              Git worktree starts are off on this link (cannot be added without a
+                              new pairing).
+                          </p>`
+                }
+            </fieldset>
+            <fieldset class="peer-fieldset">
+                <legend class="small">Agent access ceiling</legend>
+                ${
+                    c.allowAgents === true
+                        ? html`<label class="peer-check-row">
+                                  <input
+                                      type="checkbox"
+                                      checked=${allowAgents}
+                                      onChange=${(event) =>
+                                          setAllowAgents(event.currentTarget.checked)}
+                                  />
+                                  <span class="small">
+                                      Allow agents on ${link.peerName} to use this link
+                                      (${describeAgentScopes(scopes)}; ordinary in-reach reads only
+                                      from an eligible owner-only source; shared leads cannot read
+                                      unrelated sessions; agents never approve Lancet Guard
+                                      requests)
+                                  </span>
+                              </label>
+                              <p class="muted small">
+                                  Unchecking immediately blocks all agent calls on this link and
+                                  cannot be re-enabled without a new pairing.
+                              </p>`
+                        : html`<p class="muted small">
+                              Agent access is disabled by this link's ceiling (people only; cannot
+                              be widened without a new pairing).
+                          </p>`
+                }
             </fieldset>
             ${
                 c.folders.length > 0 &&

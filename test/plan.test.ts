@@ -95,6 +95,26 @@ test("in plan mode reads and subagent spawning pass, but writes are blocked", ()
         undefined,
         "tools their extension marks read-only pass",
     );
+    assert.match(
+        blockedInPlanMode("team", { action: "stop", to: "s-1" }) ?? "",
+        /blocked/,
+        "local team stop stays blocked in plan mode",
+    );
+    assert.match(
+        blockedInPlanMode("session_stop", { session: 1 }) ?? "",
+        /blocked/,
+        "local session_stop stays blocked in plan mode",
+    );
+    assert.equal(
+        blockedInPlanMode("team", { action: "stop", to: "peerw:0123456789abcdef" }),
+        undefined,
+        "remote peer worker stop passes plan hook for exact controlled-run verification",
+    );
+    assert.equal(
+        blockedInPlanMode("session_stop", { handle: "peerw:0123456789abcdef" }),
+        undefined,
+        "remote PiP worker stop passes plan hook for exact controlled-run verification",
+    );
 });
 
 /** A wrapper-marked read-only tool, an unmarked tool, and a wrap that marks the built-in write tool read-only. */

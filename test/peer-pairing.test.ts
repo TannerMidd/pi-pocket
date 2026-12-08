@@ -119,7 +119,7 @@ describe("untrusted vs locally pinned descriptors and P1 ceilings", () => {
         );
     });
 
-    test("P1 ceilings enforce presets, forbid P2 approve/agents, and allow narrowing only (rule 40)", () => {
+    test("ceilings enforce presets (approve off by default), allowAgents/approve narrowing, and block widening (rule 40)", () => {
         const watch = ceilingFromPreset("watch");
         const orchestrate = ceilingFromPreset("orchestrate", {
             folders: ["repo"],
@@ -131,20 +131,48 @@ describe("untrusted vs locally pinned descriptors and P1 ceilings", () => {
             models: ["anthropic/claude-sonnet-4-5", "openai/gpt-5"],
             maxSpendUsd: 50,
         });
+        const driveNoAgents = ceilingFromPreset("drive", {
+            folders: ["repo"],
+            models: ["anthropic/claude-sonnet-4-5"],
+            allowAgents: false,
+        });
+        const driveWithApprove = ceilingFromPreset("drive", {
+            folders: ["repo"],
+            models: ["anthropic/claude-sonnet-4-5"],
+            allowApprove: true,
+        });
 
         assert.deepEqual(watch.scopes, ["list", "read"]);
+        assert.equal(watch.scopes.includes("approve"), false);
+        assert.equal(orchestrate.scopes.includes("approve"), false);
+        assert.equal(drive.scopes.includes("approve"), false);
+        assert.equal(driveWithApprove.scopes.includes("approve"), true);
         assert.equal(watch.reach, "all");
+        assert.equal(watch.allowAgents, false);
         assert.equal(orchestrate.reach, "own");
+        assert.equal(orchestrate.allowAgents, true);
         assert.equal(drive.reach, "all");
-        assert.equal(drive.allowAgents, false);
+        assert.equal(drive.allowAgents, true);
+        assert.equal(driveNoAgents.allowAgents, false);
 
+        // Existing links without `approve` cannot widen to add `approve`; links WITH `approve` can narrow it off.
         assert.throws(
-            () => validatePeerCeiling({ ...drive, scopes: [...drive.scopes, "approve"] }),
+            () => assertNarrowedCeiling(drive, { ...drive, scopes: [...drive.scopes, "approve"] }),
+            (err: unknown) => err instanceof PeerProtocolError && err.code === "CEILING_WIDENING",
+        );
+        const narrowedOffApprove = assertNarrowedCeiling(driveWithApprove, {
+            ...driveWithApprove,
+            scopes: driveWithApprove.scopes.filter((s) => s !== "approve"),
+        });
+
+        assert.equal(narrowedOffApprove.scopes.includes("approve"), false);
+        assert.throws(
+            () => validatePeerCeiling({ ...drive, scopes: [...drive.scopes, "exec"] }),
             (err: unknown) => err instanceof PeerProtocolError && err.code === "INVALID_INPUT",
         );
         assert.throws(
-            () => validatePeerCeiling({ ...drive, allowAgents: true }),
-            (err: unknown) => err instanceof PeerProtocolError && err.code === "ROLE_FORBIDDEN",
+            () => validatePeerCeiling({ ...drive, allowAgents: "yes" }),
+            (err: unknown) => err instanceof PeerProtocolError && err.code === "INVALID_INPUT",
         );
 
         const narrowed = assertNarrowedCeiling(drive, {
@@ -157,14 +185,18 @@ describe("untrusted vs locally pinned descriptors and P1 ceilings", () => {
             maxRunningSessions: 2,
             maxStartsPerHour: 5,
             maxMessagesPerHour: 30,
+            allowAgents: false,
         });
 
         assert.equal(narrowed.reach, "own");
         assert.equal(narrowed.maxSpendUsd, 10);
+        assert.equal(narrowed.allowAgents, false);
 
         const wideningCases: [typeof orchestrate, Record<string, unknown>][] = [
             [orchestrate, { ...orchestrate, reach: "all" }],
             [watch, { ...watch, scopes: ["list", "read", "stop"] }],
+            [watch, { ...watch, allowAgents: true }],
+            [driveNoAgents, { ...driveNoAgents, allowAgents: true }],
             [orchestrate, { ...orchestrate, folders: ["repo", "extra"] }],
             [
                 orchestrate,

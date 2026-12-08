@@ -74,6 +74,13 @@ export const MAX_REQUEST_BODY_BYTES = 256 * 1024;
 export const MAX_PEER_START_BODY_BYTES = 128 * 1024;
 export const MAX_PEER_MESSAGE_BODY_BYTES = 128 * 1024;
 export const MAX_PEER_CONTROL_BODY_BYTES = 4 * 1024;
+export const MAX_PEER_APPROVAL_ANSWER_BYTES = 1024;
+export const MAX_PEER_APPROVAL_DECIDE_RESPONSE_BYTES = 2 * 1024;
+export const MAX_PEER_APPROVALS_RESPONSE_BYTES = 256 * 1024;
+export const MAX_PEER_APPROVALS_LIST = 32;
+export const MAX_PEER_APPROVAL_SUBJECT_BYTES = 4 * 1024;
+export const MAX_PEER_APPROVAL_SUBJECT_LINES = 40;
+export const MAX_PEER_APPROVAL_REASON_BYTES = 1024;
 export const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
 export const MAX_EVENT_BYTES = 64 * 1024;
 export const MAX_PEER_SESSIONS_LIST = 200;
@@ -153,6 +160,7 @@ export const PEER_DISCOVERY_CACHE_TTL_MS = 30_000;
 export const PEER_SPEND_CACHE_TTL_MS = 15_000;
 export const PEER_DEFECT_BACKOFF_BASE_MS = 2_000;
 export const PEER_DEFECT_BACKOFF_MAX_MS = 60_000;
+export const MAX_PEER_RETRY_AFTER_MS = 5 * 60_000;
 export const MAX_RELAY_IN_FLIGHT_PER_LINK = 6;
 export const MAX_RELAY_IN_FLIGHT_GLOBAL = 32;
 export const MAX_RELAY_POLLERS_PER_LINK = 2;
@@ -229,7 +237,9 @@ export type PeerProtocolErrorCode =
     | "RUNNING_SESSION_LIMIT"
     | "RATE_LIMITED"
     | "SPEND_LIMIT_EXCEEDED"
-    | "OPERATION_PENDING";
+    | "OPERATION_PENDING"
+    | "APPROVAL_STALE"
+    | "APPROVAL_LOCAL_ONLY";
 
 export type PeerHttpStatus = 400 | 401 | 403 | 404 | 409 | 413 | 429 | 502 | 503 | 504;
 
@@ -237,12 +247,26 @@ export type PeerHttpStatus = 400 | 401 | 403 | 404 | 409 | 413 | 429 | 502 | 503
 export class PeerProtocolError extends Error {
     readonly code: PeerProtocolErrorCode;
     readonly status: PeerHttpStatus;
+    readonly retryAfterMs?: number;
 
-    constructor(code: PeerProtocolErrorCode, status: PeerHttpStatus, message: string) {
+    constructor(
+        code: PeerProtocolErrorCode,
+        status: PeerHttpStatus,
+        message: string,
+        options?: { readonly retryAfterMs?: number },
+    ) {
         super(message);
         this.name = "PeerProtocolError";
         this.code = code;
         this.status = status;
+
+        if (
+            options?.retryAfterMs !== undefined &&
+            Number.isFinite(options.retryAfterMs) &&
+            options.retryAfterMs >= 0
+        ) {
+            this.retryAfterMs = Math.min(MAX_PEER_RETRY_AFTER_MS, Math.round(options.retryAfterMs));
+        }
     }
 }
 

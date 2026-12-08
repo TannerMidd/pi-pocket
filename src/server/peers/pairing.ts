@@ -25,7 +25,12 @@ import {
     type PinnedPeerDescriptor,
     validatePeerCeiling,
 } from "./descriptor.ts";
-import { assertNarrowedFolderBindings, validateStoredFolderBindings } from "./fence.ts";
+import {
+    assertNarrowedFolderBindings,
+    pruneWorktreeRepoRootsToCeiling,
+    validateStoredFolderBindings,
+    validateStoredWorktreeRepoRoots,
+} from "./fence.ts";
 import {
     assertNoForbiddenPeerHeaders,
     type NormalizedPeerEndpoint,
@@ -228,6 +233,7 @@ function pairSigBFrame(
         ceiling.maxStartsPerHour,
         ceiling.maxMessagesPerHour,
         ceiling.allowAgents,
+        ...(ceiling.allowWorktree === true ? [true] : []),
     ]);
 }
 
@@ -743,6 +749,8 @@ export interface PairingOfferSummary {
     readonly ceiling: PeerCeiling;
     /** B-only pinned canonical local folder bindings (never sent in pairing string or wire reply). */
     readonly folderBindings?: Readonly<Record<string, string>>;
+    /** B-only pinned canonical local git repository roots eligible for worktree starts (never sent on wire). */
+    readonly worktreeRepoRoots?: Readonly<Record<string, string>>;
     readonly createdAt: number;
     readonly expiresAt: number;
     readonly failedAttempts: number;
@@ -760,6 +768,8 @@ export interface PendingPairingConfirmation {
     readonly ceiling: PeerCeiling;
     /** B-only pinned canonical local folder bindings (never sent on wire). */
     readonly folderBindings?: Readonly<Record<string, string>>;
+    /** B-only pinned canonical local git repository roots eligible for worktree starts (never sent on wire). */
+    readonly worktreeRepoRoots?: Readonly<Record<string, string>>;
     readonly redeemedAt: number;
     readonly expiresAt: number;
     readonly status: "pending_owner_confirmation";
@@ -775,6 +785,8 @@ export interface ConfirmedIncomingLink {
     readonly ceiling: PeerCeiling;
     /** B-only pinned canonical local folder bindings (never sent on wire). */
     readonly folderBindings?: Readonly<Record<string, string>>;
+    /** B-only pinned canonical local git repository roots eligible for worktree starts (never sent on wire). */
+    readonly worktreeRepoRoots?: Readonly<Record<string, string>>;
     readonly confirmedAt: number;
     readonly lastUsedAt: number;
     readonly idleExpiresAt: number;
@@ -786,6 +798,7 @@ interface InternalOffer {
     readonly endpoint: NormalizedPeerEndpoint;
     readonly ceiling: PeerCeiling;
     readonly folderBindings?: Readonly<Record<string, string>>;
+    readonly worktreeRepoRoots?: Readonly<Record<string, string>>;
     readonly createdAt: number;
     readonly expiresAt: number;
     secret: Buffer | null;
@@ -808,6 +821,8 @@ export interface CreateOfferInput {
     readonly ceiling: unknown;
     /** Optional B-only canonical local folder bindings pinned to this offer (never sent on wire). */
     readonly folderBindings?: Readonly<Record<string, string>>;
+    /** Optional B-only pinned canonical local git repository roots eligible for worktree starts (never sent on wire). */
+    readonly worktreeRepoRoots?: Readonly<Record<string, string>>;
     readonly ttlMs?: number;
 }
 
@@ -890,6 +905,10 @@ export class PairingAuthority {
             input.folderBindings === undefined
                 ? undefined
                 : validateStoredFolderBindings(input.folderBindings, ceiling.folders);
+        const worktreeRepoRoots =
+            input.worktreeRepoRoots === undefined
+                ? undefined
+                : validateStoredWorktreeRepoRoots(input.worktreeRepoRoots, ceiling, folderBindings);
         const ttlMs = input.ttlMs ?? PAIRING_DEFAULT_TTL_MS;
 
         if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0 || ttlMs > PAIRING_MAX_TTL_MS) {
@@ -908,6 +927,7 @@ export class PairingAuthority {
             endpoint,
             ceiling,
             ...(folderBindings === undefined ? {} : { folderBindings }),
+            ...(worktreeRepoRoots === undefined ? {} : { worktreeRepoRoots }),
             createdAt: now,
             expiresAt,
             secret,
@@ -1182,6 +1202,9 @@ export class PairingAuthority {
             callerName,
             ceiling: offer.ceiling,
             ...(offer.folderBindings === undefined ? {} : { folderBindings: offer.folderBindings }),
+            ...(offer.worktreeRepoRoots === undefined
+                ? {}
+                : { worktreeRepoRoots: offer.worktreeRepoRoots }),
             redeemedAt: now,
             expiresAt: now + this.#confirmTtlMs,
             status: "pending_owner_confirmation",
@@ -1207,7 +1230,10 @@ export class PairingAuthority {
     confirmPendingPairing(
         linkId: string,
         expectedCallerFingerprint?: PeerFingerprint,
-        options: { readonly folderBindings?: Readonly<Record<string, string>> } = {},
+        options: {
+            readonly folderBindings?: Readonly<Record<string, string>>;
+            readonly worktreeRepoRoots?: Readonly<Record<string, string>>;
+        } = {},
     ): ConfirmedIncomingLink {
         const now = assertSafeNonNegativeInt(this.#clock.now(), "Timestamp");
         const pending = this.#pendingConfirmations.get(linkId);
@@ -1261,6 +1287,28 @@ export class PairingAuthority {
                       );
         }
 
+        let worktreeRepoRoots = pruneWorktreeRepoRootsToCeiling(
+            pending.worktreeRepoRoots,
+            pending.ceiling,
+            folderBindings,
+        );
+
+        if (options.worktreeRepoRoots !== undefined) {
+            const validatedRoots = validateStoredWorktreeRepoRoots(
+                options.worktreeRepoRoots,
+                pending.ceiling,
+                folderBindings,
+            );
+
+            worktreeRepoRoots =
+                pending.worktreeRepoRoots === undefined
+                    ? validatedRoots
+                    : assertNarrowedFolderBindings(
+                          pending.worktreeRepoRoots,
+                          new Map(Object.entries(validatedRoots)),
+                      );
+        }
+
         this.#pendingConfirmations.delete(linkId);
 
         return Object.freeze({
@@ -1271,6 +1319,7 @@ export class PairingAuthority {
             callerName: pending.callerName,
             ceiling: pending.ceiling,
             ...(folderBindings === undefined ? {} : { folderBindings }),
+            ...(worktreeRepoRoots === undefined ? {} : { worktreeRepoRoots }),
             confirmedAt: now,
             lastUsedAt: now,
             idleExpiresAt: now + IDLE_LINK_EXPIRY_MS,
@@ -1349,6 +1398,9 @@ export class PairingAuthority {
             fingerprint: this.#identity.fingerprint,
             ceiling: offer.ceiling,
             ...(offer.folderBindings === undefined ? {} : { folderBindings: offer.folderBindings }),
+            ...(offer.worktreeRepoRoots === undefined
+                ? {}
+                : { worktreeRepoRoots: offer.worktreeRepoRoots }),
             createdAt: offer.createdAt,
             expiresAt: offer.expiresAt,
             failedAttempts: offer.failedAttempts,

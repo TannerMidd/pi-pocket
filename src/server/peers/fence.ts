@@ -15,8 +15,9 @@
 import { realpathSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import type { PeerOrigin } from "../docs.ts";
-import type { P1PeerScope, PeerCeiling } from "./descriptor.ts";
+import type { PeerCeiling, PeerScope } from "./descriptor.ts";
 import type { PeerId } from "./identity.ts";
+import type { PeerCallerRole } from "./wire.ts";
 import {
     assertAllowedKeys,
     FORBIDDEN_PEER_TEXT,
@@ -46,6 +47,8 @@ export interface PeerPrincipal {
     readonly ceiling: PeerCeiling;
     /** B-only pinned canonical local directory bindings for this link (never sent on wire). */
     readonly folderBindings?: Readonly<Record<string, string>>;
+    /** B-only pinned canonical local git repository roots eligible for worktree starts (never sent on wire). */
+    readonly worktreeRepoRoots?: Readonly<Record<string, string>>;
 }
 
 /** Facts about a conversation evaluated by the peer fence. */
@@ -77,9 +80,58 @@ export type PeerSessionAccessDecision =
           readonly reason: PeerSessionDenialReason;
       };
 
+/** Canonical peer operation intents evaluated on A and B. */
+export type PeerOperationIntent =
+    "list" | "read" | "start" | "message" | "stop" | "archive" | "approve" | "manage";
+
+export type PeerIncomingOperationDenialReason =
+    | PeerSessionDenialReason
+    | "invalid_principal"
+    | "ceiling_disallows_agents"
+    | "approve_forbidden"
+    | "manage_forbidden"
+    | "scope_forbidden"
+    | "agent_write_requires_own_origin"
+    | "start_target_not_own_origin"
+    | "approve_requires_own_origin";
+
+export type PeerIncomingOperationDecision =
+    | {
+          readonly allowed: true;
+          readonly effectiveRole: PeerCallerRole;
+          readonly operation: Exclude<PeerOperationIntent, "manage">;
+      }
+    | {
+          readonly allowed: false;
+          readonly effectiveRole: PeerCallerRole;
+          readonly status: 403 | 404;
+          readonly code: PeerProtocolErrorCode;
+          readonly reason: PeerIncomingOperationDenialReason;
+          readonly message: string;
+      };
+
+export interface EvaluatePeerIncomingOperationInput {
+    readonly principal: PeerPrincipal;
+    /** Missing role fails safe to `"agent"` (§C, rule 41). */
+    readonly role?: PeerCallerRole;
+    readonly operation: PeerOperationIntent;
+    /** Required for session-targeted operations (`read`, `message`, `stop`, `archive`); optional post-create check for `start`. */
+    readonly subject?: PeerSessionSubject;
+}
+
+/** Strict regex for safe B-controlled worktree branch names (`pocket/<slug>-<id>`), never paths or `.git`. */
+export const PEER_WORKTREE_BRANCH_RE = /^pocket\/[a-z0-9][a-z0-9-]{0,79}$/;
+
+/** True iff `value` is a strictly safe B-controlled peer worktree branch name. */
+export function isSafePeerWorktreeBranch(value: unknown): value is string {
+    return typeof value === "string" && PEER_WORKTREE_BRANCH_RE.test(value);
+}
+
 /** Label-only folder descriptor returned by `GET /peer/v1/folders` (never exposes host paths). */
 export interface PeerFolderDescriptor {
     readonly label: string;
+    /** True ONLY when this link explicitly grants worktrees and B verified this label as an eligible git repo root. */
+    readonly worktree?: boolean;
 }
 
 /** Deterministic non-owner principal id for an incoming peer link (`peer:<linkId>`). */
@@ -145,16 +197,19 @@ export function createPeerPrincipal(link: StoredIncomingLink): PeerPrincipal {
         peerName: link.peerName,
         ceiling: link.ceiling,
         ...(link.folderBindings === undefined ? {} : { folderBindings: link.folderBindings }),
+        ...(link.worktreeRepoRoots === undefined
+            ? {}
+            : { worktreeRepoRoots: link.worktreeRepoRoots }),
     });
 }
 
 /** True iff the link's ceiling grants `scope`. */
-export function hasPeerScope(principal: PeerPrincipal, scope: P1PeerScope): boolean {
+export function hasPeerScope(principal: PeerPrincipal, scope: PeerScope): boolean {
     return principal.ceiling.scopes.includes(scope);
 }
 
 /** Enforce that the link's ceiling grants `scope`, else throw `403 SCOPE_FORBIDDEN`. */
-export function assertPeerScope(principal: PeerPrincipal, scope: P1PeerScope): void {
+export function assertPeerScope(principal: PeerPrincipal, scope: PeerScope): void {
     if (!hasPeerScope(principal, scope)) {
         throw new PeerProtocolError(
             "SCOPE_FORBIDDEN",
@@ -271,6 +326,244 @@ export function assertPeerSessionAccess(
               : "Session not found.";
 
     throw new PeerProtocolError(decision.code, decision.status, message);
+}
+
+function requiredScopeForIntent(operation: Exclude<PeerOperationIntent, "manage">): PeerScope {
+    if (operation === "archive") {
+        return "stop";
+    }
+
+    return operation;
+}
+
+function isOwnOriginSubject(principal: PeerPrincipal, subject: PeerSessionSubject): boolean {
+    return (
+        subject.peerOrigin !== undefined &&
+        subject.peerOrigin.linkId === principal.linkId &&
+        subject.peerOrigin.principalId === principal.id
+    );
+}
+
+/**
+ * Evaluate B-side non-owner peer authority for an incoming operation (§D, §E, rules 39–41, 48).
+ *
+ * - Missing `role` fails safe to `"agent"`.
+ * - Agents require `principal.ceiling.allowAgents === true`.
+ * - Agents can NEVER approve or manage links (403 `ROLE_FORBIDDEN`).
+ * - Agent reads (`list`, `read`) follow `evaluatePeerSessionAccess` (reach + no PiP/workspace/foreign origin).
+ * - Agent writes (`message`, `stop`, `archive`, and post-create `start` targets) are ALWAYS fenced to
+ *   THIS link's own `peerOrigin` sessions, even when `reach === "all"` (Drive).
+ */
+export function evaluatePeerIncomingOperationAccess(
+    input: EvaluatePeerIncomingOperationInput,
+): PeerIncomingOperationDecision {
+    const effectiveRole: PeerCallerRole = input.role === "person" ? "person" : "agent";
+    const { principal, operation, subject } = input;
+
+    if (
+        principal.kind !== "peer" ||
+        principal.role !== "peer" ||
+        !isPeerPrincipalId(principal.id) ||
+        !isLowerHex32(principal.linkId) ||
+        principal.id !== peerPrincipalId(principal.linkId)
+    ) {
+        return Object.freeze({
+            allowed: false,
+            effectiveRole,
+            status: 403,
+            code: "ROLE_FORBIDDEN",
+            reason: "invalid_principal",
+            message: "Peer requests require a valid non-owner per-link principal.",
+        });
+    }
+
+    if (operation === "manage") {
+        return Object.freeze({
+            allowed: false,
+            effectiveRole,
+            status: 403,
+            code: "ROLE_FORBIDDEN",
+            reason: "manage_forbidden",
+            message: "Peer links cannot manage settings, people, or peer links.",
+        });
+    }
+
+    if (operation === "approve") {
+        if (effectiveRole !== "person") {
+            return Object.freeze({
+                allowed: false,
+                effectiveRole,
+                status: 403,
+                code: "ROLE_FORBIDDEN",
+                reason: "approve_forbidden",
+                message: "Agents cannot approve Lancet Guard requests.",
+            });
+        }
+
+        if (!hasPeerScope(principal, "approve")) {
+            return Object.freeze({
+                allowed: false,
+                effectiveRole,
+                status: 403,
+                code: "SCOPE_FORBIDDEN",
+                reason: "scope_forbidden",
+                message: "Peer link does not grant the required 'approve' scope.",
+            });
+        }
+
+        if (subject !== undefined) {
+            const base = evaluatePeerSessionAccess(principal, subject);
+
+            if (!base.allowed) {
+                return Object.freeze({
+                    allowed: false,
+                    effectiveRole,
+                    status: base.status,
+                    code: base.code,
+                    reason: base.reason,
+                    message:
+                        base.reason === "pip"
+                            ? "PiP conversations cannot be accessed through a peer link."
+                            : base.reason === "workspace"
+                              ? "Remote or sandbox workspace sessions cannot be accessed through a peer link."
+                              : "Session not found.",
+                });
+            }
+
+            if (!isOwnOriginSubject(principal, subject)) {
+                return Object.freeze({
+                    allowed: false,
+                    effectiveRole,
+                    status: 403,
+                    code: "SESSION_FORBIDDEN",
+                    reason: "approve_requires_own_origin",
+                    message: "Remote approvals are limited to sessions started by this peer link.",
+                });
+            }
+        }
+
+        return Object.freeze({ allowed: true, effectiveRole, operation });
+    }
+
+    if (effectiveRole === "agent" && principal.ceiling.allowAgents !== true) {
+        return Object.freeze({
+            allowed: false,
+            effectiveRole,
+            status: 403,
+            code: "ROLE_FORBIDDEN",
+            reason: "ceiling_disallows_agents",
+            message: "Agent access is not allowed by this peer link's ceiling.",
+        });
+    }
+
+    const requiredScope = requiredScopeForIntent(operation);
+
+    if (!hasPeerScope(principal, requiredScope)) {
+        return Object.freeze({
+            allowed: false,
+            effectiveRole,
+            status: 403,
+            code: "SCOPE_FORBIDDEN",
+            reason: "scope_forbidden",
+            message: `Peer link does not grant the required '${requiredScope}' scope.`,
+        });
+    }
+
+    if (operation === "list") {
+        return Object.freeze({ allowed: true, effectiveRole, operation });
+    }
+
+    if (operation === "start") {
+        if (subject !== undefined) {
+            const base = evaluatePeerSessionAccess(principal, subject);
+
+            if (!base.allowed) {
+                return Object.freeze({
+                    allowed: false,
+                    effectiveRole,
+                    status: base.status,
+                    code: base.code,
+                    reason: base.reason,
+                    message:
+                        base.reason === "pip"
+                            ? "PiP conversations cannot be accessed through a peer link."
+                            : base.reason === "workspace"
+                              ? "Remote or sandbox workspace sessions cannot be accessed through a peer link."
+                              : "Session not found.",
+                });
+            }
+
+            if (!isOwnOriginSubject(principal, subject)) {
+                return Object.freeze({
+                    allowed: false,
+                    effectiveRole,
+                    status: 403,
+                    code: "SESSION_FORBIDDEN",
+                    reason: "start_target_not_own_origin",
+                    message: "Start session target is not owned by this peer link.",
+                });
+            }
+        }
+
+        return Object.freeze({ allowed: true, effectiveRole, operation });
+    }
+
+    // Session-targeted operations: `read`, `message`, `stop`, `archive`.
+    if (subject === undefined) {
+        return Object.freeze({
+            allowed: false,
+            effectiveRole,
+            status: 404,
+            code: "SESSION_NOT_FOUND",
+            reason: "missing",
+            message: "Session not found.",
+        });
+    }
+
+    const base = evaluatePeerSessionAccess(principal, subject);
+
+    if (!base.allowed) {
+        return Object.freeze({
+            allowed: false,
+            effectiveRole,
+            status: base.status,
+            code: base.code,
+            reason: base.reason,
+            message:
+                base.reason === "pip"
+                    ? "PiP conversations cannot be accessed through a peer link."
+                    : base.reason === "workspace"
+                      ? "Remote or sandbox workspace sessions cannot be accessed through a peer link."
+                      : "Session not found.",
+        });
+    }
+
+    if (
+        effectiveRole === "agent" &&
+        operation !== "read" &&
+        !isOwnOriginSubject(principal, subject)
+    ) {
+        return Object.freeze({
+            allowed: false,
+            effectiveRole,
+            status: 403,
+            code: "SESSION_FORBIDDEN",
+            reason: "agent_write_requires_own_origin",
+            message:
+                "Agent mutations are fenced to sessions started by this peer link, even with Drive.",
+        });
+    }
+
+    return Object.freeze({ allowed: true, effectiveRole, operation });
+}
+
+/** Enforce B-side non-owner peer operation access and throw `PeerProtocolError` on denial. */
+export function assertPeerIncomingOperationAccess(input: EvaluatePeerIncomingOperationInput): void {
+    const decision = evaluatePeerIncomingOperationAccess(input);
+
+    if (!decision.allowed) {
+        throw new PeerProtocolError(decision.code, decision.status, decision.message);
+    }
 }
 
 /** Refuse workspace provider addresses for any `peerOrigin` session or descendant (rule 39). */
@@ -678,12 +971,82 @@ export function pruneFolderBindingsToCeiling(
 }
 
 /**
+ * Structurally validate persisted B-only pinned git repo roots (`label -> absolute local path`)
+ * for worktree starts. Requires `ceiling.allowWorktree === true`, restricts keys to `ceiling.folders`,
+ * and requires exact equality with `folderBindings[label]` whenever `folderBindings` is present.
+ */
+export function validateStoredWorktreeRepoRoots(
+    raw: unknown,
+    ceiling: PeerCeiling,
+    folderBindings?: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> {
+    if (ceiling.allowWorktree !== true) {
+        throw new PeerProtocolError(
+            "FOLDER_FORBIDDEN",
+            400,
+            "Worktree repository roots cannot be stored when allowWorktree is off.",
+        );
+    }
+
+    const validated = validateStoredFolderBindings(raw, ceiling.folders);
+
+    if (folderBindings !== undefined) {
+        for (const [label, rootPath] of Object.entries(validated)) {
+            if (!Object.hasOwn(folderBindings, label) || folderBindings[label] !== rootPath) {
+                throw new PeerProtocolError(
+                    "FOLDER_FORBIDDEN",
+                    400,
+                    `Worktree repository root '${label}' must match the pinned folder binding.`,
+                );
+            }
+        }
+    }
+
+    return validated;
+}
+
+/**
+ * Prune pinned worktree repo roots to match a narrowed ceiling (and optional narrowed folder bindings).
+ * Clears to `undefined` whenever `ceiling.allowWorktree !== true`.
+ */
+export function pruneWorktreeRepoRootsToCeiling(
+    current: Readonly<Record<string, string>> | undefined,
+    ceiling: PeerCeiling,
+    folderBindings?: Readonly<Record<string, string>>,
+): Readonly<Record<string, string>> | undefined {
+    if (current === undefined || ceiling.allowWorktree !== true) {
+        return undefined;
+    }
+
+    const allowed = new Set(ceiling.folders);
+    const out: Record<string, string> = {};
+
+    for (const key of Object.keys(current).sort()) {
+        if (!allowed.has(key)) {
+            continue;
+        }
+
+        if (
+            folderBindings !== undefined &&
+            (!Object.hasOwn(folderBindings, key) || folderBindings[key] !== current[key])
+        ) {
+            continue;
+        }
+
+        out[key] = current[key]!;
+    }
+
+    return Object.freeze(out);
+}
+
+/**
  * Intersect `ceiling.folders` with B's explicit owner-configured local folder bindings.
- * Returns ONLY sanitized `{ label }` entries — NEVER raw filesystem paths and NEVER unbound labels.
+ * Returns ONLY sanitized `{ label, worktree? }` entries — NEVER raw filesystem paths and NEVER unbound labels.
  */
 export function resolvePeerAllowedFolders(
     ceiling: PeerCeiling,
     ownerBindings: ReadonlyMap<string, string>,
+    eligibleWorktreeLabels?: ReadonlySet<string>,
 ): readonly PeerFolderDescriptor[] {
     if (ownerBindings.size === 0 || ceiling.folders.length === 0) {
         return Object.freeze([]);
@@ -693,7 +1056,10 @@ export function resolvePeerAllowedFolders(
 
     for (const label of ceiling.folders) {
         if (ownerBindings.has(label)) {
-            out.push(Object.freeze({ label }));
+            const worktree =
+                ceiling.allowWorktree === true && eligibleWorktreeLabels?.has(label) === true;
+
+            out.push(Object.freeze(worktree ? { label, worktree: true } : { label }));
         }
     }
 

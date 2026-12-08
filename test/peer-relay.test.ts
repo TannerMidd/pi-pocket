@@ -656,7 +656,7 @@ describe("M3 slice 3c: A's typed owner-only human relay (two-app loopback happy 
                 `/api/peers/outgoing/${linkId}/events?cursor=${encodeURIComponent(startCursor)}&waitMs=15000`,
             );
 
-            // Reject worktree: true and missing operationKey BEFORE wire
+            // Reject worktree: true (not granted on ceiling) and missing operationKey BEFORE wire
             const wireBeforeBad = wireCapture.length;
             const badWorktree = await apiCall(
                 srvA.base,
@@ -674,7 +674,7 @@ describe("M3 slice 3c: A's typed owner-only human relay (two-app loopback happy 
                 },
             );
 
-            assert.equal(badWorktree.status, 400);
+            assert.equal(badWorktree.status, 403);
             assert.equal(wireCapture.length, wireBeforeBad);
 
             const missingKey = await apiCall(

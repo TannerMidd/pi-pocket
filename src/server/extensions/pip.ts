@@ -33,6 +33,8 @@ import {
     SESSION_CLOSE,
     SESSION_OPEN,
 } from "../pip.ts";
+import { isPeerWorkerAddress, looksLikePeerAddress } from "../peers/agent-read.ts";
+import { formatOwnedPeerWorkerLine } from "../peers/agent-sessions.ts";
 import { snippet } from "../projection.ts";
 import type { RepoWatchView } from "../repo-watches.ts";
 import { endedText } from "../watches.ts";
@@ -321,9 +323,14 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
     const sessions = defineTool({
         name: "sessions",
         description:
-            "List sessions, newest first: id, title, state (working, needs approval, idle), folder, model, last activity. Also lists the folders in use.",
+            "List sessions, newest first: id, title, state (working, needs approval, idle), folder, model, last activity. Also lists the folders in use. Pass 'on' with a paired peer machine name to list that machine's sessions read-only.",
         parameters: obj(
             {
+                on: opt(
+                    str({
+                        description: "Paired peer machine name (lists remote sessions read-only)",
+                    }),
+                ),
                 query: opt(str({ description: "Words to find in titles, folders, or branches" })),
                 state: opt(union([literal("working"), literal("needs approval"), literal("idle")])),
                 archived: opt(bool({ description: "List archived sessions instead" })),
@@ -332,7 +339,29 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
             { open: true },
         ),
         replay: "safe",
-        execute: async (args, api) => {
+        execute: async (args, api, context) => {
+            if (args.on !== undefined) {
+                if (typeof host.pip.peerSessions !== "function") {
+                    throw new Error(
+                        "Listing remote peer sessions needs a server restart: tell your person.",
+                    );
+                }
+
+                const remote = await host.pip.peerSessions(
+                    api.conversationId,
+                    {
+                        on: args.on,
+                        ...(args.query === undefined ? {} : { query: args.query }),
+                        ...(args.state === undefined ? {} : { state: args.state }),
+                        ...(args.archived === undefined ? {} : { archived: args.archived }),
+                        ...(args.limit === undefined ? {} : { limit: args.limit }),
+                    },
+                    context.abortSignal,
+                );
+
+                return reply(remote.formatted);
+            }
+
             const found = host.pip.sessions(api.conversationId, args);
             let listed = found.sessions;
             const words = (args.query ?? "").trim();
@@ -366,8 +395,17 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                 );
             }
 
+            const remoteWorkers =
+                typeof host.pip.peerWorkers === "function"
+                    ? await host.pip.peerWorkers(api.conversationId, context.abortSignal)
+                    : [];
+
+            if (remoteWorkers.length > 0) {
+                lines.push("Remote workers:", ...remoteWorkers.map(formatOwnedPeerWorkerLine));
+            }
+
             return reply(
-                found.sessions.length === 0
+                found.sessions.length === 0 && remoteWorkers.length === 0
                     ? `No sessions match.\n${lines.join("\n")}`.trim()
                     : lines.join("\n"),
             );
@@ -377,33 +415,98 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
     const read = defineTool({
         name: "session_read",
         description:
-            "Read the newest part of a session: its state, calls waiting for approval, scheduled messages, and its last messages. Pi's last answer comes in parts of up to 12000 characters: when it is cut, a note says how many characters are left, and answerFrom reads them.",
+            "Read the newest part of a session: its state, calls waiting for approval, scheduled messages, and its last messages. Pi's last answer comes in parts of up to 12000 characters: when it is cut, a note says how many characters are left, and answerFrom reads them. For a paired peer machine, pass 'on' and the source-bound 'handle' from sessions(on: ...).",
         parameters: obj(
             {
-                session,
+                session: opt(session),
+                on: opt(str({ description: "Paired peer machine name (read-only)" })),
+                handle: opt(
+                    str({
+                        description:
+                            "Source-bound remote read handle (peer:...) from sessions(on: ...)",
+                    }),
+                ),
                 entries: opt(
                     num({ description: "How many of the newest entries to read (default 40)" }),
                 ),
                 answerFrom: opt(
                     num({
                         description:
-                            "Read only Pi's last answer, from this character on (use the number in the note of a cut answer)",
+                            "Read from this character offset (use the number in the note of a cut answer or remote slice)",
                     }),
                 ),
             },
             { open: true },
         ),
         replay: "safe",
-        execute: async (args, api) =>
-            reply(
+        execute: async (args, api, context) => {
+            if (args.on !== undefined || args.handle !== undefined) {
+                if (args.session !== undefined) {
+                    throw new Error(
+                        "Remote session_read uses 'handle' (peer:... or peerw:...), not a numeric local session id.",
+                    );
+                }
+
+                if (args.handle === undefined) {
+                    throw new Error(
+                        "Reading a remote peer session requires 'handle' (peerw:... or peer:... from sessions on that machine).",
+                    );
+                }
+
+                if (!isPeerWorkerAddress(args.handle) && args.on === undefined) {
+                    throw new Error(
+                        "Reading a remote peer session requires both 'on' (paired machine name) and 'handle' (from sessions on that machine).",
+                    );
+                }
+
+                if (typeof host.pip.readPeer !== "function") {
+                    throw new Error(
+                        "Reading remote peer sessions needs a server restart: tell your person.",
+                    );
+                }
+
+                const remote = await host.pip.readPeer(
+                    api.conversationId,
+                    {
+                        ...(args.on === undefined ? {} : { on: args.on }),
+                        handle: args.handle,
+                        ...(args.entries === undefined ? {} : { entries: args.entries }),
+                        ...(args.answerFrom === undefined ? {} : { from: args.answerFrom }),
+                    },
+                    context.abortSignal,
+                );
+
+                return reply(remote.formatted);
+            }
+
+            if (args.session === undefined) {
+                throw new Error(
+                    "session_read needs a session id (or 'on' and 'handle' for a paired peer machine).",
+                );
+            }
+
+            return reply(
                 await host.pip.read(
                     api.conversationId,
                     args.session,
                     args.entries,
                     args.answerFrom,
                 ),
-            ),
+            );
+        },
     });
+
+    const rejectRemoteOnNonReadTool = (args: Record<string, unknown>): void => {
+        if (
+            args.on !== undefined ||
+            args.handle !== undefined ||
+            looksLikePeerAddress(args.session)
+        ) {
+            throw new Error(
+                "Remote peer access is not supported on this tool; remote follows, schedules, watches, and approvals are not enabled.",
+            );
+        }
+    };
 
     // The GitHub tools need a server that has them: one started before they were added gets them at its restart.
     const github =
@@ -412,13 +515,24 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
     const start = defineTool({
         name: "session_start",
         description:
-            "Delegate requested hands-on work to Pi in a new session, with a self-contained first message. Use this when the task needs tools you do not have yourself; the person need not explicitly ask for a new session. Without a message, just creates the session. The folder defaults to the server's default folder; pick one from the folders the sessions tool lists, or any folder on this machine.",
+            "Delegate requested hands-on work to Pi in a new session, with a self-contained first message. Use this when the task needs tools you do not have yourself; the person need not explicitly ask for a new session. Without a message, just creates the session. The folder defaults to the server's default folder; pick one from the folders the sessions tool lists, or any folder on this machine. Pass 'on' with a paired peer machine name and B-approved folder label to start a remote worker.",
         parameters: obj(
             {
+                on: opt(
+                    str({
+                        description:
+                            "Paired peer machine name (starts a remote worker on that machine)",
+                    }),
+                ),
                 message: opt(
                     str({ description: "The task for Pi in the new session, self-contained" }),
                 ),
-                folder: opt(str({ description: "Absolute or ~/ path of the folder to work in" })),
+                folder: opt(
+                    str({
+                        description:
+                            "Local absolute/~/ path, or a B-approved folder label when 'on' is set",
+                    }),
+                ),
                 repo: opt(
                     str({
                         description:
@@ -433,13 +547,18 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
                 worktree: opt(
                     bool({
                         description:
-                            "Work in a git worktree of its own, on a new branch, apart from the folder",
+                            "Work in a git worktree of its own, on a new branch, apart from the folder (supported on paired peer machines only when explicitly granted for a pinned git repository root)",
                     }),
                 ),
                 model: opt(
                     str({
                         description:
-                            "Only a model your person named for this, as provider/model. Otherwise leave it out: the session starts on the default model.",
+                            "Only a model your person named for this (or an allowed peer model with 'on'), as provider/model. Otherwise leave it out.",
+                    }),
+                ),
+                thinking: opt(
+                    str({
+                        description: "Remote peer start: optional thinking level",
                     }),
                 ),
                 report,
@@ -449,6 +568,60 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
         // Safe to run again: the session it made is kept with the call, and its message and follow are the call's.
         replay: "safe",
         execute: async (args, api, context) => {
+            if (args.on !== undefined || (args as Record<string, unknown>).handle !== undefined) {
+                if (args.on === undefined) {
+                    throw new Error(
+                        "Starting a remote peer worker requires 'on' with the paired machine name.",
+                    );
+                }
+
+                if (args.repo !== undefined) {
+                    throw new Error(
+                        "Remote peer session_start does not support 'repo'; pass a B-approved folder label in 'folder'.",
+                    );
+                }
+
+                if (args.message === undefined || args.message.trim() === "") {
+                    throw new Error(
+                        "Starting a remote peer worker requires a non-empty task message.",
+                    );
+                }
+
+                if (typeof host.pip.startPeer !== "function") {
+                    throw new Error(
+                        "Starting remote peer workers needs a server restart: tell your person.",
+                    );
+                }
+
+                const started = await host.pip.startPeer(
+                    api.conversationId,
+                    {
+                        on: args.on,
+                        ...(args.folder === undefined ? {} : { folder: args.folder }),
+                        ...(args.title === undefined ? {} : { title: args.title }),
+                        message: args.message,
+                        ...(args.model === undefined ? {} : { model: args.model }),
+                        ...(args.thinking === undefined ? {} : { thinking: args.thinking }),
+                        ...(args.worktree === undefined ? {} : { worktree: args.worktree }),
+                        ...(args.report === undefined ? {} : { report: args.report }),
+                    },
+                    key(api),
+                    context.abortSignal,
+                );
+                const reportNote = started.answers
+                    ? "A report comes back when its run ends."
+                    : `Reports are off for this call; use session_read with handle=${JSON.stringify(started.address)} to check progress.`;
+
+                const branchNote =
+                    started.worktreeBranch === undefined
+                        ? ""
+                        : `, git worktree branch ${started.worktreeBranch}`;
+
+                return reply(
+                    `Started remote worker ${started.address} on ${quoted(started.machine, 80)} (folder ${quoted(started.folder, 80)}, model ${started.model}${branchNote}) and sent the message. ${reportNote}`,
+                );
+            }
+
             // A server started before PiP could find checkouts would start in the default folder instead.
             if (args.repo !== undefined && !github) {
                 throw new Error(
@@ -494,10 +667,17 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
     const send = defineTool({
         name: "session_send",
         description:
-            "Send a message to Pi in a session. By default it waits until the current work is done; steer joins the running work now.",
+            "Send a message to Pi in a session (or to an owned remote peer worker via 'handle'). By default it waits until the current work is done; steer joins the running work now.",
         parameters: obj(
             {
-                session,
+                session: opt(session),
+                on: opt(str({ description: "Paired peer machine name (optional with peerw:...)" })),
+                handle: opt(
+                    str({
+                        description:
+                            "Owned remote worker handle (peerw:...) from session_start(on: ...)",
+                    }),
+                ),
                 message: str({
                     description: "What Pi there should do or know, self-contained",
                 }),
@@ -508,7 +688,53 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
         ),
         // Safe to run again: the request id is the call's, so a second send finds the first, and so does its follow.
         replay: "safe",
-        execute: async (args, api) => {
+        execute: async (args, api, context) => {
+            if (args.on !== undefined || args.handle !== undefined) {
+                if (args.session !== undefined) {
+                    throw new Error(
+                        "Remote session_send uses 'handle' (peerw:...), not a numeric local session id.",
+                    );
+                }
+
+                if (args.handle === undefined) {
+                    throw new Error(
+                        "Remote session_send requires an owned remote worker 'handle' (peerw:...).",
+                    );
+                }
+
+                if (typeof host.pip.sendPeer !== "function") {
+                    throw new Error(
+                        "Messaging remote peer workers needs a server restart: tell your person.",
+                    );
+                }
+
+                const sent = await host.pip.sendPeer(
+                    api.conversationId,
+                    {
+                        ...(args.on === undefined ? {} : { on: args.on }),
+                        handle: args.handle,
+                        message: args.message,
+                        steer: args.steer === true,
+                        ...(args.report === undefined ? {} : { report: args.report }),
+                    },
+                    key(api),
+                    context.abortSignal,
+                );
+                const reportNote = sent.answers
+                    ? "A report comes back when its run ends."
+                    : `Reports are off for this call; use session_read with handle=${JSON.stringify(sent.address)} to check progress.`;
+
+                return reply(
+                    `Sent to remote worker ${sent.address} on ${quoted(sent.machine, 80)}. ${reportNote}`,
+                );
+            }
+
+            if (args.session === undefined) {
+                throw new Error(
+                    "session_send needs a session id (or 'handle' for an owned remote peer worker).",
+                );
+            }
+
             const sent = await host.pip.send(
                 api.conversationId,
                 args.session,
@@ -532,10 +758,66 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
     const follow = defineTool({
         name: "session_follow",
         description:
-            "Get a report when a session's current run ends, with Pi's last answer. If it is idle now, you get its last answer at once instead.",
-        parameters: obj({ session }, { open: true }),
+            "Get a report when a session's current run ends (or an owned remote peer worker via 'handle'), with Pi's last answer. If it is idle now, you get its current state at once instead.",
+        parameters: obj(
+            {
+                session: opt(session),
+                on: opt(str({ description: "Paired peer machine name (optional with peerw:...)" })),
+                handle: opt(
+                    str({
+                        description:
+                            "Owned remote worker handle (peerw:...) from session_start(on: ...)",
+                    }),
+                ),
+            },
+            { open: true },
+        ),
         replay: "safe",
-        execute: async (args, api) => {
+        execute: async (args, api, context) => {
+            if (
+                args.on !== undefined ||
+                args.handle !== undefined ||
+                looksLikePeerAddress(args.session)
+            ) {
+                if (args.session !== undefined) {
+                    throw new Error(
+                        "Remote session_follow uses 'handle' (peerw:...), not a numeric local session id.",
+                    );
+                }
+
+                if (args.handle === undefined || !isPeerWorkerAddress(args.handle)) {
+                    throw new Error(
+                        "Remote session_follow requires an owned remote worker 'handle' (peerw:...).",
+                    );
+                }
+
+                if (typeof host.pip.followPeer !== "function") {
+                    throw new Error(
+                        "Following remote peer workers needs a server restart: tell your person.",
+                    );
+                }
+
+                const followed = await host.pip.followPeer(
+                    api.conversationId,
+                    {
+                        ...(args.on === undefined ? {} : { on: args.on }),
+                        handle: args.handle,
+                    },
+                    context.abortSignal,
+                );
+
+                return reply(
+                    followed.now ??
+                        `Following remote worker ${followed.address} on ${quoted(followed.machine, 80)}; a report comes back when its run ends.`,
+                );
+            }
+
+            if (args.session === undefined) {
+                throw new Error(
+                    "session_follow needs a session id (or 'handle' for an owned remote peer worker).",
+                );
+            }
+
             const followed = await host.pip.follow(
                 api.conversationId,
                 args.session,
@@ -552,31 +834,139 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
 
     const stop = defineTool({
         name: "session_stop",
-        description: "Stop the run in a session, and withdraw what waits in its queue.",
-        parameters: obj({ session }, { open: true }),
+        description:
+            "Stop the run in a session (or an owned remote peer worker via 'handle'), and withdraw what waits in its queue.",
+        parameters: obj(
+            {
+                session: opt(session),
+                on: opt(str({ description: "Paired peer machine name (optional with peerw:...)" })),
+                handle: opt(
+                    str({
+                        description:
+                            "Owned remote worker handle (peerw:...) from session_start(on: ...)",
+                    }),
+                ),
+            },
+            { open: true },
+        ),
         replay: "safe",
-        execute: async (args, api) =>
-            reply(
+        execute: async (args, api, context) => {
+            if (args.on !== undefined || args.handle !== undefined) {
+                if (args.session !== undefined) {
+                    throw new Error(
+                        "Remote session_stop uses 'handle' (peerw:...), not a numeric local session id.",
+                    );
+                }
+
+                if (args.handle === undefined) {
+                    throw new Error(
+                        "Remote session_stop requires an owned remote worker 'handle' (peerw:...).",
+                    );
+                }
+
+                if (typeof host.pip.stopPeer !== "function") {
+                    throw new Error(
+                        "Stopping remote peer workers needs a server restart: tell your person.",
+                    );
+                }
+
+                const stopped = await host.pip.stopPeer(
+                    api.conversationId,
+                    {
+                        ...(args.on === undefined ? {} : { on: args.on }),
+                        handle: args.handle,
+                    },
+                    key(api),
+                    context.abortSignal,
+                );
+
+                return reply(
+                    stopped.stopped
+                        ? `Stopped remote worker ${stopped.address} on ${quoted(stopped.machine, 80)}.`
+                        : `Remote worker ${stopped.address} on ${quoted(stopped.machine, 80)} was not working; its queue is cleared.`,
+                );
+            }
+
+            if (args.session === undefined) {
+                throw new Error(
+                    "session_stop needs a session id (or 'handle' for an owned remote peer worker).",
+                );
+            }
+
+            return reply(
                 ((await host.pip.stop(api.conversationId, args.session))
                     ? `Stopped /s/${String(args.session)}.`
                     : `/s/${String(args.session)} was not working; its queue is cleared.`) +
                     (await now(api, args.session)),
-            ),
+            );
+        },
     });
 
     const archive = defineTool({
         name: "session_archive",
         description:
-            "Archive a session (it leaves the list but keeps everything), or bring one back.",
+            "Archive a session (or an owned remote peer worker via 'handle'), or bring one back.",
         parameters: obj(
             {
-                session,
+                session: opt(session),
+                on: opt(str({ description: "Paired peer machine name (optional with peerw:...)" })),
+                handle: opt(
+                    str({
+                        description:
+                            "Owned remote worker handle (peerw:...) from session_start(on: ...)",
+                    }),
+                ),
                 archived: opt(bool({ description: "false brings it back; default true" })),
             },
             { open: true },
         ),
         replay: "safe",
-        execute: async (args, api) => {
+        execute: async (args, api, context) => {
+            if (args.on !== undefined || args.handle !== undefined) {
+                if (args.session !== undefined) {
+                    throw new Error(
+                        "Remote session_archive uses 'handle' (peerw:...), not a numeric local session id.",
+                    );
+                }
+
+                if (args.handle === undefined) {
+                    throw new Error(
+                        "Remote session_archive requires an owned remote worker 'handle' (peerw:...).",
+                    );
+                }
+
+                if (typeof host.pip.archivePeer !== "function") {
+                    throw new Error(
+                        "Archiving remote peer workers needs a server restart: tell your person.",
+                    );
+                }
+
+                const result = await host.pip.archivePeer(
+                    api.conversationId,
+                    {
+                        ...(args.on === undefined ? {} : { on: args.on }),
+                        handle: args.handle,
+                        archived: args.archived,
+                    },
+                    key(api),
+                    context.abortSignal,
+                );
+                const kept =
+                    result.archived && result.repeating > 0
+                        ? ` It keeps ${result.repeating} repeating schedule${result.repeating === 1 ? "" : "s"} running: tell your person.`
+                        : "";
+
+                return reply(
+                    `${result.archived ? "Archived" : "Brought back"} remote worker ${result.address} on ${quoted(result.machine, 80)}.${kept}`,
+                );
+            }
+
+            if (args.session === undefined) {
+                throw new Error(
+                    "session_archive needs a session id (or 'handle' for an owned remote peer worker).",
+                );
+            }
+
             const archived = args.archived !== false;
 
             const { repeating } = await host.pip.archive(
@@ -618,6 +1008,8 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
         ),
         replay: "safe",
         execute: async (args, api) => {
+            rejectRemoteOnNonReadTool(args as Record<string, unknown>);
+
             if (args.action === "list") {
                 const items = await host.pip.schedules(api.conversationId, args.session);
 
@@ -672,6 +1064,8 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
         ),
         replay: "safe",
         execute: async (args, api) => {
+            rejectRemoteOnNonReadTool(args as Record<string, unknown>);
+
             if (args.action === "deny") {
                 if (args.id === undefined) {
                     throw new Error("deny needs the call's id.");
@@ -752,6 +1146,8 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
         // changes nothing.
         replay: "safe",
         execute: async (args, api) => {
+            rejectRemoteOnNonReadTool(args as Record<string, unknown>);
+
             if (args.action === "list") {
                 const watches = await host.pip.repoWatches(api.conversationId);
 
@@ -832,6 +1228,8 @@ export default function createPip(host: PocketHost, web?: ExtensionWeb) {
         // stopping once.
         replay: "safe",
         execute: async (args, api) => {
+            rejectRemoteOnNonReadTool(args as Record<string, unknown>);
+
             const link = `/s/${String(args.session)}`;
 
             if (args.action === "start") {

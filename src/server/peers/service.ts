@@ -172,6 +172,10 @@ export interface PeerServiceOptions {
     ) => ReadonlyMap<string, string>;
     /** Owner's persisted opt-in local folder bindings (when configured on B), snapshotted at offer time. */
     readonly defaultFolderBindings?: () => ReadonlyMap<string, string> | undefined;
+    /** Optional startup folder bindings (for snapshotting eligible worktree repo roots when offer has no explicit bindings). */
+    readonly fallbackStartupFolderBindings?: () => ReadonlyMap<string, string>;
+    /** Pure-FS check deciding whether a canonical local directory is an eligible standalone git repo root (zero git subprocesses). */
+    readonly inspectWorktreeRepoRoot?: (canonicalDir: string) => boolean;
     /** Optional synchronous lifecycle observer for B-side enforcement (never throws out of `PeerService`). */
     readonly onLifecycleEvent?: (event: PeerLifecycleEvent) => void;
 }
@@ -370,6 +374,8 @@ export class PeerService {
     readonly #validateFolderBindings:
         ((bindings: Readonly<Record<string, string>>) => ReadonlyMap<string, string>) | undefined;
     readonly #defaultFolderBindings: (() => ReadonlyMap<string, string> | undefined) | undefined;
+    readonly #fallbackStartupFolderBindings: (() => ReadonlyMap<string, string>) | undefined;
+    readonly #inspectWorktreeRepoRoot: ((canonicalDir: string) => boolean) | undefined;
     readonly #onLifecycleEvent: ((event: PeerLifecycleEvent) => void) | undefined;
     readonly #linkWork = new Map<string, Set<AbortController>>();
     readonly #pendingWork = new Set<AbortController>();
@@ -401,6 +407,8 @@ export class PeerService {
         this.#defaultModels = options.defaultModels;
         this.#validateFolderBindings = options.validateFolderBindings;
         this.#defaultFolderBindings = options.defaultFolderBindings;
+        this.#fallbackStartupFolderBindings = options.fallbackStartupFolderBindings;
+        this.#inspectWorktreeRepoRoot = options.inspectWorktreeRepoRoot;
         this.#onLifecycleEvent = options.onLifecycleEvent;
     }
 
@@ -770,10 +778,41 @@ export class PeerService {
             }
         }
 
+        let pinnedWorktreeRepoRoots: Readonly<Record<string, string>> | undefined;
+
+        if (validatedCeiling.allowWorktree === true) {
+            const roots: Record<string, string> = {};
+            const candidates: Readonly<Record<string, string>> =
+                pinnedFolderBindings !== undefined
+                    ? pinnedFolderBindings
+                    : this.#fallbackStartupFolderBindings !== undefined
+                      ? Object.fromEntries(this.#fallbackStartupFolderBindings().entries())
+                      : {};
+
+            if (this.#inspectWorktreeRepoRoot !== undefined) {
+                for (const label of validatedCeiling.folders) {
+                    if (!Object.hasOwn(candidates, label)) {
+                        continue;
+                    }
+
+                    const candidatePath = candidates[label]!;
+
+                    if (this.#inspectWorktreeRepoRoot(candidatePath)) {
+                        roots[label] = candidatePath;
+                    }
+                }
+            }
+
+            pinnedWorktreeRepoRoots = Object.freeze(roots);
+        }
+
         const created = state.pairing.createOffer({
             ...input,
             ceiling: validatedCeiling,
             ...(pinnedFolderBindings === undefined ? {} : { folderBindings: pinnedFolderBindings }),
+            ...(pinnedWorktreeRepoRoots === undefined
+                ? {}
+                : { worktreeRepoRoots: pinnedWorktreeRepoRoots }),
         });
 
         this.#auditOrFault(state, {
@@ -902,12 +941,47 @@ export class PeerService {
             }
         }
 
+        let confirmedWorktreeRepoRoots: Readonly<Record<string, string>> | undefined;
+        const pendingRecord = state.pairing
+            .listPendingConfirmations()
+            .find((entry) => entry.linkId === linkId);
+
+        if (
+            confirmedFolderBindings !== undefined &&
+            pendingRecord?.ceiling.allowWorktree === true &&
+            pendingRecord.worktreeRepoRoots === undefined &&
+            this.#inspectWorktreeRepoRoot !== undefined
+        ) {
+            const roots: Record<string, string> = {};
+
+            for (const label of pendingRecord.ceiling.folders) {
+                if (!Object.hasOwn(confirmedFolderBindings, label)) {
+                    continue;
+                }
+
+                const candidatePath = confirmedFolderBindings[label]!;
+
+                if (this.#inspectWorktreeRepoRoot(candidatePath)) {
+                    roots[label] = candidatePath;
+                }
+            }
+
+            confirmedWorktreeRepoRoots = Object.freeze(roots);
+        }
+
         const confirmed = state.pairing.confirmPendingPairing(
             linkId,
             expectedCallerFingerprint,
-            confirmedFolderBindings === undefined
+            confirmedFolderBindings === undefined && confirmedWorktreeRepoRoots === undefined
                 ? undefined
-                : { folderBindings: confirmedFolderBindings },
+                : {
+                      ...(confirmedFolderBindings === undefined
+                          ? {}
+                          : { folderBindings: confirmedFolderBindings }),
+                      ...(confirmedWorktreeRepoRoots === undefined
+                          ? {}
+                          : { worktreeRepoRoots: confirmedWorktreeRepoRoots }),
+                  },
         );
         let stored: StoredIncomingLink;
 
@@ -974,7 +1048,10 @@ export class PeerService {
     /** Persist a verified outgoing pairing result on home server A before publishing. */
     saveOutgoingLink(
         verified: VerifiedPairingResult,
-        options: { readonly allowTlsTerminatingTunnel?: boolean } = {},
+        options: {
+            readonly allowTlsTerminatingTunnel?: boolean;
+            readonly agentsEnabled?: boolean;
+        } = {},
     ): StoredOutgoingLink {
         const state = this.#requireHealthy();
         let stored: StoredOutgoingLink;
@@ -1075,6 +1152,66 @@ export class PeerService {
         });
 
         return updated;
+    }
+
+    /** Toggle A's per-link agent switch; turning it off immediately cancels active link work. */
+    setOutgoingAgentsEnabled(linkId: string, enabled: boolean): OutgoingLinkView {
+        const state = this.#requireHealthy();
+        const now = this.#now();
+
+        this.pruneExpiredLinks();
+
+        const existing = state.links.getOutgoing(linkId, now);
+
+        if (existing === undefined) {
+            throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Outgoing peer link not found.");
+        }
+
+        if (typeof enabled !== "boolean") {
+            throw new PeerProtocolError("INVALID_INPUT", 400, "agentsEnabled must be a boolean.");
+        }
+
+        if (enabled && !existing.ceiling.allowAgents) {
+            throw new PeerProtocolError(
+                "ROLE_FORBIDDEN",
+                403,
+                "Cannot enable agent access on a link whose peer ceiling forbids agents.",
+            );
+        }
+
+        if (existing.agentsEnabled === enabled) {
+            return this.#toOutgoingView(existing);
+        }
+
+        if (!enabled) {
+            this.#cancelLinkWork(linkId, "agents_disabled");
+        }
+
+        this.#policyGeneration += 1;
+        this.#bumpLinkPolicyGeneration(linkId);
+
+        let updated: StoredOutgoingLink;
+
+        try {
+            updated = state.links.setOutgoingAgentsEnabled(linkId, enabled, now);
+        } catch (error) {
+            if (isStorageFailure(error)) {
+                this.#latchFault("Failed to persist outgoing peer agent setting.");
+            }
+
+            throw error;
+        }
+
+        this.#auditOrFault(state, {
+            event: "link.agents_updated",
+            direction: "outgoing",
+            linkId: updated.linkId,
+            peerId: updated.peerId,
+            peerName: updated.peerName,
+            reason: enabled ? "agents_enabled" : "agents_disabled",
+        });
+
+        return this.#toOutgoingView(updated);
     }
 
     /** Owner-facing view of an active outgoing link including volatile endpoint-probe and tunnel status. */
@@ -1485,7 +1622,11 @@ export class PeerService {
 
                     return link === undefined
                         ? undefined
-                        : { callerPeerId: link.peerId, callerPublicKey: link.publicKey };
+                        : {
+                              callerPeerId: link.peerId,
+                              callerPublicKey: link.publicKey,
+                              allowAgents: link.ceiling.allowAgents,
+                          };
                 },
                 replayCache: state.replay,
                 maxBodyBytes: input.maxBodyBytes,
@@ -1566,15 +1707,95 @@ export class PeerService {
         }
     }
 
-    /** Record a bounded/redacted outgoing audit event with a fixed allowlisted operation label. */
-    recordOutgoingAudit(input: {
-        readonly event: "pairing.failed" | "request.verified" | "request.refused";
+    /** Record a bounded/redacted incoming audit event with a fixed allowlisted operation label. */
+    recordIncomingAudit(input: {
+        readonly event: "approval.decided" | "request.verified" | "request.refused";
         readonly op: PeerAuditOp;
         readonly method?: PeerHttpMethod;
+        readonly role?: PeerCallerRole;
         readonly linkId?: string;
         readonly peerId?: PeerId;
         readonly peerName?: string;
         readonly code?: PeerProtocolErrorCode;
+        readonly reason?: string;
+    }): void {
+        if (this.#active === null || this.#storageFault !== null) {
+            return;
+        }
+
+        try {
+            this.#active.audit.record({
+                event: input.event,
+                op: input.op,
+                direction: "incoming",
+                ...(input.method === undefined ? {} : { method: input.method }),
+                ...(input.linkId === undefined ? {} : { linkId: input.linkId }),
+                ...(input.peerId === undefined ? {} : { peerId: input.peerId }),
+                ...(input.peerName === undefined ? {} : { peerName: input.peerName }),
+                ...(input.role === undefined ? {} : { role: input.role }),
+                ...(input.code === undefined ? {} : { code: input.code }),
+                ...(input.reason === undefined ? {} : { reason: input.reason }),
+            });
+        } catch {
+            this.#latchFault("Failed to record incoming peer audit entry.");
+        }
+    }
+
+    /**
+     * Record a bounded/redacted incoming audit event and fail closed (`STORAGE_DAMAGED`) if
+     * peer storage is unavailable or the audit write fails.
+     */
+    recordIncomingAuditStrict(input: {
+        readonly event: "approval.decided" | "request.verified" | "request.refused";
+        readonly op: PeerAuditOp;
+        readonly method?: PeerHttpMethod;
+        readonly role?: PeerCallerRole;
+        readonly linkId?: string;
+        readonly peerId?: PeerId;
+        readonly peerName?: string;
+        readonly code?: PeerProtocolErrorCode;
+        readonly reason?: string;
+    }): void {
+        if (this.#active === null) {
+            throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+        }
+
+        if (this.#storageFault !== null) {
+            throw new PeerProtocolError("STORAGE_DAMAGED", 503, "Peer storage is unavailable.");
+        }
+
+        try {
+            this.#active.audit.record({
+                event: input.event,
+                op: input.op,
+                direction: "incoming",
+                ...(input.method === undefined ? {} : { method: input.method }),
+                ...(input.linkId === undefined ? {} : { linkId: input.linkId }),
+                ...(input.peerId === undefined ? {} : { peerId: input.peerId }),
+                ...(input.peerName === undefined ? {} : { peerName: input.peerName }),
+                ...(input.role === undefined ? {} : { role: input.role }),
+                ...(input.code === undefined ? {} : { code: input.code }),
+                ...(input.reason === undefined ? {} : { reason: input.reason }),
+            });
+        } catch {
+            this.#latchFault("Failed to record incoming peer audit entry.");
+
+            throw new PeerProtocolError("STORAGE_DAMAGED", 503, "Peer storage is unavailable.");
+        }
+    }
+
+    /** Record a bounded/redacted outgoing audit event with a fixed allowlisted operation label. */
+    recordOutgoingAudit(input: {
+        readonly event:
+            "pairing.failed" | "request.verified" | "request.refused" | "approval.decided";
+        readonly op: PeerAuditOp;
+        readonly method?: PeerHttpMethod;
+        readonly role?: PeerCallerRole;
+        readonly linkId?: string;
+        readonly peerId?: PeerId;
+        readonly peerName?: string;
+        readonly code?: PeerProtocolErrorCode;
+        readonly reason?: string;
     }): void {
         if (this.#active === null || this.#storageFault !== null) {
             return;
@@ -1589,8 +1810,13 @@ export class PeerService {
                 ...(input.linkId === undefined ? {} : { linkId: input.linkId }),
                 ...(input.peerId === undefined ? {} : { peerId: input.peerId }),
                 ...(input.peerName === undefined ? {} : { peerName: input.peerName }),
-                ...(input.event === "request.verified" ? { role: "person" as const } : {}),
+                ...(input.role !== undefined
+                    ? { role: input.role }
+                    : input.event === "request.verified" || input.event === "approval.decided"
+                      ? { role: "person" as const }
+                      : {}),
                 ...(input.code === undefined ? {} : { code: input.code }),
+                ...(input.reason === undefined ? {} : { reason: input.reason }),
             });
         } catch {
             this.#latchFault("Failed to record outgoing peer audit entry.");

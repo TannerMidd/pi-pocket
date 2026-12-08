@@ -530,13 +530,15 @@ export class Commands {
         }
 
         return app.harness.commit(async (tx) => {
+            const existing = await tx.submissionByRequest(conversation.id, draft.requestId);
+
+            if (existing !== undefined) {
+                return { submissionId: existing.id, known: true };
+            }
+
             await checkPolicy?.(tx);
             check();
 
-            const existed =
-                !known && app.pip.ownerOf(conversation.id) === undefined
-                    ? (await tx.submissionByRequest(conversation.id, draft.requestId)) !== undefined
-                    : known;
             // Never steer a local input into an active peer-paid run at a postTools boundary;
             // queue it as a followUp so it executes cleanly in its own pure-local turn next.
             const effectiveDraft =
@@ -548,7 +550,7 @@ export class Commands {
 
             check();
 
-            return { submissionId: id, known: existed };
+            return { submissionId: id, known };
         }, submitContext);
     }
 

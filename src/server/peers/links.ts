@@ -13,7 +13,12 @@
  */
 import { join } from "node:path";
 import { assertNarrowedCeiling, type PeerCeiling, validatePeerCeiling } from "./descriptor.ts";
-import { pruneFolderBindingsToCeiling, validateStoredFolderBindings } from "./fence.ts";
+import {
+    pruneFolderBindingsToCeiling,
+    pruneWorktreeRepoRootsToCeiling,
+    validateStoredFolderBindings,
+    validateStoredWorktreeRepoRoots,
+} from "./fence.ts";
 import {
     detectTlsTerminatingTunnel,
     normalizePeerEndpoint,
@@ -54,6 +59,7 @@ const INCOMING_LINK_KEYS = new Set([
     "peerName",
     "ceiling",
     "folderBindings",
+    "worktreeRepoRoots",
     "confirmedAt",
     "lastUsedAt",
 ]);
@@ -69,6 +75,7 @@ const OUTGOING_LINK_KEYS = new Set([
     "endpointGeneration",
     "confirmation",
     "ceiling",
+    "agentsEnabled",
     "pairedAt",
     "lastUsedAt",
 ]);
@@ -87,6 +94,8 @@ export interface StoredIncomingLink {
     readonly ceiling: PeerCeiling;
     /** B-only pinned canonical local folder bindings (never sent on wire). */
     readonly folderBindings?: Readonly<Record<string, string>>;
+    /** B-only pinned canonical local git repository roots eligible for worktree starts (never sent on wire). */
+    readonly worktreeRepoRoots?: Readonly<Record<string, string>>;
     readonly confirmedAt: number;
     readonly lastUsedAt: number;
 }
@@ -104,6 +113,8 @@ export interface StoredOutgoingLink {
     readonly endpointGeneration: number;
     readonly confirmation: OutgoingLinkConfirmation;
     readonly ceiling: PeerCeiling;
+    /** A-owner per-link agent switch; never widens a ceiling with `allowAgents: false`. */
+    readonly agentsEnabled: boolean;
     readonly pairedAt: number;
     readonly lastUsedAt: number;
 }
@@ -266,6 +277,10 @@ function parseStoredIncoming(raw: unknown, localPeerId: PeerId): StoredIncomingL
             raw.folderBindings === undefined
                 ? undefined
                 : validateStoredFolderBindings(raw.folderBindings, ceiling.folders);
+        const worktreeRepoRoots =
+            raw.worktreeRepoRoots === undefined
+                ? undefined
+                : validateStoredWorktreeRepoRoots(raw.worktreeRepoRoots, ceiling, folderBindings);
         const confirmedAt = assertSafeNonNegativeInt(raw.confirmedAt, "confirmedAt");
         const lastUsedAt = assertSafeNonNegativeInt(raw.lastUsedAt, "lastUsedAt");
 
@@ -282,6 +297,7 @@ function parseStoredIncoming(raw: unknown, localPeerId: PeerId): StoredIncomingL
             peerName,
             ceiling,
             ...(folderBindings === undefined ? {} : { folderBindings }),
+            ...(worktreeRepoRoots === undefined ? {} : { worktreeRepoRoots }),
             confirmedAt,
             lastUsedAt,
         });
@@ -339,6 +355,18 @@ function parseStoredOutgoing(
             allowTlsTerminatingTunnel: raw.allowTlsTerminatingTunnel,
         });
         const ceiling = validatePeerCeiling(raw.ceiling);
+
+        // Legacy P1 links lack `agentsEnabled` and MUST fail closed to `false`.
+        if (raw.agentsEnabled !== undefined && typeof raw.agentsEnabled !== "boolean") {
+            throw new Error("Invalid agentsEnabled flag.");
+        }
+
+        const agentsEnabled = raw.agentsEnabled === true;
+
+        if (agentsEnabled && !ceiling.allowAgents) {
+            throw new Error("agentsEnabled cannot be true when ceiling disallows agents.");
+        }
+
         const pairedAt = assertSafeNonNegativeInt(raw.pairedAt, "pairedAt");
         const lastUsedAt = assertSafeNonNegativeInt(raw.lastUsedAt, "lastUsedAt");
 
@@ -358,6 +386,7 @@ function parseStoredOutgoing(
             endpointGeneration,
             confirmation: raw.confirmation,
             ceiling,
+            agentsEnabled,
             pairedAt,
             lastUsedAt,
         });
@@ -459,6 +488,14 @@ export class PeerLinkStore {
             confirmed.folderBindings === undefined
                 ? undefined
                 : validateStoredFolderBindings(confirmed.folderBindings, ceiling.folders);
+        const worktreeRepoRoots =
+            confirmed.worktreeRepoRoots === undefined
+                ? undefined
+                : validateStoredWorktreeRepoRoots(
+                      confirmed.worktreeRepoRoots,
+                      ceiling,
+                      folderBindings,
+                  );
         const record: StoredIncomingLink = Object.freeze({
             direction: "incoming",
             linkId: confirmed.linkId,
@@ -468,6 +505,7 @@ export class PeerLinkStore {
             peerName: validatePeerDisplayName(confirmed.callerName, "Peer name"),
             ceiling,
             ...(folderBindings === undefined ? {} : { folderBindings }),
+            ...(worktreeRepoRoots === undefined ? {} : { worktreeRepoRoots }),
             confirmedAt: assertSafeNonNegativeInt(confirmed.confirmedAt, "confirmedAt"),
             lastUsedAt: assertSafeNonNegativeInt(confirmed.lastUsedAt, "lastUsedAt"),
         });
@@ -483,7 +521,10 @@ export class PeerLinkStore {
     /** Persist a paired outgoing link on home server A. */
     addOutgoing(
         verified: VerifiedPairingResult,
-        options: { readonly allowTlsTerminatingTunnel?: boolean } = {},
+        options: {
+            readonly allowTlsTerminatingTunnel?: boolean;
+            readonly agentsEnabled?: boolean;
+        } = {},
     ): StoredOutgoingLink {
         if (!isLowerHex32(verified.linkId)) {
             throw new PeerProtocolError("INVALID_INPUT", 400, "Invalid outgoing link id.");
@@ -516,6 +557,25 @@ export class PeerLinkStore {
             allowLoopbackHttp: this.#allowLoopbackHttp,
             allowTlsTerminatingTunnel: allowTunnel,
         });
+        const ceiling = validatePeerCeiling(verified.ceiling);
+
+        if (options.agentsEnabled !== undefined && typeof options.agentsEnabled !== "boolean") {
+            throw new PeerProtocolError("INVALID_INPUT", 400, "agentsEnabled must be a boolean.");
+        }
+
+        if (options.agentsEnabled === true && !ceiling.allowAgents) {
+            throw new PeerProtocolError(
+                "ROLE_FORBIDDEN",
+                403,
+                "Cannot enable agent access on a link whose peer ceiling forbids agents.",
+            );
+        }
+
+        // Watch / read-only defaults off; Orchestrate & Drive default on when B approved agents.
+        const agentsEnabled =
+            options.agentsEnabled !== undefined
+                ? options.agentsEnabled
+                : ceiling.allowAgents && ceiling.scopes.includes("start");
         const pairedAt = assertSafeNonNegativeInt(verified.pairedAt, "pairedAt");
         const record: StoredOutgoingLink = Object.freeze({
             direction: "outgoing",
@@ -528,7 +588,8 @@ export class PeerLinkStore {
             allowTlsTerminatingTunnel: allowTunnel && endpoint.tlsTerminatingTunnel !== undefined,
             endpointGeneration: 1,
             confirmation: "awaiting_peer_owner",
-            ceiling: validatePeerCeiling(verified.ceiling),
+            ceiling,
+            agentsEnabled,
             pairedAt,
             lastUsedAt: pairedAt,
         });
@@ -589,10 +650,23 @@ export class PeerLinkStore {
 
         const narrowed = assertNarrowedCeiling(existing.ceiling, nextCeiling);
         const folderBindings = pruneFolderBindingsToCeiling(existing.folderBindings, narrowed);
+        const worktreeRepoRoots = pruneWorktreeRepoRootsToCeiling(
+            existing.worktreeRepoRoots,
+            narrowed,
+            folderBindings,
+        );
         const updated: StoredIncomingLink = Object.freeze({
-            ...existing,
+            direction: existing.direction,
+            linkId: existing.linkId,
+            peerId: existing.peerId,
+            publicKey: existing.publicKey,
+            fingerprint: existing.fingerprint,
+            peerName: existing.peerName,
             ceiling: narrowed,
             ...(folderBindings === undefined ? {} : { folderBindings }),
+            ...(worktreeRepoRoots === undefined ? {} : { worktreeRepoRoots }),
+            confirmedAt: existing.confirmedAt,
+            lastUsedAt: existing.lastUsedAt,
         });
 
         const nextIncoming = new Map(this.#incoming);
@@ -635,6 +709,47 @@ export class PeerLinkStore {
             endpoint: normalized.url,
             allowTlsTerminatingTunnel: allowTunnel && normalized.tlsTerminatingTunnel !== undefined,
             endpointGeneration: existing.endpointGeneration + 1,
+        });
+
+        const nextOutgoing = new Map(this.#outgoing);
+
+        nextOutgoing.set(linkId, updated);
+        this.#commit(this.#incoming, nextOutgoing);
+
+        return updated;
+    }
+
+    /** Toggle A's per-link agent switch; refuses enabling when B's ceiling forbids agents. */
+    setOutgoingAgentsEnabled(linkId: string, enabled: boolean, nowMs: number): StoredOutgoingLink {
+        if (typeof enabled !== "boolean") {
+            throw new PeerProtocolError("INVALID_INPUT", 400, "agentsEnabled must be a boolean.");
+        }
+
+        const existing = this.#outgoing.get(linkId);
+
+        if (existing === undefined) {
+            throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Outgoing peer link not found.");
+        }
+
+        if (isLinkIdleExpired(existing.lastUsedAt, nowMs)) {
+            throw new PeerProtocolError("LINK_EXPIRED", 401, "Outgoing peer link has expired.");
+        }
+
+        if (enabled && !existing.ceiling.allowAgents) {
+            throw new PeerProtocolError(
+                "ROLE_FORBIDDEN",
+                403,
+                "Cannot enable agent access on a link whose peer ceiling forbids agents.",
+            );
+        }
+
+        if (existing.agentsEnabled === enabled) {
+            return existing;
+        }
+
+        const updated: StoredOutgoingLink = Object.freeze({
+            ...existing,
+            agentsEnabled: enabled,
         });
 
         const nextOutgoing = new Map(this.#outgoing);

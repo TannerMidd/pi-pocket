@@ -26,13 +26,16 @@ import { disconnectSignal } from "./io.ts";
 import {
     assertAllowedKeys,
     assertNoForbiddenPeerHeaders,
+    assertPeerIncomingOperationAccess,
     assertPeerScope,
-    assertPeerSessionAccess,
     createPeerPrincipal,
+    DEFAULT_LOCAL_PEER_CAPABILITIES,
     DEFAULT_PEER_ENTRIES_PAGE,
     DEFAULT_PEER_EVENTS_PAGE,
+    isLowerHex64,
     isPlainRecord,
     MAX_PAIR_REQUEST_BYTES,
+    MAX_PEER_APPROVAL_ANSWER_BYTES,
     MAX_PEER_CONTROL_BODY_BYTES,
     MAX_PEER_CURSOR_LENGTH,
     MAX_PEER_ENTRIES_PAGE,
@@ -41,14 +44,8 @@ import {
     MAX_PEER_MESSAGE_BODY_BYTES,
     MAX_PEER_START_BODY_BYTES,
     MAX_RESPONSE_BYTES,
-    type P1PeerScope,
     parseBoundedJson,
-    PEER_CAPABILITY_EVENTS_V1,
-    PEER_CAPABILITY_FENCE_V1,
-    PEER_CAPABILITY_PAIR_V1,
-    PEER_CAPABILITY_READ_V1,
-    PEER_CAPABILITY_SESSIONS_V1,
-    PEER_CAPABILITY_SPEND_V1,
+    type PeerApprovalDecideRequest,
     type PeerArchiveRequest,
     type PeerAuditOp,
     type PeerHttpMethod,
@@ -58,6 +55,7 @@ import {
     type PeerMutationDelivery,
     PeerProtocolError,
     type PeerProtocolErrorCode,
+    type PeerScope,
     type PeerStartRequest,
     type PeerStopRequest,
     projectPeerFolders,
@@ -68,18 +66,12 @@ import {
 } from "../peers/index.ts";
 
 /**
- * Capabilities implemented and advertised on B in Slice 3b.3b.
+ * Capabilities implemented and advertised on B when all safety checks pass.
  * Capability advertisement is NOT a grant; each link remains bounded by its B-owner ceiling.
- * Worktree, approval relay, and P2 agent capabilities remain unadvertised.
+ * `GET /peer/v1/descriptor` computes live capabilities via `app.peerAdvertisedCapabilities()` so
+ * `peer.worktree.v1` stays off whenever managed worktree destination safety cannot be guaranteed.
  */
-export const PEER_ADVERTISED_CAPABILITIES: readonly string[] = Object.freeze([
-    PEER_CAPABILITY_EVENTS_V1,
-    PEER_CAPABILITY_FENCE_V1,
-    PEER_CAPABILITY_PAIR_V1,
-    PEER_CAPABILITY_READ_V1,
-    PEER_CAPABILITY_SESSIONS_V1,
-    PEER_CAPABILITY_SPEND_V1,
-]);
+export const PEER_ADVERTISED_CAPABILITIES: readonly string[] = DEFAULT_LOCAL_PEER_CAPABILITIES;
 
 /** Static redacted public error messages by protocol code (never leaks local paths, OS/DB errors, or secrets). */
 const PUBLIC_PEER_ERROR_MESSAGES: Readonly<Record<PeerProtocolErrorCode, string>> = Object.freeze({
@@ -145,6 +137,8 @@ const PUBLIC_PEER_ERROR_MESSAGES: Readonly<Record<PeerProtocolErrorCode, string>
     RATE_LIMITED: "Peer rate limit exceeded.",
     SPEND_LIMIT_EXCEEDED: "Peer spend limit exceeded.",
     OPERATION_PENDING: "Operation is already in progress.",
+    APPROVAL_STALE: "Approval request is no longer pending or valid.",
+    APPROVAL_LOCAL_ONLY: "Approval request must be answered locally on the peer.",
 });
 
 function publicPeerErrorMessage(code: PeerProtocolErrorCode): string {
@@ -179,6 +173,13 @@ export interface PeerIngressLimits {
     ) => Promise<void> | void;
     /** Optional test-only hook invoked after async entries read and BEFORE post-read revalidation. */
     readonly afterEntriesRead?: (sessionId: number, linkId: string) => Promise<void> | void;
+    /** Optional test-only hook invoked after signature verify and BEFORE atomic approval decision. */
+    readonly beforeApprovalDecide?: (linkId: string, challenge: string) => Promise<void> | void;
+    /** Optional test-only hook invoked right after durable intent commit and BEFORE atomic guard consume. */
+    readonly afterApprovalIntentPersisted?: (
+        linkId: string,
+        challenge: string,
+    ) => Promise<void> | void;
 }
 
 export const DEFAULT_PEER_INGRESS_LIMITS: PeerIngressLimits = Object.freeze({
@@ -196,10 +197,11 @@ interface PeerOperationSpec {
     readonly path: string;
     readonly method: PeerHttpMethod;
     readonly auth: "public" | "pair" | "signed";
-    readonly scope?: P1PeerScope;
+    readonly scope?: PeerScope;
     readonly maxBodyBytes: number;
     readonly allowQuery: boolean;
     readonly sessionId?: number;
+    readonly challenge?: string;
 }
 
 /** Fixed exact-path Slice 2b.1 + 3a + 3b.3b operations (no generic proxy/relay). */
@@ -338,13 +340,28 @@ const STATIC_PEER_OPERATIONS: ReadonlyMap<
             },
         },
     ],
+    [
+        "/peer/v1/approvals",
+        {
+            GET: {
+                op: "peer.approvals.list",
+                path: "/peer/v1/approvals",
+                method: "GET",
+                auth: "signed",
+                scope: "approve",
+                maxBodyBytes: 0,
+                allowQuery: true,
+            },
+        },
+    ],
 ]);
 
-/** Exact raw matchers for per-session `/peer/v1/sessions/:id/*` routes (strict positive integer id, no encoding). */
+/** Exact raw matchers for per-session `/peer/v1/sessions/:id/*` and `/peer/v1/approvals/:challenge` routes. */
 const SESSION_ENTRIES_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/entries$/;
 const SESSION_MESSAGES_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/messages$/;
 const SESSION_STOP_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/stop$/;
 const SESSION_ARCHIVE_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/archive$/;
+const APPROVAL_DECIDE_PATH_RE = /^\/peer\/v1\/approvals\/([a-f0-9]{64})$/;
 
 type MatchedPeerRoute =
     | { readonly kind: "matched"; readonly spec: PeerOperationSpec }
@@ -432,6 +449,23 @@ function matchDynamicSessionSpec(rawPath: string): PeerOperationSpec | undefined
         }
     }
 
+    const approvalMatch = APPROVAL_DECIDE_PATH_RE.exec(rawPath);
+
+    if (approvalMatch !== null) {
+        const challenge = approvalMatch[1]!;
+
+        return {
+            op: "peer.approvals.decide",
+            path: rawPath,
+            method: "POST",
+            auth: "signed",
+            scope: "approve",
+            maxBodyBytes: MAX_PEER_APPROVAL_ANSWER_BYTES,
+            allowQuery: false,
+            challenge,
+        };
+    }
+
     return undefined;
 }
 
@@ -483,8 +517,18 @@ const HTTP_START_BODY_KEYS = new Set([
     "worktree",
 ]);
 const HTTP_MESSAGE_BODY_KEYS = new Set(["operationKey", "text", "mode"]);
-const HTTP_STOP_BODY_KEYS = new Set(["operationKey"]);
+const HTTP_STOP_BODY_KEYS = new Set([
+    "operationKey",
+    "expectedSubmissionIds",
+    "requireControlledRun",
+]);
 const HTTP_ARCHIVE_BODY_KEYS = new Set(["operationKey", "archived"]);
+const HTTP_APPROVAL_DECIDE_BODY_KEYS = new Set([
+    "challenge",
+    "sessionId",
+    "decision",
+    "payloadHash",
+]);
 
 function parseSignedJsonObject(
     rawBody: Uint8Array,
@@ -565,7 +609,14 @@ function parseStopHttpRequest(rawBody: Uint8Array, sessionId: number): PeerStopR
         op: "stop",
         sessionId,
         operationKey: body.operationKey,
-        payload: {},
+        payload: {
+            ...(body.expectedSubmissionIds === undefined
+                ? {}
+                : { expectedSubmissionIds: body.expectedSubmissionIds }),
+            ...(body.requireControlledRun === undefined
+                ? {}
+                : { requireControlledRun: body.requireControlledRun }),
+        },
     });
 
     if (validated.op !== "stop") {
@@ -596,6 +647,53 @@ function parseArchiveHttpRequest(rawBody: Uint8Array, sessionId: number): PeerAr
     }
 
     return validated;
+}
+
+function parseApprovalDecideHttpRequest(
+    rawBody: Uint8Array,
+    expectedChallenge: string,
+): PeerApprovalDecideRequest {
+    const body = parseSignedJsonObject(
+        rawBody,
+        MAX_PEER_APPROVAL_ANSWER_BYTES,
+        HTTP_APPROVAL_DECIDE_BODY_KEYS,
+        "Approval decision request",
+    );
+
+    if (!isLowerHex64(body.challenge) || body.challenge !== expectedChallenge) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Approval challenge in body must match route challenge.",
+        );
+    }
+
+    if (
+        typeof body.sessionId !== "number" ||
+        !Number.isSafeInteger(body.sessionId) ||
+        body.sessionId < 1
+    ) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Invalid approval session id.");
+    }
+
+    if (body.decision !== "allow" && body.decision !== "deny") {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Approval decision must be allow or deny.",
+        );
+    }
+
+    if (!isLowerHex64(body.payloadHash)) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Invalid approval payload hash.");
+    }
+
+    return Object.freeze({
+        challenge: body.challenge,
+        sessionId: body.sessionId,
+        decision: body.decision,
+        payloadHash: body.payloadHash,
+    });
 }
 
 /** Parse a verified canonical query string strictly against an allowlist of parameter keys. */
@@ -664,8 +762,9 @@ function parseBoundedLimitParam(raw: string | undefined, fallback: number, max: 
     return value;
 }
 
-const ENTRIES_QUERY_KEYS = new Set(["after", "limit"]);
+const ENTRIES_QUERY_KEYS = new Set(["after", "before", "limit", "tail"]);
 const EVENTS_QUERY_KEYS = new Set(["cursor", "limit", "waitMs"]);
+const APPROVALS_QUERY_KEYS = new Set(["sessionId"]);
 
 interface RateBucket {
     count: number;
@@ -1000,10 +1099,14 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
             }
         }
 
-        // Public descriptor (advertises only implemented P1 capabilities; flag is not a grant).
+        // Public descriptor (dynamically excludes peer.worktree.v1 if destination safety cannot be guaranteed).
         if (spec.auth === "public") {
             try {
-                const descriptor = service.descriptor(PEER_ADVERTISED_CAPABILITIES);
+                const capabilities =
+                    typeof app.peerAdvertisedCapabilities === "function"
+                        ? app.peerAdvertisedCapabilities()
+                        : undefined;
+                const descriptor = service.descriptor(capabilities);
 
                 return sendPeerJson(response, 200, descriptor);
             } catch (error) {
@@ -1032,6 +1135,19 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
         }
 
         // Authenticated signed routes: verify BEFORE acting, then sign EVERY response (including errors).
+        // Slice 2a/2b/3 enables `role: "agent"` ONLY on the 6 fixed session routes plus durable
+        // own-origin `peer.events` (for A's remote worker followers); B independently enforces pinned
+        // `ceiling.allowAgents === true`, scope, and own-origin fencing inside `verifyIncomingRequest`,
+        // `PeerMutationAdmission`, `PeerRunOutcomesJournal`, and post-await revalidation.
+        // Folders, models, spend, probe, and unlink remain forbidden for `role: "agent"`.
+        const allowAgentRole =
+            spec.op === "peer.sessions.list" ||
+            spec.op === "peer.sessions.entries" ||
+            spec.op === "peer.sessions.start" ||
+            spec.op === "peer.sessions.message" ||
+            spec.op === "peer.sessions.stop" ||
+            spec.op === "peer.sessions.archive" ||
+            spec.op === "peer.events";
         let verifiedResult: ReturnType<typeof service.verifyIncomingRequest>;
 
         try {
@@ -1042,6 +1158,7 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                 headers: request.headers,
                 rawBody,
                 maxBodyBytes: spec.maxBodyBytes,
+                allowAgentRole,
                 op: spec.op,
             });
         } catch (error) {
@@ -1175,8 +1292,19 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                 const delivery = limits.peerMutations ?? app.peerMutations;
                 const work = service.registerLinkWork(link.linkId);
 
+                const mutationIntent =
+                    spec.op === "peer.sessions.start"
+                        ? ("start" as const)
+                        : spec.op === "peer.sessions.message"
+                          ? ("message" as const)
+                          : spec.op === "peer.sessions.stop"
+                            ? ("stop" as const)
+                            : ("archive" as const);
+
                 try {
-                    const revalidateAfterMutation = (): "disabled" | "ok" => {
+                    const revalidateAfterMutation = (
+                        targetSessionId: number,
+                    ): "disabled" | "ok" => {
                         if (app.peerService() !== service) {
                             return "disabled";
                         }
@@ -1204,9 +1332,14 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
 
                         const currentPrincipal = createPeerPrincipal(currentLink);
 
-                        if (spec.scope !== undefined) {
-                            assertPeerScope(currentPrincipal, spec.scope);
-                        }
+                        assertPeerIncomingOperationAccess({
+                            principal: currentPrincipal,
+                            role: verified.role,
+                            operation: mutationIntent,
+                            subject: app.peerSessionSubject(
+                                targetSessionId as unknown as ConversationId,
+                            ),
+                        });
 
                         if (
                             work.signal.aborted ||
@@ -1231,7 +1364,7 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
 
                         const outcome = await delivery.startSession(caller, startRequest);
 
-                        if (revalidateAfterMutation() === "disabled") {
+                        if (revalidateAfterMutation(outcome.result.sessionId) === "disabled") {
                             return sendPeerJson(response, 404, { error: "Not found" });
                         }
 
@@ -1248,7 +1381,7 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
 
                         const outcome = await delivery.sendMessage(caller, messageRequest);
 
-                        if (revalidateAfterMutation() === "disabled") {
+                        if (revalidateAfterMutation(outcome.result.sessionId) === "disabled") {
                             return sendPeerJson(response, 404, { error: "Not found" });
                         }
 
@@ -1265,7 +1398,7 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
 
                         const outcome = await delivery.stopSession(caller, stopRequest);
 
-                        if (revalidateAfterMutation() === "disabled") {
+                        if (revalidateAfterMutation(outcome.result.sessionId) === "disabled") {
                             return sendPeerJson(response, 404, { error: "Not found" });
                         }
 
@@ -1281,7 +1414,7 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
 
                     const outcome = await delivery.archiveSession(caller, archiveRequest);
 
-                    if (revalidateAfterMutation() === "disabled") {
+                    if (revalidateAfterMutation(outcome.result.sessionId) === "disabled") {
                         return sendPeerJson(response, 404, { error: "Not found" });
                     }
 
@@ -1295,7 +1428,16 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
             }
 
             if (spec.op === "peer.sessions.list") {
-                const list = projectPeerSessionsList(app, principal, { maxResponseBytes });
+                assertPeerIncomingOperationAccess({
+                    principal,
+                    role: verified.role,
+                    operation: "list",
+                });
+
+                const list = projectPeerSessionsList(app, principal, {
+                    maxResponseBytes,
+                    callerRole: verified.role,
+                });
 
                 return sendSigned(200, list);
             }
@@ -1310,6 +1452,90 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                 const models = projectPeerModels(app, principal);
 
                 return sendSigned(200, models);
+            }
+
+            if (spec.op === "peer.approvals.list") {
+                const bridge = app.peerApprovals();
+
+                if (bridge === undefined) {
+                    throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+                }
+
+                const params = parseAllowedQuery(verified.route.query, APPROVALS_QUERY_KEYS);
+                const rawSessionId = params.get("sessionId");
+                let sessionId: number | undefined;
+
+                if (rawSessionId !== undefined && rawSessionId !== "") {
+                    if (!/^[1-9][0-9]{0,14}$/.test(rawSessionId)) {
+                        throw new PeerProtocolError(
+                            "INVALID_INPUT",
+                            400,
+                            "Invalid sessionId query parameter.",
+                        );
+                    }
+
+                    sessionId = Number(rawSessionId);
+
+                    if (!Number.isSafeInteger(sessionId) || sessionId < 1) {
+                        throw new PeerProtocolError(
+                            "INVALID_INPUT",
+                            400,
+                            "Invalid sessionId query parameter.",
+                        );
+                    }
+                }
+
+                const list = bridge.listForPrincipal({
+                    principal,
+                    role: verified.role,
+                    service,
+                    serviceGeneration,
+                    linkPolicyGeneration,
+                    ...(sessionId === undefined ? {} : { sessionId }),
+                });
+
+                return sendSigned(200, list);
+            }
+
+            if (spec.op === "peer.approvals.decide") {
+                const bridge = app.peerApprovals();
+
+                if (bridge === undefined) {
+                    throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+                }
+
+                const decideRequest = parseApprovalDecideHttpRequest(rawBody, spec.challenge!);
+                const work = service.registerLinkWork(link.linkId);
+
+                try {
+                    await limits.beforeApprovalDecide?.(link.linkId, spec.challenge!);
+
+                    const outcome = await bridge.decide({
+                        principal,
+                        role: verified.role,
+                        service,
+                        serviceGeneration,
+                        linkPolicyGeneration,
+                        request: decideRequest,
+                        ...(limits.afterApprovalIntentPersisted === undefined
+                            ? {}
+                            : {
+                                  afterIntentPersisted: () =>
+                                      limits.afterApprovalIntentPersisted!(
+                                          link.linkId,
+                                          spec.challenge!,
+                                      ),
+                              }),
+                    });
+
+                    if (app.peerService() !== service) {
+                        return sendPeerJson(response, 404, { error: "Not found" });
+                    }
+
+                    return sendSigned(200, outcome);
+                } finally {
+                    work.release();
+                }
             }
 
             if (spec.op === "peer.spend") {
@@ -1399,6 +1625,120 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                         400,
                         `waitMs must be between 0 and ${MAX_PEER_EVENT_POLL_WAIT_MS}.`,
                     );
+                }
+
+                if (verified.role === "agent") {
+                    assertPeerIncomingOperationAccess({
+                        principal,
+                        role: "agent",
+                        operation: "list",
+                    });
+
+                    const journal = app.peerRunOutcomes();
+
+                    if (journal === undefined) {
+                        throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+                    }
+
+                    const work = service.registerLinkWork(link.linkId);
+                    const disconnect = disconnectSignal(request, response);
+                    const signal = AbortSignal.any([work.signal, disconnect.signal]);
+
+                    const revalidateAfterAgentEventPoll = (): "disabled" | "ok" => {
+                        if (app.peerService() !== service) {
+                            return "disabled";
+                        }
+
+                        if (service.storageFaulted) {
+                            throw new PeerProtocolError(
+                                "STORAGE_DAMAGED",
+                                503,
+                                "Peer storage is unavailable.",
+                            );
+                        }
+
+                        const currentLink = service.getIncomingLink(link.linkId);
+
+                        if (
+                            currentLink === undefined ||
+                            !peerIdsEqual(currentLink.peerId, link.peerId)
+                        ) {
+                            throw new PeerProtocolError(
+                                "INVALID_SIGNATURE",
+                                401,
+                                "Peer link is no longer active.",
+                            );
+                        }
+
+                        const currentPrincipal = createPeerPrincipal(currentLink);
+
+                        assertPeerIncomingOperationAccess({
+                            principal: currentPrincipal,
+                            role: "agent",
+                            operation: "list",
+                        });
+
+                        if (
+                            work.signal.aborted ||
+                            service.generation !== serviceGeneration ||
+                            service.policyGeneration !== servicePolicyGeneration ||
+                            service.linkPolicyGeneration(link.linkId) !== linkPolicyGeneration
+                        ) {
+                            throw new PeerProtocolError(
+                                "GENERATION_MISMATCH",
+                                403,
+                                "Peer link permissions changed while polling.",
+                            );
+                        }
+
+                        return "ok";
+                    };
+
+                    try {
+                        let events: Awaited<ReturnType<typeof journal.waitForAgentEvents>>;
+
+                        try {
+                            events =
+                                waitMs === 0
+                                    ? await journal.readAgentEvents(principal, {
+                                          cursor,
+                                          limit,
+                                          maxResponseBytes,
+                                      })
+                                    : await journal.waitForAgentEvents(principal, {
+                                          cursor,
+                                          limit,
+                                          maxResponseBytes,
+                                          waitMs,
+                                          signal,
+                                      });
+                        } catch (error) {
+                            if (disconnect.signal.aborted && !work.signal.aborted) {
+                                return;
+                            }
+
+                            if (work.signal.aborted) {
+                                if (revalidateAfterAgentEventPoll() === "disabled") {
+                                    return sendPeerJson(response, 404, { error: "Not found" });
+                                }
+                            }
+
+                            throw error;
+                        }
+
+                        if (disconnect.signal.aborted && !work.signal.aborted) {
+                            return;
+                        }
+
+                        if (revalidateAfterAgentEventPoll() === "disabled") {
+                            return sendPeerJson(response, 404, { error: "Not found" });
+                        }
+
+                        return sendSigned(200, events);
+                    } finally {
+                        disconnect.dispose();
+                        work.release();
+                    }
                 }
 
                 const feed = app.peerEvents();
@@ -1502,21 +1842,64 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                 }
             }
 
-            // spec.op === "peer.sessions.entries" (asynchronous storage read with post-read revalidation)
+            // spec.op === "peer.sessions.entries" (asynchronous storage read with pre & post-read revalidation)
             const sessionId = spec.sessionId!;
             const params = parseAllowedQuery(verified.route.query, ENTRIES_QUERY_KEYS);
-            const after = parseNonNegativeIntParam(params.get("after"), 0, "after");
+            const rawTail = params.get("tail");
+            const rawBefore = params.get("before");
+            const rawAfter = params.get("after");
+
+            if (rawTail !== undefined && rawTail !== "1") {
+                throw new PeerProtocolError("INVALID_INPUT", 400, "tail must be '1' when set.");
+            }
+
+            const tail = rawTail === "1";
+
+            if (tail && rawAfter !== undefined) {
+                throw new PeerProtocolError(
+                    "INVALID_INPUT",
+                    400,
+                    "after cannot be combined with tail=1.",
+                );
+            }
+
+            if (!tail && rawBefore !== undefined) {
+                throw new PeerProtocolError("INVALID_INPUT", 400, "before requires tail=1.");
+            }
+
+            const after = parseNonNegativeIntParam(rawAfter, 0, "after");
+            const before =
+                rawBefore === undefined
+                    ? undefined
+                    : parseNonNegativeIntParam(rawBefore, 0, "before");
+
+            if (before !== undefined && before < 1) {
+                throw new PeerProtocolError(
+                    "INVALID_INPUT",
+                    400,
+                    "before must be a positive integer.",
+                );
+            }
+
             const limit = parseBoundedLimitParam(
                 params.get("limit"),
                 DEFAULT_PEER_ENTRIES_PAGE,
                 MAX_PEER_ENTRIES_PAGE,
             );
+
+            assertPeerIncomingOperationAccess({
+                principal,
+                role: verified.role,
+                operation: "read",
+                subject: app.peerSessionSubject(sessionId as unknown as ConversationId),
+            });
+
             const work = service.registerLinkWork(link.linkId);
             const disconnect = disconnectSignal(request, response);
             const signal = AbortSignal.any([work.signal, disconnect.signal]);
 
             const revalidateAfterEntriesRead = (): "disabled" | "ok" => {
-                // Recheck active service, link generation, scope, and session reach BEFORE releasing bytes.
+                // Recheck active service, link generation, live allowAgents, scope, and session reach BEFORE releasing bytes.
                 if (app.peerService() !== service) {
                     return "disabled";
                 }
@@ -1541,11 +1924,12 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
 
                 const currentPrincipal = createPeerPrincipal(currentLink);
 
-                assertPeerScope(currentPrincipal, "read");
-                assertPeerSessionAccess(
-                    currentPrincipal,
-                    app.peerSessionSubject(sessionId as unknown as ConversationId),
-                );
+                assertPeerIncomingOperationAccess({
+                    principal: currentPrincipal,
+                    role: verified.role,
+                    operation: "read",
+                    subject: app.peerSessionSubject(sessionId as unknown as ConversationId),
+                });
 
                 if (
                     work.signal.aborted ||
@@ -1567,7 +1951,8 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
 
                 try {
                     entries = await projectPeerSessionEntries(app, principal, sessionId, {
-                        after,
+                        ...(tail ? { tail: true } : { after }),
+                        ...(before === undefined ? {} : { before }),
                         limit,
                         maxResponseBytes,
                         signal,

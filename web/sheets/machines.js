@@ -32,8 +32,32 @@ function scopeSummary(ceiling) {
 
     const scopes = Array.isArray(ceiling.scopes) ? ceiling.scopes : [];
     const reach = ceiling.reach === "all" ? "all ordinary sessions" : "own sessions only";
+    const agents = ceiling.allowAgents === true ? "agents allowed" : "people only";
 
-    return `${scopes.join(", ") || "none"} · ${reach}`;
+    return `${scopes.join(", ") || "none"} · ${reach} · ${agents}`;
+}
+
+function describeAgentScopes(ceiling) {
+    const scopes = Array.isArray(ceiling?.scopes) ? ceiling.scopes : [];
+    const workerOps = [];
+
+    if (scopes.includes("start")) {
+        workerOps.push("started");
+    }
+
+    if (scopes.includes("message")) {
+        workerOps.push("messaged");
+    }
+
+    if (scopes.includes("stop")) {
+        workerOps.push("stopped", "archived");
+    }
+
+    if (workerOps.length > 0) {
+        return `own workers can be ${workerOps.join(", ")} as scoped`;
+    }
+
+    return "list/read only as scoped (no worker mutations granted)";
 }
 
 function capSummary(ceiling) {
@@ -55,6 +79,7 @@ function OutgoingPeerCard({
     onRefreshSpend,
     onProbe,
     onUpdateAddress,
+    onToggleAgents,
     onUnlink,
     onStartSession,
     busyKey,
@@ -93,8 +118,58 @@ function OutgoingPeerCard({
                 <span>${scopeSummary(ceiling)}</span>
             </div>
             <div>
+                <span class="muted">Remote approvals: </span>
+                <span>
+                    ${
+                        ceiling.scopes?.includes("approve")
+                            ? "Owner relay enabled (this link's own peer-started sessions only; never agents or guests)"
+                            : "Local on peer only (Open on machine)"
+                    }
+                </span>
+            </div>
+            <div>
+                <span class="muted">Git worktrees: </span>
+                <span>
+                    ${
+                        ceiling.allowWorktree === true
+                            ? status?.actions?.canWorktree === true
+                                ? "Allowed for pinned git repository roots"
+                                : "Granted by ceiling (capability unavailable or not probed)"
+                            : "Off"
+                    }
+                </span>
+            </div>
+            <div>
                 <span class="muted">Limits: </span>
                 <span>${capSummary(ceiling)}</span>
+            </div>
+            <div class="peer-agent-switch">
+                <label class="peer-check-row">
+                    <input
+                        type="checkbox"
+                        checked=${ceiling.allowAgents === true && link.agentsEnabled === true}
+                        disabled=${isBusy || ceiling.allowAgents !== true}
+                        onChange=${(event) =>
+                            onToggleAgents(link.linkId, event.currentTarget.checked)}
+                    />
+                    <span class="small">
+                        Agents may use ${link.peerName}
+                        ${
+                            busyKey === `agents:${link.linkId}`
+                                ? " (saving…)"
+                                : ceiling.allowAgents !== true
+                                  ? " (disabled by peer ceiling)"
+                                  : ""
+                        }
+                    </span>
+                </label>
+                <div class="muted small">
+                    ${
+                        ceiling.allowAgents === true
+                            ? `When on, your PiP and local Team leads may use ${link.peerName} as scoped: ${describeAgentScopes(ceiling)}; ordinary in-reach reads are allowed only from an eligible owner-only source (shared leads cannot read unrelated sessions; excludes PiP, workspaces, and other peers' sessions); and agents never approve Lancet Guard requests.`
+                            : `${link.peerName}'s ceiling only permits people on this link.`
+                    }
+                </div>
             </div>
             <div class="peer-spend-line">
                 <span class="muted">Observed spend on peer: </span>
@@ -262,6 +337,7 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
     const ceiling = link.ceiling;
     const spend = link.observedSpend ?? null;
     const folderBindings = link.folderBindings ?? {};
+    const worktreeRoots = link.worktreeRepoRoots ?? {};
 
     return html`<li class="peer-card setting" data-incoming-link=${link.linkId}>
         <div class="peer-card-head">
@@ -277,8 +353,38 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
                 <span>${scopeSummary(ceiling)}</span>
             </div>
             <div>
+                <span class="muted">Remote approvals: </span>
+                <span>
+                    ${
+                        ceiling.scopes?.includes("approve")
+                            ? "Owner relay enabled (this link's own peer-started sessions only; never agents or guests)"
+                            : "Local on peer only (Open on machine)"
+                    }
+                </span>
+            </div>
+            <div>
+                <span class="muted">Git worktrees: </span>
+                <span>
+                    ${
+                        ceiling.allowWorktree === true
+                            ? `Allowed for pinned git repository roots (${Object.keys(worktreeRoots).length} pinned; use Narrow permissions to turn off)`
+                            : "Off"
+                    }
+                </span>
+            </div>
+            <div>
                 <span class="muted">Limits: </span>
                 <span>${capSummary(ceiling)}</span>
+            </div>
+            <div>
+                <span class="muted">Agent access: </span>
+                <span>
+                    ${
+                        ceiling.allowAgents === true
+                            ? `Allowed (${describeAgentScopes(ceiling)}; ordinary in-reach reads only from an eligible owner-only source; shared leads cannot read unrelated sessions; agents never approve; use Narrow permissions to turn off)`
+                            : "Off (people only)"
+                    }
+                </span>
             </div>
             <div>
                 <span class="muted">Observed spend here: </span>
@@ -310,11 +416,15 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
                         ${
                             ceiling.folders.length > 0
                                 ? ceiling.folders
-                                      .map((label) =>
-                                          folderBindings[label]
+                                      .map((label) => {
+                                          const base = folderBindings[label]
                                               ? `${label} (${folderBindings[label]})`
-                                              : label,
-                                      )
+                                              : label;
+
+                                          return worktreeRoots[label]
+                                              ? `${base} [worktree root]`
+                                              : base;
+                                      })
                                       .join(", ")
                                 : "none"
                         }
@@ -671,6 +781,27 @@ export function PeersSection({ onSubviewChange }) {
         }
     }
 
+    async function handleToggleAgents(linkId, enabled) {
+        setBusyKey(`agents:${linkId}`);
+        setActionError("");
+
+        try {
+            const res = await peersApi.setOutgoingAgents(linkId, enabled);
+
+            notify(
+                "info",
+                enabled
+                    ? `Enabled agent access for ${res?.link?.peerName ?? "peer"}.`
+                    : `Turned off agent access for ${res?.link?.peerName ?? "peer"}.`,
+            );
+            await loadOverview();
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
     async function handleUnlink(linkId) {
         setBusyKey(`unlink:${linkId}`);
         setActionError("");
@@ -923,6 +1054,13 @@ export function PeersSection({ onSubviewChange }) {
                                           Refresh
                                       </button>
                                   </div>
+                                  ${
+                                      overview.worktreeSafety?.safe === false &&
+                                      html`<div class="peer-warn-box small" role="note">
+                                          <strong>Peer git worktrees unavailable:</strong>
+                                          ${" "}${overview.worktreeSafety.reason}
+                                      </div>`
+                                  }
                                   ${actionError !== "" && html`<div class="error-box">${actionError}</div>`}
                                   ${
                                       pending.length > 0 &&
@@ -1013,6 +1151,11 @@ export function PeersSection({ onSubviewChange }) {
                                                                     type: "endpoint",
                                                                     link: target,
                                                                 })}
+                                                            onToggleAgents=${(id, enabled) =>
+                                                                void handleToggleAgents(
+                                                                    id,
+                                                                    enabled,
+                                                                )}
                                                             onUnlink=${(id) =>
                                                                 void handleUnlink(id)}
                                                             onStartSession=${(id) =>

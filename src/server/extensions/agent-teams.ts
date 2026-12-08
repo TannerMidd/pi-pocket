@@ -22,6 +22,8 @@ import { classifyFor } from "../classifier-activity.ts";
 import { defang } from "../fence.ts";
 import type { ExtensionWeb, LinkedSession, PocketHost } from "../host.ts";
 import { modelLine } from "../model-facts.ts";
+import { isPeerWorkerAddress, looksLikePeerAddress } from "../peers/agent-read.ts";
+import { formatOwnedPeerWorkerLine } from "../peers/agent-sessions.ts";
 import { isPeerPrincipalId } from "../peers/fence.ts";
 import { requestFor } from "../requests.ts";
 import {
@@ -1026,7 +1028,14 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 ),
                 worktree: opt(bool({ description: "start: git worktree" })),
                 cwd: opt(str({ description: "start: folder" })),
-                to: opt(str({ description: "send/read/stop/archive: address" })),
+                folder: opt(str({ description: "start on peer: B-approved folder label" })),
+                on: opt(str({ description: "paired peer machine name" })),
+                to: opt(
+                    str({
+                        description:
+                            "send/read/stop/archive: local address, peerw:... worker, or peer:... handle",
+                    }),
+                ),
                 report: opt(str({ description: "read: report ref" })),
                 from: opt(num({ description: "read: char offset" })),
                 limit: opt(num({ description: "read: max chars (<=12000)" })),
@@ -1049,7 +1058,33 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             const key = `${api.taskId}:${api.callId}`;
 
             if (args.action === "list") {
+                if (args.on !== undefined) {
+                    if (typeof linked.listPeer !== "function") {
+                        throw new Error(
+                            "Reading remote peer sessions needs a server restart: tell the person.",
+                        );
+                    }
+
+                    const remote = await linked.listPeer(
+                        api.conversationId,
+                        {
+                            on: args.on,
+                            ...(args.limit === undefined ? {} : { limit: args.limit }),
+                        },
+                        context.abortSignal,
+                    );
+
+                    return reply(remote.formatted, {
+                        remote: true,
+                        count: remote.items.length,
+                    });
+                }
+
                 const found = await linked.list(api.conversationId);
+                const remoteWorkers =
+                    typeof linked.listPeerWorkers === "function"
+                        ? await linked.listPeerWorkers(api.conversationId, context.abortSignal)
+                        : [];
                 const now = Date.now();
                 const line = (each: (typeof found)[number]) =>
                     each.title === undefined
@@ -1069,14 +1104,59 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                               ...(each.archived ? ["archived"] : []),
                               text.quoted(each.cwd ?? ""),
                           ].join(" · ");
+                const lines = [...found.map(line), ...remoteWorkers.map(formatOwnedPeerWorkerLine)];
 
-                return reply(
-                    found.length === 0 ? "No linked sessions yet." : found.map(line).join("\n"),
-                    { count: found.length },
-                );
+                return reply(lines.length === 0 ? "No linked sessions yet." : lines.join("\n"), {
+                    count: lines.length,
+                });
             }
 
             if (args.action === "read") {
+                if (args.on !== undefined || looksLikePeerAddress(args.to)) {
+                    if (args.to === undefined) {
+                        throw new Error(
+                            "read on a peer machine needs a handle (to), from team list.",
+                        );
+                    }
+
+                    if (args.report !== undefined) {
+                        throw new Error(
+                            "Remote peer reads do not accept report references; pass from and limit instead.",
+                        );
+                    }
+
+                    if (!isPeerWorkerAddress(args.to) && args.on === undefined) {
+                        throw new Error(
+                            "Reading a remote peer session requires explicit 'on' with the paired machine name.",
+                        );
+                    }
+
+                    if (typeof linked.readPeer !== "function") {
+                        throw new Error(
+                            "Reading remote peer sessions needs a server restart: tell the person.",
+                        );
+                    }
+
+                    const remote = await linked.readPeer(
+                        api.conversationId,
+                        {
+                            ...(args.on === undefined ? {} : { on: args.on }),
+                            to: args.to,
+                            ...(args.from === undefined ? {} : { from: args.from }),
+                            ...(args.limit === undefined ? {} : { limit: args.limit }),
+                        },
+                        context.abortSignal,
+                    );
+
+                    return reply(remote.formatted, {
+                        remote: true,
+                        total: remote.total,
+                        from: remote.from,
+                        end: remote.end,
+                        more: remote.more,
+                    });
+                }
+
                 if (args.to === undefined) {
                     throw new Error("read needs an address, from list or from a message.");
                 }
@@ -1122,6 +1202,54 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             }
 
             if (args.action === "stop") {
+                if (args.on !== undefined || looksLikePeerAddress(args.to)) {
+                    if (args.to === undefined) {
+                        throw new Error(
+                            "stop on a peer worker needs its durable worker address (peerw:...), from team start or team list.",
+                        );
+                    }
+
+                    if (args.keepJobs === true) {
+                        throw new Error(
+                            "Keeping background jobs on stop is not supported for remote peer workers.",
+                        );
+                    }
+
+                    if (typeof linked.stopPeer !== "function") {
+                        throw new Error(
+                            "Stopping remote peer workers needs a server restart: tell the person.",
+                        );
+                    }
+
+                    const stopped = await linked.stopPeer(
+                        api.conversationId,
+                        {
+                            ...(args.on === undefined ? {} : { on: args.on }),
+                            to: args.to,
+                        },
+                        key,
+                        context.abortSignal,
+                    );
+
+                    return reply(
+                        [
+                            stopped.stopped
+                                ? `Stopped remote worker ${stopped.address} on ${text.quoted(stopped.machine, 80)}.`
+                                : `Remote worker ${stopped.address} on ${text.quoted(stopped.machine, 80)} was idle: no run to stop.`,
+                            ...(stopped.withdrawn === 0
+                                ? []
+                                : [
+                                      `Withdrew ${plural(stopped.withdrawn, "queued message", "queued messages")}.`,
+                                  ]),
+                        ].join(" "),
+                        {
+                            remote: true,
+                            busy: stopped.stopped,
+                            withdrawn: stopped.withdrawn,
+                        },
+                    );
+                }
+
                 if (args.to === undefined) {
                     throw new Error("stop needs an address, from list or from a message.");
                 }
@@ -1162,6 +1290,40 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             }
 
             if (args.action === "archive") {
+                if (args.on !== undefined || looksLikePeerAddress(args.to)) {
+                    if (args.to === undefined) {
+                        throw new Error(
+                            "archive on a peer worker needs its durable worker address (peerw:...), from team start or team list.",
+                        );
+                    }
+
+                    if (typeof linked.archivePeer !== "function") {
+                        throw new Error(
+                            "Archiving remote peer workers needs a server restart: tell the person.",
+                        );
+                    }
+
+                    const result = await linked.archivePeer(
+                        api.conversationId,
+                        {
+                            ...(args.on === undefined ? {} : { on: args.on }),
+                            to: args.to,
+                            archived: args.archived,
+                        },
+                        key,
+                        context.abortSignal,
+                    );
+
+                    return reply(
+                        `${result.archived ? "Archived" : "Restored"} remote worker ${result.address} on ${text.quoted(result.machine, 80)}.${result.repeating > 0 ? ` ${plural(result.repeating, "repeating schedule keeps running there", "repeating schedules keep running there")}.` : ""}`,
+                        {
+                            remote: true,
+                            archived: result.archived,
+                            repeating: result.repeating,
+                        },
+                    );
+                }
+
                 if (args.to === undefined) {
                     throw new Error("archive needs an address, from list or from a message.");
                 }
@@ -1183,6 +1345,12 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             }
 
             if (args.action === "step") {
+                if (args.on !== undefined || looksLikePeerAddress(args.to)) {
+                    throw new Error(
+                        "step updates only this local session; do not pass 'on' or a peer handle.",
+                    );
+                }
+
                 if (typeof linked.step !== "function") {
                     throw new Error("Steps need a server restart: tell the person.");
                 }
@@ -1196,6 +1364,59 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
             }
 
             if (args.action === "start") {
+                if (args.on !== undefined) {
+                    if (
+                        args.folder !== undefined &&
+                        args.cwd !== undefined &&
+                        args.folder.trim() !== args.cwd.trim()
+                    ) {
+                        throw new Error(
+                            "Pass a B-approved folder label in 'folder' (or 'cwd'), not two different values.",
+                        );
+                    }
+
+                    if (typeof linked.startPeer !== "function") {
+                        throw new Error(
+                            "Starting remote peer workers needs a server restart: tell the person.",
+                        );
+                    }
+
+                    const started = await linked.startPeer(
+                        api.conversationId,
+                        {
+                            on: args.on,
+                            folder: args.folder ?? args.cwd,
+                            title: args.title,
+                            message: args.message,
+                            model: args.model,
+                            thinking: args.thinking,
+                            worktree: args.worktree,
+                        },
+                        key,
+                        context.abortSignal,
+                    );
+
+                    const reportNote = started.answers
+                        ? "Its final answer comes to you by itself when its run ends; do not poll. Send to that address only for more work or a question."
+                        : "Automatic run-end reports are off for this worker; use team list or team read to check its status or output.";
+
+                    const branchNote =
+                        started.worktreeBranch === undefined
+                            ? ""
+                            : `, git worktree branch ${started.worktreeBranch}`;
+
+                    return reply(
+                        `Started remote worker ${started.address} on ${text.quoted(started.machine, 80)} (folder ${text.quoted(started.folder, 80)}, model ${started.model}${branchNote}) and sent its first message. ${reportNote}`,
+                        {
+                            remote: true,
+                            address: started.address,
+                            ...(started.worktreeBranch === undefined
+                                ? {}
+                                : { worktreeBranch: started.worktreeBranch }),
+                        },
+                    );
+                }
+
                 let address: string;
                 let answers: boolean | undefined;
                 let worktree: { path: string; branch: string } | undefined;
@@ -1250,6 +1471,50 @@ export default function createAgentTeams(host: PocketHost, web?: ExtensionWeb) {
                 return reply(
                     `${started} Its final answer comes to you by itself when its run ends; do not ask for it, and do not poll. Send to that address only for more work or a question.`,
                     { address },
+                );
+            }
+
+            if (args.on !== undefined || looksLikePeerAddress(args.to)) {
+                if (args.to === undefined) {
+                    throw new Error(
+                        "send on a peer worker needs its durable worker address (peerw:...), from team start or team list.",
+                    );
+                }
+
+                if (args.interrupt === true) {
+                    throw new Error(
+                        "Interrupting send is not supported for remote peer workers; use stop or send instead.",
+                    );
+                }
+
+                if (typeof linked.sendPeer !== "function") {
+                    throw new Error(
+                        "Messaging remote peer workers needs a server restart: tell the person.",
+                    );
+                }
+
+                const sent = await linked.sendPeer(
+                    api.conversationId,
+                    {
+                        ...(args.on === undefined ? {} : { on: args.on }),
+                        to: args.to,
+                        message: args.message,
+                        steer: args.steer,
+                    },
+                    key,
+                    context.abortSignal,
+                );
+
+                const reportNote = sent.answers
+                    ? "Its final answer comes to you by itself when its run ends; do not poll."
+                    : "Automatic run-end reports are off for this worker; use team list or team read to check its status or output.";
+
+                return reply(
+                    `Sent to remote worker ${sent.address} on ${text.quoted(sent.machine, 80)}. ${reportNote}`,
+                    {
+                        remote: true,
+                        address: sent.address,
+                    },
                 );
             }
 

@@ -23,6 +23,7 @@ import {
 import { type ApiRequest, disconnectSignal, json, readJson } from "./io.ts";
 
 const HEX_32_RE = /^[a-f0-9]{32}$/;
+const HEX_64_RE = /^[a-f0-9]{64}$/;
 const POSITIVE_INT_RE = /^[1-9][0-9]{0,14}$/;
 const NON_NEGATIVE_INT_RE = /^(?:0|[1-9][0-9]{0,14})$/;
 
@@ -30,9 +31,18 @@ const EMPTY_QUERY_KEYS = new Set<string>();
 const REFRESH_QUERY_KEYS = new Set(["refresh"]);
 const ENTRIES_QUERY_KEYS = new Set(["after", "limit"]);
 const EVENTS_QUERY_KEYS = new Set(["cursor", "limit", "waitMs"]);
+const APPROVALS_QUERY_KEYS = new Set(["sessionId"]);
 
 function requireHex32(value: string | undefined, label: string): string {
     if (value === undefined || !HEX_32_RE.test(value)) {
+        throw new HttpError(400, `Invalid ${label}.`);
+    }
+
+    return value;
+}
+
+function requireHex64(value: string | undefined, label: string): string {
+    if (value === undefined || !HEX_64_RE.test(value)) {
         throw new HttpError(400, `Invalid ${label}.`);
     }
 
@@ -361,6 +371,83 @@ export async function peerRelayRoutes(
         try {
             const result = await app.peerClient().getLinkSpend(linkId, {
                 refresh,
+                signal: disconnect.signal,
+            });
+
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            json(response, 200, result);
+
+            return true;
+        } catch (error) {
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            throw error;
+        } finally {
+            disconnect.dispose();
+        }
+    }
+
+    // GET /api/peers/outgoing/:linkId/approvals?sessionId= — owner-only human Lancet Guard approvals
+    if (second === "approvals" && outgoingParts.length === 2 && method === "GET") {
+        if (app.config.userById(route.user.id)?.role !== "owner") {
+            throw new HttpError(403, "Only the owner can do that");
+        }
+
+        assertAllowedQueryParams(url, APPROVALS_QUERY_KEYS);
+
+        const rawSessionId = url.searchParams.get("sessionId");
+        const sessionId =
+            rawSessionId === null || rawSessionId === ""
+                ? undefined
+                : requirePositiveSessionIdParam(rawSessionId);
+        const disconnect = disconnectSignal(request, response);
+
+        try {
+            const result = await app.peerClient().listApprovals(linkId, {
+                ...(sessionId === undefined ? {} : { sessionId }),
+                signal: disconnect.signal,
+            });
+
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            json(response, 200, result);
+
+            return true;
+        } catch (error) {
+            if (isClientGone(route, disconnect.signal)) {
+                return true;
+            }
+
+            throw error;
+        } finally {
+            disconnect.dispose();
+        }
+    }
+
+    // POST /api/peers/outgoing/:linkId/approvals/:challenge — owner-only explicit human approval answer
+    if (second === "approvals" && outgoingParts.length === 3 && method === "POST") {
+        if (
+            app.config.userById(route.user.id)?.role !== "owner" ||
+            request.headers["x-pocket"] !== "1"
+        ) {
+            throw new HttpError(403, "Only the owner can do that");
+        }
+
+        assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
+
+        const challenge = requireHex64(third, "approval challenge");
+        const body = await readJson<Record<string, unknown>>(request);
+        const disconnect = disconnectSignal(request, response);
+
+        try {
+            const result = await app.peerClient().decideApproval(linkId, challenge, body, {
                 signal: disconnect.signal,
             });
 

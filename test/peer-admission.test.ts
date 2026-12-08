@@ -660,12 +660,24 @@ describe("M3 slice 3b.1: B-side human admission and receipt foundation", () => {
             },
         };
 
-        // Agent role is rejected (human-only in P1).
+        // Agent role is rejected on a link whose ceiling disallows agents (`allowAgents: false`).
+        const humanOnlyPeer = fixture.pairIncoming(
+            ceilingFromPreset("orchestrate", {
+                folders: ["Project A"],
+                models: [ALLOWED_MODEL],
+                allowAgents: false,
+            }),
+        );
+
         await assertPeerError(
-            fixture.admission.admit(peer.caller({ role: "agent" }), startReq, async () => ({
-                op: "start",
-                sessionId: 999,
-            })),
+            fixture.admission.admit(
+                humanOnlyPeer.caller({ role: "agent" }),
+                startReq,
+                async () => ({
+                    op: "start",
+                    sessionId: 999,
+                }),
+            ),
             "ROLE_FORBIDDEN",
             403,
         );

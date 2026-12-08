@@ -20,8 +20,9 @@ import { peerRelayRoutes } from "./peer-relay-routes.ts";
 
 const HEX_32_RE = /^[a-f0-9]{32}$/;
 const PRESETS = new Set<string>(["watch", "orchestrate", "drive"]);
-const OUTGOING_PAIR_KEYS = new Set(["pairingString", "allowTlsTerminatingTunnel"]);
+const OUTGOING_PAIR_KEYS = new Set(["pairingString", "allowTlsTerminatingTunnel", "agentsEnabled"]);
 const OUTGOING_ENDPOINT_KEYS = new Set(["endpoint", "allowTlsTerminatingTunnel"]);
+const OUTGOING_AGENTS_KEYS = new Set(["agentsEnabled"]);
 const INCOMING_REVOKE_KEYS = new Set(["stopPeerOriginRuns"]);
 const INCOMING_NARROW_KEYS = new Set(["ceiling"]);
 const PENDING_CONFIRM_KEYS = new Set(["fingerprint", "folderBindings"]);
@@ -146,6 +147,7 @@ export async function peerManagementRoutes(
                 outgoingStatuses: healthy ? app.peerClient().listLinkStatuses() : [],
                 configuredFolders: healthy ? (app.config.peerFolderBindings ?? {}) : {},
                 defaultModels: snapshotDefaultPeerModels(app.config.subagentModels),
+                worktreeSafety: app.peerWorktreeDestinationSafety(),
             });
         }
 
@@ -414,12 +416,19 @@ export async function peerManagementRoutes(
                 throw new HttpError(400, "allowTlsTerminatingTunnel must be a boolean.");
             }
 
+            if (body.agentsEnabled !== undefined && typeof body.agentsEnabled !== "boolean") {
+                throw new HttpError(400, "agentsEnabled must be a boolean.");
+            }
+
             const disconnect = disconnectSignal(request, response);
 
             try {
                 const result = await app.peerClient().pair({
                     pairingString: body.pairingString,
                     allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel === true,
+                    ...(typeof body.agentsEnabled === "boolean"
+                        ? { agentsEnabled: body.agentsEnabled }
+                        : {}),
                     signal: disconnect.signal,
                 });
 
@@ -499,6 +508,27 @@ export async function peerManagementRoutes(
                 link: service.outgoingLinkView(updated.linkId) ?? updated,
                 requiresProbe: true,
             });
+        }
+
+        // POST /api/peers/outgoing/:linkId/agents — owner-only per-link agent switch on A
+        if (
+            section === "outgoing" &&
+            action === "agents" &&
+            parts.length === 3 &&
+            method === "POST"
+        ) {
+            const linkId = requireHex32(id, "link id");
+            const body = await readJson<Record<string, unknown>>(request);
+
+            requireOnlyKeys(body, OUTGOING_AGENTS_KEYS, "Agent switch request");
+
+            if (typeof body.agentsEnabled !== "boolean") {
+                throw new HttpError(400, "agentsEnabled must be a boolean.");
+            }
+
+            const link = service.setOutgoingAgentsEnabled(linkId, body.agentsEnabled);
+
+            return json(response, 200, { link });
         }
 
         // POST /api/peers/outgoing/:linkId/probe — signed empty probe to verify reachability & confirmation

@@ -20,7 +20,8 @@ import { randomBytes } from "node:crypto";
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { ConversationId, Cursor, EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
-import type { PeerOrigin } from "../docs.ts";
+import type { PeerOrigin, PeerRunStopBy } from "../docs.ts";
+import type { PeerCallerRole } from "./wire.ts";
 import {
     COMMAND_ENTRY,
     CONTEXT_BLOCK,
@@ -35,6 +36,7 @@ import {
     assertPeerScope,
     assertPeerSessionAccess,
     canPeerSeeSession,
+    isSafePeerWorktreeBranch,
     type PeerFolderDescriptor,
     type PeerPrincipal,
     type PeerSessionSubject,
@@ -42,6 +44,7 @@ import {
     resolvePeerAllowedFolders,
     resolvePeerAllowedModels,
 } from "./fence.ts";
+import { inspectEligibleLocalGitRepoRootSync } from "../worktrees.ts";
 import {
     assertAllowedKeys,
     assertSafeNonNegativeInt,
@@ -101,6 +104,14 @@ export interface PeerSessionSummary {
     readonly step: string | null;
     readonly failure: string | null;
     readonly endedAt: number | null;
+    /** Exact active submission IDs ONLY when `ownOrigin` and active run exclusively matches caller link+role. */
+    readonly activeRunSubmissionIds?: readonly string[];
+    /** Monotonic B-observed peer-attributed USD spend ONLY when `ownOrigin === true`. */
+    readonly spendUsd?: number;
+    /** Safe closed stop-actor enum ONLY when `status === "stopped"`. */
+    readonly stopBy?: PeerRunStopBy;
+    /** Safe B-controlled `pocket/...` branch name ONLY when `ownOrigin === true` and session has a worktree. */
+    readonly worktreeBranch?: string;
 }
 
 export interface PeerSessionsListResponse {
@@ -166,6 +177,11 @@ export type PeerStateEventType =
     | "run.started"
     | "run.ended";
 
+export interface PeerSessionSpendPoint {
+    readonly sessionId: number;
+    readonly spendUsd: number;
+}
+
 export interface PeerStateEvent {
     readonly seq: number;
     readonly type: PeerStateEventType;
@@ -175,6 +191,13 @@ export interface PeerStateEvent {
     readonly archived?: boolean;
     readonly outcome?: "done" | "failed" | "aborted";
     readonly failure?: string;
+    readonly entryId?: number | null;
+    readonly submissionIds?: readonly string[];
+    readonly stopBy?: PeerRunStopBy;
+    readonly finalText?: string;
+    readonly finalTextTruncated?: boolean;
+    readonly runCostUsd?: number;
+    readonly sessionSpendUsd?: number;
 }
 
 export interface PeerEventsResponse {
@@ -182,6 +205,7 @@ export interface PeerEventsResponse {
     readonly nextCursor: string;
     readonly hasMore: boolean;
     readonly reset: boolean;
+    readonly sessionSpend?: readonly PeerSessionSpendPoint[];
 }
 
 export interface PeerModelDescriptor {
@@ -597,7 +621,11 @@ export function projectRawEntryToPeer(
 export function projectPeerSessionsList(
     app: PocketApp,
     principal: PeerPrincipal,
-    options: { readonly maxResponseBytes?: number; readonly maxSessions?: number } = {},
+    options: {
+        readonly maxResponseBytes?: number;
+        readonly maxSessions?: number;
+        readonly callerRole?: PeerCallerRole;
+    } = {},
 ): PeerSessionsListResponse {
     assertPeerScope(principal, "list");
 
@@ -638,20 +666,51 @@ export function projectPeerSessionsList(
             row.failed === true || (typeof row.failure === "string" && row.failure.trim() !== "")
                 ? GENERIC_PEER_RUN_FAILURE
                 : null;
+        const ownOrigin = subject.peerOrigin?.linkId === principal.linkId;
+        const status = peerSessionStatus(row);
+        const exclusiveRun = ownOrigin ? app.attribution.activeExclusivePeerRun(convId) : undefined;
+        const expectedRole = options.callerRole ?? "person";
+        const activeRunSubmissionIds =
+            ownOrigin &&
+            (row.busy === true || row.waiting === true) &&
+            exclusiveRun !== undefined &&
+            exclusiveRun.linkId === principal.linkId &&
+            exclusiveRun.role === expectedRole
+                ? exclusiveRun.submissionIds
+                : undefined;
+        const rawSpend = ownOrigin
+            ? app.peerRunOutcomes()?.livePeerSessionSpend(principal.linkId, row.id)
+            : undefined;
+        const spendUsd =
+            rawSpend !== undefined && Number.isFinite(rawSpend) && rawSpend >= 0
+                ? Math.round(rawSpend * 1_000_000) / 1_000_000
+                : undefined;
+        const stopBy =
+            status === "stopped"
+                ? ((row.stopped as { by?: PeerRunStopBy } | undefined)?.by ?? "unknown")
+                : undefined;
+        const rawWorktreeBranch = ownOrigin ? app.sessionMeta(convId)?.worktree?.branch : undefined;
+        const worktreeBranch = isSafePeerWorktreeBranch(rawWorktreeBranch)
+            ? rawWorktreeBranch
+            : undefined;
         const item: PeerSessionSummary = Object.freeze({
             id: row.id,
             title,
-            ownOrigin: subject.peerOrigin?.linkId === principal.linkId,
+            ownOrigin,
             archived: row.archived === true,
             createdAt: row.createdAt,
             updatedAt: row.updatedAt,
-            status: peerSessionStatus(row),
+            status,
             busy: row.busy === true,
             waiting: row.waiting === true,
             model,
             step,
             failure,
             endedAt: typeof row.endedAt === "number" ? row.endedAt : null,
+            ...(activeRunSubmissionIds === undefined ? {} : { activeRunSubmissionIds }),
+            ...(spendUsd === undefined ? {} : { spendUsd }),
+            ...(stopBy === undefined ? {} : { stopBy }),
+            ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
         });
         const itemBytes = Buffer.byteLength(JSON.stringify(item), "utf8") + 1;
 
@@ -676,8 +735,10 @@ export function projectPeerSessionsList(
 
 /**
  * Bounded, paged, sanitized transcript read for one fenced session (`read` scope).
- * Scans ascending from `after + 1` with strict raw-entry and byte caps (never a whole-history scan)
- * and forwards `options.signal` cancellation into both storage `Context` and the page iterator.
+ * Supports both forward pagination (`after`, ascending — human UI default) and bounded reverse
+ * tail reads (`tail: true`, optional `before`, descending scan returned in chronological ascending
+ * order) with strict raw-entry and byte caps (never a whole-history scan), forwarding
+ * `options.signal` cancellation into both storage `Context` and the page iterator.
  */
 export async function projectPeerSessionEntries(
     app: PocketApp,
@@ -685,6 +746,8 @@ export async function projectPeerSessionEntries(
     sessionId: number,
     options: {
         readonly after?: number;
+        readonly before?: number;
+        readonly tail?: boolean;
         readonly limit?: number;
         readonly maxResponseBytes?: number;
         readonly maxScan?: number;
@@ -699,7 +762,30 @@ export async function projectPeerSessionEntries(
 
     assertPeerSessionAccess(principal, app.peerSessionSubject(convId));
 
+    const tail = options.tail === true;
+
+    if (tail && options.after !== undefined && options.after > 0) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "after cannot be combined with tail reads.",
+        );
+    }
+
+    if (!tail && options.before !== undefined) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "before requires tail=1.");
+    }
+
     const after = assertSafeNonNegativeInt(options.after ?? 0, "after");
+    const before =
+        options.before === undefined
+            ? undefined
+            : assertSafeNonNegativeInt(options.before, "before");
+
+    if (before !== undefined && before < 1) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "before must be a positive integer.");
+    }
+
     const limit = Math.min(
         Math.max(1, assertSafeNonNegativeInt(options.limit ?? DEFAULT_PEER_ENTRIES_PAGE, "limit")),
         MAX_PEER_ENTRIES_PAGE,
@@ -713,23 +799,44 @@ export async function projectPeerSessionEntries(
 
     signal?.throwIfAborted();
 
+    if (tail && before === 1) {
+        return Object.freeze({
+            sessionId,
+            entries: Object.freeze([]),
+            nextAfter: 0,
+            hasMore: false,
+        });
+    }
+
     const readContext = signal === undefined ? context : withAbortSignal(signal, context);
     const conversation = await app.conversation(convId, readContext);
 
     signal?.throwIfAborted();
 
-    const query =
-        after > 0
-            ? { minEntryId: (after + 1) as unknown as EntryId, order: "ascending" as const }
-            : { order: "ascending" as const };
+    const query = tail
+        ? before !== undefined
+            ? { maxEntryId: (before - 1) as unknown as EntryId, order: "descending" as const }
+            : { order: "descending" as const }
+        : after > 0
+          ? { minEntryId: (after + 1) as unknown as EntryId, order: "ascending" as const }
+          : { order: "ascending" as const };
     const redact = (text: string) => app.hidden.replace(text, sessionId);
     const entries: PeerTranscriptEntry[] = [];
-    let nextAfter = after;
+    let nextAfter = tail ? 0 : after;
+    let lowestScannedId = 0;
     let scanned = 0;
     let hasMore = false;
     let approxBytes = 96;
     let cursor: Cursor | undefined;
     let pageIndex = 0;
+
+    const noteScannedId = (rawId: number) => {
+        if (tail) {
+            lowestScannedId = lowestScannedId === 0 ? rawId : Math.min(lowestScannedId, rawId);
+        } else {
+            nextAfter = Math.max(nextAfter, rawId);
+        }
+    };
 
     scan: while (scanned < maxScan && entries.length < limit) {
         signal?.throwIfAborted();
@@ -755,7 +862,7 @@ export async function projectPeerSessionEntries(
             const peerEntry = projectRawEntryToPeer(raw, redact);
 
             if (peerEntry === undefined) {
-                nextAfter = Math.max(nextAfter, rawId);
+                noteScannedId(rawId);
                 continue;
             }
 
@@ -780,7 +887,7 @@ export async function projectPeerSessionEntries(
 
                 approxBytes += fallbackBytes;
                 entries.push(fallback);
-                nextAfter = Math.max(nextAfter, rawId);
+                noteScannedId(rawId);
             } else {
                 if (approxBytes + entryBytes > maxBytes) {
                     if (entries.length === 0) {
@@ -797,7 +904,7 @@ export async function projectPeerSessionEntries(
 
                 approxBytes += entryBytes;
                 entries.push(peerEntry);
-                nextAfter = Math.max(nextAfter, rawId);
+                noteScannedId(rawId);
             }
 
             if (entries.length >= limit) {
@@ -825,6 +932,11 @@ export async function projectPeerSessionEntries(
         }
     }
 
+    if (tail) {
+        entries.reverse();
+        nextAfter = lowestScannedId;
+    }
+
     return Object.freeze({
         sessionId,
         entries: Object.freeze(entries),
@@ -839,6 +951,9 @@ export function projectPeerFolders(app: PocketApp, principal: PeerPrincipal): Pe
 
     const bindings = app.peerFolderBindingsFor(principal);
     const verified = new Map<string, string>();
+    const canWorktreeGlobally =
+        principal.ceiling.allowWorktree === true && app.peerWorktreeDestinationSafety().safe;
+    const eligibleWorktreeLabels = new Set<string>();
 
     for (const [label, pinnedPath] of bindings) {
         try {
@@ -850,6 +965,21 @@ export function projectPeerFolders(app: PocketApp, principal: PeerPrincipal): Pe
 
             if (liveCanonical === pinnedPath) {
                 verified.set(label, pinnedPath);
+
+                // Pure-FS check only (zero git subprocesses): verify label was pinned as a repo root
+                // and still resolves directly to an eligible non-bare local git root with HEAD commit.
+                if (
+                    canWorktreeGlobally &&
+                    principal.worktreeRepoRoots !== undefined &&
+                    Object.hasOwn(principal.worktreeRepoRoots, label) &&
+                    principal.worktreeRepoRoots[label] === pinnedPath
+                ) {
+                    const inspected = inspectEligibleLocalGitRepoRootSync(pinnedPath);
+
+                    if (inspected.eligible && inspected.hasHeadCommit) {
+                        eligibleWorktreeLabels.add(label);
+                    }
+                }
             }
         } catch {
             // Omit inaccessible or redirected bound folders without leaking paths or OS errors.
@@ -857,7 +987,7 @@ export function projectPeerFolders(app: PocketApp, principal: PeerPrincipal): Pe
     }
 
     return Object.freeze({
-        folders: resolvePeerAllowedFolders(principal.ceiling, verified),
+        folders: resolvePeerAllowedFolders(principal.ceiling, verified, eligibleWorktreeLabels),
     });
 }
 
@@ -995,6 +1125,17 @@ export class PeerEventFeed {
                     outcome: data.outcome,
                     ...(hasFailure ? { hasFailure: true } : {}),
                 });
+            }),
+            // Wake human relay pollers with a payload-free `session.updated` event when a top-level
+            // session gains or clears a pending approval (still strictly filtered by `#visibleTo`).
+            app.approvals.observe((change) => {
+                const cid = change.request.conversationId;
+
+                if (app.rootOf(cid) !== cid) {
+                    return;
+                }
+
+                this.#push(cid, "session.updated", {});
             }),
         );
     }

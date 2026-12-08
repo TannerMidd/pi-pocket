@@ -448,7 +448,12 @@ describe("M3 slice 2b.2: two-PocketApp loopback pairing, probe, endpoint change,
         assert.equal(paired.link.endpointProbed, false);
         assert.equal(paired.link.endpointGeneration, 1);
         assert.equal(paired.link.peerId, idB.id);
-        assert.deepEqual(paired.capabilities, [...PEER_ADVERTISED_CAPABILITIES]);
+        const expectedCapabilities = appB.peerWorktreeDestinationSafety().safe
+            ? [...PEER_ADVERTISED_CAPABILITIES]
+            : PEER_ADVERTISED_CAPABILITIES.filter((cap) => cap !== "peer.worktree.v1");
+
+        assert.deepEqual(paired.capabilities, expectedCapabilities);
+        assert.deepEqual(paired.capabilities, [...appB.peerAdvertisedCapabilities()]);
         assert.equal(paired.capabilities.includes(PEER_CAPABILITY_SESSIONS_V1), true);
 
         const linkId = paired.link.linkId;

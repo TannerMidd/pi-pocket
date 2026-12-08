@@ -35,12 +35,17 @@ import {
     PAIRING_STRING_PREFIX,
     parsePairingString,
     parseUntrustedDescriptor,
+    PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
+    PEER_CAPABILITY_AGENT_READ_V1,
+    PEER_CAPABILITY_AGENT_SESSIONS_V1,
+    PEER_CAPABILITY_APPROVE_V1,
     PEER_CAPABILITY_EVENTS_V1,
     PEER_CAPABILITY_FENCE_V1,
     PEER_CAPABILITY_PAIR_V1,
     PEER_CAPABILITY_READ_V1,
     PEER_CAPABILITY_SESSIONS_V1,
     PEER_CAPABILITY_SPEND_V1,
+    PEER_CAPABILITY_WORKTREE_V1,
     peerAuditPath,
     peerLinksPath,
     PeerMutationDelivery,
@@ -1087,7 +1092,7 @@ describe("M3 slice 3b.3b: B folder-grant binding and typed signed P1 session mut
             b1.app.hidden.add({ value: secretValue, label: "Secret Token" });
             b1.app.config.subagentModels = [ALLOWED_MODEL];
 
-            // Descriptor advertises peer.sessions.v1 and required P1 capabilities ONLY (no worktree/approve/agent/version).
+            // Descriptor advertises peer.sessions.v1, peer.approve.v1, and required capabilities (no worktree/version).
             const descRes = await rawHttp(b1.port, {
                 method: "GET",
                 rawPath: "/peer/v1/descriptor",
@@ -1100,15 +1105,25 @@ describe("M3 slice 3b.3b: B folder-grant binding and typed signed P1 session mut
                 version?: unknown;
             };
 
-            assert.deepEqual(desc.capabilities, [
+            const worktreeSafe = b1.app.peerWorktreeDestinationSafety().safe;
+            const expectedCapabilities = [
+                PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
+                PEER_CAPABILITY_AGENT_READ_V1,
+                PEER_CAPABILITY_AGENT_SESSIONS_V1,
+                PEER_CAPABILITY_APPROVE_V1,
                 PEER_CAPABILITY_EVENTS_V1,
                 PEER_CAPABILITY_FENCE_V1,
                 PEER_CAPABILITY_PAIR_V1,
                 PEER_CAPABILITY_READ_V1,
                 PEER_CAPABILITY_SESSIONS_V1,
                 PEER_CAPABILITY_SPEND_V1,
-            ]);
-            assert.deepEqual(desc.capabilities, [...PEER_ADVERTISED_CAPABILITIES]);
+                ...(worktreeSafe ? [PEER_CAPABILITY_WORKTREE_V1] : []),
+            ];
+
+            assert.equal(worktreeSafe, process.platform !== "win32");
+            assert.deepEqual(desc.capabilities, expectedCapabilities);
+            assert.deepEqual(desc.capabilities, [...b1.app.peerAdvertisedCapabilities()]);
+            assert.equal(PEER_ADVERTISED_CAPABILITIES.includes(PEER_CAPABILITY_WORKTREE_V1), true);
             assert.equal("version" in desc, false);
 
             // Pair link via explicit offer-time B folder binding (real disposable app, no OpenOptions.peerFolderBindings).
@@ -1755,8 +1770,8 @@ describe("M3 slice 3b.3b: B folder-grant binding and typed signed P1 session mut
                 expectSigned: true,
             });
 
-            assert.equal(wtRes.status, 400);
-            assert.equal(wtRes.data.code, "INVALID_INPUT");
+            assert.equal(wtRes.status, 403);
+            assert.equal(wtRes.data.code, "SCOPE_FORBIDDEN");
 
             // - unknown/raw-path fields rejected (cwd, files, sessionId in body)
             for (const badBody of [
@@ -1841,14 +1856,27 @@ describe("M3 slice 3b.3b: B folder-grant binding and typed signed P1 session mut
             assert.equal(credRes.status, 401);
             assert.equal(credRes.data.code, "CREDENTIALS_FORBIDDEN");
 
-            // - agent role rejected 403 ROLE_FORBIDDEN; wrong key rejected 401 INVALID_SIGNATURE
+            // - agent role rejected 403 ROLE_FORBIDDEN on human-only link (`allowAgents: false`); wrong key rejected 401 INVALID_SIGNATURE
+            const humanOnlyLink = await pairViaHttp({
+                baseB: b.base,
+                portB: b.port,
+                ownerTokenB: b.ownerToken,
+                clock,
+                preset: "orchestrate",
+                overrides: {
+                    models: [ALLOWED_MODEL],
+                    allowAgents: false,
+                },
+                offerFolderBindings: { "Project A": folderA },
+                callerName: "Human Only A",
+            });
             const agentRes = await signedPeerRequest<{ code: string }>({
                 port: b.port,
                 clock,
-                identityA: orchLink.identityA,
-                targetPeerId: orchLink.targetPeerId,
-                targetPublicKey: orchLink.targetPublicKey,
-                linkId: orchLink.link.linkId,
+                identityA: humanOnlyLink.identityA,
+                targetPeerId: humanOnlyLink.targetPeerId,
+                targetPublicKey: humanOnlyLink.targetPublicKey,
+                linkId: humanOnlyLink.link.linkId,
                 role: "agent",
                 method: "POST",
                 path: "/peer/v1/sessions",

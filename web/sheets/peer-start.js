@@ -32,10 +32,12 @@ export function PeerStartSheet({ linkId }) {
     const [loadError, setLoadError] = useState("");
     const [folders, setFolders] = useState([]);
     const [models, setModels] = useState([]);
+    const [canWorktree, setCanWorktree] = useState(false);
     const [folder, setFolder] = useState("");
     const [model, setModel] = useState("");
     const [title, setTitle] = useState("");
     const [thinking, setThinking] = useState("");
+    const [worktree, setWorktree] = useState(false);
     const [message, setMessage] = useState("");
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState("");
@@ -55,14 +57,23 @@ export function PeerStartSheet({ linkId }) {
             const modelRes = await peersApi.models(linkId, refresh);
             const nextFolders = Array.isArray(folderRes?.folders) ? folderRes.folders : [];
             const nextModels = Array.isArray(modelRes?.models) ? modelRes.models : [];
+            const nextCanWorktree = folderRes?.canWorktree === true;
 
             setFolders(nextFolders);
             setModels(nextModels);
-            setFolder((prev) =>
-                nextFolders.some((item) => item.label === prev)
+            setCanWorktree(nextCanWorktree);
+            setFolder((prev) => {
+                const chosen = nextFolders.some((item) => item.label === prev)
                     ? prev
-                    : (nextFolders[0]?.label ?? ""),
-            );
+                    : (nextFolders[0]?.label ?? "");
+                const chosenItem = nextFolders.find((item) => item.label === chosen);
+
+                if (!nextCanWorktree || chosenItem?.worktree !== true) {
+                    setWorktree(false);
+                }
+
+                return chosen;
+            });
             setModel((prev) =>
                 nextModels.some((item) => item.id === prev) ? prev : (nextModels[0]?.id ?? ""),
             );
@@ -112,6 +123,9 @@ export function PeerStartSheet({ linkId }) {
         }
     }
 
+    const selectedFolderObj = folders.find((item) => item.label === folder);
+    const folderSupportsWorktree = canWorktree && selectedFolderObj?.worktree === true;
+
     function handleSubmit(event) {
         event.preventDefault();
 
@@ -146,7 +160,7 @@ export function PeerStartSheet({ linkId }) {
             message: text,
             ...(title.trim() === "" ? {} : { title: title.trim() }),
             ...(thinking === "" ? {} : { thinking }),
-            worktree: false,
+            worktree: folderSupportsWorktree && worktree,
         };
 
         void runStart(intent);
@@ -156,7 +170,7 @@ export function PeerStartSheet({ linkId }) {
         <div class="peer-start-sheet">
             <p class="muted small">
                 Runs on <strong>${peerName}</strong> using its own model sign-ins and canonical
-                folder labels. Uploads and git worktrees are not available over P1 peer links.
+                folder labels. Uploads are not available over peer links.
             </p>
             ${
                 loading
@@ -201,8 +215,18 @@ export function PeerStartSheet({ linkId }) {
                                               class="peer-input"
                                               value=${folder}
                                               disabled=${submitting || pendingIntent !== null}
-                                              onChange=${(event) =>
-                                                  setFolder(event.currentTarget.value)}
+                                              onChange=${(event) => {
+                                                  const next = event.currentTarget.value;
+                                                  const nextObj = folders.find(
+                                                      (item) => item.label === next,
+                                                  );
+
+                                                  setFolder(next);
+
+                                                  if (!canWorktree || nextObj?.worktree !== true) {
+                                                      setWorktree(false);
+                                                  }
+                                              }}
                                           >
                                               ${folders.map(
                                                   (item) =>
@@ -210,12 +234,46 @@ export function PeerStartSheet({ linkId }) {
                                                           key=${item.label}
                                                           value=${item.label}
                                                       >
-                                                          ${item.label}
+                                                          ${
+                                                              canWorktree && item.worktree === true
+                                                                  ? `${item.label} (git worktree eligible)`
+                                                                  : item.label
+                                                          }
                                                       </option>`,
                                               )}
                                           </select>`
                                 }
                             </label>
+                            ${
+                                canWorktree &&
+                                folders.length > 0 &&
+                                html`<div class="peer-field" data-peer-worktree-control="true">
+                                    <label class="peer-check-row">
+                                        <input
+                                            type="checkbox"
+                                            data-peer-start-worktree="true"
+                                            checked=${folderSupportsWorktree && worktree}
+                                            disabled=${
+                                                submitting ||
+                                                pendingIntent !== null ||
+                                                !folderSupportsWorktree
+                                            }
+                                            onChange=${(event) =>
+                                                setWorktree(event.currentTarget.checked)}
+                                        />
+                                        <span class="small">
+                                            Start in an isolated git worktree on ${peerName}
+                                        </span>
+                                    </label>
+                                    <span class="muted small">
+                                        ${
+                                            folderSupportsWorktree
+                                                ? `Creates a fresh branch in a ${peerName}-managed worktree from the pinned repository root, keeping edits apart from ${peerName}'s checkout.`
+                                                : `Selected folder is not a pinned git repository root on ${peerName} (subfolders and non-git folders cannot start worktrees).`
+                                        }
+                                    </span>
+                                </div>`
+                            }
                             <label class="peer-field">
                                 <span class="small">Model on ${peerName}</span>
                                 ${

@@ -40,6 +40,19 @@ import {
     TurnsDoc,
 } from "./docs.ts";
 import { ChooseModelError, describe, HttpError } from "./errors.ts";
+import {
+    isPeerWorkerAddress,
+    looksLikePeerAddress,
+    type PeerAgentReadListResult,
+    type PeerAgentReadSessionResult,
+} from "./peers/agent-read.ts";
+import type {
+    PeerAgentArchiveResult,
+    PeerAgentSendResult,
+    PeerAgentStartResult,
+    PeerAgentStopResult,
+    PeerOwnedWorkerListItem,
+} from "./peers/agent-sessions.ts";
 import { validatePeerOrigin } from "./peers/fence.ts";
 import { UPLOAD_INPUT } from "./entry-format.ts";
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
@@ -1576,6 +1589,142 @@ export class LinkedSessions implements LinkedSessionsApi {
         );
     }
 
+    /** List remote ordinary sessions on a paired peer machine (read-only, scoped agent switch). */
+    async listPeer(
+        source: ConversationId,
+        request: { on: string; limit?: number },
+        signal?: AbortSignal,
+    ): Promise<PeerAgentReadListResult> {
+        return this.#app.peerAgentRead.list(source, {
+            on: request.on,
+            ...(request.limit === undefined ? {} : { limit: request.limit }),
+            surface: "team",
+            signal,
+        });
+    }
+
+    /** List ONLY this source's durable owned remote proxy workers (never exposing other B sessions). */
+    async listPeerWorkers(
+        source: ConversationId,
+        signal?: AbortSignal,
+    ): Promise<readonly PeerOwnedWorkerListItem[]> {
+        return this.#app.peerAgentSessions.listOwnWorkers(source, { signal });
+    }
+
+    /** Read bounded projected remote session text using a source-context-bound handle or owned worker address. */
+    async readPeer(
+        source: ConversationId,
+        request: { on?: string; to: string; from?: number; limit?: number },
+        signal?: AbortSignal,
+    ): Promise<PeerAgentReadSessionResult> {
+        if (isPeerWorkerAddress(request.to)) {
+            return this.#app.peerAgentSessions.readOwnWorker(source, {
+                ...(request.on === undefined ? {} : { on: request.on }),
+                to: request.to,
+                ...(request.from === undefined ? {} : { from: request.from }),
+                ...(request.limit === undefined ? {} : { limit: request.limit }),
+                surface: "team",
+                signal,
+            });
+        }
+
+        if (request.on === undefined) {
+            throw new HttpError(
+                400,
+                "Reading a remote peer session requires explicit 'on' with the paired machine name.",
+            );
+        }
+
+        return this.#app.peerAgentRead.read(source, {
+            on: request.on,
+            handle: request.to,
+            ...(request.from === undefined ? {} : { from: request.from }),
+            ...(request.limit === undefined ? {} : { limit: request.limit }),
+            surface: "team",
+            signal,
+        });
+    }
+
+    /** Start a bounded remote worker session on an approved paired peer machine. */
+    async startPeer(
+        source: ConversationId,
+        request: {
+            on: string;
+            folder?: string;
+            title?: string;
+            message: string;
+            model?: string;
+            thinking?: string;
+            worktree?: boolean;
+        },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentStartResult> {
+        return this.#app.peerAgentSessions.start(
+            source,
+            {
+                ...request,
+                surface: "team",
+                signal,
+            },
+            key,
+        );
+    }
+
+    /** Send a bounded message to an owned durable remote worker proxy. */
+    async sendPeer(
+        source: ConversationId,
+        request: { on?: string; to: string; message: string; steer?: boolean },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentSendResult> {
+        return this.#app.peerAgentSessions.send(
+            source,
+            {
+                ...request,
+                surface: "team",
+                signal,
+            },
+            key,
+        );
+    }
+
+    /** Stop an owned durable remote worker proxy (controlled-run Stop exception applies in plan mode). */
+    async stopPeer(
+        source: ConversationId,
+        request: { on?: string; to: string },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentStopResult> {
+        return this.#app.peerAgentSessions.stop(
+            source,
+            {
+                ...request,
+                surface: "team",
+                signal,
+            },
+            key,
+        );
+    }
+
+    /** Archive or restore an owned durable remote worker proxy. */
+    async archivePeer(
+        source: ConversationId,
+        request: { on?: string; to: string; archived?: boolean },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentArchiveResult> {
+        return this.#app.peerAgentSessions.archive(
+            source,
+            {
+                ...request,
+                surface: "team",
+                signal,
+            },
+            key,
+        );
+    }
+
     /** What a lead reads of a team member's state beyond busy and failed: why it stopped, what waits, what runs. */
     async #state(
         id: ConversationId,
@@ -1735,6 +1884,14 @@ export class LinkedSessions implements LinkedSessionsApi {
         superseded?: boolean;
     }> {
         const app = this.#app;
+
+        if (looksLikePeerAddress(request.to)) {
+            throw new HttpError(
+                400,
+                "Remote peer addresses cannot fall back to local linked sessions; use readPeer instead.",
+            );
+        }
+
         const requesterId = app.attribution.requesterOf(source);
 
         if (requesterId === undefined) {
@@ -2317,6 +2474,14 @@ export class LinkedSessions implements LinkedSessionsApi {
         key: string,
     ): Promise<{ answers: boolean; busy: boolean; queued: number }> {
         const app = this.#app;
+
+        if (looksLikePeerAddress(request.to)) {
+            throw new HttpError(
+                400,
+                "Remote peer addresses cannot fall back to local linked sessions; use sendPeer instead.",
+            );
+        }
+
         const peers =
             (await app.harness.snapshot(LinkedSessionPeersDoc, source, context))?.peers ?? {};
         const target = Object.hasOwn(peers, request.to) ? peers[request.to] : undefined;
@@ -2625,6 +2790,14 @@ export class LinkedSessions implements LinkedSessionsApi {
         key: string,
     ): Promise<{ busy: boolean; withdrawn: number; jobs: StoppedJob[] }> {
         const app = this.#app;
+
+        if (looksLikePeerAddress(request.to)) {
+            throw new HttpError(
+                400,
+                "Remote peer addresses cannot fall back to local linked sessions; use stopPeer instead.",
+            );
+        }
+
         const { id, user, token, repeat } = await this.#addressed(source, request.to, key);
         const done = (result: { busy: boolean; withdrawn?: number; jobs?: StoppedJob[] }) => ({
             busy: result.busy,
@@ -2711,6 +2884,14 @@ export class LinkedSessions implements LinkedSessionsApi {
         key: string,
     ): Promise<{ archived: boolean; repeating: number }> {
         const app = this.#app;
+
+        if (looksLikePeerAddress(request.to)) {
+            throw new HttpError(
+                400,
+                "Remote peer addresses cannot fall back to local linked sessions; use archivePeer instead.",
+            );
+        }
+
         const { id, user, token, repeat } = await this.#addressed(source, request.to, key);
         const archived = request.archived !== false;
 

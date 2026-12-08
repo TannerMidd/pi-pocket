@@ -130,6 +130,8 @@ interface MutationFixture {
         bindings?: Record<string, string>;
         route?: FauxResponseStep;
         costOf?: (request: unknown) => number;
+        onStream?:
+            ((request: unknown, signal: AbortSignal | undefined) => Promise<void> | void) | null;
         deliveryOptions?: PeerMutationDeliveryOptions;
     }): Promise<void>;
     close(): Promise<void>;
@@ -138,24 +140,53 @@ interface MutationFixture {
 function wrapProviderWithCost(
     model: ReturnType<typeof scriptedModel>,
     costOf: ((request: unknown) => number) | undefined,
+    onStream?: (request: unknown, signal: AbortSignal | undefined) => Promise<void> | void,
 ) {
-    if (costOf === undefined) {
+    if (costOf === undefined && onStream === undefined) {
         return model.provider;
     }
 
     const wrapStream = (orig: (...args: unknown[]) => unknown) => {
         return (...args: unknown[]) => {
-            const raw = orig(...args) as AsyncIterable<Record<string, unknown>> & {
-                result: () => Promise<Record<string, unknown>>;
-            };
             const req = args[1];
-            const cost = costOf(req);
+            const streamOpts = args[2] as { signal?: AbortSignal } | undefined;
+            const signal = streamOpts?.signal;
+            const gate =
+                onStream === undefined ? undefined : Promise.resolve(onStream(req, signal));
+            let rawPromise:
+                | Promise<
+                      AsyncIterable<Record<string, unknown>> & {
+                          result: () => Promise<Record<string, unknown>>;
+                      }
+                  >
+                | undefined;
+
+            const getRaw = () => {
+                if (rawPromise === undefined) {
+                    rawPromise = (async () => {
+                        if (gate !== undefined) {
+                            await gate;
+                        }
+
+                        if (signal?.aborted) {
+                            throw signal.reason ?? new Error("Stream aborted");
+                        }
+
+                        return orig(...args) as AsyncIterable<Record<string, unknown>> & {
+                            result: () => Promise<Record<string, unknown>>;
+                        };
+                    })();
+                }
+
+                return rawPromise;
+            };
 
             const applyUsage = (msg: Record<string, unknown> | undefined) => {
-                if (msg === undefined || typeof msg !== "object") {
+                if (costOf === undefined || msg === undefined || typeof msg !== "object") {
                     return msg;
                 }
 
+                const cost = costOf(req);
                 const existing = (msg.usage as Record<string, unknown> | undefined) ?? {};
 
                 return {
@@ -180,6 +211,8 @@ function wrapProviderWithCost(
 
             return {
                 async *[Symbol.asyncIterator]() {
+                    const raw = await getRaw();
+
                     for await (const event of raw) {
                         if (event.type === "done" && event.message !== undefined) {
                             yield {
@@ -192,6 +225,8 @@ function wrapProviderWithCost(
                     }
                 },
                 async result() {
+                    const raw = await getRaw();
+
                     return applyUsage(await raw.result())!;
                 },
             };
@@ -212,6 +247,7 @@ async function createFixture(
     options: {
         route?: FauxResponseStep;
         costOf?: (request: unknown) => number;
+        onStream?: (request: unknown, signal: AbortSignal | undefined) => Promise<void> | void;
         bindings?: Record<string, string>;
         deliveryOptions?: PeerMutationDeliveryOptions;
     } = {},
@@ -229,6 +265,7 @@ async function createFixture(
     const clock = createClock();
     let activeRoute = options.route;
     let activeCostOf = options.costOf;
+    let activeOnStream = options.onStream;
     let activeBindings: Record<string, string> = options.bindings ?? {
         "Project A": folderA,
         "Project B": folderB,
@@ -236,7 +273,7 @@ async function createFixture(
 
     const openInstance = async (): Promise<PocketApp> => {
         const model = scriptedModel(activeRoute);
-        const provider = wrapProviderWithCost(model, activeCostOf);
+        const provider = wrapProviderWithCost(model, activeCostOf, activeOnStream);
         const app = await PocketApp.open({
             dataDir,
             defaultCwd: folderA,
@@ -350,6 +387,10 @@ async function createFixture(
                 activeCostOf = reopenOpts.costOf;
             }
 
+            if (reopenOpts.onStream !== undefined) {
+                activeOnStream = reopenOpts.onStream === null ? undefined : reopenOpts.onStream;
+            }
+
             openApps.delete(app);
             await app.close();
             app = await openInstance();
@@ -413,13 +454,25 @@ describe("M3 slice 3b.2a: B-side human peer Start/Message delivery and attributi
         const key = "a".repeat(64);
         const startId = peerRequest(linkId, "start", key);
         const msgId = peerRequest(linkId, "message", key);
+        const agentStartId = peerRequest(linkId, "start", key, "agent");
+        const agentMsgId = peerRequest(linkId, "message", key, "agent");
 
         assert.equal(startId, `peer:${linkId}:start.${key}`);
         assert.equal(msgId, `peer:${linkId}:msg.${key}`);
+        assert.equal(agentStartId, `peer:${linkId}:astart.${key}`);
+        assert.equal(agentMsgId, `peer:${linkId}:amsg.${key}`);
         assert.deepEqual(requestPeer(startId), {
             linkId,
             principalId: `peer:${linkId}`,
             op: "start",
+            role: "person",
+            key,
+        });
+        assert.deepEqual(requestPeer(agentStartId), {
+            linkId,
+            principalId: `peer:${linkId}`,
+            op: "start",
+            role: "agent",
             key,
         });
         assert.deepEqual(requestPerson(startId), {
@@ -428,6 +481,7 @@ describe("M3 slice 3b.2a: B-side human peer Start/Message delivery and attributi
             peer: true,
             linkId,
             peerOp: "start",
+            peerRole: "person",
         });
         assert.deepEqual(requestPerson(`${msgId}~42`), {
             userId: `peer:${linkId}`,
@@ -435,6 +489,15 @@ describe("M3 slice 3b.2a: B-side human peer Start/Message delivery and attributi
             peer: true,
             linkId,
             peerOp: "message",
+            peerRole: "person",
+        });
+        assert.deepEqual(requestPerson(`${agentMsgId}~42`), {
+            userId: `peer:${linkId}`,
+            wrote: true,
+            peer: true,
+            linkId,
+            peerOp: "message",
+            peerRole: "agent",
         });
 
         // Legacy u:/p: request IDs stay completely unchanged and can never become peer principals.
@@ -518,7 +581,7 @@ describe("M3 slice 3b.2a: B-side human peer Start/Message delivery and attributi
             "Workstation A",
         );
 
-        // 1. worktree:true is explicitly refused BEFORE any effect (zero sessions, zero receipts, zero rate).
+        // 1. worktree:true is explicitly refused BEFORE any effect on a link without allowWorktree (zero sessions, zero receipts, zero rate).
         const wtKey = formatPeerOperationKey(fixture.clock.now(), "wt-refused-key-0001");
 
         await assertPeerError(
@@ -532,8 +595,8 @@ describe("M3 slice 3b.2a: B-side human peer Start/Message delivery and attributi
                     worktree: true,
                 },
             }),
-            "INVALID_INPUT",
-            400,
+            "SCOPE_FORBIDDEN",
+            403,
         );
 
         const acctAfterWt = await fixture.delivery.admission.getLinkAccounting(peer.link.linkId);
@@ -1259,161 +1322,209 @@ describe("M3 slice 3b.2a: B-side human peer Start/Message delivery and attributi
 
     test("queued peer input and running peer turn apply live scope/reach/model guards across restart", async () => {
         const executedTexts: string[] = [];
+        let markKeepStarted!: () => void;
+        let markNarrowStarted!: () => void;
+        let releaseHolds!: () => void;
+        const keepStarted = new Promise<void>((resolve) => {
+            markKeepStarted = resolve;
+        });
+        const narrowStarted = new Promise<void>((resolve) => {
+            markNarrowStarted = resolve;
+        });
+        const holdGate = new Promise<void>((resolve) => {
+            releaseHolds = resolve;
+        });
 
-        const slowRoute: FauxResponseStep = (req) => {
-            const last = lastText(req as never);
-
-            if (last.role === "toolResult") {
-                return fauxAssistantMessage([fauxText("slow tool done")]);
+        const waitOnHold = (signal: AbortSignal | undefined): Promise<void> => {
+            if (signal?.aborted) {
+                return Promise.resolve();
             }
 
-            if (last.text.includes("HOLD_BUSY")) {
-                return fauxAssistantMessage([fauxToolCall("bash", { command: "sleep 30" })], {
-                    stopReason: "toolUse",
-                });
-            }
+            return new Promise<void>((resolve) => {
+                const finish = () => {
+                    signal?.removeEventListener("abort", finish);
+                    resolve();
+                };
 
-            executedTexts.push(last.text);
-
-            return fauxAssistantMessage([fauxText("ok")]);
+                signal?.addEventListener("abort", finish, { once: true });
+                void holdGate.then(finish);
+            });
         };
 
-        const fixture = await createFixture("queue-restart-guards", { route: slowRoute });
-        const keepPeer = fixture.pairIncoming(
-            ceilingFromPreset("orchestrate", {
-                folders: ["Project A"],
-                models: [ALLOWED_MODEL],
-            }),
-            "Keep Peer",
-        );
-        const narrowedPeer = fixture.pairIncoming(
-            ceilingFromPreset("drive", {
-                folders: ["Project A"],
-                models: [ALLOWED_MODEL, SECOND_MODEL],
-            }),
-            "Narrowed Peer",
-        );
-
-        // 1. Start a busy peer session and queue a followUp while busy (remains authorized across restart).
-        const keepStart = await fixture.delivery.startSession(keepPeer.caller(), {
-            op: "start",
-            operationKey: formatPeerOperationKey(fixture.clock.now(), "keep-busy-start-0001"),
-            payload: {
-                folder: "Project A",
-                model: ALLOWED_MODEL,
-                message: "HOLD_BUSY first turn",
-                worktree: false,
-            },
-        });
-        const keepCid = keepStart.result.sessionId as unknown as ConversationId;
-
-        await until(
-            async () =>
-                (await fixture.app.harness.snapshot(LiveDoc, keepCid, context))?.run !== undefined,
-            "keepPeer run busy",
-        );
-
-        const keepQueued = await fixture.delivery.sendMessage(keepPeer.caller(), {
-            op: "message",
-            sessionId: keepStart.result.sessionId,
-            operationKey: formatPeerOperationKey(fixture.clock.now(), "keep-queued-msg-0001"),
-            payload: { text: "KEEP_QUEUED_FOLLOWUP", mode: "followUp" },
-        });
-
-        assert.equal(keepQueued.status, "executed");
-
-        // 2. Drive peer starts a busy run on an ordinary session and queues a followUp, then reach is narrowed to "own"!
-        const localOwner = owner(fixture.app);
-
-        fixture.app.config.lastModel = {
-            provider: "faux",
-            modelId: "faux-1",
-            thinkingLevel: "off",
-        };
-        const { id: ordCid } = await fixture.app.commands.createSession(localOwner, {
-            cwd: fixture.folderA,
-        });
-
-        await fixture.delivery.sendMessage(narrowedPeer.caller(), {
-            op: "message",
-            sessionId: Number(ordCid),
-            operationKey: formatPeerOperationKey(fixture.clock.now(), "narrow-busy-msg-0001"),
-            payload: { text: "HOLD_BUSY drive turn", mode: "followUp" },
-        });
-        await until(
-            async () =>
-                (await fixture.app.harness.snapshot(LiveDoc, ordCid, context))?.run !== undefined,
-            "narrowedPeer run busy",
-        );
-        await fixture.delivery.sendMessage(narrowedPeer.caller(), {
-            op: "message",
-            sessionId: Number(ordCid),
-            operationKey: formatPeerOperationKey(fixture.clock.now(), "narrow-queued-msg-0001"),
-            payload: { text: "DROP_QUEUED_FOLLOWUP", mode: "followUp" },
-        });
-
-        const inboxBefore = await fixture.app.harness.snapshot(InboxDoc, ordCid, context);
-        const peerQueueBefore = await fixture.app.harness.snapshot(PeerQueueDoc, ordCid, context);
-
-        assert.equal(
-            inboxBefore?.items.length ?? 0,
-            0,
-            "queued peer input must stay off shared InboxDoc",
-        );
-        assert.ok(
-            (peerQueueBefore?.items.length ?? 0) >= 1,
-            "queued peer input must be in PeerQueueDoc",
-        );
-
-        // Narrow Drive peer's reach from "all" to "own" BEFORE restart.
-        fixture.app.peerService()!.narrowIncomingLink(narrowedPeer.link.linkId, {
-            ...narrowedPeer.link.ceiling,
-            reach: "own",
-        });
-
-        // Restart B with fast responses: keepPeer's queued followUp runs & attributes to keepPeer,
-        // while narrowedPeer's active run is aborted and its queued followUp is dropped!
-        await fixture.reopen({
+        const fixture = await createFixture("queue-restart-guards", {
             route: (req) => {
                 const last = lastText(req as never);
 
-                if (last.role === "toolResult") {
-                    return fauxAssistantMessage([fauxText("resumed tool finished")]);
-                }
-
                 executedTexts.push(last.text);
 
-                return fauxAssistantMessage([fauxText("fast ok")]);
+                return fauxAssistantMessage([fauxText("ok")]);
+            },
+            onStream: async (req, signal) => {
+                const last = lastText(req as never);
+
+                if (last.text.includes("HOLD_BUSY first turn")) {
+                    markKeepStarted();
+                    await waitOnHold(signal);
+                } else if (last.text.includes("HOLD_BUSY drive turn")) {
+                    markNarrowStarted();
+                    await waitOnHold(signal);
+                }
             },
         });
 
-        await until(
-            () => executedTexts.some((t) => t.includes("KEEP_QUEUED_FOLLOWUP")),
-            "authorized queued peer followUp to run after restart",
-        );
-        await until(
-            async () =>
-                (await fixture.app.harness.snapshot(LiveDoc, ordCid, context))?.run === undefined,
-            "narrowed peer run to stop on restart",
-        );
+        try {
+            const keepPeer = fixture.pairIncoming(
+                ceilingFromPreset("orchestrate", {
+                    folders: ["Project A"],
+                    models: [ALLOWED_MODEL],
+                }),
+                "Keep Peer",
+            );
+            const narrowedPeer = fixture.pairIncoming(
+                ceilingFromPreset("drive", {
+                    folders: ["Project A"],
+                    models: [ALLOWED_MODEL, SECOND_MODEL],
+                }),
+                "Narrowed Peer",
+            );
 
-        const inboxAfter = await fixture.app.harness.snapshot(InboxDoc, ordCid, context);
-        const peerQueueAfter = await fixture.app.harness.snapshot(PeerQueueDoc, ordCid, context);
+            // 1. Start a busy peer session held deterministically in-flight and queue a followUp
+            //    while busy (remains authorized across restart).
+            const keepStart = await fixture.delivery.startSession(keepPeer.caller(), {
+                op: "start",
+                operationKey: formatPeerOperationKey(fixture.clock.now(), "keep-busy-start-0001"),
+                payload: {
+                    folder: "Project A",
+                    model: ALLOWED_MODEL,
+                    message: "HOLD_BUSY first turn",
+                    worktree: false,
+                },
+            });
+            const keepCid = keepStart.result.sessionId as unknown as ConversationId;
 
-        assert.equal(inboxAfter?.items.length ?? 0, 0, "InboxDoc must remain empty");
-        assert.equal(
-            peerQueueAfter?.items.length ?? 0,
-            0,
-            "narrowed peer queued input must be dropped from PeerQueueDoc",
-        );
-        assert.ok(
-            !executedTexts.some((t) => t.includes("DROP_QUEUED_FOLLOWUP")),
-            "dropped peer input must never run",
-        );
-        assert.equal(fixture.app.attribution.requesterOf(keepCid), `peer:${keepPeer.link.linkId}`);
-        assert.equal(fixture.app.attribution.peerScopeOf(keepCid), "message");
+            await keepStarted;
+            await until(
+                async () =>
+                    (await fixture.app.harness.snapshot(LiveDoc, keepCid, context))?.run !==
+                    undefined,
+                "keepPeer run busy",
+            );
 
-        await fixture.close();
+            const keepQueued = await fixture.delivery.sendMessage(keepPeer.caller(), {
+                op: "message",
+                sessionId: keepStart.result.sessionId,
+                operationKey: formatPeerOperationKey(fixture.clock.now(), "keep-queued-msg-0001"),
+                payload: { text: "KEEP_QUEUED_FOLLOWUP", mode: "followUp" },
+            });
+
+            assert.equal(keepQueued.status, "executed");
+
+            // 2. Drive peer starts a busy run on an ordinary session and queues a followUp, then reach is narrowed to "own"!
+            const localOwner = owner(fixture.app);
+
+            fixture.app.config.lastModel = {
+                provider: "faux",
+                modelId: "faux-1",
+                thinkingLevel: "off",
+            };
+            const { id: ordCid } = await fixture.app.commands.createSession(localOwner, {
+                cwd: fixture.folderA,
+            });
+
+            await fixture.delivery.sendMessage(narrowedPeer.caller(), {
+                op: "message",
+                sessionId: Number(ordCid),
+                operationKey: formatPeerOperationKey(fixture.clock.now(), "narrow-busy-msg-0001"),
+                payload: { text: "HOLD_BUSY drive turn", mode: "followUp" },
+            });
+            await narrowStarted;
+            await until(
+                async () =>
+                    (await fixture.app.harness.snapshot(LiveDoc, ordCid, context))?.run !==
+                    undefined,
+                "narrowedPeer run busy",
+            );
+            await fixture.delivery.sendMessage(narrowedPeer.caller(), {
+                op: "message",
+                sessionId: Number(ordCid),
+                operationKey: formatPeerOperationKey(fixture.clock.now(), "narrow-queued-msg-0001"),
+                payload: { text: "DROP_QUEUED_FOLLOWUP", mode: "followUp" },
+            });
+
+            const inboxBefore = await fixture.app.harness.snapshot(InboxDoc, ordCid, context);
+            const peerQueueBefore = await fixture.app.harness.snapshot(
+                PeerQueueDoc,
+                ordCid,
+                context,
+            );
+
+            assert.equal(
+                inboxBefore?.items.length ?? 0,
+                0,
+                "queued peer input must stay off shared InboxDoc",
+            );
+            assert.ok(
+                (peerQueueBefore?.items.length ?? 0) >= 1,
+                "queued peer input must be in PeerQueueDoc",
+            );
+
+            // Narrow Drive peer's reach from "all" to "own" BEFORE restart.
+            fixture.app.peerService()!.narrowIncomingLink(narrowedPeer.link.linkId, {
+                ...narrowedPeer.link.ceiling,
+                reach: "own",
+            });
+
+            // Restart B with fast unblocked responses: keepPeer's active turn finishes cleanly and
+            // its queued followUp runs & attributes to keepPeer, while narrowedPeer's active run is
+            // aborted and its queued followUp is dropped!
+            await fixture.reopen({
+                onStream: null,
+                route: (req) => {
+                    const last = lastText(req as never);
+
+                    executedTexts.push(last.text);
+
+                    return fauxAssistantMessage([fauxText("fast ok")]);
+                },
+            });
+
+            await until(
+                () => executedTexts.some((t) => t.includes("KEEP_QUEUED_FOLLOWUP")),
+                "authorized queued peer followUp to run after restart",
+            );
+            await until(
+                async () =>
+                    (await fixture.app.harness.snapshot(LiveDoc, ordCid, context))?.run ===
+                    undefined,
+                "narrowed peer run to stop on restart",
+            );
+
+            const inboxAfter = await fixture.app.harness.snapshot(InboxDoc, ordCid, context);
+            const peerQueueAfter = await fixture.app.harness.snapshot(
+                PeerQueueDoc,
+                ordCid,
+                context,
+            );
+
+            assert.equal(inboxAfter?.items.length ?? 0, 0, "InboxDoc must remain empty");
+            assert.equal(
+                peerQueueAfter?.items.length ?? 0,
+                0,
+                "narrowed peer queued input must be dropped from PeerQueueDoc",
+            );
+            assert.ok(
+                !executedTexts.some((t) => t.includes("DROP_QUEUED_FOLLOWUP")),
+                "dropped peer input must never run",
+            );
+            assert.equal(
+                fixture.app.attribution.requesterOf(keepCid),
+                `peer:${keepPeer.link.linkId}`,
+            );
+            assert.equal(fixture.app.attribution.peerScopeOf(keepCid), "message");
+        } finally {
+            releaseHolds();
+            await fixture.close();
+        }
     });
 
     test("tool execution blocks invalid peer requesters and memory/chaining while keeping owner/guest/approval boundaries unchanged", async () => {
@@ -3659,7 +3770,7 @@ describe("M3 slice 3b.2b: B-observed peer spend, captured Stop, and transactiona
                 403,
             );
 
-            // Agent caller refused for both stop and archive.
+            // Agent caller refused on ordinary (non-peerOrigin) session even on Drive (`SESSION_FORBIDDEN`).
             await assertPeerError(
                 fixture.delivery.stopSession(drivePeer.caller({ role: "agent" }), {
                     op: "stop",
@@ -3667,7 +3778,7 @@ describe("M3 slice 3b.2b: B-observed peer spend, captured Stop, and transactiona
                     operationKey: opKey(fixture.clock, "agent-stop"),
                     payload: {},
                 }),
-                "ROLE_FORBIDDEN",
+                "SESSION_FORBIDDEN",
                 403,
             );
             await assertPeerError(
@@ -3677,7 +3788,7 @@ describe("M3 slice 3b.2b: B-observed peer spend, captured Stop, and transactiona
                     operationKey: opKey(fixture.clock, "agent-arch"),
                     payload: { archived: true },
                 }),
-                "ROLE_FORBIDDEN",
+                "SESSION_FORBIDDEN",
                 403,
             );
 

@@ -202,8 +202,14 @@ export const peersApi = {
         api(`peers/links/${encodeURIComponent(linkId)}/narrow`, { ceiling }),
     revokeIncoming: (linkId, stopPeerOriginRuns) =>
         api(`peers/links/${encodeURIComponent(linkId)}/revoke`, { stopPeerOriginRuns }),
-    pairOutgoing: (pairingString, allowTlsTerminatingTunnel = false) =>
-        api("peers/outgoing/pair", { pairingString, allowTlsTerminatingTunnel }),
+    pairOutgoing: (pairingString, allowTlsTerminatingTunnel = false, agentsEnabled) =>
+        api("peers/outgoing/pair", {
+            pairingString,
+            allowTlsTerminatingTunnel,
+            ...(typeof agentsEnabled === "boolean" ? { agentsEnabled } : {}),
+        }),
+    setOutgoingAgents: (linkId, agentsEnabled) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/agents`, { agentsEnabled }),
     reviewEndpoint: (linkId, endpoint, allowTlsTerminatingTunnel = false) =>
         api(`peers/outgoing/${encodeURIComponent(linkId)}/endpoint/review`, {
             endpoint,
@@ -288,6 +294,23 @@ export const peersApi = {
         api(`peers/outgoing/${encodeURIComponent(linkId)}/sessions/${sessionId}/stop`, payload),
     archiveSession: (linkId, sessionId, payload) =>
         api(`peers/outgoing/${encodeURIComponent(linkId)}/sessions/${sessionId}/archive`, payload),
+    approvals: (linkId, { sessionId } = {}, options) => {
+        const qs =
+            sessionId !== undefined && sessionId !== null
+                ? `?sessionId=${encodeURIComponent(String(sessionId))}`
+                : "";
+
+        return api(
+            `peers/outgoing/${encodeURIComponent(linkId)}/approvals${qs}`,
+            undefined,
+            options,
+        );
+    },
+    decideApproval: (linkId, challenge, payload) =>
+        api(
+            `peers/outgoing/${encodeURIComponent(linkId)}/approvals/${encodeURIComponent(challenge)}`,
+            payload,
+        ),
 };
 
 // ─── Non-blocking background peer list state (owner-only, memory-only) ──────────
