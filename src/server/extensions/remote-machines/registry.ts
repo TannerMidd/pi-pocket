@@ -17,8 +17,20 @@ export const MAX_MACHINES = 50;
 /** Maximum number of owner-configured machine-local MCP servers per remote machine. */
 export const MAX_MCP_SERVERS_PER_MACHINE = 16;
 
+/** Maximum number of owner-allowlisted detached named jobs per remote machine. */
+export const MAX_DETACHED_JOBS_PER_MACHINE = 8;
+
 /** Pattern every remote MCP server identifier must match within a machine. */
 export const MCP_SERVER_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+/** Pattern every allowlisted detached job identifier must match within a machine. */
+export const DETACHED_JOB_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+/**
+ * Strict allow-list pattern for an existing Linux systemd user service unit name:
+ * non-template `.service` only (no `@`, no `/`, no `\`, no `..`, no flags, no globs, no spaces).
+ */
+export const DETACHED_JOB_UNIT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.service$/;
 
 /** Maximum length of a remote MCP executable path or program name. */
 export const MAX_MCP_COMMAND_CHARS = 512;
@@ -50,6 +62,27 @@ const ALLOWED_MCP_SERVER_KEYS: ReadonlySet<string> = new Set([
     "args",
     "enabled",
 ]);
+
+/** Strict allow-list of keys accepted for an owner-allowlisted detached named job entry. */
+const ALLOWED_DETACHED_JOB_KEYS: ReadonlySet<string> = new Set(["id", "name", "manager", "unit"]);
+
+/** Supported remote user-level job manager kinds. */
+export type DetachedJobManagerKind = "systemd-user";
+
+/** Stored owner-allowlisted detached named job entry. */
+export interface StoredDetachedJob {
+    readonly id: string;
+    readonly name: string;
+    readonly manager: DetachedJobManagerKind;
+    readonly unit: string;
+}
+
+export interface AddDetachedJobInput {
+    readonly id: unknown;
+    readonly name?: unknown;
+    readonly manager?: unknown;
+    readonly unit: unknown;
+}
 
 /** Stored owner-curated machine-local MCP stdio server entry. */
 export interface StoredMcpServer {
@@ -111,6 +144,7 @@ export interface StoredMachine {
     readonly platform?: StoredMachinePlatform;
     readonly testedAt?: number;
     readonly mcpServers?: readonly StoredMcpServer[];
+    readonly detachedJobs?: readonly StoredDetachedJob[];
 }
 
 export interface AddMachineInput {
@@ -402,6 +436,74 @@ export function validateMcpServer(raw: unknown): StoredMcpServer {
     };
 }
 
+/** Validate one existing non-template Linux systemd user service unit name (`*.service`). */
+export function validateDetachedJobUnit(raw: unknown): string {
+    if (typeof raw !== "string") {
+        throw new MachineRegistryError(400, "Job unit must be text.");
+    }
+
+    if (raw.includes("@") || raw.includes("..") || !DETACHED_JOB_UNIT.test(raw)) {
+        throw new MachineRegistryError(
+            400,
+            "Job unit must name an existing non-template .service unit (letters, digits, dots, underscores, hyphens; no @ templates, paths, spaces, or flags).",
+        );
+    }
+
+    return raw;
+}
+
+/** Validate one owner-allowlisted detached named job configuration. */
+export function validateDetachedJob(
+    raw: unknown,
+    options?: { readonly requireManager?: boolean },
+): StoredDetachedJob {
+    if (!isRecord(raw)) {
+        throw new MachineRegistryError(400, "Detached job entry must be an object.");
+    }
+
+    const proto = Object.getPrototypeOf(raw);
+
+    if (proto !== Object.prototype && proto !== null) {
+        throw new MachineRegistryError(400, "Detached job entry must be a plain object.");
+    }
+
+    for (const key of Reflect.ownKeys(raw)) {
+        if (typeof key !== "string" || !ALLOWED_DETACHED_JOB_KEYS.has(key)) {
+            throw new MachineRegistryError(
+                400,
+                `Unsupported detached job field ${JSON.stringify(String(key))}. Only id, name, manager, and unit are allowed.`,
+            );
+        }
+    }
+
+    if (typeof raw.id !== "string" || !DETACHED_JOB_ID.test(raw.id)) {
+        throw new MachineRegistryError(
+            400,
+            "Job id must be 1 to 32 lowercase letters, digits, or hyphens, starting with a letter or digit.",
+        );
+    }
+
+    const name = raw.name === undefined ? raw.id : asName(raw.name);
+    let manager: DetachedJobManagerKind;
+
+    if (raw.manager === undefined && options?.requireManager !== true) {
+        manager = "systemd-user";
+    } else if (raw.manager === "systemd-user") {
+        manager = "systemd-user";
+    } else {
+        throw new MachineRegistryError(400, 'Job manager must be "systemd-user".');
+    }
+
+    const unit = validateDetachedJobUnit(raw.unit);
+
+    return {
+        id: raw.id,
+        name,
+        manager,
+        unit,
+    };
+}
+
 function buildValidatedMachine(fields: {
     id: unknown;
     name: unknown;
@@ -416,6 +518,7 @@ function buildValidatedMachine(fields: {
     platform?: StoredMachinePlatform;
     testedAt?: number;
     mcpServers?: readonly StoredMcpServer[];
+    detachedJobs?: readonly StoredDetachedJob[];
 }): StoredMachine {
     if (typeof fields.id !== "string" || !MACHINE_ID.test(fields.id)) {
         throw new MachineRegistryError(
@@ -466,6 +569,9 @@ function buildValidatedMachine(fields: {
             ...(fields.mcpServers === undefined || fields.mcpServers.length === 0
                 ? {}
                 : { mcpServers: fields.mcpServers }),
+            ...(fields.detachedJobs === undefined || fields.detachedJobs.length === 0
+                ? {}
+                : { detachedJobs: fields.detachedJobs }),
         };
     }
 
@@ -505,6 +611,9 @@ function buildValidatedMachine(fields: {
         ...(fields.mcpServers === undefined || fields.mcpServers.length === 0
             ? {}
             : { mcpServers: fields.mcpServers }),
+        ...(fields.detachedJobs === undefined || fields.detachedJobs.length === 0
+            ? {}
+            : { detachedJobs: fields.detachedJobs }),
     };
 }
 
@@ -646,6 +755,13 @@ export class MachineRegistry {
                 );
             }
 
+            if ("detachedJobs" in input) {
+                throw new MachineRegistryError(
+                    400,
+                    "Configure detached jobs separately through the machine's Jobs settings.",
+                );
+            }
+
             const mode = asMode(input.mode);
 
             if (input.enabled !== undefined && typeof input.enabled !== "boolean") {
@@ -709,6 +825,13 @@ export class MachineRegistry {
                 throw new MachineRegistryError(
                     400,
                     "Configure remote MCP servers separately through the machine's MCP settings.",
+                );
+            }
+
+            if ("detachedJobs" in patch) {
+                throw new MachineRegistryError(
+                    400,
+                    "Configure detached jobs separately through the machine's Jobs settings.",
                 );
             }
 
@@ -796,6 +919,9 @@ export class MachineRegistry {
                 ...(existing.mcpServers === undefined || existing.mcpServers.length === 0
                     ? {}
                     : { mcpServers: existing.mcpServers }),
+                ...(existing.detachedJobs === undefined || existing.detachedJobs.length === 0
+                    ? {}
+                    : { detachedJobs: existing.detachedJobs }),
             });
 
             this.#assertJumpAllowed(updated);
@@ -1068,6 +1194,104 @@ export class MachineRegistry {
         });
     }
 
+    /** List owner-allowlisted detached named jobs for `machineId`. */
+    async listDetachedJobs(machineId: string): Promise<StoredDetachedJob[]> {
+        await this.#queue.drain();
+        this.#assertId(machineId);
+
+        const machine = this.getSync(machineId);
+
+        if (machine === undefined) {
+            throw new MachineRegistryError(404, `Machine "${machineId}" not found.`);
+        }
+
+        return [...(machine.detachedJobs ?? [])];
+    }
+
+    /** Add one owner-allowlisted detached named job to `machineId`. */
+    addDetachedJob(machineId: string, input: AddDetachedJobInput): Promise<StoredDetachedJob> {
+        return this.#queue.enqueue(async () => {
+            this.#assertId(machineId);
+
+            const job = validateDetachedJob(input);
+            const { machines, damaged } = this.#read();
+            const index = machines.findIndex((existing) => existing.id === machineId);
+
+            if (index === -1) {
+                throw new MachineRegistryError(404, `Machine "${machineId}" not found.`);
+            }
+
+            const existing = machines[index]!;
+            const current = existing.detachedJobs ?? [];
+
+            if (current.some((entry) => entry.id === job.id)) {
+                throw new MachineRegistryError(
+                    409,
+                    `Detached job "${job.id}" already exists on machine "${machineId}".`,
+                );
+            }
+
+            if (current.some((entry) => entry.unit === job.unit)) {
+                throw new MachineRegistryError(
+                    409,
+                    `Unit "${job.unit}" is already allowlisted on machine "${machineId}".`,
+                );
+            }
+
+            if (current.length >= MAX_DETACHED_JOBS_PER_MACHINE) {
+                throw new MachineRegistryError(
+                    409,
+                    `A machine can store ${MAX_DETACHED_JOBS_PER_MACHINE} detached jobs at most. Remove one first.`,
+                );
+            }
+
+            const updated: StoredMachine = {
+                ...existing,
+                detachedJobs: [...current, job],
+            };
+            const next = [...machines];
+
+            next[index] = updated;
+            await this.#save(next, damaged);
+
+            return job;
+        });
+    }
+
+    /** Remove one local detached job entry from `machineId` (never stops or restarts the remote job). */
+    removeDetachedJob(machineId: string, jobId: string): Promise<void> {
+        return this.#queue.enqueue(async () => {
+            this.#assertId(machineId);
+            this.#assertDetachedJobId(jobId);
+
+            const { machines, damaged } = this.#read();
+            const index = machines.findIndex((existing) => existing.id === machineId);
+
+            if (index === -1) {
+                throw new MachineRegistryError(404, `Machine "${machineId}" not found.`);
+            }
+
+            const existing = machines[index]!;
+            const current = existing.detachedJobs ?? [];
+
+            if (!current.some((entry) => entry.id === jobId)) {
+                throw new MachineRegistryError(
+                    404,
+                    `Detached job "${jobId}" not found on machine "${machineId}".`,
+                );
+            }
+
+            const remaining = current.filter((entry) => entry.id !== jobId);
+            const { detachedJobs: _oldJobs, ...rest } = existing;
+            const updated: StoredMachine =
+                remaining.length === 0 ? rest : { ...rest, detachedJobs: remaining };
+            const next = [...machines];
+
+            next[index] = updated;
+            await this.#save(next, damaged);
+        });
+    }
+
     #assertId(id: string): void {
         if (typeof id !== "string" || !MACHINE_ID.test(id)) {
             throw new MachineRegistryError(400, `Invalid machine id: ${JSON.stringify(id)}.`);
@@ -1077,6 +1301,12 @@ export class MachineRegistry {
     #assertMcpServerId(id: string): void {
         if (typeof id !== "string" || !MCP_SERVER_ID.test(id)) {
             throw new MachineRegistryError(400, `Invalid MCP server id: ${JSON.stringify(id)}.`);
+        }
+    }
+
+    #assertDetachedJobId(id: string): void {
+        if (typeof id !== "string" || !DETACHED_JOB_ID.test(id)) {
+            throw new MachineRegistryError(400, `Invalid detached job id: ${JSON.stringify(id)}.`);
         }
     }
 
@@ -1261,6 +1491,59 @@ export class MachineRegistry {
                 }
             }
 
+            let detachedJobs: StoredDetachedJob[] | undefined;
+
+            if (raw.detachedJobs !== undefined) {
+                if (!Array.isArray(raw.detachedJobs)) {
+                    problems.push(`Machine ${label}: detachedJobs must be an array.`);
+                } else {
+                    const validJobs: StoredDetachedJob[] = [];
+                    const seenJobIds = new Set<string>();
+                    const seenJobUnits = new Set<string>();
+
+                    for (let j = 0; j < raw.detachedJobs.length; j += 1) {
+                        if (validJobs.length >= MAX_DETACHED_JOBS_PER_MACHINE) {
+                            problems.push(
+                                `Machine ${label}: exceeds maximum of ${MAX_DETACHED_JOBS_PER_MACHINE} detached jobs.`,
+                            );
+                            break;
+                        }
+
+                        try {
+                            const validatedJob = validateDetachedJob(raw.detachedJobs[j], {
+                                requireManager: true,
+                            });
+
+                            if (seenJobIds.has(validatedJob.id)) {
+                                problems.push(
+                                    `Machine ${label}: duplicate detached job id ${JSON.stringify(validatedJob.id)}.`,
+                                );
+                                continue;
+                            }
+
+                            if (seenJobUnits.has(validatedJob.unit)) {
+                                problems.push(
+                                    `Machine ${label}: duplicate detached job unit ${JSON.stringify(validatedJob.unit)}.`,
+                                );
+                                continue;
+                            }
+
+                            seenJobIds.add(validatedJob.id);
+                            seenJobUnits.add(validatedJob.unit);
+                            validJobs.push(validatedJob);
+                        } catch (error) {
+                            problems.push(
+                                `Machine ${label}: detached job #${j + 1}: ${error instanceof Error ? error.message : String(error)}`,
+                            );
+                        }
+                    }
+
+                    if (validJobs.length > 0) {
+                        detachedJobs = validJobs;
+                    }
+                }
+            }
+
             try {
                 const validated = buildValidatedMachine({
                     id: raw.id,
@@ -1276,6 +1559,7 @@ export class MachineRegistry {
                     ...(platform === undefined ? {} : { platform }),
                     ...(raw.testedAt === undefined ? {} : { testedAt: raw.testedAt }),
                     ...(mcpServers === undefined ? {} : { mcpServers }),
+                    ...(detachedJobs === undefined ? {} : { detachedJobs }),
                 });
 
                 seenIds.add(validated.id);

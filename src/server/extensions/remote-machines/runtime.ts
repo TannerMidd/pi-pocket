@@ -47,6 +47,7 @@ import {
     type StoredMachine,
     type StoredPlatformName,
 } from "./registry.ts";
+import type { DetachedJobsLimits } from "./detached-jobs.ts";
 import type { LoopbackPreviewLimits } from "./loopback-preview.ts";
 import type { RemoteMcpLimits } from "./mcp.ts";
 import type { RemoteTerminalLimits } from "./terminal.ts";
@@ -95,6 +96,8 @@ export interface RemoteMachinesOptions {
     readonly previewLimits?: LoopbackPreviewLimits;
     /** Optional human terminal timeout, budget, and test-only fixed-argv overrides. */
     readonly terminalLimits?: RemoteTerminalLimits;
+    /** Optional detached named jobs timeout, budget, and test-only fake manager overrides. */
+    readonly jobsLimits?: DetachedJobsLimits;
 }
 
 /** Runtime handle shared by the `ssh` workspace provider, prompt section, hooks, and routes. */

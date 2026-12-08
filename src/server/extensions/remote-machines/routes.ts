@@ -20,6 +20,7 @@ import {
     hostKeyAlias,
     TailscaleCheckRequiredError,
 } from "./connections.ts";
+import { type DetachedJobsRunner, registerDetachedJobsRoutes } from "./detached-jobs-route.ts";
 import {
     type LoopbackPreviewRunner,
     registerLoopbackPreviewRoute,
@@ -319,6 +320,7 @@ export function registerMachineRoutes(
         readonly now?: () => number;
         readonly previewManager?: LoopbackPreviewRunner;
         readonly terminalManager?: RemoteTerminalRunner;
+        readonly jobsManager?: DetachedJobsRunner;
     },
 ): () => void {
     const now = options?.now ?? (() => Date.now());
@@ -1993,8 +1995,15 @@ export function registerMachineRoutes(
             : registerTerminalRoutes(web, runtime, options.terminalManager, {
                   machineStamp: (id) => machineStamp(id),
               });
+    const disposeDetachedJobs =
+        options?.jobsManager === undefined
+            ? () => {}
+            : registerDetachedJobsRoutes(web, runtime, options.jobsManager, {
+                  machineStamp: (id) => machineStamp(id),
+              });
 
     return () => {
+        disposeDetachedJobs();
         disposeTerminal();
         disposeLoopbackPreview();
         pendingScans.clear();

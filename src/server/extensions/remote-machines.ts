@@ -9,6 +9,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { ExtensionWeb, PocketHost } from "../host.ts";
 import { parseAddress } from "./remote-machines/address.ts";
+import { DetachedJobsManager } from "./remote-machines/detached-jobs.ts";
 import { LoopbackPreviewManager } from "./remote-machines/loopback-preview.ts";
 import { RemoteTerminalManager } from "./remote-machines/terminal.ts";
 import {
@@ -343,6 +344,7 @@ export default function createRemoteMachines(
         const runtime = createRemoteMachinesRuntime(host, options);
         const mcpManager = new RemoteMcpManager(runtime, options?.mcpLimits);
         const previewManager = new LoopbackPreviewManager(runtime, options?.previewLimits);
+        const jobsManager = new DetachedJobsManager(runtime, options?.jobsLimits);
         const terminalManager = new RemoteTerminalManager(runtime, {
             ...options?.terminalLimits,
             onActiveChanged: (machineId) => {
@@ -357,10 +359,12 @@ export default function createRemoteMachines(
             if (machineId === undefined) {
                 mcpManager.terminateActive(reason);
                 previewManager.terminateActive(reason);
+                jobsManager.terminateActive(reason);
                 terminalManager.terminateActive(reason);
             } else if (serverId === undefined) {
                 mcpManager.terminateMachine(machineId, reason);
                 previewManager.terminateMachine(machineId, reason);
+                jobsManager.terminateMachine(machineId, reason);
                 terminalManager.terminateMachine(machineId, reason);
             } else {
                 mcpManager.terminateServer(machineId, serverId, reason);
@@ -372,6 +376,7 @@ export default function createRemoteMachines(
                 ? host.onOwnerAuthChanged(() => {
                       mcpManager.terminateActive("Owner authorization changed.");
                       previewManager.terminateActive("Owner authorization changed.");
+                      jobsManager.terminateActive("Owner authorization changed.");
                       terminalManager.terminateActive("Owner authorization changed.");
                   })
                 : () => {};
@@ -382,6 +387,7 @@ export default function createRemoteMachines(
             ...(options?.now === undefined ? {} : { now: options.now }),
             previewManager,
             terminalManager,
+            jobsManager,
         });
         const prompt = createRemotePromptSection(runtime, {
             ...(options?.now === undefined ? {} : { now: options.now }),
@@ -459,6 +465,7 @@ export default function createRemoteMachines(
             disposeRoutes();
             unregisterProvider();
             terminalManager.terminateAll("Remote machines extension unloaded.");
+            jobsManager.terminateAll("Remote machines extension unloaded.");
 
             if (!host.closing()) {
                 unsubscribeMcp();

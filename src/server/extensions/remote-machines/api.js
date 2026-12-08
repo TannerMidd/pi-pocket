@@ -420,5 +420,43 @@ export function createMachinesApi(pocket) {
                 opt("DELETE", signal),
             );
         },
+        listDetachedJobs(id, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/jobs`,
+                undefined,
+                opt(undefined, signal),
+            );
+        },
+        addDetachedJob(id, body, signal) {
+            return pocket.api(`machines/${encodeURIComponent(id)}/jobs`, body, opt("POST", signal));
+        },
+        removeDetachedJob(id, jobId, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/jobs/${encodeURIComponent(jobId)}`,
+                undefined,
+                opt("DELETE", signal),
+            );
+        },
+        checkDetachedJobStatus(id, jobId, body, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/jobs/${encodeURIComponent(jobId)}/status`,
+                body,
+                opt("POST", signal),
+            );
+        },
+        startDetachedJob(id, jobId, body, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/jobs/${encodeURIComponent(jobId)}/start`,
+                body,
+                opt("POST", signal),
+            );
+        },
+        stopDetachedJob(id, jobId, body, signal) {
+            return pocket.api(
+                `machines/${encodeURIComponent(id)}/jobs/${encodeURIComponent(jobId)}/stop`,
+                body,
+                opt("POST", signal),
+            );
+        },
     };
 }

@@ -107,6 +107,8 @@ export interface RemoteProcessOpenOptions {
     readonly argv: readonly string[];
     /** Optional fixed remote environment overrides (e.g. clearing proxy vars); never pass host env. */
     readonly env?: Readonly<Record<string, string>>;
+    /** Optional required remote OS platform checked via `pi-env` hello before spawning (e.g. `"linux"`). */
+    readonly requirePlatform?: "linux" | "darwin" | "win32" | "android";
     readonly onStdout: (bytes: Uint8Array) => void;
     readonly onStderr?: (bytes: Uint8Array) => void;
     readonly signal?: AbortSignal;
@@ -1260,6 +1262,17 @@ export class MachineConnections {
                     message: `Connection for remote machine "${id}" was closed or reconfigured.`,
                     lost: true,
                 });
+            }
+
+            if (options.requirePlatform !== undefined) {
+                const detected = nodePlatform(info);
+
+                if (detected.platform !== options.requirePlatform) {
+                    throw new RemoteError({
+                        code: "not_supported",
+                        message: `Remote machine platform "${detected.platform}" does not meet required "${options.requirePlatform}" prerequisite.`,
+                    });
+                }
             }
 
             if (!Array.isArray(info.features) || !info.features.includes("process")) {

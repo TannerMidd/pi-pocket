@@ -9,6 +9,7 @@ import {
     jumpRouteLabel,
     machineStatus,
 } from "./api.js";
+import { DetachedJobsView, formatDetachedJobCount } from "./detached-jobs-view.js";
 import { LoopbackPreviewView } from "./loopback-preview-view.js";
 import { formatMcpServerCount, McpServersView } from "./mcp-view.js";
 import { TerminalView } from "./terminal-view.js";
@@ -205,7 +206,12 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
     const jumpAllowed = jump?.allowed !== false;
 
     useEffect(() => {
-        if (view?.type !== "test" && view?.type !== "preview" && view?.type !== "terminal") {
+        if (
+            view?.type !== "test" &&
+            view?.type !== "preview" &&
+            view?.type !== "terminal" &&
+            view?.type !== "jobs"
+        ) {
             return;
         }
 
@@ -352,6 +358,24 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
             }
         }
 
+        if (view.type === "jobs") {
+            const jobsMachine = loading
+                ? (byId.get(view.machineId) ?? view.machineSnapshot ?? null)
+                : (byId.get(view.machineId) ?? null);
+
+            if (jobsMachine !== null && errorText === "") {
+                return html`<section class="rm-section">
+                    <${DetachedJobsView}
+                        pocket=${pocket}
+                        api=${api}
+                        machine=${jobsMachine}
+                        contextKey=${machineTestContextKey(jobsMachine, byId, ssh, jump, pocket)}
+                        onBack=${() => setView(null)}
+                    />
+                </section>`;
+            }
+        }
+
         if (view.type === "folders" && activeMachine !== null) {
             return html`<section class="rm-section">
                 <${FolderPickerView}
@@ -480,6 +504,13 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                                                   ${formatMcpServerCount(machine.mcpServers)}
                                               </span>`
                                           }
+                                          ${
+                                              Array.isArray(machine.detachedJobs) &&
+                                              machine.detachedJobs.length > 0 &&
+                                              html`<span class="small muted">
+                                                  ${formatDetachedJobCount(machine.detachedJobs)}
+                                              </span>`
+                                          }
                                       </div>
                                       <div class="rm-url mono muted small">
                                           ${formatEndpoint(machine)}
@@ -581,6 +612,21 @@ export function SshMachinesSection({ pocket, closeSheet, onSubviewChange }) {
                                                   })}
                                           >
                                               Terminal
+                                          </button>`
+                                      }
+                                      ${
+                                          canStart &&
+                                          html`<button
+                                              type="button"
+                                              class="button"
+                                              onClick=${() =>
+                                                  setView({
+                                                      type: "jobs",
+                                                      machineId: machine.id,
+                                                      machineSnapshot: machine,
+                                                  })}
+                                          >
+                                              Jobs
                                           </button>`
                                       }
                                       ${
