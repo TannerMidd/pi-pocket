@@ -228,6 +228,109 @@ function snapshotSource(cwd: string): Promise<SourceSnapshot> {
 
 const LOCK_RACE = /\b(?:index|packed-refs|config)\.lock\b|Unable to create .*\.lock/i;
 
+/**
+ * Concurrent `git worktree add` sibling-registration race: sibling B has created
+ * `.git/worktrees/<B>/commondir` (`O_CREAT|O_TRUNC`) before writing `../..\n` when sibling A's
+ * pre-add `get_worktrees()` reads 0 bytes with `errno == 0` in `setup.c:get_common_dir_noenv()`.
+ * Matches ONLY `errno == 0` (`LC_ALL=C` messages) — never real filesystem errors like EACCES/ENOENT.
+ */
+const WORKTREE_COMMONDIR_EMPTY_READ_RACE =
+    /^fatal: failed to read (.+?)[/\\]worktrees[/\\]([^/\\\r\n:'"]+)[/\\]commondir: (?:Undefined error: 0|Success|No error|No error information)$/m;
+
+function parseSiblingCommondirRace(
+    error: unknown,
+    root: string,
+    gitDir: string,
+    ownName: string,
+): string | undefined {
+    if (!(error instanceof GitError) || error.exitCode !== 128) {
+        return undefined;
+    }
+
+    const match = WORKTREE_COMMONDIR_EMPTY_READ_RACE.exec(describe(error));
+
+    if (match === null) {
+        return undefined;
+    }
+
+    const matchedGitDir = match[1]!;
+    const sibling = match[2]!;
+
+    if (sibling === "." || sibling === ".." || sibling.toLowerCase() === ownName.toLowerCase()) {
+        return undefined;
+    }
+
+    if (realStrict(resolve(root, matchedGitDir)) !== gitDir) {
+        return undefined;
+    }
+
+    return sibling;
+}
+
+function isWorktreeAddUnstarted(gitDir: string, worktree: Worktree, ownName: string): boolean {
+    try {
+        return (
+            lstatSync(worktree.path, { throwIfNoEntry: false }) === undefined &&
+            lstatSync(join(gitDir, "worktrees", ownName), { throwIfNoEntry: false }) ===
+                undefined &&
+            lstatSync(join(gitDir, "refs", "heads", ...worktree.branch.split("/")), {
+                throwIfNoEntry: false,
+            }) === undefined
+        );
+    } catch {
+        return false;
+    }
+}
+
+function isSiblingCommondirRaceSettled(gitDir: string, sibling: string): boolean {
+    try {
+        const worktreesDir = join(gitDir, "worktrees");
+        const worktreesStat = lstatSync(worktreesDir, { throwIfNoEntry: false });
+
+        if (worktreesStat === undefined) {
+            return true;
+        }
+
+        if (worktreesStat.isSymbolicLink() || !worktreesStat.isDirectory()) {
+            return false;
+        }
+
+        const realWorktrees = realStrict(worktreesDir);
+
+        if (realWorktrees === undefined || !withinDir(gitDir, realWorktrees)) {
+            return false;
+        }
+
+        const siblingDir = join(worktreesDir, sibling);
+        const siblingStat = lstatSync(siblingDir, { throwIfNoEntry: false });
+
+        if (siblingStat === undefined) {
+            return true;
+        }
+
+        if (siblingStat.isSymbolicLink() || !siblingStat.isDirectory()) {
+            return false;
+        }
+
+        const commondirPath = join(siblingDir, "commondir");
+        const commondirStat = lstatSync(commondirPath, { throwIfNoEntry: false });
+
+        if (
+            commondirStat === undefined ||
+            commondirStat.isSymbolicLink() ||
+            !commondirStat.isFile() ||
+            commondirStat.size === 0 ||
+            commondirStat.size > MAX_GIT_HEAD_BYTES
+        ) {
+            return false;
+        }
+
+        return readFileSync(commondirPath, "utf8").trim() !== "";
+    } catch {
+        return false;
+    }
+}
+
 /** Find the common `.git` folder of `dir` without spawning git, so initial reads can join the repo gate. */
 function findGitCommonDirSync(dir: string): string | undefined {
     if (
@@ -1591,11 +1694,31 @@ export async function createWorktree(
         try {
             await withRepoRead(gitDir, addAndApply);
         } catch (error) {
-            if (added || !(error instanceof GitError) || !LOCK_RACE.test(describe(error))) {
+            const isLockRace =
+                !added && error instanceof GitError && LOCK_RACE.test(describe(error));
+            const racedSibling =
+                !added && !isLockRace
+                    ? parseSiblingCommondirRace(error, root, gitDir, name)
+                    : undefined;
+
+            if (
+                (!isLockRace && racedSibling === undefined) ||
+                !isWorktreeAddUnstarted(gitDir, worktree, name)
+            ) {
                 throw error;
             }
 
-            await withRepoLock(gitDir, addAndApply);
+            await withRepoLock(gitDir, async () => {
+                if (
+                    !isWorktreeAddUnstarted(gitDir, worktree, name) ||
+                    (racedSibling !== undefined &&
+                        !isSiblingCommondirRaceSettled(gitDir, racedSibling))
+                ) {
+                    throw error;
+                }
+
+                await addAndApply();
+            });
         }
 
         const skipped = cleanFromHead ? [] : await copyNewFiles(root, worktree.path, untracked);

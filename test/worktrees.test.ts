@@ -21,6 +21,7 @@ import {
     lstatSync,
     mkdirSync,
     readFileSync,
+    rmSync,
     symlinkSync,
     writeFileSync,
 } from "node:fs";
@@ -807,6 +808,220 @@ test("worktree per-repo gate keeps setup git reads exclusive with discard mutati
             discardWorktree(createdAfter.worktree),
             ...parallelMade.map((entry) => discardWorktree(entry.worktree)),
         ]);
+    } finally {
+        setWorktreeGitForTest();
+    }
+});
+
+test("transient sibling worktree commondir empty-read race retries once exclusively after settling, while persistent corruption, non-zero FS errors, unsafe paths, and partial own worktrees fail closed", async () => {
+    const raceRepo = join(root, "commondir-race-repo");
+    const outDir = join(root, "commondir-race-worktrees");
+
+    mkdirSync(raceRepo, { recursive: true });
+    writeFileSync(join(raceRepo, "file.txt"), "base\n");
+    execFileSync("git", ["init", "-q"], { cwd: raceRepo });
+    execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: raceRepo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: raceRepo });
+    execFileSync("git", ["add", "."], { cwd: raceRepo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: raceRepo });
+    // Leave a dirty tracked change so `stash apply` runs inside `withRepoRead`.
+    writeFileSync(join(raceRepo, "file.txt"), "dirty\n");
+
+    try {
+        // 1. Positive modeled macOS race: sibling holds `withRepoRead`, racer hits
+        //    `fatal: failed to read .git/worktrees/sib-worker/commondir: Undefined error: 0`,
+        //    waits for `withRepoLock` until sibling settles with a real non-empty commondir,
+        //    and retries `worktree add` once cleanly.
+        let releaseSibling!: () => void;
+        let siblingInApply!: () => void;
+        let racerHitRace!: () => void;
+        const siblingReady = new Promise<void>((resolve) => {
+            siblingInApply = resolve;
+        });
+        const siblingGate = new Promise<void>((resolve) => {
+            releaseSibling = resolve;
+        });
+        const racerFailedOnce = new Promise<void>((resolve) => {
+            racerHitRace = resolve;
+        });
+        let racerAddCalls = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "stash" && args[1] === "apply" && cwd.endsWith("sib-worker")) {
+                siblingInApply();
+                await siblingGate;
+            }
+
+            if (args[0] === "worktree" && args[1] === "add" && args[4]?.endsWith("racer-worker")) {
+                racerAddCalls++;
+
+                if (racerAddCalls === 1) {
+                    racerHitRace();
+
+                    throw new GitError(
+                        "fatal: failed to read .git/worktrees/sib-worker/commondir: Undefined error: 0",
+                        128,
+                    );
+                }
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        const siblingPromise = createWorktree(raceRepo, outDir, "sib", undefined, {
+            name: "sib-worker",
+        });
+
+        await siblingReady;
+
+        const racerPromise = createWorktree(raceRepo, outDir, "racer", undefined, {
+            name: "racer-worker",
+        });
+
+        await racerFailedOnce;
+
+        // Give the event loop several turns: racer MUST wait for withRepoLock rather than retrying while sibling is active.
+        for (let i = 0; i < 6; i++) {
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+
+        assert.equal(racerAddCalls, 1, "retry must wait for withRepoLock while sibling is active");
+
+        releaseSibling();
+
+        const [siblingRes, racerRes] = await Promise.all([siblingPromise, racerPromise]);
+
+        assert.equal(
+            racerAddCalls,
+            2,
+            "racer retries worktree add exactly once after sibling settles",
+        );
+        assert.equal(readFileSync(join(racerRes.worktree.path, "file.txt"), "utf8"), "dirty\n");
+
+        setWorktreeGitForTest();
+        await Promise.all([
+            discardWorktree(siblingRes.worktree),
+            discardWorktree(racerRes.worktree),
+        ]);
+
+        // 2. Negative case: persistent 0-byte sibling commondir corruption on disk MUST NOT retry.
+        const corruptDir = join(raceRepo, ".git", "worktrees", "corrupt-wt");
+
+        mkdirSync(corruptDir, { recursive: true });
+        writeFileSync(join(corruptDir, "gitdir"), `${join(outDir, "corrupt-wt", ".git")}\n`);
+        writeFileSync(join(corruptDir, "commondir"), "");
+
+        let corruptCalls = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                corruptCalls++;
+
+                throw new GitError(
+                    "fatal: failed to read .git/worktrees/corrupt-wt/commondir: Undefined error: 0",
+                    128,
+                );
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        await assert.rejects(
+            createWorktree(raceRepo, outDir, "corrupt-check", undefined, { name: "corrupt-check" }),
+            /failed to read .*corrupt-wt.*commondir/,
+        );
+        assert.equal(corruptCalls, 1, "persistent 0-byte commondir corruption must NOT retry");
+        rmSync(corruptDir, { recursive: true, force: true });
+
+        // 3. Negative case: missing commondir inside an existing sibling admin dir MUST NOT retry.
+        const incompleteDir = join(raceRepo, ".git", "worktrees", "incomplete-wt");
+
+        mkdirSync(incompleteDir, { recursive: true });
+        writeFileSync(join(incompleteDir, "gitdir"), `${join(outDir, "incomplete-wt", ".git")}\n`);
+
+        let incompleteCalls = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                incompleteCalls++;
+
+                throw new GitError(
+                    "fatal: failed to read .git/worktrees/incomplete-wt/commondir: Undefined error: 0",
+                    128,
+                );
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        await assert.rejects(
+            createWorktree(raceRepo, outDir, "incomplete-check", undefined, {
+                name: "incomplete-check",
+            }),
+            /incomplete-wt/,
+        );
+        assert.equal(
+            incompleteCalls,
+            1,
+            "missing commondir in existing sibling dir must NOT retry",
+        );
+        rmSync(incompleteDir, { recursive: true, force: true });
+
+        // 4. Negative cases: real OS filesystem errors, unsafe/outside paths, and own-worktree error MUST NOT retry.
+        const nonRetryableMessages = [
+            "fatal: failed to read .git/worktrees/other-wt/commondir: Permission denied",
+            "fatal: failed to read .git/worktrees/other-wt/commondir: No such file or directory",
+            "fatal: failed to read .git/worktrees/../evil/commondir: Undefined error: 0",
+            "fatal: failed to read /nonexistent-repo/.git/worktrees/other-wt/commondir: Undefined error: 0",
+            "fatal: failed to read .git/worktrees/own-wt/commondir: Undefined error: 0",
+        ];
+
+        for (const [idx, message] of nonRetryableMessages.entries()) {
+            let calls = 0;
+
+            setWorktreeGitForTest(async (cwd, args, options) => {
+                if (args[0] === "worktree" && args[1] === "add") {
+                    calls++;
+
+                    throw new GitError(message, 128);
+                }
+
+                return await runGit(cwd, args, options);
+            });
+
+            await assert.rejects(
+                createWorktree(raceRepo, outDir, `neg-${String(idx)}`, undefined, {
+                    name: idx === 4 ? "own-wt" : `neg-${String(idx)}`,
+                }),
+                /failed to read/,
+            );
+            assert.equal(calls, 1, `must not retry non-race error: ${message}`);
+        }
+
+        // 5. Negative case: partially-created current worktree directory MUST NOT retry.
+        const partialPath = join(outDir, "partial-wt");
+        let partialCalls = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                partialCalls++;
+                mkdirSync(partialPath, { recursive: true });
+
+                throw new GitError(
+                    "fatal: failed to read .git/worktrees/other-wt/commondir: Undefined error: 0",
+                    128,
+                );
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        await assert.rejects(
+            createWorktree(raceRepo, outDir, "partial", undefined, { name: "partial-wt" }),
+            /failed to read/,
+        );
+        assert.equal(partialCalls, 1, "partially-created current worktree must NOT retry");
+        rmSync(partialPath, { recursive: true, force: true });
     } finally {
         setWorktreeGitForTest();
     }
