@@ -809,6 +809,20 @@ function parseVerifiedProbeBody(rawBody: Uint8Array, expectedPeerId: PeerId): Pe
     return expectedPeerId;
 }
 
+function parseSignedPeerErrorCode(rawBody: Uint8Array): string | undefined {
+    try {
+        const parsed = parseBoundedJson(rawBody, MAX_PROBE_RESPONSE_BYTES, "Peer error response");
+
+        if (isPlainRecord(parsed) && typeof parsed.code === "string") {
+            return parsed.code;
+        }
+    } catch {
+        return undefined;
+    }
+
+    return undefined;
+}
+
 function parseVerifiedUnlinkBody(rawBody: Uint8Array): boolean {
     const parsed = parseBoundedJson(rawBody, MAX_UNLINK_RESPONSE_BYTES, "Peer unlink response");
 
@@ -1380,6 +1394,47 @@ export class PeerClient {
                         message: "Remote peer returned an invalidly signed error response.",
                     });
                 }
+            }
+
+            // Authenticated owner decline of a pending pairing: accepted ONLY when cryptographically
+            // signed by B's pinned Ed25519 key (bound to A's probe nonce, linkId, status 403, and body).
+            // Unsigned 403s or unrelated 401s can never spoof a specific owner decline.
+            if (
+                signedReply &&
+                res.status === 403 &&
+                current.confirmation === "awaiting_peer_owner" &&
+                parseSignedPeerErrorCode(res.rawBody) === "PAIRING_REJECTED"
+            ) {
+                const message = `${current.peerName}'s owner declined this pairing request.`;
+
+                service.recordOutgoingAudit({
+                    event: "request.refused",
+                    op: "peer.probe",
+                    method: "POST",
+                    linkId: current.linkId,
+                    peerId: current.peerId,
+                    peerName: current.peerName,
+                    code: "PAIRING_REJECTED",
+                });
+                this.#recordRejected(
+                    localPeerId,
+                    serviceGeneration,
+                    current,
+                    "PAIRING_REJECTED",
+                    message,
+                    res.status,
+                );
+
+                return Object.freeze({
+                    ok: false,
+                    outcome: "rejected",
+                    link: current,
+                    endpointGeneration: expectedEndpointGeneration,
+                    status: res.status,
+                    signed: true,
+                    code: "PAIRING_REJECTED",
+                    message,
+                });
             }
 
             // Pending B-owner confirmation is explicitly distinct from revocation or permanent outage.
@@ -5001,7 +5056,11 @@ export class PeerClient {
         let state: PeerLinkRelayState;
 
         if (view.confirmation !== "confirmed") {
-            state = "awaiting_peer_owner";
+            if (part?.health === "rejected" && part.lastError?.code === "PAIRING_REJECTED") {
+                state = "rejected";
+            } else {
+                state = "awaiting_peer_owner";
+            }
         } else if (!view.endpointProbed) {
             state = "probe_required";
         } else if (backoffUntil !== null) {

@@ -55,7 +55,7 @@ Pairing starts on peer server **B** (the machine being accessed) and finishes wi
 3. **Confirm fingerprint on B:**
    **B** prompts you in place (or under **Pending confirmations** in **Machines**) with **A**'s SHA-256 fingerprint. Compare it with **A**'s displayed fingerprint and select **Confirm fingerprint** (or **Reject**).
 4. **Automatic Ready check on A:**
-   Once **B**'s owner confirms, **A** automatically verifies the pinned link via a signed empty `POST /peer/v1/probe` and transitions to **Ready** so you can start a remote session immediately (with no manual Probe click required). When a link has a single starting folder or single allowed model, **New session** uses those defaults directly without showing redundant pickers.
+   Once **B**'s owner confirms, **A** automatically verifies the pinned link via a signed empty `POST /peer/v1/probe` (with bounded backoff across brief transport hiccups) and transitions to **Ready** so you can start a remote session immediately (with no manual Probe click required). If **B**'s owner clicks **Reject**, **B** returns an identity-bound, B-signed `403 PAIRING_REJECTED` only to the exact redeeming peer (for a bounded volatile window of up to 15 minutes; unauthenticated callers and other machines receive the usual unsigned 401), so **A** stops checking and shows a clear decline instead of waiting indefinitely. When a link has a single starting folder or single allowed model, **New session** uses those defaults directly without showing redundant pickers.
 
 ## See and drive peer sessions from A
 

@@ -3,12 +3,21 @@
 // verification, B folder bindings, B ceiling narrowing, A endpoint update, and peer audit activity.
 // Never persists or logs pairing strings, proofs, or secrets client-side.
 import { useEffect, useRef, useState } from "preact/hooks";
+import { onPageVisibility, pageVisible } from "../host.js";
 import {
+    classifyAutoProbeError,
+    classifyAutoProbeResult,
     detectBrowserHttpsOrigin,
     detectTunnelLabel,
+    formatPeerGrantSummary,
     formatTunnelWarning,
     formatUsd,
     isLoopbackUrl,
+    PEER_AUTO_PROBE_DEADLINE_MS,
+    PEER_AUTO_PROBE_MAX_ATTEMPTS,
+    PEER_AUTO_PROBE_MAX_TRANSIENT_ERRORS,
+    PEER_AUTO_PROBE_PENDING_DELAYS_MS,
+    PEER_AUTO_PROBE_TRANSIENT_DELAYS_MS,
     PEER_SHELL_WARNING,
     peersApi,
     previewPairingString,
@@ -55,9 +64,6 @@ const ALL_SCOPES = [
     ["message", "Send messages"],
     ["stop", "Stop & archive"],
 ];
-
-const AUTO_PROBE_DELAYS_MS = [1000, 1500, 2000, 2500, 3000, 4000, 5000];
-const MAX_AUTO_PROBE_ATTEMPTS = 60;
 
 function describeAgentScopes(scopes) {
     const list = Array.isArray(scopes) ? scopes : [];
@@ -116,54 +122,6 @@ function modelCatalogList(extraIds) {
 
 function modelDisplayName(id, allModels) {
     return allModels.find((item) => item.id === id)?.name || id;
-}
-
-function describeAccessHeadline({
-    allowsDrive,
-    effectiveSandboxOnly,
-    reach,
-    allowAgents,
-    machineName,
-}) {
-    if (!allowsDrive) {
-        return `Read-only access to ordinary sessions on ${machineName}.`;
-    }
-
-    if (effectiveSandboxOnly) {
-        return `Starts sessions in an empty offline Gondolin sandbox on ${machineName} (no host folders).`;
-    }
-
-    const scopeText =
-        reach === "all"
-            ? `View, start, and steer sessions on ${machineName}`
-            : `Start and steer sessions this link creates on ${machineName}`;
-    const agentText = allowAgents ? " (including from your agents on the paired machine)" : "";
-
-    return `${scopeText}${agentText}. Remote sessions can run shell commands and tools as your account on this machine — not a filesystem sandbox.`;
-}
-
-function describeCeilingBrief(ceiling, machineName) {
-    if (!ceiling) {
-        return "";
-    }
-
-    const scopes = Array.isArray(ceiling.scopes) ? ceiling.scopes : [];
-    const allowsDrive = scopes.includes("start") || scopes.includes("message");
-
-    if (!allowsDrive) {
-        return `Read-only access to ordinary sessions on ${machineName}.`;
-    }
-
-    if (ceiling.sandboxOnly === true) {
-        return `Starts sessions in an empty offline Gondolin sandbox on ${machineName}.`;
-    }
-
-    const folderText =
-        Array.isArray(ceiling.folders) && ceiling.folders.length > 0
-            ? ` in ${ceiling.folders.join(", ")}`
-            : "";
-
-    return `Can start and steer sessions${folderText} and run shell tools as your account on ${machineName}.`;
 }
 
 // ─── 1. Server B: Create one-time pairing code & confirm in place ───────────────
@@ -610,7 +568,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                     <div class="peer-fp mono">${pendingMatch.callerFingerprint}</div>
                 </div>
                 <div class="small muted">
-                    ${describeCeilingBrief(pendingMatch.ceiling, machineName)}
+                    ${formatPeerGrantSummary(pendingMatch.ceiling, machineName)}
                 </div>
                 ${error !== "" && html`<div class="error-box">${error}</div>`}
                 <div class="peer-actions-row">
@@ -683,6 +641,22 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
         </div>`;
     }
 
+    const effectivePreviewScopes = allowApprove
+        ? [...scopes.filter((item) => item !== "approve"), "approve"]
+        : scopes.filter((item) => item !== "approve");
+    const previewCeiling = {
+        scopes: effectivePreviewScopes,
+        reach: effectiveSandboxOnly ? "own" : reach,
+        folders: effectiveSandboxOnly ? [] : selectedFolderRows.map((row) => row.label),
+        models: selectedModels,
+        maxSpendUsd: maxSpendUsd.trim() === "" ? null : Number(maxSpendUsd.trim()),
+        allowAgents,
+        allowWorktree:
+            allowWorktree && effectivePreviewScopes.includes("start") && !effectiveSandboxOnly,
+        allowTransfer: effectiveAllowTransfer,
+        sandboxOnly: effectiveSandboxOnly,
+    };
+
     const optInTags = [];
 
     if (allowWorktree && scopes.includes("start") && !effectiveSandboxOnly) {
@@ -738,13 +712,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                     }
                 </div>
                 <p class="small">
-                    ${describeAccessHeadline({
-                        allowsDrive,
-                        effectiveSandboxOnly,
-                        reach,
-                        allowAgents,
-                        machineName,
-                    })}
+                    ${formatPeerGrantSummary(previewCeiling, machineName, { includeExtras: false })}
                 </p>
                 <div class="peer-meta-grid small">
                     ${
@@ -1337,10 +1305,12 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
     const [allowTunnel, setAllowTunnel] = useState(false);
     const [submitting, setSubmitting] = useState(false);
     const [probing, setProbing] = useState(false);
+    const [removing, setRemoving] = useState(false);
     const [error, setError] = useState("");
     const [pairedResult, setPairedResult] = useState(null);
     const [waitState, setWaitState] = useState("waiting");
     const [waitMessage, setWaitMessage] = useState("");
+    const [transientNote, setTransientNote] = useState("");
     const inputRef = useRef(null);
 
     // Clear any pasted secret from memory immediately on unmount.
@@ -1355,102 +1325,223 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
 
     const pairedLink = pairedResult?.link ?? null;
 
-    // Automatically check whether B's owner has confirmed (never confirms on B; only verifies status).
+    // Automatically verify whether B's owner has confirmed (never confirms on B; only checks status).
+    // Retries bounded transient network/transport errors with backoff; stops immediately on terminal
+    // outcomes (ready, signed owner decline, trust/identity mismatch, auth failure) or overall deadline.
     useEffect(() => {
         if (pairedLink === null || waitState !== "waiting") {
             return undefined;
         }
 
+        const linkId = pairedLink.linkId;
+        const peerName = pairedLink.peerName;
+        const deadlineAt = Date.now() + PEER_AUTO_PROBE_DEADLINE_MS;
         let cancelled = false;
         let timer = null;
+        let inFlight = null;
         let attempt = 0;
+        let consecutiveTransients = 0;
+        let waitingForVisible = false;
+
+        function clearTimer() {
+            if (timer !== null) {
+                clearTimeout(timer);
+                timer = null;
+            }
+        }
+
+        function scheduleNext(delayMs) {
+            clearTimer();
+
+            if (cancelled) {
+                return;
+            }
+
+            const remaining = deadlineAt - Date.now();
+
+            if (remaining <= 0) {
+                setTransientNote("");
+                setWaitState("paused");
+                setWaitMessage(
+                    `Still waiting for confirmation on ${peerName}. If you declined or the request expired there, remove this link and pair again, or click Check now once confirmed.`,
+                );
+
+                return;
+            }
+
+            timer = setTimeout(
+                () => {
+                    timer = null;
+                    void pollProbe();
+                },
+                Math.min(delayMs, remaining),
+            );
+        }
 
         async function pollProbe() {
             if (cancelled) {
                 return;
             }
 
-            if (typeof document !== "undefined" && document.hidden) {
-                timer = setTimeout(() => void pollProbe(), 2500);
+            if (Date.now() >= deadlineAt) {
+                setTransientNote("");
+                setWaitState("paused");
+                setWaitMessage(
+                    `Still waiting for confirmation on ${peerName}. If you declined or the request expired there, remove this link and pair again, or click Check now once confirmed.`,
+                );
 
                 return;
             }
 
+            if (typeof document !== "undefined" && !pageVisible()) {
+                waitingForVisible = true;
+
+                return;
+            }
+
+            waitingForVisible = false;
+
+            const controller = new AbortController();
+
+            inFlight = controller;
+
+            let classified;
+
             try {
-                const res = await peersApi.probeOutgoing(pairedLink.linkId);
+                const res = await peersApi.probeOutgoing(linkId, { signal: controller.signal });
 
                 if (cancelled) {
                     return;
                 }
 
-                if (res.ok) {
-                    notify("info", `${pairedLink.peerName} is ready.`);
-                    onChanged?.();
-                    onBack();
-
+                classified = classifyAutoProbeResult(res, peerName);
+            } catch (err) {
+                if (cancelled) {
                     return;
                 }
 
-                if (res.outcome === "awaiting_peer_confirmation") {
-                    attempt += 1;
-
-                    if (attempt >= MAX_AUTO_PROBE_ATTEMPTS) {
-                        setWaitState("paused");
-                        setWaitMessage(
-                            `Still waiting for confirmation on ${pairedLink.peerName}. Click Check now once confirmed.`,
-                        );
-
-                        return;
-                    }
-
-                    const delay =
-                        AUTO_PROBE_DELAYS_MS[Math.min(attempt, AUTO_PROBE_DELAYS_MS.length - 1)];
-
-                    timer = setTimeout(() => void pollProbe(), delay);
-
-                    return;
+                classified = classifyAutoProbeError(err, peerName);
+            } finally {
+                if (inFlight === controller) {
+                    inFlight = null;
                 }
+            }
 
-                if (res.outcome === "rejected") {
-                    if (res.code === "RATE_LIMITED" && typeof res.retryAfterMs === "number") {
-                        timer = setTimeout(
-                            () => void pollProbe(),
-                            Math.max(2000, Math.min(res.retryAfterMs, 15_000)),
-                        );
+            if (cancelled || classified.kind === "aborted") {
+                return;
+            }
 
-                        return;
-                    }
+            if (classified.kind === "ready") {
+                setTransientNote("");
+                notify("info", `${peerName} is ready.`);
+                onChanged?.();
+                onBack();
 
-                    setWaitState("rejected");
+                return;
+            }
+
+            if (classified.kind === "pending") {
+                consecutiveTransients = 0;
+                setTransientNote("");
+                attempt += 1;
+
+                if (attempt >= PEER_AUTO_PROBE_MAX_ATTEMPTS || Date.now() >= deadlineAt) {
+                    setWaitState("paused");
                     setWaitMessage(
-                        res.message || `${pairedLink.peerName} rejected this pairing request.`,
+                        `Still waiting for confirmation on ${peerName}. If you declined or the request expired there, remove this link and pair again, or click Check now once confirmed.`,
+                    );
+
+                    return;
+                }
+
+                const delay =
+                    PEER_AUTO_PROBE_PENDING_DELAYS_MS[
+                        Math.min(attempt, PEER_AUTO_PROBE_PENDING_DELAYS_MS.length - 1)
+                    ];
+
+                scheduleNext(delay);
+
+                return;
+            }
+
+            if (classified.kind === "transient") {
+                attempt += 1;
+                consecutiveTransients += 1;
+
+                if (
+                    consecutiveTransients >= PEER_AUTO_PROBE_MAX_TRANSIENT_ERRORS ||
+                    attempt >= PEER_AUTO_PROBE_MAX_ATTEMPTS ||
+                    Date.now() >= deadlineAt
+                ) {
+                    setTransientNote("");
+                    setWaitState("error");
+                    setWaitMessage(
+                        `Could not reach ${peerName} after several automatic retries. Click Check now once it is reachable.`,
                     );
                     onChanged?.();
 
                     return;
                 }
 
-                setWaitState("error");
-                setWaitMessage(res.message || `Could not reach ${pairedLink.peerName} yet.`);
-                onChanged?.();
-            } catch (err) {
-                if (cancelled) {
-                    return;
-                }
+                setTransientNote(classified.message);
 
-                setWaitState("error");
-                setWaitMessage(err instanceof Error ? err.message : String(err));
+                const baseDelay =
+                    typeof classified.retryAfterMs === "number"
+                        ? Math.max(2000, Math.min(classified.retryAfterMs, 15_000))
+                        : PEER_AUTO_PROBE_TRANSIENT_DELAYS_MS[
+                              Math.min(
+                                  consecutiveTransients - 1,
+                                  PEER_AUTO_PROBE_TRANSIENT_DELAYS_MS.length - 1,
+                              )
+                          ];
+
+                scheduleNext(baseDelay);
+
+                return;
             }
+
+            if (classified.kind === "declined") {
+                setTransientNote("");
+                setWaitState("declined");
+                setWaitMessage(classified.message);
+                onChanged?.();
+
+                return;
+            }
+
+            if (classified.kind === "terminal_trust_error") {
+                setTransientNote("");
+                setWaitState("trust_error");
+                setWaitMessage(classified.message);
+                onChanged?.();
+
+                return;
+            }
+
+            setTransientNote("");
+            setWaitState("error");
+            setWaitMessage(classified.message);
+            onChanged?.();
         }
 
-        timer = setTimeout(() => void pollProbe(), AUTO_PROBE_DELAYS_MS[0]);
+        const stopVisibility =
+            typeof document === "undefined"
+                ? () => {}
+                : onPageVisibility(() => {
+                      if (!cancelled && waitingForVisible && pageVisible()) {
+                          waitingForVisible = false;
+                          void pollProbe();
+                      }
+                  });
+
+        scheduleNext(PEER_AUTO_PROBE_PENDING_DELAYS_MS[0]);
 
         return () => {
             cancelled = true;
-
-            if (timer !== null) {
-                clearTimeout(timer);
-            }
+            clearTimer();
+            stopVisibility();
+            inFlight?.abort();
+            inFlight = null;
         };
     }, [pairedLink?.linkId, waitState]);
 
@@ -1495,6 +1586,7 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
 
             setWaitState("waiting");
             setWaitMessage("");
+            setTransientNote("");
             setPairedResult(result);
             onChanged?.();
         } catch (err) {
@@ -1513,63 +1605,137 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
 
         setProbing(true);
         setError("");
+        setTransientNote("");
 
         try {
             const res = await peersApi.probeOutgoing(linkId);
+            const classified = classifyAutoProbeResult(res, pairedLink.peerName);
 
-            if (res.ok) {
+            if (classified.kind === "ready") {
                 notify("info", `${pairedLink.peerName} is ready.`);
                 onChanged?.();
                 onBack();
-            } else if (res.outcome === "awaiting_peer_confirmation") {
+            } else if (classified.kind === "pending") {
                 setWaitState("waiting");
-                setWaitMessage(`Still waiting for confirmation on ${pairedLink.peerName}.`);
+                setWaitMessage("");
                 onChanged?.();
-            } else if (res.outcome === "rejected") {
-                setWaitState("rejected");
-                setWaitMessage(
-                    res.message || `${pairedLink.peerName} rejected this pairing request.`,
-                );
+            } else if (classified.kind === "declined") {
+                setWaitState("declined");
+                setWaitMessage(classified.message);
+                onChanged?.();
+            } else if (classified.kind === "terminal_trust_error") {
+                setWaitState("trust_error");
+                setWaitMessage(classified.message);
+                onChanged?.();
+            } else if (classified.kind === "transient") {
+                setWaitState("waiting");
+                setTransientNote(classified.message);
                 onChanged?.();
             } else {
                 setWaitState("error");
-                setWaitMessage(res.message || `Could not reach ${pairedLink.peerName}.`);
+                setWaitMessage(classified.message);
                 onChanged?.();
             }
         } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
+            const classified = classifyAutoProbeError(err, pairedLink.peerName);
+
+            if (classified.kind === "terminal_trust_error") {
+                setWaitState("trust_error");
+                setWaitMessage(classified.message);
+            } else if (classified.kind === "transient") {
+                setWaitState("waiting");
+                setTransientNote(classified.message);
+            } else if (classified.kind !== "aborted") {
+                setWaitState("error");
+                setWaitMessage(classified.message);
+            }
         } finally {
             setProbing(false);
         }
     }
 
+    async function handleRemoveUnpaired() {
+        const linkId = pairedLink?.linkId;
+
+        if (!linkId || removing) {
+            return;
+        }
+
+        setRemoving(true);
+        setError("");
+
+        try {
+            await peersApi.unlinkOutgoing(linkId);
+            notify("info", `Removed pairing request for ${pairedLink.peerName}.`);
+            onChanged?.();
+            onBack();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setRemoving(false);
+        }
+    }
+
     if (pairedLink !== null) {
+        const isTerminalDecline = waitState === "declined";
+        const isTrustError = waitState === "trust_error";
+
         return html`<div class="peer-subview">
-            <${SubviewHeader} title=${`Confirm on ${pairedLink.peerName}`} onBack=${onBack} />
-            <div class="peer-kv-box">
-                <div class="peer-kv-label small muted">
-                    On <strong>${pairedLink.peerName}</strong>, check that the fingerprint matches
-                    this one and click <strong>Confirm fingerprint</strong>:
-                </div>
-                <div class="peer-fp mono">${overview?.identity?.fingerprint ?? ""}</div>
-            </div>
+            <${SubviewHeader}
+                title=${
+                    isTerminalDecline
+                        ? `Pairing declined on ${pairedLink.peerName}`
+                        : `Confirm on ${pairedLink.peerName}`
+                }
+                onBack=${onBack}
+            />
+            ${
+                !isTerminalDecline &&
+                !isTrustError &&
+                html`<div class="peer-kv-box">
+                    <div class="peer-kv-label small muted">
+                        On <strong>${pairedLink.peerName}</strong>, check that the fingerprint
+                        matches this one and click <strong>Confirm fingerprint</strong>:
+                    </div>
+                    <div class="peer-fp mono">${overview?.identity?.fingerprint ?? ""}</div>
+                </div>`
+            }
             ${
                 waitState === "waiting"
                     ? html`<div
-                          class="peer-info-box small"
-                          role="status"
-                          data-peer-waiting-ready="true"
-                      >
-                          Waiting for confirmation on <strong>${pairedLink.peerName}</strong>… This
-                          updates to Ready automatically once confirmed.
-                      </div>`
-                    : waitState === "rejected"
+                              class="peer-info-box small"
+                              role="status"
+                              data-peer-waiting-ready="true"
+                          >
+                              Waiting for confirmation on <strong>${pairedLink.peerName}</strong>…
+                              This updates to Ready automatically once confirmed.
+                          </div>
+                          ${
+                              transientNote !== "" &&
+                              html`<div
+                                  class="peer-warn-box small"
+                                  role="status"
+                                  data-peer-probe-transient="true"
+                              >
+                                  ${transientNote}
+                              </div>`
+                          }`
+                    : isTerminalDecline
                       ? html`<div class="error-box small" role="alert" data-peer-rejected="true">
-                            ${waitMessage}
+                            <strong>Pairing declined.</strong> ${waitMessage} No connection was
+                            made and no sessions can be started.
                         </div>`
-                      : html`<div class="peer-warn-box small" role="alert">
-                            ${waitMessage}
-                        </div>`
+                      : isTrustError
+                        ? html`<div
+                              class="error-box small"
+                              role="alert"
+                              data-peer-trust-error="true"
+                          >
+                              <strong>Verification stopped.</strong> ${waitMessage}
+                          </div>`
+                        : html`<div class="peer-warn-box small" role="alert">
+                              ${waitMessage}
+                          </div>`
             }
             <div class="peer-kv-box">
                 <div class="peer-kv-label small muted">
@@ -1577,14 +1743,26 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
                 </div>
                 <div class="peer-fp mono">${pairedLink.fingerprint}</div>
                 <div class="small muted">
-                    ${describeCeilingBrief(pairedLink.ceiling, pairedLink.peerName)}
+                    ${formatPeerGrantSummary(pairedLink.ceiling, pairedLink.peerName)}
                 </div>
             </div>
             ${error !== "" && html`<div class="error-box">${error}</div>`}
             <div class="peer-actions-row">
                 ${
+                    (isTerminalDecline || isTrustError) &&
+                    html`<button
+                        type="button"
+                        class="button danger"
+                        disabled=${removing}
+                        onClick=${() => void handleRemoveUnpaired()}
+                    >
+                        ${removing ? "Removing…" : "Remove link"}
+                    </button>`
+                }
+                ${
                     waitState !== "waiting" &&
-                    waitState !== "rejected" &&
+                    !isTerminalDecline &&
+                    !isTrustError &&
                     html`<button
                         type="button"
                         class="button primary"

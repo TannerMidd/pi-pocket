@@ -24740,6 +24740,33 @@ button.live-why.open {
     min-width: 0;
 }
 
+.peer-section-title-block {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+}
+
+.peer-section-sub {
+    margin: 0;
+}
+
+@media (max-width: 600px) {
+    .machines-sheet,
+    .peers-section,
+    .peer-subview,
+    .peer-start-sheet,
+    .peer-enabled-body {
+        gap: 10px;
+    }
+
+    .peer-card,
+    .peer-identity-box {
+        gap: 6px;
+        padding: 10px 12px;
+    }
+}
+
 .peer-subhead {
     justify-content: flex-start;
 }

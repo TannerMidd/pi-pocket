@@ -291,7 +291,7 @@ export function PeerStartSheet({ linkId }) {
                                 <textarea
                                     ref=${messageRef}
                                     class="peer-textarea"
-                                    rows="4"
+                                    rows="3"
                                     placeholder=${`What should Pi do on ${peerName}?`}
                                     value=${message}
                                     disabled=${submitting || pendingIntent !== null}
@@ -393,51 +393,6 @@ export function PeerStartSheet({ linkId }) {
                                     </span>
                                 </div>`
                             }
-                            <details class="peer-advanced" data-peer-start-options="true">
-                                <summary class="peer-advanced-summary small">More options</summary>
-                                <div class="peer-advanced-body">
-                                    <label class="peer-field">
-                                        <span class="small">Title (optional)</span>
-                                        <input
-                                            class="peer-input"
-                                            type="text"
-                                            maxlength="120"
-                                            placeholder="Short session title"
-                                            value=${title}
-                                            disabled=${submitting || pendingIntent !== null}
-                                            onInput=${(event) =>
-                                                setTitle(event.currentTarget.value)}
-                                        />
-                                    </label>
-                                    <label class="peer-field">
-                                        <span class="small">Thinking level</span>
-                                        <select
-                                            class="peer-input"
-                                            value=${thinking}
-                                            disabled=${submitting || pendingIntent !== null}
-                                            onChange=${(event) =>
-                                                setThinking(event.currentTarget.value)}
-                                        >
-                                            ${THINKING_LEVELS.map(
-                                                ([value, label]) =>
-                                                    html`<option key=${value} value=${value}>
-                                                        ${label}
-                                                    </option>`,
-                                            )}
-                                        </select>
-                                    </label>
-                                    <div class="peer-actions-row">
-                                        <button
-                                            type="button"
-                                            class="button small ghost"
-                                            disabled=${submitting || pendingIntent !== null}
-                                            onClick=${() => void loadOptions(true)}
-                                        >
-                                            Refresh options
-                                        </button>
-                                    </div>
-                                </div>
-                            </details>
                             ${
                                 pendingIntent !== null &&
                                 html`<div class="peer-reconcile-box" role="alert">
@@ -490,6 +445,51 @@ export function PeerStartSheet({ linkId }) {
                                     Cancel
                                 </button>
                             </div>
+                            <details class="peer-advanced" data-peer-start-options="true">
+                                <summary class="peer-advanced-summary small">More options</summary>
+                                <div class="peer-advanced-body">
+                                    <label class="peer-field">
+                                        <span class="small">Title (optional)</span>
+                                        <input
+                                            class="peer-input"
+                                            type="text"
+                                            maxlength="120"
+                                            placeholder="Short session title"
+                                            value=${title}
+                                            disabled=${submitting || pendingIntent !== null}
+                                            onInput=${(event) =>
+                                                setTitle(event.currentTarget.value)}
+                                        />
+                                    </label>
+                                    <label class="peer-field">
+                                        <span class="small">Thinking level</span>
+                                        <select
+                                            class="peer-input"
+                                            value=${thinking}
+                                            disabled=${submitting || pendingIntent !== null}
+                                            onChange=${(event) =>
+                                                setThinking(event.currentTarget.value)}
+                                        >
+                                            ${THINKING_LEVELS.map(
+                                                ([value, label]) =>
+                                                    html`<option key=${value} value=${value}>
+                                                        ${label}
+                                                    </option>`,
+                                            )}
+                                        </select>
+                                    </label>
+                                    <div class="peer-actions-row">
+                                        <button
+                                            type="button"
+                                            class="button small ghost"
+                                            disabled=${submitting || pendingIntent !== null}
+                                            onClick=${() => void loadOptions(true)}
+                                        >
+                                            Refresh options
+                                        </button>
+                                    </div>
+                                </div>
+                            </details>
                         </form>`
             }
         </div>

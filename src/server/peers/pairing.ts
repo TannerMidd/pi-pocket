@@ -66,6 +66,7 @@ import {
     PAIRING_MAX_ACTIVE_OFFERS,
     PAIRING_MAX_FAILURES,
     PAIRING_MAX_PENDING_CONFIRMATIONS,
+    PAIRING_MAX_REJECTED_CONFIRMATIONS,
     PAIRING_MAX_SECRET_BYTES,
     PAIRING_MAX_TTL_MS,
     PAIRING_MIN_SECRET_BYTES,
@@ -777,6 +778,20 @@ export interface PendingPairingConfirmation {
     readonly status: "pending_owner_confirmation";
 }
 
+/**
+ * Volatile, bounded tombstone recorded when B's owner explicitly rejects a pending pairing.
+ * Holds only the redeeming peer's public identity (never any pairing secret), expires within the
+ * original confirmation TTL (<=15m), is FIFO-capped, and is cleared on restart/disable so only the
+ * exact redeeming peer proving its Ed25519 key on `/peer/v1/probe` receives a signed decline.
+ */
+export interface RejectedPairingConfirmation {
+    readonly linkId: string;
+    readonly callerPeerId: PeerId;
+    readonly callerPublicKey: string;
+    readonly rejectedAt: number;
+    readonly expiresAt: number;
+}
+
 /** Active incoming link produced ONLY after B's owner confirms a pending pairing. */
 export interface ConfirmedIncomingLink {
     readonly linkId: string;
@@ -841,9 +856,11 @@ export class PairingAuthority {
     readonly #clock: Clock;
     readonly #maxActiveOffers: number;
     readonly #maxPendingConfirmations: number;
+    readonly #maxRejectedConfirmations: number;
     readonly #confirmTtlMs: number;
     readonly #offers = new Map<string, InternalOffer>();
     readonly #pendingConfirmations = new Map<string, PendingPairingConfirmation>();
+    readonly #rejectedConfirmations = new Map<string, RejectedPairingConfirmation>();
 
     constructor(options: PairingAuthorityOptions) {
         this.#identity = options.identity;
@@ -859,6 +876,7 @@ export class PairingAuthority {
             "maxPendingConfirmations",
             64,
         );
+        this.#maxRejectedConfirmations = PAIRING_MAX_REJECTED_CONFIRMATIONS;
         this.#confirmTtlMs = assertSafeNonNegativeInt(
             options.confirmTtlMs ?? PAIRING_CONFIRM_TTL_MS,
             "confirmTtlMs",
@@ -1329,12 +1347,58 @@ export class PairingAuthority {
         });
     }
 
-    /** B's owner rejects a redeemed pairing; it is discarded and never activated. */
+    /** B's owner rejects a redeemed pairing; it is discarded, never activated, and recorded in a bounded volatile tombstone. */
     rejectPendingPairing(linkId: string): boolean {
-        return this.#pendingConfirmations.delete(linkId);
+        const now = assertSafeNonNegativeInt(this.#clock.now(), "Timestamp");
+
+        this.#prune(now);
+
+        const pending = this.#pendingConfirmations.get(linkId);
+
+        if (pending === undefined) {
+            return false;
+        }
+
+        this.#pendingConfirmations.delete(linkId);
+
+        const expiresAt = Math.min(pending.expiresAt, now + this.#confirmTtlMs);
+
+        if (now <= expiresAt) {
+            this.#rejectedConfirmations.set(
+                linkId,
+                Object.freeze({
+                    linkId: pending.linkId,
+                    callerPeerId: pending.callerPeerId,
+                    callerPublicKey: pending.callerPublicKey,
+                    rejectedAt: now,
+                    expiresAt,
+                }),
+            );
+
+            while (this.#rejectedConfirmations.size > this.#maxRejectedConfirmations) {
+                const oldestKey = this.#rejectedConfirmations.keys().next().value;
+
+                if (oldestKey === undefined) {
+                    break;
+                }
+
+                this.#rejectedConfirmations.delete(oldestKey);
+            }
+        }
+
+        return true;
     }
 
-    /** Zero all volatile secrets and drop all in-memory offers and pending confirmations (restart). */
+    /** Look up a non-expired volatile owner-rejection tombstone for identity-bound probe verification. */
+    getRejectedConfirmation(linkId: string): RejectedPairingConfirmation | undefined {
+        const now = assertSafeNonNegativeInt(this.#clock.now(), "Timestamp");
+
+        this.#prune(now);
+
+        return this.#rejectedConfirmations.get(linkId);
+    }
+
+    /** Zero all volatile secrets and drop all in-memory offers, pending confirmations, and rejection tombstones (restart). */
     clearAllVolatileState(): void {
         for (const offer of this.#offers.values()) {
             this.#wipeOfferSecret(offer, "invalidated");
@@ -1342,6 +1406,7 @@ export class PairingAuthority {
 
         this.#offers.clear();
         this.#pendingConfirmations.clear();
+        this.#rejectedConfirmations.clear();
     }
 
     #recordFailedProof(offer: InternalOffer): void {
@@ -1375,6 +1440,12 @@ export class PairingAuthority {
         for (const [linkId, pending] of this.#pendingConfirmations) {
             if (now > pending.expiresAt) {
                 this.#pendingConfirmations.delete(linkId);
+            }
+        }
+
+        for (const [linkId, rejected] of this.#rejectedConfirmations) {
+            if (now > rejected.expiresAt) {
+                this.#rejectedConfirmations.delete(linkId);
             }
         }
 

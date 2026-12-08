@@ -6,12 +6,22 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "../back.js";
 import { ExtensionSheetBody, hasExtensionSheet } from "../extension-ui.js";
+import { onPageVisibility, pageVisible } from "../host.js";
 import {
+    classifyAutoProbeError,
+    classifyAutoProbeResult,
     detectTunnelLabel,
+    formatPeerGrantCardLine,
+    formatPeerGrantSummary,
     formatReportStatusLabel,
     formatTunnelWarning,
     formatUsd,
     isOwner,
+    PEER_AUTO_PROBE_DEADLINE_MS,
+    PEER_AUTO_PROBE_MAX_ATTEMPTS,
+    PEER_AUTO_PROBE_MAX_TRANSIENT_ERRORS,
+    PEER_AUTO_PROBE_PENDING_DELAYS_MS,
+    PEER_AUTO_PROBE_TRANSIENT_DELAYS_MS,
     peersApi,
     peerStateLabel,
     refreshPeerSessions,
@@ -46,40 +56,6 @@ function scopeSummary(ceiling) {
             : "";
 
     return `${scopes.join(", ") || "none"} · ${reach} · ${agents}${mode}${transfer}`;
-}
-
-function briefAccessLine(ceiling, { agentsEnabled } = {}) {
-    if (!ceiling) {
-        return "";
-    }
-
-    const scopes = Array.isArray(ceiling.scopes) ? ceiling.scopes : [];
-    const canDrive = scopes.includes("start") || scopes.includes("message");
-    const parts = [];
-
-    if (ceiling.sandboxOnly === true) {
-        parts.push("Offline sandbox only");
-    } else if (!canDrive) {
-        parts.push("Read-only");
-    } else if (ceiling.reach === "all") {
-        parts.push("View, start & steer sessions");
-    } else {
-        parts.push("Start & steer own sessions");
-    }
-
-    if (ceiling.allowAgents === true) {
-        if (agentsEnabled === undefined) {
-            parts.push("Agents allowed");
-        } else {
-            parts.push(agentsEnabled ? "Agents on" : "Agents off");
-        }
-    }
-
-    if (ceiling.maxSpendUsd !== null) {
-        parts.push(`cap ${formatUsd(ceiling.maxSpendUsd)}`);
-    }
-
-    return parts.join(" · ");
 }
 
 function describeAgentScopes(ceiling) {
@@ -137,7 +113,9 @@ function OutgoingPeerCard({
     const state =
         status?.state ??
         (link.confirmation === "confirmed" ? "probe_required" : "awaiting_peer_owner");
-    const stateText = peerStateLabel(state);
+    const isPairingDeclined =
+        state === "rejected" && status?.lastError?.code === "PAIRING_REJECTED";
+    const stateText = isPairingDeclined ? "Declined" : peerStateLabel(state);
     const openHref = safePeerHref(status?.openOnMachine?.url ?? link.endpoint);
     const isBusy = busyKey !== null;
     const canStart = state === "ready" && status?.actions?.canStart === true;
@@ -177,7 +155,9 @@ function OutgoingPeerCard({
             <div class="mono muted small peer-endpoint">${link.endpoint}</div>
         </div>
         <div class="peer-meta-grid small">
-            <div>${briefAccessLine(ceiling, { agentsEnabled: link.agentsEnabled === true })}</div>
+            <div>
+                ${formatPeerGrantCardLine(ceiling, { agentsEnabled: link.agentsEnabled === true })}
+            </div>
             ${
                 isSandboxOnly &&
                 !sandboxReady &&
@@ -249,10 +229,18 @@ function OutgoingPeerCard({
                 </div>`
             }
             ${
-                status?.lastError &&
-                html`<div class="peer-error-inline small">
-                    Last error (${status.lastError.code}): ${status.lastError.message}
-                </div>`
+                isPairingDeclined
+                    ? html`<div
+                          class="peer-error-inline small"
+                          role="alert"
+                          data-peer-pairing-declined=${link.linkId}
+                      >
+                          ${status.lastError.message} No sessions can be started.
+                      </div>`
+                    : status?.lastError &&
+                      html`<div class="peer-error-inline small">
+                          Last error (${status.lastError.code}): ${status.lastError.message}
+                      </div>`
             }
             ${
                 status?.tunnelWarning &&
@@ -471,7 +459,19 @@ function OutgoingPeerCard({
                 </button>`
             }
             ${
+                isPairingDeclined &&
+                html`<button
+                    type="button"
+                    class="button danger"
+                    disabled=${isBusy}
+                    onClick=${() => onUnlink(link.linkId)}
+                >
+                    ${busyKey === `unlink:${link.linkId}` ? "Removing…" : "Remove link"}
+                </button>`
+            }
+            ${
                 state !== "ready" &&
+                !isPairingDeclined &&
                 html`<button
                     type="button"
                     class="button primary"
@@ -544,7 +544,7 @@ function IncomingPeerCard({ link, reportSend, onSaveSendReports, onNarrow, onRev
             </div>
         </div>
         <div class="peer-meta-grid small">
-            <div>${briefAccessLine(ceiling)}</div>
+            <div>${formatPeerGrantCardLine(ceiling)}</div>
             ${
                 !isSandboxOnly &&
                 ceiling.allowWorktree === true &&
@@ -818,7 +818,7 @@ function IncomingPeerCard({ link, reportSend, onSaveSendReports, onNarrow, onRev
     </li>`;
 }
 
-function PendingConfirmationCard({ item, onConfirm, onReject, busyKey }) {
+function PendingConfirmationCard({ item, machineName, onConfirm, onReject, busyKey }) {
     const isBusy = busyKey !== null;
 
     return html`<li class="peer-card peer-pending-card setting" data-pending-link=${item.linkId}>
@@ -842,7 +842,7 @@ function PendingConfirmationCard({ item, onConfirm, onReject, busyKey }) {
             <div class="peer-kv-label small muted">${item.callerName}'s fingerprint</div>
             <div class="peer-fp mono">${item.callerFingerprint}</div>
         </div>
-        <div class="small muted">${briefAccessLine(item.ceiling)}</div>
+        <div class="small muted">${formatPeerGrantSummary(item.ceiling, machineName)}</div>
         <div class="peer-actions-row">
             <button
                 type="button"
@@ -978,7 +978,8 @@ export function PeersSection({ onSubviewChange }) {
         };
     }, [overview?.enabled, subview === null, openOffersCount > 0]);
 
-    // If any outgoing link on Machines is waiting for B's owner confirmation, auto-check calmly until Ready.
+    // If any outgoing link on Machines is waiting for B's owner confirmation, auto-check calmly
+    // with bounded backoff (NEVER running while a subview such as PeerConnectView is active).
     const awaitingLinkIdsKey = (overview?.outgoingStatuses ?? [])
         .filter((status) => status.state === "awaiting_peer_owner")
         .map((status) => status.linkId)
@@ -989,38 +990,126 @@ export function PeersSection({ onSubviewChange }) {
             return undefined;
         }
 
-        const linkIds = awaitingLinkIdsKey.split(",").filter(Boolean);
+        const activeLinkIds = new Set(awaitingLinkIdsKey.split(",").filter(Boolean));
+        const nameById = new Map(
+            (overview?.outgoingLinks ?? []).map((link) => [link.linkId, link.peerName]),
+        );
+        const transientCounts = new Map();
+        const deadlineAt = Date.now() + PEER_AUTO_PROBE_DEADLINE_MS;
         let cancelled = false;
         let timer = null;
+        let inFlight = null;
         let attempt = 0;
+        let waitingForVisible = false;
+
+        function clearTimer() {
+            if (timer !== null) {
+                clearTimeout(timer);
+                timer = null;
+            }
+        }
+
+        function scheduleNext(delayMs) {
+            clearTimer();
+
+            if (cancelled || activeLinkIds.size === 0) {
+                return;
+            }
+
+            const remaining = deadlineAt - Date.now();
+
+            if (remaining <= 0) {
+                return;
+            }
+
+            timer = setTimeout(
+                () => {
+                    timer = null;
+                    void pollAwaiting();
+                },
+                Math.min(delayMs, remaining),
+            );
+        }
 
         async function pollAwaiting() {
-            if (cancelled) {
+            if (cancelled || activeLinkIds.size === 0 || Date.now() >= deadlineAt) {
                 return;
             }
 
-            if (typeof document !== "undefined" && document.hidden) {
-                timer = setTimeout(() => void pollAwaiting(), 3000);
+            if (typeof document !== "undefined" && !pageVisible()) {
+                waitingForVisible = true;
 
                 return;
             }
 
+            waitingForVisible = false;
+
+            let anyStateChanged = false;
             let anyVerified = false;
+            let retryAfterHintMs = 0;
 
-            for (const linkId of linkIds) {
+            for (const linkId of [...activeLinkIds]) {
                 if (cancelled) {
                     return;
                 }
 
-                try {
-                    const res = await peersApi.probeOutgoing(linkId);
+                const peerName = nameById.get(linkId) ?? "Peer";
+                const controller = new AbortController();
 
-                    if (res.ok) {
-                        anyVerified = true;
-                        notify("info", `${res.link.peerName} is ready.`);
+                inFlight = controller;
+
+                let classified;
+
+                try {
+                    const res = await peersApi.probeOutgoing(linkId, {
+                        signal: controller.signal,
+                    });
+
+                    if (cancelled) {
+                        return;
                     }
-                } catch {
-                    // Leave state calm; user can still check manually.
+
+                    classified = classifyAutoProbeResult(res, peerName);
+                } catch (err) {
+                    if (cancelled) {
+                        return;
+                    }
+
+                    classified = classifyAutoProbeError(err, peerName);
+                } finally {
+                    if (inFlight === controller) {
+                        inFlight = null;
+                    }
+                }
+
+                if (cancelled || classified.kind === "aborted") {
+                    return;
+                }
+
+                if (classified.kind === "ready") {
+                    activeLinkIds.delete(linkId);
+                    anyVerified = true;
+                    anyStateChanged = true;
+                    notify("info", `${peerName} is ready.`);
+                } else if (classified.kind === "pending") {
+                    transientCounts.set(linkId, 0);
+                } else if (classified.kind === "transient") {
+                    const nextCount = (transientCounts.get(linkId) ?? 0) + 1;
+
+                    transientCounts.set(linkId, nextCount);
+
+                    if (typeof classified.retryAfterMs === "number") {
+                        retryAfterHintMs = Math.max(retryAfterHintMs, classified.retryAfterMs);
+                    }
+
+                    if (nextCount >= PEER_AUTO_PROBE_MAX_TRANSIENT_ERRORS) {
+                        activeLinkIds.delete(linkId);
+                        anyStateChanged = true;
+                    }
+                } else {
+                    // Terminal: declined, trust error, or non-transient rejection/error -> stop probing this link.
+                    activeLinkIds.delete(linkId);
+                    anyStateChanged = true;
                 }
             }
 
@@ -1028,30 +1117,58 @@ export function PeersSection({ onSubviewChange }) {
                 return;
             }
 
-            if (anyVerified) {
+            if (anyStateChanged) {
                 await loadOverview();
-                void refreshPeerSessions({ force: true });
 
+                if (anyVerified) {
+                    void refreshPeerSessions({ force: true });
+                }
+            }
+
+            if (cancelled || activeLinkIds.size === 0) {
                 return;
             }
 
             attempt += 1;
 
-            if (attempt < 30) {
-                const delay = Math.min(5000, 2000 + attempt * 500);
+            if (attempt < PEER_AUTO_PROBE_MAX_ATTEMPTS && Date.now() < deadlineAt) {
+                const maxTransient = Math.max(0, ...transientCounts.values());
+                const delay =
+                    retryAfterHintMs > 0
+                        ? Math.max(2000, Math.min(retryAfterHintMs, 15_000))
+                        : maxTransient > 0
+                          ? PEER_AUTO_PROBE_TRANSIENT_DELAYS_MS[
+                                Math.min(
+                                    maxTransient - 1,
+                                    PEER_AUTO_PROBE_TRANSIENT_DELAYS_MS.length - 1,
+                                )
+                            ]
+                          : PEER_AUTO_PROBE_PENDING_DELAYS_MS[
+                                Math.min(attempt, PEER_AUTO_PROBE_PENDING_DELAYS_MS.length - 1)
+                            ];
 
-                timer = setTimeout(() => void pollAwaiting(), delay);
+                scheduleNext(delay);
             }
         }
 
-        timer = setTimeout(() => void pollAwaiting(), 2000);
+        const stopVisibility =
+            typeof document === "undefined"
+                ? () => {}
+                : onPageVisibility(() => {
+                      if (!cancelled && waitingForVisible && pageVisible()) {
+                          waitingForVisible = false;
+                          void pollAwaiting();
+                      }
+                  });
+
+        scheduleNext(2000);
 
         return () => {
             cancelled = true;
-
-            if (timer !== null) {
-                clearTimeout(timer);
-            }
+            clearTimer();
+            stopVisibility();
+            inFlight?.abort();
+            inFlight = null;
         };
     }, [overview?.enabled, subview === null, awaitingLinkIdsKey]);
 
@@ -1433,21 +1550,21 @@ export function PeersSection({ onSubviewChange }) {
 
     return html`<section class="peers-section" data-part="peers-section">
         <div class="peer-section-head">
-            <div>
-                <h3 class="peer-heading">Paired Pi Pockets</h3>
-                <p class="muted small">
+            <div class="peer-section-title-block">
+                <div class="peer-card-title">
+                    <h3 class="peer-heading">Paired Pi Pockets</h3>
+                    ${
+                        !loading &&
+                        overview &&
+                        html`<span class=${`peer-pill ${overview.enabled ? "state-ready" : "muted"}`}>
+                            ${overview.enabled ? "Peers on" : "Peers off"}
+                        </span>`
+                    }
+                </div>
+                <p class="muted small peer-section-sub">
                     Pair your own Pi Pocket machines to view and run sessions across them.
                 </p>
             </div>
-            ${
-                !loading &&
-                overview &&
-                html`<div class="peer-toggle-wrap">
-                    <span class=${`peer-pill ${overview.enabled ? "state-ready" : "muted"}`}>
-                        ${overview.enabled ? "Peers on" : "Peers off"}
-                    </span>
-                </div>`
-            }
         </div>
         ${
             loading
@@ -1552,6 +1669,7 @@ export function PeersSection({ onSubviewChange }) {
                                                   (item) => html`<${PendingConfirmationCard}
                                                       key=${item.linkId}
                                                       item=${item}
+                                                      machineName=${machineName}
                                                       busyKey=${busyKey}
                                                       onConfirm=${(id, fp) =>
                                                           void handleConfirmPending(id, fp)}

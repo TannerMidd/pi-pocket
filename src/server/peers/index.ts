@@ -356,6 +356,7 @@ export {
     PAIRING_MAX_ACTIVE_OFFERS,
     PAIRING_MAX_FAILURES,
     PAIRING_MAX_PENDING_CONFIRMATIONS,
+    PAIRING_MAX_REJECTED_CONFIRMATIONS,
     PAIRING_MAX_TTL_MS,
     PAIRING_STRING_PREFIX,
     parseBoundedJson,
@@ -633,6 +634,7 @@ export {
     type PairRequestPayload,
     type PairResponsePayload,
     type PendingPairingConfirmation,
+    type RejectedPairingConfirmation,
     type VerifiedPairingResult,
 } from "./pairing.ts";
 export {

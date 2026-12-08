@@ -455,6 +455,37 @@ test(
         );
         await assertNoMobileOverflow(pageA, "A Machines Ready card");
 
+        // Mobile 390x844 polish check: full fingerprint remains intact AND Ready card Start session
+        // button is visible/tappable within the 390x844 viewport without scrolling.
+        const readyViewportAudit = await inPage<{
+            fullFingerprint: string;
+            startTop: number;
+            startBottom: number;
+            viewportHeight: number;
+        }>(
+            pageA,
+            `const fp = document.querySelector(".machines-sheet .peer-identity-box .peer-fp")?.textContent?.trim() || "";
+             const btn = [...document.querySelectorAll(".machines-sheet [data-peer-link] button")].find((b) => b.textContent.trim() === "Start session");
+             const rect = btn.getBoundingClientRect();
+             return JSON.stringify({
+                 fullFingerprint: fp,
+                 startTop: Math.round(rect.top),
+                 startBottom: Math.round(rect.bottom),
+                 viewportHeight: window.innerHeight,
+             });`,
+        );
+
+        assert.match(
+            readyViewportAudit.fullFingerprint,
+            /^sha256:[a-f0-9]{64}$/,
+            "full SHA-256 fingerprint must never be truncated on mobile",
+        );
+        assert.ok(
+            readyViewportAudit.startTop >= 0 &&
+                readyViewportAudit.startBottom <= readyViewportAudit.viewportHeight,
+            `Start session button on Ready card must fit in 390x844 without scrolling (top=${readyViewportAudit.startTop}, bottom=${readyViewportAudit.startBottom}, vh=${readyViewportAudit.viewportHeight})`,
+        );
+
         // 5. Start a disposable session on macbook using defaults — singleton folder/model pickers MUST be hidden!
         await clickButtonIn(pageA, ".machines-sheet [data-peer-link]", "Start session");
         await until(
@@ -468,19 +499,35 @@ test(
         );
         await assertNoMobileOverflow(pageA, "A PeerStartSheet");
 
+        // Wait briefly for sheet animation to settle before checking exact bounding rects.
+        await new Promise((resolve) => setTimeout(resolve, 400));
+
         const startAudit = await inPage<{
             defaultsText: string;
             hasFolderSelect: boolean;
             hasModelSelect: boolean;
             leakedHostPath: boolean;
+            messageFocused: boolean;
+            hasMoreOptions: boolean;
+            startTop: number;
+            startBottom: number;
+            viewportHeight: number;
         }>(
             pageA,
             `const sheet = document.querySelector(".peer-start-sheet");
+             const ta = sheet?.querySelector("textarea");
+             const btn = [...(sheet?.querySelectorAll("button") ?? [])].find((b) => b.textContent.trim() === "Start session");
+             const rect = btn.getBoundingClientRect();
              return JSON.stringify({
                  defaultsText: sheet?.querySelector('[data-peer-start-defaults="true"]')?.textContent || "",
                  hasFolderSelect: sheet?.querySelector('[data-peer-start-folder="true"]') !== null,
                  hasModelSelect: sheet?.querySelector('[data-peer-start-model="true"]') !== null,
                  leakedHostPath: document.body.textContent.includes(${JSON.stringify(nodeB.cwd)}),
+                 messageFocused: document.activeElement === ta,
+                 hasMoreOptions: sheet?.querySelector('[data-peer-start-options="true"]') !== null,
+                 startTop: Math.round(rect.top),
+                 startBottom: Math.round(rect.bottom),
+                 viewportHeight: window.innerHeight,
              });`,
         );
 
@@ -500,6 +547,12 @@ test(
             startAudit.leakedHostPath,
             false,
             "B's local filesystem path must NEVER appear in A's DOM",
+        );
+        assert.equal(startAudit.messageFocused, true, "Message box must stay auto-focused");
+        assert.equal(startAudit.hasMoreOptions, true, "More options must remain accessible");
+        assert.ok(
+            startAudit.startTop >= 0 && startAudit.startBottom <= startAudit.viewportHeight,
+            `Final Start session button must fit in 390x844 without scrolling (top=${startAudit.startTop}, bottom=${startAudit.startBottom}, vh=${startAudit.viewportHeight})`,
         );
 
         await pageA.evaluate(`
@@ -750,7 +803,20 @@ test(
             `return JSON.stringify(document.querySelector(".peer-pairing-output").value)`,
         );
 
-        // Pair from A, then REJECT on B -> A must detect rejection and NOT claim Ready!
+        // Track probe calls on A so we can prove pending stays waiting and terminal decline stops polling.
+        await pageA.evaluate(`
+            window.__probeCount = 0;
+            const origFetch = window.fetch.bind(window);
+            window.fetch = async (input, init) => {
+                const url = typeof input === "string" ? input : input?.url || "";
+                if (url.includes("/api/peers/outgoing/") && url.endsWith("/probe")) {
+                    window.__probeCount += 1;
+                }
+                return origFetch(input, init);
+            };
+        `);
+
+        // Pair from A, verify CONTROL CASE (pending stays waiting), then REJECT on B -> A shows terminal decline!
         await waitForAppLoaded(pageA, "pageA loaded");
         await openMachinesViaMenu(pageA);
         await clickButtonIn(pageA, ".machines-sheet", "Connect to a Pi Pocket");
@@ -779,6 +845,42 @@ test(
             10_000,
         );
 
+        // Control case: while B has NOT confirmed or rejected yet, A probes at least twice and stays calmly waiting.
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageA,
+                    `return JSON.stringify((window.__probeCount ?? 0) >= 2)`,
+                ),
+            "A completes >=2 pending auto-probes while B is unconfirmed",
+            10_000,
+        );
+        const pendingStateA = await inPage<{
+            isWaiting: boolean;
+            isRejected: boolean;
+            isReady: boolean;
+        }>(
+            pageA,
+            `return JSON.stringify({
+                isWaiting: document.querySelector('[data-peer-waiting-ready="true"]') !== null,
+                isRejected: document.querySelector('[data-peer-rejected="true"]') !== null,
+                isReady: document.body.textContent.includes("macbook is ready."),
+            })`,
+        );
+
+        assert.equal(
+            pendingStateA.isWaiting,
+            true,
+            "control case: A must stay waiting while B is pending",
+        );
+        assert.equal(
+            pendingStateA.isRejected,
+            false,
+            "control case: pending B must NEVER show declined",
+        );
+        assert.equal(pendingStateA.isReady, false, "control case: pending B must NEVER show Ready");
+
+        // Now B's owner explicitly rejects -> the SAME A browser must automatically show terminal decline!
         await clickButtonIn(pageB, ".peer-pending-card", "Reject");
         await until(
             async () =>
@@ -789,11 +891,401 @@ test(
             "B rejected pending pairing with zero incoming links",
             10_000,
         );
-        assert.equal(nodeB.app.peerService()!.listIncomingLinks().length, 0);
-        assert.equal(
-            nodeA.app.peerClient().listLinkStatuses()[0]?.state !== "ready",
-            true,
-            "rejected link on A must never become Ready",
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageA,
+                    `return JSON.stringify(document.querySelector('[data-peer-rejected="true"]') !== null)`,
+                ),
+            "same A browser automatically shows terminal decline without manual click",
+            10_000,
         );
+
+        const declinedUiA = await inPage<{
+            text: string;
+            hasWaiting: boolean;
+            hasCheckNow: boolean;
+            hasRemoveLink: boolean;
+            probesAtDecline: number;
+        }>(
+            pageA,
+            `const sub = document.querySelector(".peer-subview");
+             const buttons = [...(sub?.querySelectorAll("button") ?? [])].map((b) => b.textContent.trim());
+             return JSON.stringify({
+                 text: sub?.querySelector('[data-peer-rejected="true"]')?.textContent || "",
+                 hasWaiting: sub?.querySelector('[data-peer-waiting-ready="true"]') !== null,
+                 hasCheckNow: buttons.includes("Check now"),
+                 hasRemoveLink: buttons.includes("Remove link"),
+                 probesAtDecline: window.__probeCount ?? 0,
+             });`,
+        );
+
+        assert.match(declinedUiA.text, /Pairing declined/i);
+        assert.match(declinedUiA.text, /macbook's owner declined/i);
+        assert.match(declinedUiA.text, /no sessions can be started/i);
+        assert.equal(declinedUiA.hasWaiting, false, "declined state must exit waiting state");
+        assert.equal(declinedUiA.hasCheckNow, false, "terminal decline must not offer Check now");
+        assert.equal(declinedUiA.hasRemoveLink, true, "terminal decline must offer Remove link");
+
+        // Confirm polling stopped completely after terminal decline (no background spinning).
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        const probesAfterWait = await inPage<number>(
+            pageA,
+            `return JSON.stringify(window.__probeCount ?? 0)`,
+        );
+
+        assert.equal(
+            probesAfterWait,
+            declinedUiA.probesAtDecline,
+            "auto-probe timers must stop completely after terminal decline",
+        );
+
+        // Return to Machines on A -> card shows Declined, NO Start session, and Remove link cleans it up.
+        await clickButtonIn(pageA, ".peer-subview", "Done");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageA,
+                    `return JSON.stringify(document.querySelector("[data-peer-pairing-declined]") !== null)`,
+                ),
+            "Machines card shows terminal Declined state",
+            10_000,
+        );
+        const declinedCardAudit = await inPage<{
+            text: string;
+            hasStartSession: boolean;
+            hasRemoveLink: boolean;
+        }>(
+            pageA,
+            `const card = document.querySelector(".machines-sheet [data-peer-link]");
+             const buttons = [...(card?.querySelectorAll("button") ?? [])].map((b) => b.textContent.trim());
+             return JSON.stringify({
+                 text: card?.textContent || "",
+                 hasStartSession: buttons.includes("Start session"),
+                 hasRemoveLink: buttons.includes("Remove link"),
+             });`,
+        );
+
+        assert.ok(declinedCardAudit.text.includes("Declined"));
+        assert.equal(
+            declinedCardAudit.hasStartSession,
+            false,
+            "declined link must NEVER show Start session",
+        );
+        assert.equal(
+            declinedCardAudit.hasRemoveLink,
+            true,
+            "declined link card must show Remove link",
+        );
+
+        assert.equal(nodeB.app.peerService()!.listIncomingLinks().length, 0);
+        const declinedLinkId = nodeA.app.peerClient().listLinkStatuses()[0]!.linkId;
+
+        assert.equal(nodeA.app.peerClient().listLinkStatuses()[0]?.state, "rejected");
+        await assert.rejects(
+            nodeA.app.peerClient().startSession(declinedLinkId, {
+                operationKey: `${Date.now()}.neverstartdeclined`,
+                folder: "Pocket-work",
+                model: "faux/faux-2",
+                message: "Must never start",
+            }),
+        );
+    },
+);
+
+test(
+    "transient auto-probe recovery without manual click, terminal trust-error stop, and accurate custom stop/approve summaries in real UI",
+    { skip: skipReason, timeout: 90_000 },
+    async () => {
+        const nodeA = await startNode("tr-a", {
+            folderName: "linux-work",
+            displayName: "linux-home",
+        });
+        const nodeB = await startNode("tr-b", {
+            folderName: "Pocket-work",
+            displayName: "macbook",
+        });
+
+        await nodeB.app.setSubagentModels(owner(nodeB.app), ["faux/faux-1"]);
+        nodeA.app.enablePeers();
+        nodeB.app.enablePeers();
+
+        const browserA = new Browsers({
+            dataDir: mkdtempSync(join(root, "peer-simple-tr-br-a-")),
+            load: async () => undefined,
+            save: () => {},
+        });
+        const browserB = new Browsers({
+            dataDir: mkdtempSync(join(root, "peer-simple-tr-br-b-")),
+            load: async () => undefined,
+            save: () => {},
+        });
+
+        openBrowsers.push(browserA, browserB);
+
+        const pageA = await browserA.open(1);
+        const pageB = await browserB.open(1);
+
+        await pageA.setViewport(MOBILE);
+        await pageB.setViewport(MOBILE);
+
+        await pageA.navigate(
+            `${nodeA.base}/login?token=${encodeURIComponent(nodeA.app.config.ownerToken)}&next=${encodeURIComponent("/")}`,
+        );
+        await pageB.navigate(
+            `${nodeB.base}/login?token=${encodeURIComponent(nodeB.app.config.ownerToken)}&next=${encodeURIComponent("/")}`,
+        );
+        await waitForAppLoaded(pageA, "pageA loaded");
+        await waitForAppLoaded(pageB, "pageB loaded");
+
+        // 1. Custom stop + approve summary truthfulness (Greptile 4846574694):
+        //    Watch + Stop & archive + Remote approvals MUST NOT say "Read-only" and MUST state
+        //    stop/archive and owner-only approvals accurately on offer, confirmation, and machine cards.
+        await openMachinesViaMenu(pageB);
+        await clickButtonIn(pageB, ".machines-sheet", "Let another Pi Pocket connect");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageB,
+                    `return JSON.stringify(document.querySelector('[data-peer-offer-advanced="true"]') !== null)`,
+                ),
+            "B offer view loaded",
+            10_000,
+        );
+        await pageB.evaluate(`
+            const adv = document.querySelector('[data-peer-offer-advanced="true"]');
+            adv.open = true;
+            const watchBtn = [...adv.querySelectorAll("button.peer-preset-card")].find((b) => b.textContent.includes("Watch"));
+            watchBtn.click();
+        `);
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageB,
+                    `return JSON.stringify((document.querySelector('[data-peer-offer-summary="true"]')?.textContent || "").includes("Read-only"))`,
+                ),
+            "pure Watch shows Read-only",
+            5_000,
+        );
+        // Enable Stop & archive + Remote Lancet Guard approvals on top of Watch -> must NOT say Read-only!
+        await pageB.evaluate(`
+            const adv = document.querySelector('[data-peer-offer-advanced="true"]');
+            const stopLabel = [...adv.querySelectorAll("label.peer-check-row")].find((l) => l.textContent.includes("Stop & archive"));
+            stopLabel.querySelector("input").click();
+            const approveInput = adv.querySelector('[data-peer-approve-opt-in="true"]');
+            approveInput.click();
+        `);
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageB,
+                    `const text = document.querySelector('[data-peer-offer-summary="true"]')?.textContent || "";
+                     return JSON.stringify(!/read-only/i.test(text) && /stop, and archive/i.test(text) && /Lancet Guard approvals/i.test(text));`,
+                ),
+            "custom stop+approve summary updates live without Read-only mislabel",
+            5_000,
+        );
+
+        // Create the stop+approve offer so we also verify B's confirmation card + A's transient recovery!
+        await pageB.evaluate(`
+            const ep = document.querySelector('.peer-subview input[inputmode="url"]');
+            ep.value = ${JSON.stringify(nodeB.base)};
+            ep.dispatchEvent(new Event("input", { bubbles: true }));
+        `);
+        await clickButtonIn(pageB, ".peer-subview", "Create pairing code");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageB,
+                    `return JSON.stringify(Boolean(document.querySelector(".peer-pairing-output")?.value?.startsWith("pocket-pair-v1:")))`,
+                ),
+            "custom offer code created",
+            10_000,
+        );
+        const code1 = await inPage<string>(
+            pageB,
+            `return JSON.stringify(document.querySelector(".peer-pairing-output").value)`,
+        );
+
+        // 2. Transient auto-probe recovery (Greptile 4846574674):
+        //    Inject 2 transient probe failures (HTTP 503, then TypeError network drop) on A, then recover.
+        await pageA.evaluate(`
+            window.__transientMode = "fail-twice";
+            window.__trProbeCalls = 0;
+            const origFetch = window.fetch.bind(window);
+            window.fetch = async (input, init) => {
+                const url = typeof input === "string" ? input : input?.url || "";
+                if (url.includes("/api/peers/outgoing/") && url.endsWith("/probe")) {
+                    window.__trProbeCalls += 1;
+                    if (window.__transientMode === "fail-twice") {
+                        if (window.__trProbeCalls === 1) {
+                            return new Response(JSON.stringify({ error: "Temporary gateway hiccup" }), {
+                                status: 503,
+                                headers: { "content-type": "application/json" },
+                            });
+                        }
+                        if (window.__trProbeCalls === 2) {
+                            throw new TypeError("Failed to fetch");
+                        }
+                    } else if (window.__transientMode === "trust-mismatch") {
+                        return new Response(
+                            JSON.stringify({
+                                ok: false,
+                                outcome: "unverified_response",
+                                code: "FINGERPRINT_MISMATCH",
+                                message: "Remote peer fingerprint mismatch.",
+                            }),
+                            { status: 200, headers: { "content-type": "application/json" } },
+                        );
+                    }
+                }
+                return origFetch(input, init);
+            };
+        `);
+
+        await openMachinesViaMenu(pageA);
+        await clickButtonIn(pageA, ".machines-sheet", "Connect to a Pi Pocket");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageA,
+                    `return JSON.stringify(document.querySelector(".peer-subview textarea") !== null)`,
+                ),
+            "A connect view loaded for transient test",
+            10_000,
+        );
+        await pageA.evaluate(`
+            const ta = document.querySelector(".peer-subview textarea");
+            ta.value = ${JSON.stringify(code1)};
+            ta.dispatchEvent(new Event("input", { bubbles: true }));
+        `);
+        await clickButtonIn(pageA, ".peer-subview", "Connect");
+
+        // Observe transient retry notice on A (stays waiting, does NOT drop into terminal error!).
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageA,
+                    `return JSON.stringify(document.querySelector('[data-peer-probe-transient="true"]') !== null && document.querySelector('[data-peer-waiting-ready="true"]') !== null)`,
+                ),
+            "A shows transient retry notice while continuing automatic checks",
+            10_000,
+        );
+
+        // Verify B's in-place confirmation card ALSO accurately describes stop+approve (never Read-only!).
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageB,
+                    `return JSON.stringify(document.querySelector(".peer-pending-card") !== null)`,
+                ),
+            "B shows in-place confirmation for custom stop+approve link",
+            10_000,
+        );
+        const confirmCardText = await inPage<string>(
+            pageB,
+            `return JSON.stringify(document.querySelector(".peer-pending-card")?.textContent || "")`,
+        );
+
+        assert.doesNotMatch(confirmCardText, /read-only/i);
+        assert.match(confirmCardText, /stop, and archive/i);
+        assert.match(confirmCardText, /Lancet Guard approvals/i);
+
+        // Confirm on B -> A must AUTOMATICALLY recover past the 2 transient failures and reach Ready with ZERO clicks!
+        await clickButtonIn(pageB, ".peer-pending-card", "Confirm fingerprint");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageA,
+                    `const card = document.querySelector(".machines-sheet [data-peer-link]");
+                     return JSON.stringify(Boolean(card && card.textContent.includes("Ready")));`,
+                ),
+            "A automatically recovers from transient failures and reaches Ready without manual click",
+            20_000,
+        );
+        const cardTextA = await inPage<string>(
+            pageA,
+            `return JSON.stringify(document.querySelector(".machines-sheet [data-peer-link]")?.textContent || "")`,
+        );
+
+        assert.doesNotMatch(
+            cardTextA,
+            /read-only/i,
+            "Machines card must not mislabel stop+approve as Read-only",
+        );
+        assert.match(cardTextA, /Stop & archive/i);
+        assert.match(cardTextA, /Owner approvals/i);
+
+        // 3. Terminal trust/identity mismatch: stops immediately after 1 probe, NEVER polls forever, NEVER Ready!
+        const offer2 = nodeB.app.peerService()!.createPairingOffer({
+            endpoint: nodeB.base,
+            ceiling: {
+                scopes: ["list", "read"],
+                reach: "all",
+                folders: [],
+                models: [],
+                maxSpendUsd: null,
+                maxRunningSessions: 4,
+                maxStartsPerHour: 20,
+                maxMessagesPerHour: 120,
+                allowAgents: false,
+            },
+        });
+
+        await pageA.evaluate(`
+            window.__transientMode = "trust-mismatch";
+            window.__trProbeCalls = 0;
+        `);
+        await clickButtonIn(pageA, ".machines-sheet", "Connect to a Pi Pocket");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageA,
+                    `return JSON.stringify(document.querySelector(".peer-subview textarea") !== null)`,
+                ),
+            "A connect view loaded for trust-mismatch test",
+            10_000,
+        );
+        await pageA.evaluate(`
+            const ta = document.querySelector(".peer-subview textarea");
+            ta.value = ${JSON.stringify(offer2.pairingString)};
+            ta.dispatchEvent(new Event("input", { bubbles: true }));
+        `);
+        await clickButtonIn(pageA, ".peer-subview", "Connect");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageA,
+                    `return JSON.stringify(document.querySelector('[data-peer-trust-error="true"]') !== null)`,
+                ),
+            "A stops immediately on terminal trust/identity mismatch",
+            10_000,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 2500));
+        const trustAudit = await inPage<{
+            probeCalls: number;
+            hasCheckNow: boolean;
+            hasWaiting: boolean;
+            text: string;
+        }>(
+            pageA,
+            `const sub = document.querySelector(".peer-subview");
+             const buttons = [...(sub?.querySelectorAll("button") ?? [])].map((b) => b.textContent.trim());
+             return JSON.stringify({
+                 probeCalls: window.__trProbeCalls ?? 0,
+                 hasCheckNow: buttons.includes("Check now"),
+                 hasWaiting: sub?.querySelector('[data-peer-waiting-ready="true"]') !== null,
+                 text: sub?.querySelector('[data-peer-trust-error="true"]')?.textContent || "",
+             });`,
+        );
+
+        assert.equal(
+            trustAudit.probeCalls,
+            1,
+            "trust/identity mismatch must NOT retry as transient",
+        );
+        assert.equal(trustAudit.hasWaiting, false);
+        assert.equal(trustAudit.hasCheckNow, false);
+        assert.match(trustAudit.text, /Verification stopped/i);
     },
 );

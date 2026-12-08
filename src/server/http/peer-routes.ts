@@ -112,6 +112,7 @@ const PUBLIC_PEER_ERROR_MESSAGES: Readonly<Record<PeerProtocolErrorCode, string>
     PAIRING_CAPACITY: "Too many active pairing offers.",
     PENDING_CONFIRMATION_NOT_FOUND: "Pending confirmation not found.",
     PENDING_CONFIRMATION_EXPIRED: "Pending confirmation expired.",
+    PAIRING_REJECTED: "Pairing request was declined by the peer's owner.",
     RESPONSE_MISMATCH: "Peer response mismatch.",
     CEILING_WIDENING: "Peer ceiling cannot be widened.",
     CAPABILITY_REQUIRED: "Required peer capability is missing.",
@@ -1341,6 +1342,51 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                 op: spec.op,
             });
         } catch (error) {
+            if (
+                spec.op === "peer.probe" &&
+                error instanceof PeerProtocolError &&
+                error.code === "INVALID_SIGNATURE"
+            ) {
+                try {
+                    const rejectedProbe = service.verifyRejectedPairingProbe({
+                        method: spec.method,
+                        path: spec.path,
+                        query: rawQuery,
+                        headers: request.headers,
+                        rawBody,
+                        maxBodyBytes: spec.maxBodyBytes,
+                    });
+
+                    if (rejectedProbe !== undefined) {
+                        const bytes = Buffer.from(
+                            JSON.stringify({
+                                error: publicPeerErrorMessage("PAIRING_REJECTED"),
+                                code: "PAIRING_REJECTED",
+                            }),
+                            "utf8",
+                        );
+                        const signed = service.signIncomingResponse({
+                            callerPeerId: rejectedProbe.verified.callerPeerId,
+                            linkId: rejectedProbe.rejected.linkId,
+                            requestNonce: rejectedProbe.verified.nonce,
+                            method: spec.method,
+                            path: spec.path,
+                            status: 403,
+                            rawBody: bytes,
+                        });
+
+                        return sendRawJson(response, 403, bytes, signed.headers);
+                    }
+                } catch (rejectedError) {
+                    if (rejectedError instanceof PeerProtocolError) {
+                        return sendPeerJson(response, rejectedError.status, {
+                            error: publicPeerErrorMessage(rejectedError.code),
+                            code: rejectedError.code,
+                        });
+                    }
+                }
+            }
+
             if (error instanceof PeerProtocolError) {
                 return sendPeerJson(
                     response,

@@ -3,6 +3,18 @@
 // remote peer origin directly from the browser (all traffic goes through A's `/api/peers/*` routes).
 import { api } from "./api-client.js";
 import { onPageVisibility, pageVisible } from "./host.js";
+export {
+    classifyAutoProbeError,
+    classifyAutoProbeResult,
+    formatPeerGrantCardLine,
+    formatPeerGrantSummary,
+    formatUsd,
+    PEER_AUTO_PROBE_DEADLINE_MS,
+    PEER_AUTO_PROBE_MAX_ATTEMPTS,
+    PEER_AUTO_PROBE_MAX_TRANSIENT_ERRORS,
+    PEER_AUTO_PROBE_PENDING_DELAYS_MS,
+    PEER_AUTO_PROBE_TRANSIENT_DELAYS_MS,
+} from "./peers-summary.js";
 import { clearWorkspaceReadCaches, store, uid } from "./store-state.js";
 
 /** Shell-equivalent trust warning required on both B offer and A connect pairing forms (§A, §G). */
@@ -185,15 +197,6 @@ export function isAmbiguousPeerMutationError(error) {
     );
 }
 
-/** Format a USD spend value cleanly without ever confusing null/unavailable with `$0.00`. */
-export function formatUsd(amount) {
-    if (typeof amount !== "number" || !Number.isFinite(amount)) {
-        return "—";
-    }
-
-    return `$${amount.toFixed(2)}`;
-}
-
 /** Human-readable badge text for a peer link relay state. */
 export function peerStateLabel(state) {
     switch (state) {
@@ -291,7 +294,8 @@ export const peersApi = {
             endpoint,
             allowTlsTerminatingTunnel,
         }),
-    probeOutgoing: (linkId) => api(`peers/outgoing/${encodeURIComponent(linkId)}/probe`, {}),
+    probeOutgoing: (linkId, options) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/probe`, {}, options),
     unlinkOutgoing: (linkId) => api(`peers/outgoing/${encodeURIComponent(linkId)}/unlink`, {}),
     statuses: (options) => api("peers/outgoing/status", undefined, options),
     allSessions: (options) => api("peers/outgoing/sessions", undefined, options),

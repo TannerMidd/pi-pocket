@@ -78,6 +78,7 @@ import {
     type PairResponsePayload,
     type ParsedPairingString,
     type PendingPairingConfirmation,
+    type RejectedPairingConfirmation,
     type VerifiedPairingResult,
 } from "./pairing.ts";
 import { DurableReplayStore, peerReplayPath } from "./replay-store.ts";
@@ -1713,6 +1714,79 @@ export class PeerService {
             }
 
             throw error;
+        }
+    }
+
+    /**
+     * Identity-bound check ONLY for `POST /peer/v1/probe` after `LINK_NOT_FOUND`: verifies that
+     * the exact redeeming peer proved its Ed25519 key (with replay protection and `role: "person"`)
+     * for a recently owner-rejected pending pairing. Returns `undefined` on ANY mismatch or failure
+     * so unauthenticated callers or other machines never get a rejection or link-discovery oracle.
+     */
+    verifyRejectedPairingProbe(input: Omit<VerifyServiceRequestInput, "allowAgentRole" | "op">):
+        | {
+              readonly verified: VerifiedPeerRequest;
+              readonly rejected: RejectedPairingConfirmation;
+          }
+        | undefined {
+        if (input.method !== "POST" || input.path !== "/peer/v1/probe") {
+            return undefined;
+        }
+
+        const state = this.#requireHealthy();
+        const linkId = safeHeaderLinkId(input.headers);
+
+        if (linkId === undefined) {
+            return undefined;
+        }
+
+        const rejected = state.pairing.getRejectedConfirmation(linkId);
+
+        if (rejected === undefined) {
+            return undefined;
+        }
+
+        try {
+            const verified = verifyPeerRequest({
+                method: input.method,
+                path: input.path,
+                query: input.query,
+                headers: input.headers,
+                rawBody: input.rawBody,
+                expectedTargetPeerId: state.identity.id,
+                resolveLink: (requestedLinkId) =>
+                    requestedLinkId === rejected.linkId
+                        ? {
+                              callerPeerId: rejected.callerPeerId,
+                              callerPublicKey: rejected.callerPublicKey,
+                              allowAgents: false,
+                          }
+                        : undefined,
+                replayCache: state.replay,
+                maxBodyBytes: input.maxBodyBytes,
+                allowAgentRole: false,
+            });
+
+            this.#auditOrFault(state, {
+                event: "request.refused",
+                op: "peer.probe",
+                direction: "incoming",
+                linkId: rejected.linkId,
+                peerId: rejected.callerPeerId,
+                role: verified.role,
+                method: "POST",
+                code: "PAIRING_REJECTED",
+            });
+
+            return { verified, rejected };
+        } catch (error) {
+            if (isStorageFailure(error)) {
+                this.#latchFault("Peer storage fault during rejected pairing probe verification.");
+
+                throw error;
+            }
+
+            return undefined;
         }
     }
 
