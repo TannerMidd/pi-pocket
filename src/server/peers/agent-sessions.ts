@@ -148,7 +148,7 @@ export interface PeerAgentStartRequest {
     readonly signal?: AbortSignal;
     /** Optional hook invoked ONLY for a genuinely fresh non-replay call (e.g. PiP hourly cap). */
     readonly onBeforeFreshCall?: () => void;
-    /** Optional transactional guard invoked inside Commit 1 BEFORE persisting the pending receipt. */
+    /** Optional transactional guard invoked inside Commit 1 BEFORE dispatching any non-completed start (fresh reservation or pending retry; skipped on completed replays). */
     readonly onBeforeReserveInTx?: (tx: Tx) => Promise<void>;
     /** Optional transactional callback invoked inside Commit 2 when persisting the owned proxy. */
     readonly onCommitInTx?: (tx: Tx, proxyAddress: string) => Promise<void>;
@@ -1622,6 +1622,8 @@ export class PeerAgentSessionsService {
                 if (existing.status === "completed" && existing.result?.op === "start") {
                     return { kind: "replayed" as const, result: { ...existing.result } };
                 }
+
+                await request.onBeforeReserveInTx?.(tx);
 
                 return {
                     kind: "send" as const,

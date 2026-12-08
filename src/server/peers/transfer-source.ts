@@ -55,12 +55,14 @@ import {
 import {
     COMMAND_ENTRY,
     CONTEXT_BLOCK,
+    extractUserHeader,
     FILE_BLOCK,
     FROM_PI_ENTRY,
-    FROM_PREFIX,
     NOTE_ENTRY,
+    readInputStamp,
     SHELL_ENTRY,
     splitAttachments,
+    STAMPED_INPUT,
     TURN_NOTE_ENTRY,
     UPLOAD_INPUT,
 } from "../entry-format.ts";
@@ -1377,6 +1379,7 @@ function extractPortableTextEntry(
 
     switch (raw.kind) {
         case UPLOAD_INPUT:
+        case STAMPED_INPUT:
 
         case "pi.user": {
             const content = message?.content;
@@ -1433,7 +1436,7 @@ function extractPortableTextEntry(
                 rawText = textParts.join("\n");
             }
 
-            const stripped = rawText.replace(FROM_PREFIX, "");
+            const stripped = extractUserHeader(rawText, { stamp: readInputStamp(raw) }).text;
             const [written, attachmentBlock] = splitAttachments(stripped);
 
             if (attachmentBlock !== undefined) {

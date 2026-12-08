@@ -25,11 +25,13 @@ import type { PeerCallerRole } from "./wire.ts";
 import {
     COMMAND_ENTRY,
     CONTEXT_BLOCK,
+    extractUserHeader,
     FILE_BLOCK,
-    FROM_PREFIX,
     NOTE_ENTRY,
+    readInputStamp,
     SHELL_ENTRY,
     splitAttachments,
+    STAMPED_INPUT,
     UPLOAD_INPUT,
 } from "../entry-format.ts";
 import {
@@ -366,6 +368,7 @@ export function projectRawEntryToPeer(
 
     switch (raw.kind) {
         case UPLOAD_INPUT:
+        case STAMPED_INPUT:
 
         case "pi.user": {
             const content = message?.content;
@@ -411,7 +414,7 @@ export function projectRawEntryToPeer(
 
             // Strip sender prefix and server-generated attachment path list (both relative and absolute)
             // while preserving ordinary user-written discussion of paths as plain text.
-            const stripped = rawText.replace(FROM_PREFIX, "");
+            const stripped = extractUserHeader(rawText, { stamp: readInputStamp(raw) }).text;
             const [written, attachmentBlock] = splitAttachments(stripped);
             const { text, truncated } = sanitizePeerPlainText(
                 written.trim(),
