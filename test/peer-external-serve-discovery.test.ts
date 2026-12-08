@@ -33,6 +33,7 @@ import {
     createNodePeerTransport,
     DEFAULT_LOCAL_PEER_CAPABILITIES,
     discoverExternalTailscaleServe,
+    EXTERNAL_SERVE_FORCE_REFRESH_MIN_INTERVAL_MS,
     EXTERNAL_SERVE_MAX_PENDING_PROBES,
     EXTERNAL_SERVE_MAX_PROBE_PROOF_TTL_MS,
     EXTERNAL_SERVE_MAX_PROBES,
@@ -1078,6 +1079,110 @@ describe("3. 3-tier FCrDNS resolution, stale PTR rejection, and PTR bounds", () 
             coordinator.clear();
             server.closeAllConnections();
             await new Promise<void>((resolve) => server.close(() => resolve()));
+        }
+    });
+
+    test("incremental scheduling: working IPv4 candidate succeeds over real TLS with 0 slow IPv6 DNS calls, and failed-first IPv4 falls through to working IPv6", async () => {
+        const srv = await startDescriptorHttpsServer();
+        const rejectCert = pki.issueLeafCert("reject-first-v4", "bad-v4.tail-test.ts.net");
+        const badServer = createHttpsServer(
+            { key: rejectCert.key, cert: rejectCert.cert },
+            (_req, res) => {
+                res.writeHead(404);
+                res.end();
+            },
+        );
+
+        await new Promise<void>((resolve) => badServer.listen(0, "127.0.0.1", resolve));
+
+        const badPort = (badServer.address() as { port: number }).port;
+
+        try {
+            // Case A: working IPv4 candidate + hanging IPv6 DNS -> succeeds immediately with 0 IPv6 DNS calls.
+            let ipv6DnsCalls = 0;
+            const foundFast = await discoverExternalTailscaleServe(
+                {
+                    expectedIdentity: srv.identity,
+                    beginSelfProbeAttempt: srv.beginSelfProbeAttempt,
+                },
+                {
+                    networkInterfaces: () => ({
+                        tailscale0: [iface4("100.64.44.1"), iface6("fd7a:115c:a1e0::4401")],
+                    }),
+                    osLookupService: async (addr) => {
+                        if (addr.includes(":")) {
+                            ipv6DnsCalls += 1;
+
+                            return await new Promise(() => {});
+                        }
+
+                        return { hostname: host, service: "https" };
+                    },
+                    osForwardLookup: async (name, family) =>
+                        name === host && family === 4 ? ["100.64.44.1"] : [],
+                    systemReverse: async () => [],
+                    systemForward: async () => [],
+                    tailscaleReverse: async () => [],
+                    tailscaleForward: async () => [],
+                    ca: pki.caCertPem,
+                    connectOverride: () => ({ address: "127.0.0.1", family: 4, port: srv.port }),
+                },
+            );
+
+            assert.equal(foundFast?.url, `https://${host}`);
+            assert.equal(ipv6DnsCalls, 0);
+            assert.equal(srv.coordinator.pendingCount, 0);
+
+            // Case B: IPv4 candidate fails real TLS probe -> falls through to viable IPv6 candidate and disposes every attempt.
+            const probedHosts: string[] = [];
+            const foundFallback = await discoverExternalTailscaleServe(
+                {
+                    expectedIdentity: srv.identity,
+                    beginSelfProbeAttempt: srv.beginSelfProbeAttempt,
+                },
+                {
+                    networkInterfaces: () => ({
+                        tailscale0: [iface4("100.64.44.2"), iface6("fd7a:115c:a1e0::4402")],
+                    }),
+                    osLookupService: async (addr) =>
+                        addr === "100.64.44.2"
+                            ? { hostname: "bad-v4.tail-test.ts.net", service: "https" }
+                            : { hostname: host, service: "https" },
+                    osForwardLookup: async (name, family) => {
+                        if (name === "bad-v4.tail-test.ts.net" && family === 4) {
+                            return ["100.64.44.2"];
+                        }
+
+                        if (name === host && family === 6) {
+                            return ["fd7a:115c:a1e0::4402"];
+                        }
+
+                        return [];
+                    },
+                    systemReverse: async () => [],
+                    systemForward: async () => [],
+                    tailscaleReverse: async () => [],
+                    tailscaleForward: async () => [],
+                    ca: pki.caCertPem,
+                    connectOverride: (target) => {
+                        probedHosts.push(target.hostname);
+
+                        return {
+                            address: "127.0.0.1",
+                            family: 4,
+                            port: target.hostname === host ? srv.port : badPort,
+                        };
+                    },
+                },
+            );
+
+            assert.equal(foundFallback?.url, `https://${host}`);
+            assert.deepEqual(probedHosts, ["bad-v4.tail-test.ts.net", host]);
+            assert.equal(srv.coordinator.pendingCount, 0);
+        } finally {
+            badServer.closeAllConnections();
+            await new Promise<void>((resolve) => badServer.close(() => resolve()));
+            await srv.close();
         }
     });
 });
@@ -2327,8 +2432,18 @@ describe("6. Cache, staleness, single-flight, configured bypass, and owner isola
             assert.equal(lookupCalls, 2);
             assert.equal(proxy.recorded.length, 2);
 
-            // 5. Re-establish positive cache, then stop backend (`null`) and verify TTL expiry clears stale cache.
+            // 4b. Immediate repeated `?refresh=1` burst within forced-refresh cooldown returns cached negative result with 0 extra probes.
             proxy.setTargetPort(httpB.port);
+
+            const throttledNegative = await fetchApiPeers(httpB.baseUrl, ownerCookie, "?refresh=1");
+
+            assert.equal(throttledNegative.status, 200);
+            assert.equal(throttledNegative.body.pairingDefaults?.endpoint, null);
+            assert.equal(lookupCalls, 2);
+            assert.equal(proxy.recorded.length, 2);
+
+            // 5. Advance past forced-refresh cooldown -> `?refresh=1` recovers to positive endpoint.
+            fakeNow += EXTERNAL_SERVE_FORCE_REFRESH_MIN_INTERVAL_MS;
 
             const rewarmed = await fetchApiPeers(httpB.baseUrl, ownerCookie, "?refresh=1");
 
@@ -2338,18 +2453,52 @@ describe("6. Cache, staleness, single-flight, configured bypass, and owner isola
 
             proxy.setTargetPort(null);
 
+            // Immediate repeated `?refresh=1` burst on positive cache also returns cached positive endpoint with 0 extra probes.
+            const throttledPositive = await fetchApiPeers(httpB.baseUrl, ownerCookie, "?refresh=1");
+
+            assert.equal(
+                throttledPositive.body.pairingDefaults?.endpoint?.url,
+                `https://${hostname}`,
+            );
+            assert.equal(lookupCalls, 3);
+            assert.equal(proxy.recorded.length, 3);
+
             // Still cached before TTL expires.
             const stillCached = await fetchApiPeers(httpB.baseUrl, ownerCookie);
 
             assert.equal(stillCached.body.pairingDefaults?.endpoint?.url, `https://${hostname}`);
             assert.equal(lookupCalls, 3);
 
-            // Advance fake clock past positive TTL -> re-verifies and returns null.
+            // Advance fake clock past positive TTL -> mixed concurrent ordinary + `?refresh=1` coalesce into 1 run.
             fakeNow += EXTERNAL_SERVE_POSITIVE_CACHE_TTL_MS + 1;
 
-            const expired = await fetchApiPeers(httpB.baseUrl, ownerCookie);
+            let releaseMixedHold!: () => void;
+
+            holdLookup = new Promise<void>((resolve) => {
+                releaseMixedHold = resolve;
+            });
+            const mixedLookupStarted = new Promise<void>((resolve) => {
+                lookupStartedResolve = resolve;
+            });
+
+            const ordinaryExpiredPromise = fetchApiPeers(httpB.baseUrl, ownerCookie);
+
+            await mixedLookupStarted;
+
+            const forcedJoinPromise = fetchApiPeers(httpB.baseUrl, ownerCookie, "?refresh=1");
+
+            await new Promise((resolve) => setTimeout(resolve, 40));
+
+            holdLookup = null;
+            releaseMixedHold();
+
+            const [expired, forcedJoin] = await Promise.all([
+                ordinaryExpiredPromise,
+                forcedJoinPromise,
+            ]);
 
             assert.equal(expired.body.pairingDefaults?.endpoint, null);
+            assert.equal(forcedJoin.body.pairingDefaults?.endpoint, null);
             assert.equal(lookupCalls, 4);
             assert.equal(proxy.recorded.length, 4);
 

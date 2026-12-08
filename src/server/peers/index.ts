@@ -620,11 +620,14 @@ export {
     type ResolveDefaultPeerModelPolicyInput,
 } from "./pairing-defaults.ts";
 export {
+    BoundedOsLookupGate,
     canonicalizeIpAddress,
     discoverExternalTailscaleServe,
     EXTERNAL_SERVE_DNS_TIMEOUT_MS,
+    EXTERNAL_SERVE_FORCE_REFRESH_MIN_INTERVAL_MS,
     EXTERNAL_SERVE_MAX_CANDIDATES,
     EXTERNAL_SERVE_MAX_OVERLAY_ADDRESSES,
+    EXTERNAL_SERVE_MAX_PENDING_OS_LOOKUPS,
     EXTERNAL_SERVE_MAX_PENDING_PROBES,
     EXTERNAL_SERVE_MAX_PROBE_PROOF_TTL_MS,
     EXTERNAL_SERVE_MAX_PROBES,

@@ -8813,6 +8813,7 @@ export class PocketApp {
         }
 
         if (event.kind === "service.disabled") {
+            this.#peerExternalServeDiscovery.invalidate();
             this.#peerEvents?.dispose();
             this.#peerEvents = undefined;
             this.#peerApprovals?.dispose();
@@ -8842,6 +8843,7 @@ export class PocketApp {
         }
 
         if (event.kind === "service.faulted") {
+            this.#peerExternalServeDiscovery.invalidate();
             this.#peerEvents?.abortAllPollers();
             this.#peerApprovals?.dispose();
             this.#peerApprovals = undefined;

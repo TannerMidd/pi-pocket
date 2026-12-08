@@ -34,6 +34,7 @@ import { createHandler } from "../src/server/http.ts";
 import {
     createNodePeerTransport,
     DEFAULT_LOCAL_PEER_CAPABILITIES,
+    EXTERNAL_SERVE_FORCE_REFRESH_MIN_INTERVAL_MS,
     type ExternalServeDiscoveryOptions,
     normalizePeerEndpoint,
     PAIRING_STRING_PREFIX,
@@ -480,6 +481,7 @@ async function startNode(
         folderName?: string;
         displayName: string;
         replyText?: string;
+        now?: () => number;
         peerTransport?: PeerTransport;
         peerExternalServeDiscoveryOptions?: ExternalServeDiscoveryOptions;
     },
@@ -499,6 +501,7 @@ async function startNode(
         log: () => {},
         configureModels: (models) => models.registerNativeProvider(model.provider),
         home,
+        ...(options.now === undefined ? {} : { now: options.now }),
         peerDisplayName: options.displayName,
         peerTransport: options.peerTransport,
         peerExternalServeDiscoveryOptions: options.peerExternalServeDiscoveryOptions ?? {
@@ -1010,10 +1013,12 @@ test(
     async () => {
         const certs = createEphemeralCertBundle("negative", SYNTHETIC_HOST);
         let httpsProxyPort = 0;
+        let clockOffsetMs = 0;
 
         const nodeB = await startNode("neg-b", {
             folderName: "Pocket-work",
             displayName: "macbook",
+            now: () => Date.now() + clockOffsetMs,
             peerExternalServeDiscoveryOptions: createSimulatedNonAdminDiscoveryOptions(
                 certs,
                 () => httpsProxyPort,
@@ -1209,9 +1214,10 @@ test(
         );
 
         // Case 2: Re-target proxy back to Pocket B itself, but switch to an untrusted self-signed
-        // TLS certificate -> Refresh -> must STILL fail closed to the exact same fallback UI!
+        // TLS certificate -> advance past forced-refresh cooldown -> Refresh -> must STILL fail closed to the exact same fallback UI!
         httpsProxy.setTargetPort(nodeB.port);
         httpsProxy.useBadCert();
+        clockOffsetMs += EXTERNAL_SERVE_FORCE_REFRESH_MIN_INTERVAL_MS;
 
         await clickButtonIn(pageB, ".peer-subview", "Back");
 
@@ -1306,6 +1312,7 @@ test(
         let concurrentOrdinaryHits = 0;
 
         httpsProxy.useValidCert();
+        clockOffsetMs += EXTERNAL_SERVE_FORCE_REFRESH_MIN_INTERVAL_MS;
         httpsProxy.setRequestOverride(async (req, res) => {
             if (req.method === "GET" && req.url === "/peer/v1/descriptor") {
                 staticReplayHits += 1;
@@ -1424,6 +1431,7 @@ test(
         httpsProxy.setRequestOverride(null);
         httpsProxy.setTargetPort(nodeB.port);
         httpsProxy.useValidCert();
+        clockOffsetMs += EXTERNAL_SERVE_FORCE_REFRESH_MIN_INTERVAL_MS;
 
         await clickButtonIn(pageB, ".peer-subview", "Back");
 
