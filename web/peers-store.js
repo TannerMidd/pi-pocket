@@ -172,6 +172,35 @@ export function peerStateLabel(state) {
     }
 }
 
+/** Human-readable plain label for a bounded enum-only peer status report. */
+export function formatReportStatusLabel(status, outcome = null, stopBy = null) {
+    if (
+        (status === null || status === undefined || status === "") &&
+        (outcome === null || outcome === undefined || outcome === "")
+    ) {
+        return "No reports yet";
+    }
+
+    const effective = status || outcome;
+
+    switch (effective) {
+        case "working":
+            return "Working";
+        case "waiting":
+            return "Waiting for approval";
+        case "done":
+            return "Done";
+        case "failed":
+            return "Failed";
+        case "aborted":
+            return typeof stopBy === "string" && stopBy !== "" && stopBy !== "unknown"
+                ? `Stopped (${stopBy})`
+                : "Stopped";
+        default:
+            return "Unknown";
+    }
+}
+
 /** True when the current signed-in person is the owner (can open Machines / Peers management). */
 export function isOwner(state = store.state) {
     return state.me?.role === "owner";
@@ -317,6 +346,14 @@ export const peersApi = {
         api(`peers/outgoing/${encodeURIComponent(linkId)}/transfer/confirm`, payload),
     transferReconcile: (linkId, payload) =>
         api(`peers/outgoing/${encodeURIComponent(linkId)}/transfer/reconcile`, payload),
+    getOutgoingReports: (linkId, options) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/reports`, undefined, options),
+    setOutgoingReports: (linkId, enabled) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/reports`, { enabled }),
+    getIncomingReports: (linkId, options) =>
+        api(`peers/links/${encodeURIComponent(linkId)}/reports`, undefined, options),
+    setIncomingReports: (linkId, payload) =>
+        api(`peers/links/${encodeURIComponent(linkId)}/reports`, payload),
 };
 
 export const PENDING_TRANSFER_STORAGE_PREFIX = "pocket.peerTransfer.pending.v1.";
@@ -495,9 +532,13 @@ export async function refreshPeerSessions({ force = false } = {}) {
         );
         const seeded = statuses.map((status) => {
             const prev = existingByLink.get(status.linkId);
+            const reportReceive =
+                status.reportReceive !== undefined
+                    ? status.reportReceive
+                    : (prev?.reportReceive ?? null);
 
             return prev
-                ? { ...prev, peerName: status.peerName, status }
+                ? { ...prev, peerName: status.peerName, status, reportReceive }
                 : {
                       linkId: status.linkId,
                       peerId: status.peerId,
@@ -507,6 +548,7 @@ export async function refreshPeerSessions({ force = false } = {}) {
                       sessions: [],
                       truncated: false,
                       error: null,
+                      reportReceive,
                   };
         });
 
@@ -564,6 +606,38 @@ export async function refreshPeerSessions({ force = false } = {}) {
         if (seq === refreshSeq) {
             scheduleNextRefresh();
         }
+    }
+}
+
+/** Update one link's local reported-status view in memory without dialing the peer. */
+export function setPeerGroupReportReceive(linkId, reportReceive) {
+    const groups = store.state.peersData?.groups;
+
+    if (!Array.isArray(groups) || groups.length === 0) {
+        return;
+    }
+
+    let changed = false;
+    const nextGroups = groups.map((group) => {
+        if (group.linkId !== linkId) {
+            return group;
+        }
+
+        changed = true;
+
+        return {
+            ...group,
+            reportReceive: reportReceive?.enabled === true ? reportReceive : null,
+        };
+    });
+
+    if (changed) {
+        store.set({
+            peersData: {
+                ...store.state.peersData,
+                groups: nextGroups,
+            },
+        });
     }
 }
 

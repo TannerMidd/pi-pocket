@@ -71,6 +71,7 @@ import type {
 import {
     assertPeerModelAllowed,
     assertPeerOriginNoWorkspace,
+    createAppReportSourceAdapter,
     createNodePeerTransport,
     createPeerPrincipal,
     createPeerQueueTask,
@@ -108,6 +109,9 @@ import {
     type PeerRelayLimits,
     PeerRunOutcomesJournal,
     type PeerRunOutcomesOptions,
+    PeerReportsInbox,
+    PeerReportSender,
+    type PeerReportSenderOptions,
     PeerService,
     type PeerServiceTimer,
     type PeerSessionSubject,
@@ -572,6 +576,18 @@ export interface OpenOptions {
     peerDisplayName?: string;
     /** Optional durable B-side peer run-outcomes retention/clock overrides for tests. */
     peerRunOutcomesOptions?: PeerRunOutcomesOptions;
+    /** Optional report-sender timing/cap overrides (primarily for deterministic tests). */
+    peerReportSenderOptions?: Partial<
+        Pick<
+            PeerReportSenderOptions,
+            | "retryBaseMs"
+            | "retryMaxMs"
+            | "maxAttempts"
+            | "maxQueuePerLink"
+            | "timeoutMs"
+            | "onDeliveryEvent"
+        >
+    >;
     /** Optional durable A-side remote worker follower poll/backoff/cutoff overrides for tests. */
     peerWorkerFollowOptions?: PeerWorkerFollowOptions;
     /** Optional A-side pending-call / proxy admission cap overrides for tests. */
@@ -642,6 +658,19 @@ export class PocketApp {
     readonly #peerQueueLimits: PeerQueueLimits;
     readonly #peerDisplayName: string | undefined;
     readonly #peerRunOutcomesOptions: PeerRunOutcomesOptions | undefined;
+    readonly #peerReportSenderOptions:
+        | Partial<
+              Pick<
+                  PeerReportSenderOptions,
+                  | "retryBaseMs"
+                  | "retryMaxMs"
+                  | "maxAttempts"
+                  | "maxQueuePerLink"
+                  | "timeoutMs"
+                  | "onDeliveryEvent"
+              >
+          >
+        | undefined;
     #peerFolderBindingsCache: ReadonlyMap<string, string> | undefined;
     #peerClient: PeerClient | undefined;
     readonly peerAgentRead = new PeerAgentReadService(this);
@@ -649,6 +678,8 @@ export class PocketApp {
     #peerEvents: PeerEventFeed | undefined;
     #peerApprovals: PeerApprovalsBridge | undefined;
     #peerRunOutcomes: PeerRunOutcomesJournal | undefined;
+    #peerReportsInbox: PeerReportsInbox | undefined;
+    #peerReportSender: PeerReportSender | undefined;
     /** Active `LiveDoc.run.inputs` submission IDs tracked per busy conversation for durable run-end journaling. */
     readonly #activeRunSubmissions = new Map<ConversationId, readonly string[]>();
     /** Lazily constructed internal B-side human peer start/message delivery adapter (no live HTTP route yet). */
@@ -922,6 +953,7 @@ export class PocketApp {
         this.#peerQueueLimits = resolvePeerQueueLimits(options.peerQueueLimits);
         this.#peerDisplayName = options.peerDisplayName;
         this.#peerRunOutcomesOptions = options.peerRunOutcomesOptions;
+        this.#peerReportSenderOptions = options.peerReportSenderOptions;
         this.peerAgentSessions = new PeerAgentSessionsService(
             this,
             options.peerAgentSessionsLimits,
@@ -1354,13 +1386,16 @@ export class PocketApp {
 
         if (this.config.peersEnabled) {
             try {
-                this.#ensurePeerService().enable();
+                const service = this.#ensurePeerService();
+
+                service.enable();
                 this.#peerEvents = new PeerEventFeed(this);
                 this.#peerApprovals = new PeerApprovalsBridge(this);
                 this.#peerRunOutcomes = new PeerRunOutcomesJournal(
                     this,
                     this.#peerRunOutcomesOptions,
                 );
+                this.#startPeerReports(service);
                 this.#peersStartupError = undefined;
             } catch (error) {
                 this.#peerEvents?.dispose();
@@ -1369,6 +1404,7 @@ export class PocketApp {
                 this.#peerApprovals = undefined;
                 this.#peerRunOutcomes?.dispose();
                 this.#peerRunOutcomes = undefined;
+                this.#disposePeerReports();
                 this.#peersStartupError = describe(error);
                 this.#log(`Peers failed to start: ${this.#peersStartupError}`);
             }
@@ -7202,6 +7238,16 @@ export class PocketApp {
         return this.peersEnabled ? this.#peerRunOutcomes : undefined;
     }
 
+    /** Active A-side persisted report inbox when Peers is enabled, or `undefined` when off. */
+    peerReportsInbox(): PeerReportsInbox | undefined {
+        return this.peersEnabled ? this.#peerReportsInbox : undefined;
+    }
+
+    /** Active B-side opt-in report sender when Peers is enabled, or `undefined` when off. */
+    peerReportSender(): PeerReportSender | undefined {
+        return this.peersEnabled ? this.#peerReportSender : undefined;
+    }
+
     /** Immutable `peerOrigin` stamp for a session, its subagents, or any fork/linked ancestor. */
     peerOriginOf(id: ConversationId): PeerOrigin | undefined {
         const root = this.rootOf(id);
@@ -7814,6 +7860,7 @@ export class PocketApp {
         this.#peerApprovals = new PeerApprovalsBridge(this);
         this.#peerRunOutcomes?.dispose();
         this.#peerRunOutcomes = new PeerRunOutcomesJournal(this, this.#peerRunOutcomesOptions);
+        this.#startPeerReports(service);
 
         if (this.harness !== undefined) {
             void this.#peerRunOutcomes.loadAndRecover().catch(() => {});
@@ -8160,6 +8207,7 @@ export class PocketApp {
             this.#peerApprovals = undefined;
             this.#peerRunOutcomes?.dispose();
             this.#peerRunOutcomes = undefined;
+            this.#disposePeerReports();
             this.#peerClient?.clearCaches();
             this.peerAgentRead.clear();
             this.#peers?.disable();
@@ -8279,6 +8327,8 @@ export class PocketApp {
             this.#peerApprovals = undefined;
             this.#peerRunOutcomes?.dispose();
             this.#peerRunOutcomes = undefined;
+            this.#peerReportSender?.handleLifecycleEvent(event);
+            this.#disposePeerReports();
             void this.#trackPeerLifecycleOp(async () => {
                 if (this.peersEnabled || this.#peers?.generation !== event.generation) {
                     return;
@@ -8304,6 +8354,8 @@ export class PocketApp {
             this.#peerApprovals?.dispose();
             this.#peerApprovals = undefined;
             this.#peerRunOutcomes?.abortAllPollers();
+            this.#peerReportSender?.handleLifecycleEvent(event);
+            this.#disposePeerReports();
             void this.#trackPeerLifecycleOp(async () => {
                 if (
                     this.#peers?.generation !== event.generation ||
@@ -8334,6 +8386,7 @@ export class PocketApp {
             this.#peerEvents?.abortLinkPollers(event.linkId);
             this.#peerApprovals?.invalidateLink(event.linkId);
             this.#peerRunOutcomes?.abortLinkPollers(event.linkId);
+            this.#peerReportSender?.handleLifecycleEvent(event);
 
             if (!this.#explicitPeerLifecycleLinks.has(event.linkId)) {
                 void this.#trackPeerLifecycleOp(async () => {
@@ -8356,6 +8409,7 @@ export class PocketApp {
             this.#peerEvents?.abortLinkPollers(event.linkId);
             this.#peerApprovals?.invalidateLink(event.linkId);
             this.#peerRunOutcomes?.abortLinkPollers(event.linkId);
+            this.#peerReportSender?.handleLifecycleEvent(event);
 
             if (!this.#inExplicitPeerExpiry) {
                 void this.#trackPeerLifecycleOp(async () => {
@@ -8373,7 +8427,41 @@ export class PocketApp {
                     }
                 });
             }
+
+            return;
         }
+
+        if (event.kind === "outgoing.revoked" || event.kind === "outgoing.expired") {
+            this.#peerReportsInbox?.purgeLink(event.linkId);
+        }
+    }
+
+    #startPeerReports(service: PeerService): void {
+        this.#disposePeerReports();
+
+        const localPeerId = service.publicIdentity().id;
+
+        this.#peerReportsInbox = new PeerReportsInbox({
+            dataDir: this.dataDir,
+            localPeerId,
+            clock: { now: () => this.now() },
+        });
+        this.#peerReportSender = new PeerReportSender({
+            dataDir: this.dataDir,
+            service,
+            transport: this.#peerTransport ?? createNodePeerTransport(),
+            source: createAppReportSourceAdapter(this),
+            clock: { now: () => this.now() },
+            timers: this.#peerTimers,
+            ...this.#peerReportSenderOptions,
+        });
+    }
+
+    #disposePeerReports(): void {
+        this.#peerReportSender?.dispose();
+        this.#peerReportSender = undefined;
+        this.#peerReportsInbox?.dispose();
+        this.#peerReportsInbox = undefined;
     }
 
     #ensurePeerService(): PeerService {
@@ -8460,6 +8548,7 @@ export class PocketApp {
             await this.#peerRunOutcomes?.flushPendingWrites();
             this.#peerRunOutcomes?.dispose();
             this.#peerRunOutcomes = undefined;
+            this.#disposePeerReports();
             this.#peerClient?.clearCaches();
             this.peerAgentRead.clear();
             this.#peers?.dispose();

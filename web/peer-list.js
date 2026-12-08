@@ -3,6 +3,7 @@
 import { useState } from "preact/hooks";
 import {
     allRelayedSessions,
+    formatReportStatusLabel,
     openPeerSession,
     peersApi,
     peersRelayActive,
@@ -147,6 +148,30 @@ function PeerSessionRow({ session, showPeerBadge = true }) {
     </div>`;
 }
 
+function ReportedStatusStrip({ linkId, reportReceive }) {
+    if (reportReceive?.enabled !== true) {
+        return null;
+    }
+
+    const latest = reportReceive.latest ?? null;
+
+    return html`<div class="peer-details-box small" data-peer-list-reported=${linkId}>
+        <div>
+            <strong>Reported status (not live control)</strong>
+        </div>
+        ${
+            latest !== null
+                ? html`<div>
+                      <span>
+                          ${`Session #${latest.sessionId} · ${formatReportStatusLabel(latest.status, latest.outcome, latest.stopBy)}`}
+                      </span>
+                      <span class="muted">${` · ${timeAgo(latest.receivedAt)}`}</span>
+                  </div>`
+                : html`<div class="muted">No reports received yet (status unknown)</div>`
+        }
+    </div>`;
+}
+
 /** Per-peer sections shown in Recent / Folders / Archived / Search views of SessionList. */
 export function PeerSessionSections({ tab, needle = "", archived = false }) {
     const [probingId, setProbingId] = useState(null);
@@ -250,21 +275,30 @@ export function PeerSessionSections({ tab, needle = "", archived = false }) {
                     </button>
                 </div>
                 ${troubledPeers.map(
-                    (group) => html`<div key=${group.linkId} class="peer-offline-row small">
-                        <span>
-                            <strong>${group.peerName}</strong>
-                            <span class=${`peer-pill state-${group.status?.state ?? "offline"}`}>
-                                ${peerStateLabel(group.status?.state)}
+                    (group) => html`<div key=${group.linkId}>
+                        <div class="peer-offline-row small">
+                            <span>
+                                <strong>${group.peerName}</strong>
+                                <span class=${`peer-pill state-${group.status?.state ?? "offline"}`}>
+                                    ${peerStateLabel(group.status?.state)}
+                                </span>
                             </span>
-                        </span>
-                        <button
-                            type="button"
-                            class="button small"
-                            disabled=${probingId === group.linkId}
-                            onClick=${() => void handleProbe(group.linkId)}
-                        >
-                            ${probingId === group.linkId ? "Probing…" : "Probe"}
-                        </button>
+                            <button
+                                type="button"
+                                class="button small"
+                                disabled=${probingId === group.linkId}
+                                onClick=${() => void handleProbe(group.linkId)}
+                            >
+                                ${probingId === group.linkId ? "Probing…" : "Probe"}
+                            </button>
+                        </div>
+                        ${
+                            group.reportReceive?.enabled === true &&
+                            html`<${ReportedStatusStrip}
+                                linkId=${group.linkId}
+                                reportReceive=${group.reportReceive}
+                            />`
+                        }
                     </div>`,
                 )}
             </section>`
@@ -357,6 +391,14 @@ export function PeerSessionSections({ tab, needle = "", archived = false }) {
                         >
                             ${sandboxDenialReason}
                         </div>`
+                    }
+                    ${
+                        (!group.ok || state !== "ready") &&
+                        group.reportReceive?.enabled === true &&
+                        html`<${ReportedStatusStrip}
+                            linkId=${group.linkId}
+                            reportReceive=${group.reportReceive}
+                        />`
                     }
                     ${
                         !group.ok

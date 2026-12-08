@@ -40,6 +40,8 @@ import {
     MAX_PEER_DISCOVERY_RESPONSE_BYTES,
     MAX_PEER_MESSAGE_BODY_BYTES,
     MAX_PEER_MUTATION_RESPONSE_BYTES,
+    MAX_PEER_REPORT_ACK_BYTES,
+    MAX_PEER_REPORT_BODY_BYTES,
     MAX_PEER_RESPONSE_HEADER_BYTES,
     MAX_PEER_SPEND_RESPONSE_BYTES,
     MAX_PEER_START_BODY_BYTES,
@@ -70,7 +72,8 @@ export type PeerWireOperation =
     | "sessions.archive"
     | "sessions.transfer"
     | "approvals.list"
-    | "approvals.decide";
+    | "approvals.decide"
+    | "reports.deliver";
 
 interface WireOperationSpec {
     readonly method: PeerHttpMethod;
@@ -214,6 +217,13 @@ export const PEER_WIRE_OPERATIONS: Readonly<Record<PeerWireOperation, WireOperat
             allowQuery: false,
             maxRequestBytes: MAX_PEER_APPROVAL_ANSWER_BYTES,
             maxResponseBytes: MAX_PEER_APPROVAL_DECIDE_RESPONSE_BYTES,
+        }),
+        "reports.deliver": Object.freeze({
+            method: "POST",
+            path: "/peer/v1/reports",
+            allowQuery: false,
+            maxRequestBytes: MAX_PEER_REPORT_BODY_BYTES,
+            maxResponseBytes: MAX_PEER_REPORT_ACK_BYTES,
         }),
     });
 

@@ -24729,6 +24729,11 @@ button.live-why.open {
     cursor: pointer;
 }
 
+.peer-check-row input {
+    width: auto;
+    flex: 0 0 auto;
+}
+
 .peer-model-list {
     display: flex;
     flex-direction: column;

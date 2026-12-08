@@ -6,6 +6,8 @@
  * enforcement on every non-GET call. Strictly gated to `user.role === "owner"`; responses are
  * `cache-control: no-store` and never leak pairing strings or peer management state to guests.
  */
+import type { PocketApp } from "../app.ts";
+import type { User } from "../config.ts";
 import { HttpError } from "../errors.ts";
 import {
     ceilingFromPreset,
@@ -24,8 +26,10 @@ const PRESETS = new Set<string>(["watch", "orchestrate", "drive"]);
 const OUTGOING_PAIR_KEYS = new Set(["pairingString", "allowTlsTerminatingTunnel", "agentsEnabled"]);
 const OUTGOING_ENDPOINT_KEYS = new Set(["endpoint", "allowTlsTerminatingTunnel"]);
 const OUTGOING_AGENTS_KEYS = new Set(["agentsEnabled"]);
+const OUTGOING_REPORTS_KEYS = new Set(["enabled"]);
 const INCOMING_REVOKE_KEYS = new Set(["stopPeerOriginRuns"]);
 const INCOMING_NARROW_KEYS = new Set(["ceiling"]);
+const INCOMING_REPORTS_KEYS = new Set(["enabled", "endpoint", "allowTlsTerminatingTunnel"]);
 const PENDING_CONFIRM_KEYS = new Set(["fingerprint", "folderBindings"]);
 const FOLDERS_SET_KEYS = new Set(["folders"]);
 
@@ -78,6 +82,92 @@ function sendProtocolError(route: ApiRequest, error: unknown): void {
     throw error;
 }
 
+interface OwnerRequestScope {
+    readonly disconnectSignal: AbortSignal;
+    readonly signal: AbortSignal;
+    readonly isOwnerRevoked: () => boolean;
+    readonly assertLiveOwner: () => void;
+    readonly dispose: () => void;
+}
+
+function ownerRevokedHttpError(): HttpError {
+    return new HttpError(401, "Sign in again.");
+}
+
+function isLiveAdmittedOwner(app: PocketApp, admitted: User): boolean {
+    if (
+        admitted.role !== "owner" ||
+        admitted.sessions !== undefined ||
+        typeof admitted.tokenHash !== "string" ||
+        admitted.tokenHash === ""
+    ) {
+        return false;
+    }
+
+    const live = app.config.userById(admitted.id);
+
+    return (
+        live !== undefined &&
+        live.role === "owner" &&
+        live.sessions === undefined &&
+        live.tokenHash === admitted.tokenHash
+    );
+}
+
+function createOwnerRequestScope(route: ApiRequest, admittedOwner: User): OwnerRequestScope {
+    const disconnect = disconnectSignal(route.request, route.response);
+    const controller = new AbortController();
+    let ownerRevoked = false;
+    let disposed = false;
+
+    const abortForDisconnect = (): void => {
+        if (!controller.signal.aborted) {
+            controller.abort(disconnect.signal.reason);
+        }
+    };
+
+    const abortForOwnerChange = (): void => {
+        ownerRevoked = true;
+
+        if (!controller.signal.aborted) {
+            controller.abort(ownerRevokedHttpError());
+        }
+    };
+
+    if (disconnect.signal.aborted) {
+        abortForDisconnect();
+    } else {
+        disconnect.signal.addEventListener("abort", abortForDisconnect, { once: true });
+    }
+
+    const unsubOwner = route.app.config.onOwnerChange(abortForOwnerChange);
+
+    if (!isLiveAdmittedOwner(route.app, admittedOwner)) {
+        abortForOwnerChange();
+    }
+
+    return {
+        disconnectSignal: disconnect.signal,
+        signal: controller.signal,
+        isOwnerRevoked: () => ownerRevoked || !isLiveAdmittedOwner(route.app, admittedOwner),
+        assertLiveOwner: () => {
+            if (ownerRevoked || !isLiveAdmittedOwner(route.app, admittedOwner)) {
+                throw ownerRevokedHttpError();
+            }
+        },
+        dispose: () => {
+            if (disposed) {
+                return;
+            }
+
+            disposed = true;
+            unsubOwner();
+            disconnect.signal.removeEventListener("abort", abortForDisconnect);
+            disconnect.dispose();
+        },
+    };
+}
+
 async function enrichIncomingLinks(
     route: ApiRequest,
     links: readonly import("../peers/index.ts").StoredIncomingLink[],
@@ -126,12 +216,22 @@ export async function peerManagementRoutes(
     if (
         route.user.role !== "owner" ||
         route.user.sessions !== undefined ||
+        typeof route.user.tokenHash !== "string" ||
+        route.user.tokenHash === "" ||
         liveOwner === undefined ||
         liveOwner.role !== "owner" ||
-        liveOwner.sessions !== undefined
+        liveOwner.sessions !== undefined ||
+        liveOwner.tokenHash !== route.user.tokenHash
     ) {
         throw new HttpError(403, "Only the owner can do that");
     }
+
+    // Snapshot admitted owner credentials synchronously before any await so in-place tokenHash
+    // rotation on the live config User record cannot mask an authority change.
+    const admittedOwner: User = Object.freeze({
+        ...route.user,
+        tokenHash: route.user.tokenHash,
+    });
 
     const { app, request, response, url } = route;
     const [section, id, action, subAction] = parts;
@@ -139,26 +239,54 @@ export async function peerManagementRoutes(
     try {
         // GET /api/peers — state, identity, open offer summaries (no secrets), pending, incoming & outgoing links
         if (section === undefined && method === "GET") {
-            const state = app.peerState();
-            const service = app.peerService();
-            const healthy = service !== undefined && !service.storageFaulted;
-            const incomingLinks =
-                service !== undefined
-                    ? await enrichIncomingLinks(route, service.listIncomingLinks(), healthy)
-                    : [];
+            const ownerScope = createOwnerRequestScope(route, admittedOwner);
 
-            return json(response, 200, {
-                ...state,
-                offers: healthy ? service.listOpenPairingOffers() : [],
-                pendingConfirmations: healthy ? service.listPendingConfirmations() : [],
-                incomingLinks,
-                outgoingLinks: service !== undefined ? service.listOutgoingLinkViews() : [],
-                outgoingStatuses: healthy ? app.peerClient().listLinkStatuses() : [],
-                configuredFolders: healthy ? (app.config.peerFolderBindings ?? {}) : {},
-                defaultModels: snapshotDefaultPeerModels(app.config.subagentModels),
-                worktreeSafety: app.peerWorktreeDestinationSafety(),
-                sandboxAvailability: await app.refreshPeerSandboxAvailability(),
-            });
+            try {
+                ownerScope.assertLiveOwner();
+
+                const state = app.peerState();
+                const service = app.peerService();
+                const healthy = service !== undefined && !service.storageFaulted;
+                const incomingLinks =
+                    service !== undefined
+                        ? await enrichIncomingLinks(route, service.listIncomingLinks(), healthy)
+                        : [];
+
+                ownerScope.assertLiveOwner();
+
+                const sandboxAvailability = await app.refreshPeerSandboxAvailability();
+
+                ownerScope.assertLiveOwner();
+
+                return json(response, 200, {
+                    ...state,
+                    offers: healthy ? service.listOpenPairingOffers() : [],
+                    pendingConfirmations: healthy ? service.listPendingConfirmations() : [],
+                    incomingLinks,
+                    outgoingLinks: service !== undefined ? service.listOutgoingLinkViews() : [],
+                    outgoingStatuses: healthy ? app.peerClient().listLinkStatuses() : [],
+                    reportReceive:
+                        healthy && app.peerReportsInbox() !== undefined
+                            ? app.peerReportsInbox()!.listViews(service.listOutgoingLinks())
+                            : {},
+                    reportSend:
+                        healthy && app.peerReportSender() !== undefined
+                            ? app.peerReportSender()!.listSendViews()
+                            : {},
+                    configuredFolders: healthy ? (app.config.peerFolderBindings ?? {}) : {},
+                    defaultModels: snapshotDefaultPeerModels(app.config.subagentModels),
+                    worktreeSafety: app.peerWorktreeDestinationSafety(),
+                    sandboxAvailability,
+                });
+            } catch (error) {
+                if (ownerScope.isOwnerRevoked()) {
+                    throw ownerRevokedHttpError();
+                }
+
+                throw error;
+            } finally {
+                ownerScope.dispose();
+            }
         }
 
         // POST /api/peers/enable
@@ -439,6 +567,82 @@ export async function peerManagementRoutes(
             });
         }
 
+        // GET /api/peers/links/:linkId/reports — B-side owner view of outbound status report config
+        if (section === "links" && action === "reports" && parts.length === 3 && method === "GET") {
+            const linkId = requireHex32(id, "link id");
+            const link = service.getIncomingLink(linkId);
+
+            if (link === undefined) {
+                throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Incoming peer link not found.");
+            }
+
+            const sender = app.peerReportSender();
+
+            if (sender === undefined) {
+                throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+            }
+
+            return json(response, 200, { linkId, send: sender.getSendView(linkId) });
+        }
+
+        // POST /api/peers/links/:linkId/reports — B-side owner opt-in/off to send status reports to pinned A
+        if (
+            section === "links" &&
+            action === "reports" &&
+            parts.length === 3 &&
+            method === "POST"
+        ) {
+            const linkId = requireHex32(id, "link id");
+            const ownerScope = createOwnerRequestScope(route, admittedOwner);
+
+            try {
+                const body = await readJson<Record<string, unknown>>(request);
+
+                ownerScope.assertLiveOwner();
+
+                requireOnlyKeys(body, INCOMING_REPORTS_KEYS, "Incoming peer reports request");
+
+                if (typeof body.enabled !== "boolean") {
+                    throw new HttpError(400, "enabled must be a boolean.");
+                }
+
+                if (
+                    body.allowTlsTerminatingTunnel !== undefined &&
+                    typeof body.allowTlsTerminatingTunnel !== "boolean"
+                ) {
+                    throw new HttpError(400, "allowTlsTerminatingTunnel must be a boolean.");
+                }
+
+                const sender = app.peerReportSender();
+
+                if (sender === undefined) {
+                    throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+                }
+
+                ownerScope.assertLiveOwner();
+
+                const send = await sender.configureSend({
+                    linkId,
+                    enabled: body.enabled,
+                    ...(body.endpoint === undefined ? {} : { endpoint: body.endpoint }),
+                    allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel === true,
+                    signal: ownerScope.signal,
+                });
+
+                ownerScope.assertLiveOwner();
+
+                return json(response, 200, { linkId, send });
+            } catch (error) {
+                if (ownerScope.isOwnerRevoked()) {
+                    throw ownerRevokedHttpError();
+                }
+
+                throw error;
+            } finally {
+                ownerScope.dispose();
+            }
+        }
+
         // ─── Home A outbound management & human relay routes (`/api/peers/outgoing/*`) ──
 
         // GET /api/peers/outgoing
@@ -579,6 +783,108 @@ export async function peerManagementRoutes(
             const link = service.setOutgoingAgentsEnabled(linkId, body.agentsEnabled);
 
             return json(response, 200, { link });
+        }
+
+        // GET /api/peers/outgoing/:linkId/reports — A-side owner read of received reports (never dials B)
+        if (
+            section === "outgoing" &&
+            action === "reports" &&
+            parts.length === 3 &&
+            method === "GET"
+        ) {
+            const linkId = requireHex32(id, "link id");
+            const link = service.getOutgoingLink(linkId);
+
+            if (link === undefined) {
+                throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Outgoing peer link not found.");
+            }
+
+            const inbox = app.peerReportsInbox();
+
+            if (inbox === undefined) {
+                throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+            }
+
+            return json(response, 200, {
+                linkId,
+                receive: inbox.getLinkView(linkId, { peerId: link.peerId }),
+            });
+        }
+
+        // POST /api/peers/outgoing/:linkId/reports — A-side local opt-in/off to receive reports (never dials B)
+        if (
+            section === "outgoing" &&
+            action === "reports" &&
+            parts.length === 3 &&
+            method === "POST"
+        ) {
+            const linkId = requireHex32(id, "link id");
+            const ownerScope = createOwnerRequestScope(route, admittedOwner);
+
+            try {
+                const link = service.getOutgoingLink(linkId);
+
+                if (link === undefined) {
+                    throw new PeerProtocolError(
+                        "LINK_NOT_FOUND",
+                        404,
+                        "Outgoing peer link not found.",
+                    );
+                }
+
+                const body = await readJson<Record<string, unknown>>(request);
+
+                ownerScope.assertLiveOwner();
+
+                requireOnlyKeys(body, OUTGOING_REPORTS_KEYS, "Outgoing peer reports request");
+
+                if (typeof body.enabled !== "boolean") {
+                    throw new HttpError(400, "enabled must be a boolean.");
+                }
+
+                const inbox = app.peerReportsInbox();
+
+                if (inbox === undefined) {
+                    throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+                }
+
+                const liveLink = service.getOutgoingLink(linkId);
+
+                if (liveLink === undefined) {
+                    throw new PeerProtocolError(
+                        "LINK_NOT_FOUND",
+                        404,
+                        "Outgoing peer link not found.",
+                    );
+                }
+
+                ownerScope.assertLiveOwner();
+
+                const receive = inbox.setReceiveEnabled({
+                    linkId,
+                    peerId: liveLink.peerId,
+                    enabled: body.enabled,
+                });
+
+                service.recordReportAudit({
+                    event: "reports.config_updated",
+                    direction: "outgoing",
+                    linkId: liveLink.linkId,
+                    peerId: liveLink.peerId,
+                    peerName: liveLink.peerName,
+                    reason: body.enabled ? "receive_enabled" : "receive_disabled",
+                });
+
+                return json(response, 200, { linkId, receive });
+            } catch (error) {
+                if (ownerScope.isOwnerRevoked()) {
+                    throw ownerRevokedHttpError();
+                }
+
+                throw error;
+            } finally {
+                ownerScope.dispose();
+            }
         }
 
         // POST /api/peers/outgoing/:linkId/probe — signed empty probe to verify reachability & confirmation

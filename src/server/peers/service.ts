@@ -47,10 +47,14 @@ import {
     type Clock,
     isLowerHex32,
     isPlainRecord,
+    MAX_PEER_REPORT_ACK_BYTES,
+    MAX_PEER_REPORT_BODY_BYTES,
     PEER_AUDIT_FILE,
     PEER_IDENTITY_FILE,
     PEER_LINKS_FILE,
     PEER_REPLAY_FILE,
+    PEER_REPORTS_CONFIG_FILE,
+    PEER_REPORTS_INBOX_FILE,
     PEER_STORAGE_DIR,
     PeerProtocolError,
     type PeerProtocolErrorCode,
@@ -131,6 +135,21 @@ export type PeerLifecycleEvent =
       }
     | {
           readonly kind: "link.expired";
+          readonly linkId: string;
+          readonly peerId: PeerId;
+          readonly generation: number;
+          readonly policyGeneration: number;
+          readonly triggeredByTimer: boolean;
+      }
+    | {
+          readonly kind: "outgoing.revoked";
+          readonly linkId: string;
+          readonly peerId: PeerId;
+          readonly generation: number;
+          readonly policyGeneration: number;
+      }
+    | {
+          readonly kind: "outgoing.expired";
           readonly linkId: string;
           readonly peerId: PeerId;
           readonly generation: number;
@@ -280,6 +299,8 @@ function inspectPeerStorePresence(dataDir: string): StorePresence {
         PEER_REPLAY_FILE,
         PEER_AUDIT_FILE,
         `${PEER_AUDIT_FILE}.1`,
+        PEER_REPORTS_CONFIG_FILE,
+        PEER_REPORTS_INBOX_FILE,
     ]);
 
     for (const name of known) {
@@ -1579,6 +1600,8 @@ export class PeerService {
         }
 
         for (const link of expired.outgoing) {
+            this.#policyGeneration += 1;
+            this.#bumpLinkPolicyGeneration(link.linkId);
             this.#cancelLinkWork(link.linkId, "link_expired");
             this.#probedEndpoints.delete(link.linkId);
             this.#auditOrFault(state, {
@@ -1587,6 +1610,14 @@ export class PeerService {
                 linkId: link.linkId,
                 peerId: link.peerId,
                 peerName: link.peerName,
+            });
+            this.#emitLifecycle({
+                kind: "outgoing.expired",
+                linkId: link.linkId,
+                peerId: link.peerId,
+                generation: this.#generation,
+                policyGeneration: this.#policyGeneration,
+                triggeredByTimer,
             });
         }
 
@@ -1947,6 +1978,272 @@ export class PeerService {
         return verified;
     }
 
+    /**
+     * Sign a one-way `POST /peer/v1/reports` request on B for an active, confirmed, non-expired
+     * incoming link without creating an outgoing command link or mutating link `lastUsedAt`.
+     */
+    signIncomingReportRequest(input: {
+        readonly linkId: string;
+        readonly rawBody: Uint8Array;
+        readonly nonce?: string;
+        readonly maxBodyBytes?: number;
+    }): {
+        readonly signed: SignedPeerRequest;
+        readonly link: StoredIncomingLink;
+        readonly generation: number;
+        readonly policyGeneration: number;
+    } {
+        const state = this.#requireHealthy();
+
+        this.pruneExpiredLinks();
+
+        const link = state.links.getIncoming(input.linkId, this.#now());
+
+        if (link === undefined) {
+            throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Incoming peer link not found.");
+        }
+
+        if (!link.ceiling.scopes.includes("list")) {
+            throw new PeerProtocolError(
+                "SCOPE_FORBIDDEN",
+                403,
+                "Peer link does not grant status visibility.",
+            );
+        }
+
+        const signed = signPeerRequest({
+            identity: state.identity,
+            targetPeerId: link.peerId,
+            linkId: link.linkId,
+            role: "person",
+            method: "POST",
+            path: "/peer/v1/reports",
+            query: "",
+            rawBody: input.rawBody,
+            clock: this.#clock,
+            nonce: input.nonce,
+            maxBodyBytes: input.maxBodyBytes ?? MAX_PEER_REPORT_BODY_BYTES,
+        });
+
+        return {
+            signed,
+            link,
+            generation: this.#generation,
+            policyGeneration: this.linkPolicyGeneration(link.linkId),
+        };
+    }
+
+    /**
+     * Verify A's signed acknowledgement for `POST /peer/v1/reports` on B against the pinned
+     * incoming link key, failing closed on generation change, expiry, revoke, or key mismatch.
+     */
+    verifyIncomingReportResponse(input: {
+        readonly linkId: string;
+        readonly requestNonce: string;
+        readonly status: number;
+        readonly headers: PeerHeaderMap;
+        readonly rawBody: Uint8Array;
+        readonly maxBodyBytes?: number;
+        readonly expectedServiceGeneration?: number;
+        readonly expectedPolicyGeneration?: number;
+    }): VerifiedPeerResponse {
+        const state = this.#requireHealthy();
+
+        if (
+            input.expectedServiceGeneration !== undefined &&
+            this.#generation !== input.expectedServiceGeneration
+        ) {
+            throw new PeerProtocolError(
+                "GENERATION_MISMATCH",
+                409,
+                "Peers state changed while the report was in flight.",
+            );
+        }
+
+        this.pruneExpiredLinks();
+
+        const link = state.links.getIncoming(input.linkId, this.#now());
+
+        if (link === undefined) {
+            throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Incoming peer link not found.");
+        }
+
+        if (
+            input.expectedPolicyGeneration !== undefined &&
+            this.linkPolicyGeneration(link.linkId) !== input.expectedPolicyGeneration
+        ) {
+            throw new PeerProtocolError(
+                "GENERATION_MISMATCH",
+                409,
+                "Incoming peer link policy changed while the report was in flight.",
+            );
+        }
+
+        return verifyPeerResponse({
+            expectedResponderPeerId: link.peerId,
+            expectedResponderPublicKey: link.publicKey,
+            expectedCallerPeerId: state.identity.id,
+            expectedLinkId: link.linkId,
+            expectedRequestNonce: input.requestNonce,
+            method: "POST",
+            path: "/peer/v1/reports",
+            status: input.status,
+            headers: input.headers,
+            rawBody: input.rawBody,
+            clock: this.#clock,
+            maxBodyBytes: input.maxBodyBytes ?? MAX_PEER_REPORT_ACK_BYTES,
+        });
+    }
+
+    /**
+     * Verify an inbound `POST /peer/v1/reports` request on A against A's matching active,
+     * non-expired outgoing link (mapping B's incoming link back to A's outgoing link without
+     * granting normal incoming command authority, probing B, or extending outgoing `lastUsedAt`).
+     */
+    verifyOutgoingReportRequest(input: {
+        readonly method: unknown;
+        readonly path: unknown;
+        readonly query?: unknown;
+        readonly headers: PeerHeaderMap;
+        readonly rawBody: Uint8Array;
+        readonly maxBodyBytes?: number;
+    }): {
+        readonly verified: VerifiedPeerRequest;
+        readonly link: StoredOutgoingLink;
+        readonly generation: number;
+        readonly policyGeneration: number;
+    } {
+        const state = this.#requireHealthy();
+
+        this.pruneExpiredLinks();
+
+        const now = state.replay.effectiveNow();
+
+        try {
+            const route = normalizePeerRoute(input.method, input.path, input.query ?? "");
+
+            if (
+                route.method !== "POST" ||
+                route.path !== "/peer/v1/reports" ||
+                route.query !== ""
+            ) {
+                throw new PeerProtocolError("INVALID_ROUTE", 400, "Invalid peer report route.");
+            }
+
+            const verified = verifyPeerRequest({
+                method: route.method,
+                path: route.path,
+                query: route.query,
+                headers: input.headers,
+                rawBody: input.rawBody,
+                expectedTargetPeerId: state.identity.id,
+                resolveLink: (linkId) => {
+                    const link = state.links.getOutgoing(linkId, now);
+
+                    return link === undefined
+                        ? undefined
+                        : {
+                              callerPeerId: link.peerId,
+                              callerPublicKey: link.publicKey,
+                              allowAgents: false,
+                          };
+                },
+                replayCache: state.replay,
+                maxBodyBytes: input.maxBodyBytes ?? MAX_PEER_REPORT_BODY_BYTES,
+                allowAgentRole: false,
+            });
+            const link = state.links.getOutgoing(verified.linkId, now);
+
+            if (link === undefined) {
+                throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Outgoing peer link not found.");
+            }
+
+            return {
+                verified,
+                link,
+                generation: this.#generation,
+                policyGeneration: this.linkPolicyGeneration(link.linkId),
+            };
+        } catch (error) {
+            if (isStorageFailure(error)) {
+                this.#latchFault("Peer storage fault during report verification.");
+            } else {
+                const linkId = safeHeaderLinkId(input.headers);
+
+                try {
+                    state.audit.record({
+                        event: "reports.refused",
+                        op: "peer.reports.deliver",
+                        direction: "outgoing",
+                        ...(linkId === undefined ? {} : { linkId }),
+                        method: "POST",
+                        code: error instanceof PeerProtocolError ? error.code : "INVALID_INPUT",
+                    });
+                } catch {
+                    this.#latchFault("Failed to record peer report refusal audit entry.");
+                }
+            }
+
+            throw error;
+        }
+    }
+
+    /** Sign A's constrained acknowledgement (or post-auth error) for `POST /peer/v1/reports`. */
+    signOutgoingReportResponse(input: {
+        readonly callerPeerId: PeerId;
+        readonly linkId: string;
+        readonly requestNonce: string;
+        readonly status: number;
+        readonly rawBody?: Uint8Array;
+        readonly maxBodyBytes?: number;
+    }): SignedPeerResponse {
+        const state = this.#requireActiveAllowFault();
+
+        return signPeerResponse({
+            identity: state.identity,
+            callerPeerId: input.callerPeerId,
+            linkId: input.linkId,
+            requestNonce: input.requestNonce,
+            method: "POST",
+            path: "/peer/v1/reports",
+            status: input.status,
+            rawBody: input.rawBody,
+            clock: this.#clock,
+            maxBodyBytes: input.maxBodyBytes ?? MAX_PEER_REPORT_ACK_BYTES,
+        });
+    }
+
+    /** Record a bounded/redacted report lifecycle audit entry when Peers is enabled and healthy. */
+    recordReportAudit(input: {
+        readonly event:
+            "reports.config_updated" | "reports.delivered" | "reports.received" | "reports.refused";
+        readonly direction: "incoming" | "outgoing";
+        readonly linkId?: string;
+        readonly peerId?: PeerId;
+        readonly peerName?: string;
+        readonly code?: PeerProtocolErrorCode;
+        readonly reason?: string;
+    }): void {
+        if (this.#active === null || this.#storageFault !== null) {
+            return;
+        }
+
+        try {
+            this.#active.audit.record({
+                event: input.event,
+                op: "peer.reports.deliver",
+                direction: input.direction,
+                ...(input.linkId === undefined ? {} : { linkId: input.linkId }),
+                ...(input.peerId === undefined ? {} : { peerId: input.peerId }),
+                ...(input.peerName === undefined ? {} : { peerName: input.peerName }),
+                ...(input.code === undefined ? {} : { code: input.code }),
+                ...(input.reason === undefined ? {} : { reason: input.reason }),
+            });
+        } catch {
+            this.#latchFault("Failed to record peer report audit entry.");
+        }
+    }
+
     /** Read recent audit records read-only without creating any files on disk. */
     readAudit(limit?: number): readonly PeerAuditRecord[] {
         const audit =
@@ -1989,6 +2286,13 @@ export class PeerService {
                 linkId: removed.linkId,
                 peerId: removed.peerId,
                 peerName: removed.peerName,
+            });
+            this.#emitLifecycle({
+                kind: "outgoing.revoked",
+                linkId: removed.linkId,
+                peerId: removed.peerId,
+                generation: this.#generation,
+                policyGeneration: this.#policyGeneration,
             });
         }
 

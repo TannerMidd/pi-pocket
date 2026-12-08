@@ -7,12 +7,16 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "../back.js";
 import { ExtensionSheetBody, hasExtensionSheet } from "../extension-ui.js";
 import {
+    detectTunnelLabel,
+    formatReportStatusLabel,
+    formatTunnelWarning,
     formatUsd,
     isOwner,
     peersApi,
     peerStateLabel,
     refreshPeerSessions,
     safePeerHref,
+    setPeerGroupReportReceive,
 } from "../peers-store.js";
 import { closeSheet, notify, openSheet, store } from "../store.js";
 import { copyText, formatWhen, html, Icon, Loader, Sheet, timeAgo } from "../ui.js";
@@ -83,10 +87,12 @@ function OutgoingPeerCard({
     status,
     observedSpend,
     spendState,
+    reportReceive,
     onRefreshSpend,
     onProbe,
     onUpdateAddress,
     onToggleAgents,
+    onToggleReceiveReports,
     onUnlink,
     onStartSession,
     busyKey,
@@ -108,6 +114,9 @@ function OutgoingPeerCard({
     const sandboxDenialReason =
         status?.actions?.sandboxDenialReason ||
         "Sandbox-only execution is unavailable on this peer.";
+    const receiveEnabled = reportReceive?.enabled === true;
+    const latestReport = reportReceive?.latest ?? null;
+    const reportedSessions = Array.isArray(reportReceive?.sessions) ? reportReceive.sessions : [];
 
     return html`<li class="peer-card setting" data-peer-link=${link.linkId}>
         <div class="peer-card-head">
@@ -236,6 +245,71 @@ function OutgoingPeerCard({
                     }
                 </div>
             </div>
+            <div class="peer-agent-switch">
+                <label class="peer-check-row">
+                    <input
+                        type="checkbox"
+                        data-peer-receive-reports-toggle=${link.linkId}
+                        checked=${receiveEnabled}
+                        disabled=${isBusy}
+                        onChange=${(event) =>
+                            onToggleReceiveReports(link.linkId, event.currentTarget.checked)}
+                    />
+                    <span class="small">
+                        ${`Receive status reports${busyKey === `receiveReports:${link.linkId}` ? " (saving…)" : ""}`}
+                    </span>
+                </label>
+                <div class="muted small">
+                    ${`Local opt-in (off by default; does not dial ${link.peerName}). Accepts signed enum-only status reports if ${link.peerName}'s owner also enables sending.`}
+                </div>
+            </div>
+            ${
+                receiveEnabled &&
+                html`<div class="peer-details-box small" data-peer-reported-status=${link.linkId}>
+                    <div class="peer-card-title">
+                        <strong>Reported status (not live control)</strong>
+                    </div>
+                    ${
+                        latestReport === null
+                            ? html`<div class="muted">
+                                  Waiting for reports (status unknown until peer reports)
+                              </div>`
+                            : html`<div>
+                                  <span>
+                                      ${`Session #${latestReport.sessionId} · ${formatReportStatusLabel(latestReport.status, latestReport.outcome, latestReport.stopBy)}`}
+                                  </span>
+                                  ${
+                                      typeof latestReport.activeRuns === "number" &&
+                                      html`<span class="muted">
+                                          ${` · ${latestReport.activeRuns} active ${latestReport.activeRuns === 1 ? "run" : "runs"}`}
+                                      </span>`
+                                  }
+                                  <span class="muted" title=${formatWhen(latestReport.receivedAt)}>
+                                      ${` · received ${timeAgo(latestReport.receivedAt)}`}
+                                  </span>
+                              </div>`
+                    }
+                    ${
+                        reportedSessions.length > 0 &&
+                        html`<ul class="peer-mini-list">
+                            ${reportedSessions.map(
+                                (item) => html`<li
+                                    key=${`${item.sessionId}:${item.reportId}`}
+                                    class="peer-mini-row"
+                                    data-peer-reported-session=${item.sessionId}
+                                >
+                                    <span>
+                                        ${`Session #${item.sessionId} · ${formatReportStatusLabel(item.status, item.outcome, item.stopBy)}`}
+                                    </span>
+                                    <span class="muted" title=${formatWhen(item.receivedAt)}>
+                                        ${timeAgo(item.receivedAt)}
+                                    </span>
+                                </li>`,
+                            )}
+                        </ul>`
+                    }
+                </div>`
+            }
             <div class="peer-spend-line">
                 <span class="muted">Observed spend on peer: </span>
                 ${
@@ -399,10 +473,22 @@ function OutgoingPeerCard({
     </li>`;
 }
 
-function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
+function IncomingPeerCard({ link, reportSend, onSaveSendReports, onNarrow, onRevoke, busyKey }) {
     const [confirmRevoke, setConfirmRevoke] = useState(false);
     const [stopRuns, setStopRuns] = useState(true);
     const [showDetails, setShowDetails] = useState(false);
+    const [reportEndpoint, setReportEndpoint] = useState(reportSend?.endpoint ?? "");
+    const [allowReportTunnel, setAllowReportTunnel] = useState(
+        Boolean(reportSend?.allowTlsTerminatingTunnel),
+    );
+
+    useEffect(() => {
+        if (typeof reportSend?.endpoint === "string" && reportSend.endpoint !== "") {
+            setReportEndpoint(reportSend.endpoint);
+        }
+
+        setAllowReportTunnel(Boolean(reportSend?.allowTlsTerminatingTunnel));
+    }, [reportSend?.endpoint, reportSend?.allowTlsTerminatingTunnel]);
 
     const isBusy = busyKey !== null;
     const ceiling = link.ceiling;
@@ -410,6 +496,8 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
     const spend = link.observedSpend ?? null;
     const folderBindings = link.folderBindings ?? {};
     const worktreeRoots = link.worktreeRepoRoots ?? {};
+    const sendReportsEnabled = reportSend?.enabled === true;
+    const reportTunnelLabel = detectTunnelLabel(reportEndpoint);
 
     return html`<li class="peer-card setting" data-incoming-link=${link.linkId}>
         <div class="peer-card-head">
@@ -520,6 +608,124 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
                 <span class="muted"> · Confirmed: </span>
                 <span title=${formatWhen(link.confirmedAt)}>${timeAgo(link.confirmedAt)}</span>
             </div>
+        </div>
+        <div class="peer-details-box small" data-peer-send-reports=${link.linkId}>
+            <div class="peer-card-title">
+                <strong>Send status reports</strong>
+                <span class=${`peer-pill ${sendReportsEnabled ? "state-ready" : ""}`}>
+                    ${sendReportsEnabled ? "On" : "Off"}
+                </span>
+                ${
+                    sendReportsEnabled &&
+                    (reportSend?.verifiedAt
+                        ? html`<span
+                              class="peer-pill state-ready"
+                              title=${formatWhen(reportSend.verifiedAt)}
+                          >
+                              Identity verified
+                          </span>`
+                        : html`<span class="peer-pill warn">Pending verification</span>`)
+                }
+                ${
+                    sendReportsEnabled &&
+                    reportSend?.tlsTerminatingTunnel &&
+                    html`<span class="peer-pill warn">
+                        ${`TLS tunnel: ${reportSend.tlsTerminatingTunnel}`}
+                    </span>`
+                }
+            </div>
+            ${
+                sendReportsEnabled
+                    ? html`<div>
+                          <span class="muted">Target endpoint: </span>
+                          <span class="mono">${reportSend?.endpoint ?? "—"}</span>
+                      </div>
+                      <div class="muted">
+                          ${`Delivered: ${reportSend?.deliveredCount ?? 0} · Pending: ${reportSend?.pendingCount ?? 0}${reportSend?.lastDeliveredAt ? ` · Last delivered ${timeAgo(reportSend.lastDeliveredAt)}` : ""}`}
+                      </div>
+                      ${
+                          reportSend?.lastErrorCode &&
+                          html`<div class="peer-error-inline small">
+                              ${`Last error (${reportSend.lastErrorCode})${reportSend.lastErrorAt ? ` · ${timeAgo(reportSend.lastErrorAt)}` : ""}`}
+                          </div>`
+                      }
+                      <div class="peer-actions-row">
+                          <button
+                              type="button"
+                              class="button small danger ghost"
+                              data-peer-send-reports-disable=${link.linkId}
+                              disabled=${isBusy}
+                              onClick=${() => onSaveSendReports(link.linkId, { enabled: false })}
+                          >
+                              ${
+                                  busyKey === `sendReports:${link.linkId}`
+                                      ? "Disabling…"
+                                      : "Disable status reports"
+                              }
+                          </button>
+                      </div>`
+                    : html`<div class="muted">
+                          ${`Off by default. Enter ${link.peerName}'s address to send signed enum-only status reports for this link's peer-started runs.`}
+                      </div>
+                      <div class="peer-field">
+                          <input
+                              type="url"
+                              inputmode="url"
+                              class="peer-input"
+                              placeholder="https://home-pocket.example.ts.net"
+                              data-peer-send-reports-endpoint=${link.linkId}
+                              value=${reportEndpoint}
+                              disabled=${isBusy}
+                              onInput=${(event) => {
+                                  setReportEndpoint(event.currentTarget.value);
+                                  setAllowReportTunnel(false);
+                              }}
+                          />
+                      </div>
+                      ${
+                          reportTunnelLabel !== null &&
+                          html`<div class="peer-tunnel-box small">
+                              <p class="small">${formatTunnelWarning(reportTunnelLabel)}</p>
+                              <label class="peer-check-row">
+                                  <input
+                                      type="checkbox"
+                                      checked=${allowReportTunnel}
+                                      disabled=${isBusy}
+                                      onChange=${(event) =>
+                                          setAllowReportTunnel(event.currentTarget.checked)}
+                                  />
+                                  <span class="small">
+                                      ${`I understand ${reportTunnelLabel} can read traffic and want to send reports to this address`}
+                                  </span>
+                              </label>
+                          </div>`
+                      }
+                      <div class="peer-actions-row">
+                          <button
+                              type="button"
+                              class="button small"
+                              data-peer-send-reports-enable=${link.linkId}
+                              disabled=${
+                                  isBusy ||
+                                  reportEndpoint.trim() === "" ||
+                                  (reportTunnelLabel !== null && !allowReportTunnel)
+                              }
+                              onClick=${() =>
+                                  onSaveSendReports(link.linkId, {
+                                      enabled: true,
+                                      endpoint: reportEndpoint.trim(),
+                                      allowTlsTerminatingTunnel:
+                                          reportTunnelLabel !== null && allowReportTunnel,
+                                  })}
+                          >
+                              ${
+                                  busyKey === `sendReports:${link.linkId}`
+                                      ? "Enabling…"
+                                      : "Enable status reports"
+                              }
+                          </button>
+                      </div>`
+            }
         </div>
         ${
             showDetails &&
@@ -924,6 +1130,71 @@ export function PeersSection({ onSubviewChange }) {
         }
     }
 
+    async function handleToggleReceiveReports(linkId, enabled) {
+        setBusyKey(`receiveReports:${linkId}`);
+        setActionError("");
+
+        try {
+            const res = await peersApi.setOutgoingReports(linkId, enabled);
+            const receive = res?.receive ?? null;
+
+            setOverview((prev) =>
+                prev
+                    ? {
+                          ...prev,
+                          reportReceive: {
+                              ...(prev.reportReceive ?? {}),
+                              [linkId]: receive,
+                          },
+                      }
+                    : prev,
+            );
+            setPeerGroupReportReceive(linkId, receive);
+            notify(
+                "info",
+                enabled
+                    ? "Enabled receiving status reports for this peer."
+                    : "Disabled receiving status reports for this peer.",
+            );
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
+    async function handleSaveSendReports(linkId, payload) {
+        setBusyKey(`sendReports:${linkId}`);
+        setActionError("");
+
+        try {
+            const res = await peersApi.setIncomingReports(linkId, payload);
+            const send = res?.send ?? null;
+
+            setOverview((prev) =>
+                prev
+                    ? {
+                          ...prev,
+                          reportSend: {
+                              ...(prev.reportSend ?? {}),
+                              [linkId]: send,
+                          },
+                      }
+                    : prev,
+            );
+            notify(
+                "info",
+                payload.enabled
+                    ? "Enabled sending status reports to peer."
+                    : "Disabled sending status reports.",
+            );
+        } catch (err) {
+            setActionError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setBusyKey(null);
+        }
+    }
+
     async function handleUnlink(linkId) {
         setBusyKey(`unlink:${linkId}`);
         setActionError("");
@@ -1289,6 +1560,11 @@ export function PeersSection({ onSubviewChange }) {
                                                                 spendStatusByLink[link.linkId] ??
                                                                 "idle"
                                                             }
+                                                            reportReceive=${
+                                                                overview?.reportReceive?.[
+                                                                    link.linkId
+                                                                ] ?? null
+                                                            }
                                                             busyKey=${busyKey}
                                                             onRefreshSpend=${(id) =>
                                                                 void handleRefreshSpend(id, true)}
@@ -1300,6 +1576,14 @@ export function PeersSection({ onSubviewChange }) {
                                                                 })}
                                                             onToggleAgents=${(id, enabled) =>
                                                                 void handleToggleAgents(
+                                                                    id,
+                                                                    enabled,
+                                                                )}
+                                                            onToggleReceiveReports=${(
+                                                                id,
+                                                                enabled,
+                                                            ) =>
+                                                                void handleToggleReceiveReports(
                                                                     id,
                                                                     enabled,
                                                                 )}
@@ -1330,7 +1614,17 @@ export function PeersSection({ onSubviewChange }) {
                                                         (link) => html`<${IncomingPeerCard}
                                                             key=${link.linkId}
                                                             link=${link}
+                                                            reportSend=${
+                                                                overview?.reportSend?.[
+                                                                    link.linkId
+                                                                ] ?? null
+                                                            }
                                                             busyKey=${busyKey}
+                                                            onSaveSendReports=${(id, payload) =>
+                                                                void handleSaveSendReports(
+                                                                    id,
+                                                                    payload,
+                                                                )}
                                                             onNarrow=${(target) =>
                                                                 openSubview({
                                                                     type: "narrow",

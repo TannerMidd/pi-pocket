@@ -375,16 +375,36 @@ test(
             await ownerPage.click({
                 selector: '.dr-file[data-path="sub/hello.txt"] .remote-confirm button.danger',
             });
+            // Wait for the post-revert room view (revert note + refreshed remote HEAD branch) and
+            // settled Changes rows so the remote HEAD refresh (`branch: main -> null -> main`)
+            // cannot clear workspace caches and unmount `.dr-file` mid-click.
             await until(
                 async () =>
                     await inPage<boolean>(
                         ownerPage,
-                        `return JSON.stringify(
+                        `const { store } = await import("/store.js");
+                        const hasRevertNote = [...store.state.view.entries.values()].some(
+                            (entry) =>
+                                entry.kind === "note" &&
+                                entry.text === "undid the uncommitted changes to sub/hello.txt",
+                        );
+                        const branchReady = store.state.view.branch?.branch === "main";
+                        const visibleUndo = (path) => {
+                            const button = document.querySelector(
+                                '.dr-file[data-path="' + path + '"] button[aria-label="Undo changes"]',
+                            );
+                            const box = button?.getBoundingClientRect();
+                            return Boolean(box && box.width > 0 && box.height > 0);
+                        };
+                        return JSON.stringify(
+                            hasRevertNote &&
+                            branchReady &&
                             document.querySelector('.dr-file[data-path="sub/hello.txt"]') === null &&
-                            document.querySelector('.dr-file[data-path="scratch.txt"] button[aria-label="Undo changes"]') !== null
+                            visibleUndo("scratch.txt") &&
+                            visibleUndo("staged-new.txt")
                         )`,
                     ),
-                "sub/hello.txt disappears from Changes after confirmed revert",
+                "sub/hello.txt disappears from Changes and post-revert view settles",
                 15_000,
             );
             assert.equal(readFileSync(join(remoteRepo, "sub", "hello.txt"), "utf8"), "hello v1\n");
@@ -437,6 +457,15 @@ test(
                 await ownerPage.click({
                     selector: `.dr-file[data-path="${newPath}"] .remote-confirm button`,
                 });
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            ownerPage,
+                            `return JSON.stringify(document.querySelector('.dr-file[data-path="${newPath}"] .remote-confirm') === null)`,
+                        ),
+                    `${newPath} unsupported reason card dismisses`,
+                    10_000,
+                );
             }
 
             assert.equal(
@@ -510,11 +539,22 @@ test(
                 async () =>
                     await inPage<boolean>(
                         ownerPage,
-                        `return JSON.stringify(
-                            document.querySelector('.dr-file[data-path="notes.txt"]') === null
+                        `const { store } = await import("/store.js");
+                        const hasRevertNote = [...store.state.view.entries.values()].some(
+                            (entry) =>
+                                entry.kind === "note" &&
+                                entry.text === "undid the uncommitted changes to notes.txt",
+                        );
+                        const branchReady = store.state.view.branch?.branch === "main";
+                        return JSON.stringify(
+                            hasRevertNote &&
+                            branchReady &&
+                            document.querySelector('.dr-file[data-path="notes.txt"]') === null &&
+                            document.querySelector('.dr-file[data-path="scratch.txt"]') !== null &&
+                            document.querySelector('.dr-file[data-path="staged-new.txt"]') !== null
                         )`,
                     ),
-                "notes.txt reverted cleanly",
+                "notes.txt reverted cleanly and post-revert view settles",
                 15_000,
             );
             assert.equal(readFileSync(join(remoteRepo, "notes.txt"), "utf8"), "notes v1\n");
