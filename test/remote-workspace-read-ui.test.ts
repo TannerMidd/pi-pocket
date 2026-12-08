@@ -625,6 +625,8 @@ test(
                 "file error sheet closes",
                 10_000,
             );
+            // Clear `web/back.js`'s 280 ms settling window after `.files-back` -> `openFile` -> `closeSheet`.
+            await settle(ownerPage);
 
             // 2d. Explicit remote `@` mention picker, toggle "Send them along", submit, and verify model payload.
             await ownerPage.evaluate(`
@@ -638,24 +640,44 @@ test(
                 async () =>
                     await inPage<boolean>(
                         ownerPage,
-                        `return JSON.stringify([...document.querySelectorAll(".file-options .file-option")].some((el) => el.textContent?.includes("hello.txt")))`,
+                        `const optionPath = (el) =>
+                            (el.querySelector(".command-description")?.textContent?.trim() ?? "") +
+                            (el.querySelector(".file-name")?.textContent?.trim() ?? "");
+                        return JSON.stringify(
+                            [...document.querySelectorAll(".file-options .file-option")].some(
+                                (el) => optionPath(el) === "sub/hello.txt",
+                            ),
+                        );`,
                     ),
-                "remote @ file picker shows hello.txt",
+                "remote @ file picker shows sub/hello.txt",
                 15_000,
             );
             const mentionOptions = await inPage<string[]>(
                 ownerPage,
-                `return JSON.stringify([...document.querySelectorAll(".file-options .file-option")].map((el) => el.textContent ?? ""))`,
+                `const optionPath = (el) =>
+                    (el.querySelector(".command-description")?.textContent?.trim() ?? "") +
+                    (el.querySelector(".file-name")?.textContent?.trim() ?? "");
+                return JSON.stringify(
+                    [...document.querySelectorAll(".file-options .file-option")].map(optionPath),
+                );`,
             );
 
             assert.equal(
-                mentionOptions.some((text) => text.includes(".env")),
+                mentionOptions.includes("sub/hello.txt"),
+                true,
+                "@ picker must render sub/hello.txt",
+            );
+            assert.equal(
+                mentionOptions.some((path) => path.includes(".env")),
                 false,
                 "@ picker must not suggest .env",
             );
 
-            // Tap the `hello.txt` suggestion.
-            await ownerPage.click({ selector: ".file-options .file-option" });
+            const index = mentionOptions.indexOf("sub/hello.txt");
+
+            await ownerPage.click({
+                selector: `.file-options .file-option:nth-of-type(${index + 1})`,
+            });
             await until(
                 async () =>
                     await inPage<boolean>(
