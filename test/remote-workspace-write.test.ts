@@ -68,7 +68,17 @@ function makeTempDir(prefix: string): string {
 }
 
 const currentUser = userInfo().username;
+const hostPlatform: "linux" | "darwin" | "android" =
+    process.platform === "darwin" ? "darwin" : process.platform === "android" ? "android" : "linux";
 const { fixture, skip: sshdSkip } = await startSshdOrSkip({ baseDir: helpersRoot });
+
+function expectedPhysicalStatArgv(platform: string, canonicalRoot: string): readonly string[] {
+    const dotGit = join(canonicalRoot, ".git");
+
+    return platform === "darwin"
+        ? ["/usr/bin/stat", "-f", "%d:%i:%Xp", "--", canonicalRoot, dotGit]
+        : ["stat", "-c", "%d:%i:%f", "--", canonicalRoot, dotGit];
+}
 
 after(async () => {
     await fixture?.stop();
@@ -271,7 +281,7 @@ test("EnvWorkspaceAccess write capability separation, canonical root, conservati
     const readOnlyAccess = new EnvWorkspaceAccess({
         env: spyEnv,
         rootPath: repo,
-        platform: "linux",
+        platform: hostPlatform,
     });
 
     assert.deepEqual(readOnlyAccess.writeCapabilities, {
@@ -294,7 +304,7 @@ test("EnvWorkspaceAccess write capability separation, canonical root, conservati
     const revertOnly = new EnvWorkspaceAccess({
         env: spyEnv,
         rootPath: repo,
-        platform: "linux",
+        platform: hostPlatform,
         allowWrites: { revertChange: true },
     });
 
@@ -312,7 +322,7 @@ test("EnvWorkspaceAccess write capability separation, canonical root, conservati
     const switchOnly = new EnvWorkspaceAccess({
         env: spyEnv,
         rootPath: repo,
-        platform: "linux",
+        platform: hostPlatform,
         allowWrites: { switchLocalBranch: true },
     });
 
@@ -332,7 +342,7 @@ test("EnvWorkspaceAccess write capability separation, canonical root, conservati
     const subAccess = new EnvWorkspaceAccess({
         env: new NodeExecutionEnv({ cwd: join(repo, "sub") }),
         rootPath: join(repo, "sub"),
-        platform: "linux",
+        platform: hostPlatform,
         allowWrites: { revertChange: true, switchLocalBranch: true },
     });
     const subRevertPre = await subAccess.gitRevertPreflight("app.txt");
@@ -349,7 +359,7 @@ test("EnvWorkspaceAccess write capability separation, canonical root, conservati
     const wtAccess = new EnvWorkspaceAccess({
         env: new NodeExecutionEnv({ cwd: linkedWt }),
         rootPath: linkedWt,
-        platform: "linux",
+        platform: hostPlatform,
         allowWrites: { revertChange: true, switchLocalBranch: true },
     });
     const wtPre = await wtAccess.gitRevertPreflight("README.md");
@@ -360,7 +370,7 @@ test("EnvWorkspaceAccess write capability separation, canonical root, conservati
     const bareAccess = new EnvWorkspaceAccess({
         env: new NodeExecutionEnv({ cwd: bareRepo }),
         rootPath: bareRepo,
-        platform: "linux",
+        platform: hostPlatform,
         allowWrites: { revertChange: true, switchLocalBranch: true },
     });
 
@@ -375,7 +385,7 @@ test("EnvWorkspaceAccess write capability separation, canonical root, conservati
     const symGitAccess = new EnvWorkspaceAccess({
         env: new NodeExecutionEnv({ cwd: symlinkGitRepo }),
         rootPath: symlinkGitRepo,
-        platform: "linux",
+        platform: hostPlatform,
         allowWrites: { revertChange: true, switchLocalBranch: true },
     });
     const symGitPre = await symGitAccess.gitRevertPreflight("a.txt");
@@ -387,7 +397,7 @@ test("EnvWorkspaceAccess write capability separation, canonical root, conservati
     const subCheckoutAccess = new EnvWorkspaceAccess({
         env: new NodeExecutionEnv({ cwd: join(superRepo, "vendor", "sub") }),
         rootPath: join(superRepo, "vendor", "sub"),
-        platform: "linux",
+        platform: hostPlatform,
         allowWrites: { revertChange: true, switchLocalBranch: true },
     });
 
@@ -396,7 +406,7 @@ test("EnvWorkspaceAccess write capability separation, canonical root, conservati
     const superAccess = new EnvWorkspaceAccess({
         env: new NodeExecutionEnv({ cwd: superRepo }),
         rootPath: superRepo,
-        platform: "linux",
+        platform: hostPlatform,
         allowWrites: { revertChange: true, switchLocalBranch: true },
     });
     const gitlinkPre = await superAccess.gitRevertPreflight("vendor/sub");
@@ -409,7 +419,7 @@ test("EnvWorkspaceAccess write capability separation, canonical root, conservati
     const rwAccess = new EnvWorkspaceAccess({
         env: spyEnv,
         rootPath: repo,
-        platform: "linux",
+        platform: hostPlatform,
         allowWrites: { revertChange: true, switchLocalBranch: true },
         onWriteAudit: (ev) => auditEvents.push(ev),
     });
@@ -663,7 +673,7 @@ test("EnvWorkspaceAccess write capability separation, canonical root, conservati
     assert.ok(recordedStatArgvs.length > 0, "physical repo identity must invoke fixed stat argv");
 
     for (const argv of recordedStatArgvs) {
-        assert.deepEqual(argv, ["stat", "-c", "%d:%i:%f", "--", repo, join(repo, ".git")]);
+        assert.deepEqual(argv, expectedPhysicalStatArgv(hostPlatform, repo));
     }
 
     assert.equal(
@@ -742,6 +752,10 @@ test("physical remote repo identity: strict stat parser, fail-closed platforms/e
     assert.deepEqual(parsePhysicalDirStatOutput("-1234:999:000041ed\n-1234:1000:41c0\n"), {
         root: { dev: "-1234", ino: "999" },
         dotGit: { dev: "-1234", ino: "1000" },
+    });
+    assert.deepEqual(parsePhysicalDirStatOutput("16777234:1001:41ED\n16777234:1002:41C0\n"), {
+        root: { dev: "16777234", ino: "1001" },
+        dotGit: { dev: "16777234", ino: "1002" },
     });
     // Symlink (`a1ff`), regular file (`81a4`), identical root/.git inode, extra lines, CR/NUL, garbage -> undefined.
     assert.equal(parsePhysicalDirStatOutput("52:1001:41ed\n52:1002:a1ff\n"), undefined);
@@ -829,35 +843,66 @@ test("physical remote repo identity: strict stat parser, fail-closed platforms/e
         assert.equal(pre.supported, false);
         assert.match(pre.reason ?? "", /physical identity/i);
         assert.equal(seenStatArgs.length, 1);
+        assert.deepEqual(seenStatArgs[0], expectedPhysicalStatArgv(platform, checkoutPath));
 
-        if (platform === "darwin") {
-            assert.deepEqual(seenStatArgs[0], [
-                "/usr/bin/stat",
-                "-f",
-                "%d:%i:%Xp",
-                "--",
-                checkoutPath,
-                join(checkoutPath, ".git"),
-            ]);
-        } else {
-            assert.deepEqual(seenStatArgs[0], [
-                "stat",
-                "-c",
-                "%d:%i:%f",
-                "--",
-                checkoutPath,
-                join(checkoutPath, ".git"),
-            ]);
-        }
+        // Deterministic emulated success path for BOTH Linux GNU stat and darwin BSD stat argv/output.
+        const emulatedStatArgs: string[][] = [];
+        const syntheticStatOutput =
+            platform === "darwin"
+                ? "16777234:2001:41ED\n16777234:2002:41C0\n"
+                : "52:1001:41ed\n52:1002:41ed\n";
+        const emulatedStatEnv: ExecutionEnv = new Proxy(baseEnv, {
+            get(target, prop) {
+                if (prop === "exec") {
+                    return (
+                        command: string | readonly string[],
+                        options: Parameters<ExecutionEnv["exec"]>[1],
+                        ctx: Parameters<ExecutionEnv["exec"]>[2],
+                    ) => {
+                        if (
+                            Array.isArray(command) &&
+                            (command[0] === "stat" || command[0] === "/usr/bin/stat")
+                        ) {
+                            emulatedStatArgs.push([...command]);
+                            options?.onOutput?.(syntheticStatOutput, ctx ?? context, {
+                                stream: "stdout",
+                            });
+
+                            return Promise.resolve({ ok: true as const, value: { exitCode: 0 } });
+                        }
+
+                        return target.exec(command, options, ctx);
+                    };
+                }
+
+                const value = Reflect.get(target, prop, target) as unknown;
+
+                return typeof value === "function"
+                    ? (value as (...args: unknown[]) => unknown).bind(target)
+                    : value;
+            },
+        });
+        const emulatedAccess = new EnvWorkspaceAccess({
+            env: emulatedStatEnv,
+            rootPath: checkoutPath,
+            platform,
+            allowWrites: { revertChange: true, switchLocalBranch: true },
+        });
+        const emulatedPre = await emulatedAccess.gitSwitchBranchPreflight("other");
+
+        assert.equal(emulatedPre.supported, true);
+        assert.ok(emulatedPre.pin?.repoId);
+        assert.equal(emulatedStatArgs.length, 1);
+        assert.deepEqual(emulatedStatArgs[0], expectedPhysicalStatArgv(platform, checkoutPath));
     }
 
     // 5. Preflight on original checkout, swap in the physically separate identical-history checkout
     //    at the exact same path -> BOTH revert AND branch switch fail closed with `stale` without
-    //    modifying the replacement checkout!
+    //    modifying the replacement checkout! (Uses real host `stat` with zero emulation.)
     const access = new EnvWorkspaceAccess({
         env: baseEnv,
         rootPath: checkoutPath,
-        platform: "linux",
+        platform: hostPlatform,
         allowWrites: { revertChange: true, switchLocalBranch: true },
     });
     const revertPreBeforeSwap = await access.gitRevertPreflight("app.txt");
@@ -942,12 +987,12 @@ test(
             isolated: true,
             env: () => new NodeExecutionEnv({ cwd: repoDir }),
             resolveCwd: async (cwd) => cwd,
-            describe: () => ({ platform: "linux", displayPath: repoDir }),
+            describe: () => ({ platform: hostPlatform, displayPath: repoDir }),
             workspaceAccess: () =>
                 new EnvWorkspaceAccess({
                     env: new NodeExecutionEnv({ cwd: repoDir }),
                     rootPath: repoDir,
-                    platform: "linux",
+                    platform: hostPlatform,
                 }),
         });
 
@@ -983,7 +1028,7 @@ test(
                 enabled: true,
             });
             await runtime.registry.setPlatform("box", {
-                platform: "linux",
+                platform: hostPlatform,
                 arch: process.arch === "arm64" ? "arm64" : "x64",
                 home: fixture.home,
             });
@@ -1550,7 +1595,7 @@ test(
             const baseAccess = new EnvWorkspaceAccess({
                 env: new NodeExecutionEnv({ cwd: repoDir }),
                 rootPath: repoDir,
-                platform: "linux",
+                platform: hostPlatform,
                 allowWrites: { revertChange: true, switchLocalBranch: true },
             });
             const latchedAccess: WorkspaceAccess = {
@@ -1577,7 +1622,7 @@ test(
                 isolated: true,
                 env: () => new NodeExecutionEnv({ cwd: repoDir }),
                 resolveCwd: async (cwd) => cwd,
-                describe: () => ({ platform: "linux", displayPath: repoDir }),
+                describe: () => ({ platform: hostPlatform, displayPath: repoDir }),
                 workspaceWriteCapabilities: () => ({
                     revertChange: true,
                     switchLocalBranch: true,
@@ -1812,7 +1857,7 @@ test("shared remote folder idle guard: sibling Pi/shell work blocks remote rever
     const repoAccess = new EnvWorkspaceAccess({
         env: new NodeExecutionEnv({ cwd: repoDir }),
         rootPath: repoDir,
-        platform: "linux",
+        platform: hostPlatform,
         allowWrites: { revertChange: true, switchLocalBranch: true },
     });
 
@@ -1855,7 +1900,7 @@ test("shared remote folder idle guard: sibling Pi/shell work blocks remote rever
         env: (cwd) => makeStubEnv(cwd.includes(otherDir) ? otherDir : repoDir),
         resolveCwd: async (cwd) => cwd,
         describe: (cwd) => ({
-            platform: "linux",
+            platform: hostPlatform,
             displayPath: cwd.includes(otherDir) ? otherDir : repoDir,
         }),
         workspaceWriteCapabilities: () => ({ revertChange: true, switchLocalBranch: true }),

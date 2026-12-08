@@ -86,6 +86,8 @@ const PNG_1X1 = Buffer.from(
     "base64",
 );
 const VISION_MODEL = { provider: "faux", modelId: "faux-1" };
+const HOST_POSIX_PLATFORM =
+    process.platform === "darwin" || process.platform === "android" ? process.platform : "linux";
 
 const tempDirs: string[] = [];
 
@@ -178,6 +180,23 @@ test("pure remote upload helpers: stat parsing, POSIX argv selection, label sani
     assert.equal(parsed[1]!.perm, 0o0600);
     assert.equal(parsed[1]!.size, 12);
     assert.equal(parsed[1]!.nlink, 1);
+
+    // Also parse macOS BSD `stat -f "%d:%i:%Xp:%u:%z:%l"` uppercase hex mode and signed st_dev.
+    const parsedBsd = parsePhysicalEntryStatOutput(
+        "16777234:100:41C0:501:64:2\n-1:200:8180:501:12:1\n",
+        2,
+    );
+
+    assert.ok(parsedBsd);
+    assert.equal(parsedBsd[0]!.dev, "16777234");
+    assert.equal(parsedBsd[0]!.isDir, true);
+    assert.equal(parsedBsd[0]!.perm, 0o0700);
+    assert.equal(parsedBsd[0]!.uid, 501);
+    assert.equal(parsedBsd[1]!.dev, "-1");
+    assert.equal(parsedBsd[1]!.isFile, true);
+    assert.equal(parsedBsd[1]!.perm, 0o0600);
+    assert.equal(parsedBsd[1]!.size, 12);
+    assert.equal(parsedBsd[1]!.nlink, 1);
 
     // Rejects wrong count, CR, NUL, non-numeric fields.
     assert.equal(parsePhysicalEntryStatOutput("55:100:41c0:1000:4096:2\n", 2), undefined);
@@ -301,7 +320,7 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
     const disabledAccess = new EnvWorkspaceAccess({
         env: countingEnv,
         rootPath: workspaceDir,
-        platform: "linux",
+        platform: HOST_POSIX_PLATFORM,
         allowWrites: { revertChange: true, switchLocalBranch: true },
     });
 
@@ -369,7 +388,7 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
     const oldDaemonAccess = new EnvWorkspaceAccess({
         env: oldDaemonEnv,
         rootPath: workspaceDir,
-        platform: "linux",
+        platform: HOST_POSIX_PLATFORM,
         allowWrites: { uploadFile: true },
     });
 
@@ -390,7 +409,7 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
     const access = new EnvWorkspaceAccess({
         env: baseEnv,
         rootPath: workspaceDir,
-        platform: "linux",
+        platform: HOST_POSIX_PLATFORM,
         allowWrites: { uploadFile: true },
         onWriteAudit: (event) => auditEvents.push(event),
     });
@@ -492,7 +511,7 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
         const fixedAccess = new EnvWorkspaceAccess({
             env: baseEnv,
             rootPath: workspaceDir,
-            platform: "linux",
+            platform: HOST_POSIX_PLATFORM,
             allowWrites: { uploadFile: true },
             uploadNameGenerator: () => testCase.name,
         });
@@ -537,7 +556,7 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
     const raceAccess = new EnvWorkspaceAccess({
         env: baseEnv,
         rootPath: workspaceDir,
-        platform: "linux",
+        platform: HOST_POSIX_PLATFORM,
         allowWrites: { uploadFile: true },
         uploadNameGenerator: () => "upload-race-same-0001.txt",
     });
@@ -583,7 +602,7 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
     const badBaseAccess = new EnvWorkspaceAccess({
         env: new NodeExecutionEnv({ cwd: badBaseWs }),
         rootPath: badBaseWs,
-        platform: "linux",
+        platform: HOST_POSIX_PLATFORM,
         allowWrites: { uploadFile: true },
     });
 
@@ -605,7 +624,7 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
     const permissiveAccess = new EnvWorkspaceAccess({
         env: new NodeExecutionEnv({ cwd: permissiveWs }),
         rootPath: permissiveWs,
-        platform: "linux",
+        platform: HOST_POSIX_PLATFORM,
         allowWrites: { uploadFile: true },
     });
 
@@ -641,7 +660,7 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
     const boundedAccess = new EnvWorkspaceAccess({
         env: sizeCheckEnv,
         rootPath: workspaceDir,
-        platform: "linux",
+        platform: HOST_POSIX_PLATFORM,
         allowWrites: { uploadFile: true },
     });
 
@@ -701,7 +720,7 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
     const abortAccess = new EnvWorkspaceAccess({
         env: abortingEnv,
         rootPath: workspaceDir,
-        platform: "linux",
+        platform: HOST_POSIX_PLATFORM,
         allowWrites: { uploadFile: true },
     });
 
@@ -719,8 +738,9 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
     );
     assert.deepEqual(readdirSync(join(workspaceDir, REMOTE_UPLOAD_BASE_DIR, "session-10")), []);
 
-    // 9. Transport drop during `ln` returns `unknown_outcome` with zero auto-retry.
+    // 9. Transport drop during hard-link publication returns `unknown_outcome` with zero auto-retry.
     let linkCalls = 0;
+    const expectedLinkBin = HOST_POSIX_PLATFORM === "darwin" ? "/bin/link" : "ln";
     const dropAudit: WorkspaceWriteAuditEvent[] = [];
     const droppingEnv: ExecutionEnv = new Proxy(baseEnv, {
         get(target, prop) {
@@ -730,7 +750,7 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
                     options: Parameters<ExecutionEnv["exec"]>[1],
                     ctx: Parameters<ExecutionEnv["exec"]>[2],
                 ) => {
-                    if (Array.isArray(command) && command[0] === "ln") {
+                    if (Array.isArray(command) && command[0] === expectedLinkBin) {
                         linkCalls += 1;
 
                         return Promise.resolve(
@@ -752,7 +772,7 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
     const dropAccess = new EnvWorkspaceAccess({
         env: droppingEnv,
         rootPath: workspaceDir,
-        platform: "linux",
+        platform: HOST_POSIX_PLATFORM,
         allowWrites: { uploadFile: true },
         onWriteAudit: (event) => dropAudit.push(event),
     });
@@ -772,7 +792,8 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
     assert.equal(dropAudit[0]!.ok, false);
     assert.match(dropAudit[0]!.detail ?? "", /outcome=unknown_outcome/);
 
-    // 10. macOS (`darwin`) argv selection verified via proxy ExecutionEnv.
+    // 10. macOS (`darwin`) and Linux (`linux`) argv selection: native on matching host,
+    //     test-double argv translation on the opposite POSIX host.
     const darwinArgvs: string[][] = [];
     const darwinProxyEnv: ExecutionEnv = new Proxy(baseEnv, {
         get(target, prop) {
@@ -785,39 +806,41 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
                     if (Array.isArray(command)) {
                         darwinArgvs.push([...command]);
 
-                        // Translate BSD argv to Linux equivalents for this proxy check.
-                        if (command[0] === "/usr/bin/id") {
-                            return target.exec(["id", "-u"], options, ctx);
-                        }
+                        if (HOST_POSIX_PLATFORM !== "darwin") {
+                            // Translate BSD argv to Linux equivalents for this test double on Linux.
+                            if (command[0] === "/usr/bin/id") {
+                                return target.exec(["id", "-u"], options, ctx);
+                            }
 
-                        if (command[0] === "/usr/bin/stat") {
-                            const paths = command.slice(4);
+                            if (command[0] === "/usr/bin/stat") {
+                                const paths = command.slice(4);
 
-                            return target.exec(
-                                ["stat", "-c", "%d:%i:%f:%u:%s:%h", "--", ...paths],
-                                options,
-                                ctx,
-                            );
-                        }
+                                return target.exec(
+                                    ["stat", "-c", "%d:%i:%f:%u:%s:%h", "--", ...paths],
+                                    options,
+                                    ctx,
+                                );
+                            }
 
-                        if (command[0] === "/bin/mkdir") {
-                            return target.exec(["mkdir", ...command.slice(1)], options, ctx);
-                        }
+                            if (command[0] === "/bin/mkdir") {
+                                return target.exec(["mkdir", ...command.slice(1)], options, ctx);
+                            }
 
-                        if (command[0] === "/bin/chmod") {
-                            return target.exec(["chmod", ...command.slice(1)], options, ctx);
-                        }
+                            if (command[0] === "/bin/chmod") {
+                                return target.exec(["chmod", ...command.slice(1)], options, ctx);
+                            }
 
-                        if (command[0] === "/bin/link") {
-                            return target.exec(
-                                ["ln", "-P", "-T", "--", command[1]!, command[2]!],
-                                options,
-                                ctx,
-                            );
-                        }
+                            if (command[0] === "/bin/link") {
+                                return target.exec(
+                                    ["ln", "-P", "-T", "--", command[1]!, command[2]!],
+                                    options,
+                                    ctx,
+                                );
+                            }
 
-                        if (command[0] === "/bin/rmdir") {
-                            return target.exec(["rmdir", ...command.slice(1)], options, ctx);
+                            if (command[0] === "/bin/rmdir") {
+                                return target.exec(["rmdir", ...command.slice(1)], options, ctx);
+                            }
                         }
                     }
 
@@ -849,11 +872,125 @@ test("EnvWorkspaceAccess.uploadSessionFile: capability/platform/older-daemon gat
         "darwin ok\n",
     );
     assert.ok(darwinArgvs.some((a) => a[0] === "/usr/bin/id" && a[1] === "-u"));
-    assert.ok(darwinArgvs.some((a) => a[0] === "/usr/bin/stat" && a[1] === "-f"));
+    assert.ok(
+        darwinArgvs.some(
+            (a) =>
+                a[0] === "/usr/bin/stat" &&
+                a[1] === "-f" &&
+                a[2] === "%d:%i:%Xp:%u:%z:%l" &&
+                a[3] === "--",
+        ),
+    );
     assert.ok(darwinArgvs.some((a) => a[0] === "/bin/mkdir" && a[1] === "-m" && a[2] === "0700"));
     assert.ok(darwinArgvs.some((a) => a[0] === "/bin/chmod" && a[1] === "0600"));
     assert.ok(darwinArgvs.some((a) => a[0] === "/bin/link" && a.length === 3));
     assert.ok(darwinArgvs.some((a) => a[0] === "/bin/rmdir" && a[1] === "--"));
+
+    const linuxArgvs: string[][] = [];
+    const linuxProxyEnv: ExecutionEnv = new Proxy(baseEnv, {
+        get(target, prop) {
+            if (prop === "exec") {
+                return (
+                    command: string | readonly string[],
+                    options: Parameters<ExecutionEnv["exec"]>[1],
+                    ctx: Parameters<ExecutionEnv["exec"]>[2],
+                ) => {
+                    if (Array.isArray(command)) {
+                        linuxArgvs.push([...command]);
+
+                        if (HOST_POSIX_PLATFORM === "darwin") {
+                            // Translate Linux GNU argv to native BSD equivalents for this test double on macOS.
+                            if (command[0] === "id") {
+                                return target.exec(["/usr/bin/id", "-u"], options, ctx);
+                            }
+
+                            if (command[0] === "stat") {
+                                const paths = command.slice(4);
+
+                                return target.exec(
+                                    ["/usr/bin/stat", "-f", "%d:%i:%Xp:%u:%z:%l", "--", ...paths],
+                                    options,
+                                    ctx,
+                                );
+                            }
+
+                            if (command[0] === "mkdir") {
+                                return target.exec(
+                                    ["/bin/mkdir", ...command.slice(1)],
+                                    options,
+                                    ctx,
+                                );
+                            }
+
+                            if (command[0] === "chmod") {
+                                return target.exec(
+                                    ["/bin/chmod", ...command.slice(1)],
+                                    options,
+                                    ctx,
+                                );
+                            }
+
+                            if (command[0] === "ln") {
+                                return target.exec(
+                                    ["/bin/link", command[4]!, command[5]!],
+                                    options,
+                                    ctx,
+                                );
+                            }
+
+                            if (command[0] === "rmdir") {
+                                return target.exec(
+                                    ["/bin/rmdir", ...command.slice(1)],
+                                    options,
+                                    ctx,
+                                );
+                            }
+                        }
+                    }
+
+                    return target.exec(command, options, ctx);
+                };
+            }
+
+            const value = Reflect.get(target, prop, target) as unknown;
+
+            return typeof value === "function"
+                ? (value as (...args: unknown[]) => unknown).bind(target)
+                : value;
+        },
+    });
+    const linuxAccess = new EnvWorkspaceAccess({
+        env: linuxProxyEnv,
+        rootPath: workspaceDir,
+        platform: "linux",
+        allowWrites: { uploadFile: true },
+    });
+    const linuxUploaded = await linuxAccess.uploadSessionFile({
+        sessionId: 13,
+        originalName: "linux.txt",
+        bytes: Buffer.from("linux ok\n"),
+    });
+
+    assert.equal(
+        readFileSync(join(workspaceDir, linuxUploaded.relativePath), "utf8"),
+        "linux ok\n",
+    );
+    assert.ok(linuxArgvs.some((a) => a[0] === "id" && a[1] === "-u"));
+    assert.ok(
+        linuxArgvs.some(
+            (a) =>
+                a[0] === "stat" && a[1] === "-c" && a[2] === "%d:%i:%f:%u:%s:%h" && a[3] === "--",
+        ),
+    );
+    assert.ok(linuxArgvs.some((a) => a[0] === "mkdir" && a[1] === "-m" && a[2] === "0700"));
+    assert.ok(linuxArgvs.some((a) => a[0] === "chmod" && a[1] === "0600"));
+    assert.ok(
+        linuxArgvs.some(
+            (a) =>
+                a[0] === "ln" && a[1] === "-P" && a[2] === "-T" && a[3] === "--" && a.length === 6,
+        ),
+    );
+    assert.ok(linuxArgvs.some((a) => a[0] === "rmdir" && a[1] === "--"));
 });
 
 test("EnvWorkspaceAccess.uploadSessionFile & createCancellableRequestBody: deadline/cancel interrupt pending chunk reads without hanging teardown or remote I/O", async () => {
@@ -882,7 +1019,7 @@ test("EnvWorkspaceAccess.uploadSessionFile & createCancellableRequestBody: deadl
     const access = new EnvWorkspaceAccess({
         env: countingEnv,
         rootPath: workspaceDir,
-        platform: "linux",
+        platform: HOST_POSIX_PLATFORM,
         allowWrites: { uploadFile: true },
     });
 
@@ -1089,7 +1226,7 @@ test("Workspace.uploadRemoteFile: atomic global admission across paused driver g
             new EnvWorkspaceAccess({
                 env: countingEnv,
                 rootPath: root,
-                platform: "linux",
+                platform: HOST_POSIX_PLATFORM,
                 allowWrites: { uploadFile: true },
                 onWriteAudit: (event) => stubAuditEvents.push(event),
             }),
@@ -1099,7 +1236,10 @@ test("Workspace.uploadRemoteFile: atomic global admission across paused driver g
     const removeStub = app.registerWorkspaceProvider("stub", {
         env: (cwd) => envByCwd.get(cwd) ?? new NodeExecutionEnv({ cwd: ws1 }),
         resolveCwd: async (cwd) => cwd,
-        describe: (cwd) => ({ platform: "linux", displayPath: cwdToRoot.get(cwd) ?? ws1 }),
+        describe: (cwd) => ({
+            platform: HOST_POSIX_PLATFORM,
+            displayPath: cwdToRoot.get(cwd) ?? ws1,
+        }),
         unavailable: () => stubAvailable,
         workspaceGeneration: () => stubGeneration,
         workspaceWriteCapabilities: () =>
@@ -1130,6 +1270,13 @@ test("Workspace.uploadRemoteFile: atomic global admission across paused driver g
 
     const originalRequireDriver = app.requireDriver.bind(app);
     const latchesToRelease: { release(): void }[] = [];
+    const pendingUploads: Promise<unknown>[] = [];
+
+    const trackUpload = <T>(promise: Promise<T>): Promise<T> => {
+        pendingUploads.push(promise);
+
+        return promise;
+    };
 
     const trackedLatch = () => {
         const latch = makeLatch();
@@ -1216,22 +1363,26 @@ test("Workspace.uploadRemoteFile: atomic global admission across paused driver g
         };
 
         // Start 2 concurrent uploads on distinct sessions/cwds; both pause inside `requireDriver`.
-        const upload1 = app.workspace.uploadRemoteFile(s1, ownerUser, {
-            confirm: true,
-            expectedCwd: cwd1,
-            expectedGeneration: currentGen(s1),
-            originalName: "s1.txt",
-            bytes: bodyWithFlag("inert-1\n", () => {
-                s1BodyIterated = true;
+        const upload1 = trackUpload(
+            app.workspace.uploadRemoteFile(s1, ownerUser, {
+                confirm: true,
+                expectedCwd: cwd1,
+                expectedGeneration: currentGen(s1),
+                originalName: "s1.txt",
+                bytes: bodyWithFlag("inert-1\n", () => {
+                    s1BodyIterated = true;
+                }),
             }),
-        });
-        const upload2 = app.workspace.uploadRemoteFile(s2, ownerUser, {
-            confirm: true,
-            expectedCwd: cwd2,
-            expectedGeneration: currentGen(s2),
-            originalName: "s2.txt",
-            bytes: Buffer.from("inert-2\n"),
-        });
+        );
+        const upload2 = trackUpload(
+            app.workspace.uploadRemoteFile(s2, ownerUser, {
+                confirm: true,
+                expectedCwd: cwd2,
+                expectedGeneration: currentGen(s2),
+                originalName: "s2.txt",
+                bytes: Buffer.from("inert-2\n"),
+            }),
+        );
 
         await Promise.all([driverLatch1.entered, driverLatch2.entered]);
         assert.equal(app.workspace.hasRemoteMutationInFlight(s1), true);
@@ -1373,13 +1524,15 @@ test("Workspace.uploadRemoteFile: atomic global admission across paused driver g
             };
         };
 
-        const disabledDelivery = app.workspace.uploadRemoteFile(s1, ownerUser, {
-            confirm: true,
-            expectedCwd: cwd1,
-            expectedGeneration: currentGen(s1),
-            originalName: "SECRET_CLIENT_NAME.txt",
-            bytes: Buffer.from("SECRET_BODY\n"),
-        });
+        const disabledDelivery = trackUpload(
+            app.workspace.uploadRemoteFile(s1, ownerUser, {
+                confirm: true,
+                expectedCwd: cwd1,
+                expectedGeneration: currentGen(s1),
+                originalName: "SECRET_CLIENT_NAME.txt",
+                bytes: Buffer.from("SECRET_BODY\n"),
+            }),
+        );
 
         await disableLatch.entered;
         stubAvailable = 'Remote machine "box" is turned off.';
@@ -1417,13 +1570,15 @@ test("Workspace.uploadRemoteFile: atomic global admission across paused driver g
             };
         };
 
-        const genDelivery = app.workspace.uploadRemoteFile(s1, ownerUser, {
-            confirm: true,
-            expectedCwd: cwd1,
-            expectedGeneration: currentGen(s1),
-            originalName: "gen.txt",
-            bytes: Buffer.from("hello"),
-        });
+        const genDelivery = trackUpload(
+            app.workspace.uploadRemoteFile(s1, ownerUser, {
+                confirm: true,
+                expectedCwd: cwd1,
+                expectedGeneration: currentGen(s1),
+                originalName: "gen.txt",
+                bytes: Buffer.from("hello"),
+            }),
+        );
 
         await genLatch.entered;
         stubGeneration = "gen-2";
@@ -1456,13 +1611,15 @@ test("Workspace.uploadRemoteFile: atomic global admission across paused driver g
             };
         };
 
-        const demotedDelivery = app.workspace.uploadRemoteFile(s1, tempOwner.user, {
-            confirm: true,
-            expectedCwd: cwd1,
-            expectedGeneration: currentGen(s1),
-            originalName: "demote.txt",
-            bytes: Buffer.from("hello"),
-        });
+        const demotedDelivery = trackUpload(
+            app.workspace.uploadRemoteFile(s1, tempOwner.user, {
+                confirm: true,
+                expectedCwd: cwd1,
+                expectedGeneration: currentGen(s1),
+                originalName: "demote.txt",
+                bytes: Buffer.from("hello"),
+            }),
+        );
 
         await demoteLatch.entered;
         (app.config.userById(tempOwner.user.id) as { role: string }).role = "guest";
@@ -1495,13 +1652,15 @@ test("Workspace.uploadRemoteFile: atomic global admission across paused driver g
             };
         };
 
-        const movedDelivery = app.workspace.uploadRemoteFile(s1, ownerUser, {
-            confirm: true,
-            expectedCwd: cwd1,
-            expectedGeneration: currentGen(s1),
-            originalName: "moved.txt",
-            bytes: Buffer.from("hello"),
-        });
+        const movedDelivery = trackUpload(
+            app.workspace.uploadRemoteFile(s1, ownerUser, {
+                confirm: true,
+                expectedCwd: cwd1,
+                expectedGeneration: currentGen(s1),
+                originalName: "moved.txt",
+                bytes: Buffer.from("hello"),
+            }),
+        );
 
         await moveLatch.entered;
         await app.harness.commit(async (tx) => {
@@ -1576,6 +1735,7 @@ test("Workspace.uploadRemoteFile: atomic global admission across paused driver g
             latch.release();
         }
 
+        await Promise.allSettled(pendingUploads);
         removeStub();
         await app.close();
     }
@@ -1613,7 +1773,7 @@ test(
         const removeRo = app.registerWorkspaceProvider("ro", {
             env: () => new NodeExecutionEnv({ cwd: remoteDir }),
             resolveCwd: async (cwd) => cwd,
-            describe: () => ({ platform: "linux", displayPath: remoteDir }),
+            describe: () => ({ platform: HOST_POSIX_PLATFORM, displayPath: remoteDir }),
             workspaceGeneration: () => "ro-gen-1",
             workspaceWriteCapabilities: () => ({ revertChange: true, uploadFile: false }),
             workspaceAccess: (): WorkspaceAccess => {
@@ -1622,7 +1782,7 @@ test(
                 return new EnvWorkspaceAccess({
                     env: new NodeExecutionEnv({ cwd: remoteDir }),
                     rootPath: remoteDir,
-                    platform: "linux",
+                    platform: HOST_POSIX_PLATFORM,
                     allowWrites: { revertChange: true },
                 });
             },
@@ -1662,7 +1822,7 @@ test(
             runtime.invalidateKnownHosts();
 
             await runtime.registry.setPlatform("box", {
-                platform: "linux",
+                platform: HOST_POSIX_PLATFORM,
                 arch: process.arch === "arm64" ? "arm64" : "x64",
                 home: fixture.home,
             });
@@ -2385,7 +2545,7 @@ test("Workspace.uploadRemoteFile: shared remote folder idle guard blocks sibling
     const mainUploadAccess = new EnvWorkspaceAccess({
         env: makeStubEnv(wsMain, true),
         rootPath: wsMain,
-        platform: "linux",
+        platform: HOST_POSIX_PLATFORM,
         allowWrites: { uploadFile: true },
     });
 
@@ -2394,7 +2554,7 @@ test("Workspace.uploadRemoteFile: shared remote folder idle guard blocks sibling
         env: (cwd) => makeStubEnv(cwd.includes(wsOther) ? wsOther : wsMain, false),
         resolveCwd: async (cwd) => cwd,
         describe: (cwd) => ({
-            platform: "linux",
+            platform: HOST_POSIX_PLATFORM,
             displayPath: cwd.includes(wsOther) ? wsOther : wsMain,
         }),
         workspaceGeneration: () => "stub-upload-gen-1",
@@ -2587,6 +2747,7 @@ test("Workspace.uploadRemoteFile: shared remote folder idle guard blocks sibling
         // 4. Final locked recheck (`beforePublish`): sibling Pi becomes active while upload holds lock.
         const streamLatch = trackedLatch();
         const piLatchLocked = trackedLatch();
+        let pendingUpload: Promise<unknown> | undefined;
 
         activePiLatch = piLatchLocked;
 
@@ -2598,7 +2759,7 @@ test("Workspace.uploadRemoteFile: shared remote folder idle guard blocks sibling
                 yield Buffer.from("part-2\n");
             })();
 
-            const pendingUpload = app.workspace.uploadRemoteFile(sTarget, ownerUser, {
+            pendingUpload = app.workspace.uploadRemoteFile(sTarget, ownerUser, {
                 confirm: true,
                 expectedCwd: targetCwd,
                 expectedGeneration: caps.generation,
@@ -2626,7 +2787,7 @@ test("Workspace.uploadRemoteFile: shared remote folder idle guard blocks sibling
             streamLatch.release();
 
             await assert.rejects(
-                () => pendingUpload,
+                () => pendingUpload!,
                 (error: unknown) =>
                     error instanceof HttpError &&
                     error.status === 409 &&
@@ -2637,6 +2798,7 @@ test("Workspace.uploadRemoteFile: shared remote folder idle guard blocks sibling
             assert.equal(existsSync(join(wsMain, REMOTE_UPLOAD_BASE_DIR)), false);
         } finally {
             streamLatch.release();
+            await pendingUpload?.catch(() => {});
             piLatchLocked.release();
             await until(() => !app.isBusy(sSibling), "sibling Pi idle after locked upload check");
         }
