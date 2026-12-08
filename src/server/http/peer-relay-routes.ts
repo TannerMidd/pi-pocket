@@ -22,6 +22,9 @@ import { isThinkingLevel } from "../models.ts";
 import {
     archiveTransferredSourceSession,
     assertAllowedKeys,
+    hashPeerTransferIntentFromDigest,
+    hashPeerTransferPayload,
+    isLowerHex64,
     isPlainRecord,
     MAX_PEER_CURSOR_LENGTH,
     MAX_PEER_ENTRIES_PAGE,
@@ -62,6 +65,15 @@ const TRANSFER_CONFIRM_BODY_KEYS = new Set([
     "confirmationHash",
     "operationKey",
     "archiveSource",
+]);
+const TRANSFER_RECONCILE_BODY_KEYS = new Set([
+    "sessionId",
+    "operationKey",
+    "folder",
+    "model",
+    "thinking",
+    "payloadDigest",
+    "intentHash",
 ]);
 
 function parseTransferDestinationBody(
@@ -851,6 +863,7 @@ export async function peerRelayRoutes(
                     destination: preview.destination,
                     anchor: preview.anchor,
                     confirmationHash: preview.confirmationHash,
+                    payloadDigest: hashPeerTransferPayload(preview.exportPayload),
                     included: preview.included,
                     excluded: preview.excluded,
                 });
@@ -1003,6 +1016,182 @@ export async function peerRelayRoutes(
                     sourceDriftDetected,
                     ...(nextAction === undefined ? {} : { nextAction }),
                     openOnMachine: transferred.openOnMachine,
+                });
+
+                return true;
+            } catch (error) {
+                if (isClientGone(route, transferScope.disconnectSignal)) {
+                    return true;
+                }
+
+                if (transferScope.isOwnerRevoked()) {
+                    throw ownerRevokedHttpError();
+                }
+
+                throw error;
+            } finally {
+                transferScope.dispose();
+            }
+        }
+
+        // POST /api/peers/outgoing/:linkId/transfer/reconcile — strictly read-only signed receipt lookup
+        // (never rebuilds/copies source payloads, never creates a destination session, never auto-archives A)
+        if (third === "reconcile") {
+            const transferScope = createTransferRequestScope(route, admittedOwner);
+
+            try {
+                transferScope.assertLiveOwner();
+
+                const body = await readJson<Record<string, unknown>>(request);
+
+                transferScope.assertLiveOwner();
+
+                if (!isPlainRecord(body)) {
+                    throw new HttpError(400, "Transfer reconcile request must be an object.");
+                }
+
+                assertAllowedKeys(body, TRANSFER_RECONCILE_BODY_KEYS, "Transfer reconcile request");
+
+                // Validate sessionId binding without reading/mutating the local source session.
+                validatePositiveSessionId(body.sessionId);
+
+                const operationKey = parsePeerOperationKey(body.operationKey).token;
+                const hasExplicitIntentHash = body.intentHash !== undefined;
+                const hasDigestFields =
+                    body.payloadDigest !== undefined ||
+                    body.folder !== undefined ||
+                    body.model !== undefined ||
+                    body.thinking !== undefined;
+                let intentHash: string;
+
+                if (hasExplicitIntentHash && !isLowerHex64(body.intentHash)) {
+                    throw new HttpError(400, "Invalid intentHash.");
+                }
+
+                if (hasDigestFields) {
+                    const folder = validatePeerDisplayName(body.folder, "Folder label");
+                    const model = validatePeerModelId(body.model);
+                    let thinking: ModelThinkingLevel | undefined;
+
+                    if (body.thinking !== undefined) {
+                        if (!isThinkingLevel(body.thinking)) {
+                            throw new HttpError(400, "Invalid thinking level.");
+                        }
+
+                        thinking = body.thinking;
+                    }
+
+                    const payloadDigest = requireHex64(
+                        typeof body.payloadDigest === "string" ? body.payloadDigest : undefined,
+                        "payloadDigest",
+                    );
+                    const computed = hashPeerTransferIntentFromDigest({
+                        operationKey,
+                        folder,
+                        model,
+                        ...(thinking === undefined ? {} : { thinking }),
+                        payloadDigest,
+                        role: "person",
+                    });
+
+                    if (hasExplicitIntentHash) {
+                        const matches = timingSafeEqual(
+                            Buffer.from(computed, "hex"),
+                            Buffer.from(body.intentHash as string, "hex"),
+                        );
+
+                        if (!matches) {
+                            throw new HttpError(
+                                400,
+                                "intentHash does not match destination and payloadDigest.",
+                            );
+                        }
+                    }
+
+                    intentHash = computed;
+                } else if (hasExplicitIntentHash) {
+                    intentHash = body.intentHash as string;
+                } else {
+                    throw new HttpError(
+                        400,
+                        "Transfer reconcile request requires intentHash or destination with payloadDigest.",
+                    );
+                }
+
+                const status = app.peerClient().linkStatus(linkId);
+
+                if (status.ceiling.sandboxOnly === true) {
+                    throw new PeerProtocolError(
+                        "WORKSPACE_FORBIDDEN",
+                        403,
+                        "Session transfer to a sandbox-only peer link is not supported.",
+                    );
+                }
+
+                if (
+                    status.ceiling.allowTransfer !== true ||
+                    !status.ceiling.scopes.includes("start")
+                ) {
+                    throw new PeerProtocolError(
+                        "SCOPE_FORBIDDEN",
+                        403,
+                        "This peer link does not currently support confirmed session moves.",
+                    );
+                }
+
+                if (status.actions.capabilitiesKnown && !status.actions.canTransfer) {
+                    throw new PeerProtocolError(
+                        "CAPABILITY_REQUIRED",
+                        403,
+                        "This peer link does not currently support confirmed session moves.",
+                    );
+                }
+
+                transferScope.assertLiveOwner();
+
+                const reconciled = await app.peerClient().reconcileTransferReceipt(
+                    linkId,
+                    {
+                        operationKey,
+                        intentHash,
+                    },
+                    { signal: transferScope.signal },
+                );
+
+                transferScope.assertLiveOwner();
+
+                if (isClientGone(route, transferScope.disconnectSignal)) {
+                    return true;
+                }
+
+                if (!reconciled.found) {
+                    json(response, 404, {
+                        ok: false,
+                        op: "transfer",
+                        found: false,
+                        status: "not_found",
+                        code: "RECEIPT_NOT_FOUND",
+                        error: `No completed move receipt was found on ${reconciled.peerName} for this operation key. No remote session was created.`,
+                    });
+
+                    return true;
+                }
+
+                json(response, 200, {
+                    ok: true,
+                    op: "transfer",
+                    found: true,
+                    reconciled: true,
+                    status: "replayed",
+                    remoteSessionId: reconciled.sessionId,
+                    importedEntries: reconciled.importedEntries,
+                    ...(reconciled.worktreeBranch === undefined
+                        ? {}
+                        : { worktreeBranch: reconciled.worktreeBranch }),
+                    sourceArchived: false,
+                    sourceDriftDetected: false,
+                    nextAction: `Reconciled an existing move receipt on ${reconciled.peerName}. The local source session was preserved unarchived so no local changes are lost; review both sessions before archiving locally.`,
+                    openOnMachine: reconciled.openOnMachine,
                 });
 
                 return true;

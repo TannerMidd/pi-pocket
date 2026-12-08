@@ -511,6 +511,7 @@ export {
     type RelayedPeerSessionsResponse,
     type RelayedPeerSpendResponse,
     type RelayedPeerStartResponse,
+    type RelayedPeerTransferReceiptResponse,
     type RelayedPeerTransferResponse,
     type RelayedPeerStopResponse,
 } from "./client.ts";
@@ -615,6 +616,9 @@ export {
     HARD_TRANSFER_MAX_RAW_SCAN_ENTRIES,
     HARD_TRANSFER_MAX_TOTAL_BYTES,
     hashPeerTransferIntent,
+    hashPeerTransferIntentFromDigest,
+    hashPeerTransferPayload,
+    MAX_PEER_TRANSFER_RECONCILE_BODY_BYTES,
     MAX_TRANSFER_BRANCH_LENGTH,
     MAX_TRANSFER_GIT_PATH_LENGTH,
     MAX_TRANSFER_TITLE_LENGTH,
@@ -623,10 +627,14 @@ export {
     TRANSFER_SENSITIVE_EXTENSIONS,
     TRANSFER_SHA1_HEX_RE,
     validatePeerTransferExportPayload,
+    validatePeerTransferReceiptLookupWireReply,
+    validatePeerTransferReceiptLookupWireRequest,
     validatePeerTransferWireReply,
     validatePeerTransferWireRequest,
     type ParsedTransferPatchFile,
     type PeerTransferDestinationChoice,
+    type PeerTransferReceiptLookupWireReply,
+    type PeerTransferReceiptLookupWireRequest,
     type PeerTransferWireReply,
     type PeerTransferWireRequest,
 } from "./transfer-contract.ts";
@@ -634,6 +642,7 @@ export {
     PeerTransferDestination,
     type PeerTransferAdmissionOutcome,
     type PeerTransferDestinationOptions,
+    type PeerTransferReceiptLookupOutcome,
 } from "./transfer-dest.ts";
 export {
     archiveTransferredSourceSession,

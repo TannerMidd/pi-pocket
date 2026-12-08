@@ -315,7 +315,36 @@ export const peersApi = {
         api(`peers/outgoing/${encodeURIComponent(linkId)}/transfer/preview`, payload),
     transferConfirm: (linkId, payload) =>
         api(`peers/outgoing/${encodeURIComponent(linkId)}/transfer/confirm`, payload),
+    transferReconcile: (linkId, payload) =>
+        api(`peers/outgoing/${encodeURIComponent(linkId)}/transfer/reconcile`, payload),
 };
+
+export const PENDING_TRANSFER_STORAGE_PREFIX = "pocket.peerTransfer.pending.v1.";
+
+/** Remove all saved nonsecret pending-transfer reconciliation handles for this browser tab. */
+export function clearPendingPeerTransfers() {
+    try {
+        if (typeof sessionStorage === "undefined") {
+            return;
+        }
+
+        const keys = [];
+
+        for (let index = 0; index < sessionStorage.length; index += 1) {
+            const key = sessionStorage.key(index);
+
+            if (key !== null && key.startsWith(PENDING_TRANSFER_STORAGE_PREFIX)) {
+                keys.push(key);
+            }
+        }
+
+        for (const key of keys) {
+            sessionStorage.removeItem(key);
+        }
+    } catch {
+        // Storage may be unavailable or blocked; nothing to clear.
+    }
+}
 
 // ─── Non-blocking background peer list state (owner-only, memory-only) ──────────
 
@@ -352,6 +381,10 @@ export function clearPeersState({ closeSheets = true } = {}) {
     if (inFlightController !== null) {
         inFlightController.abort();
         inFlightController = null;
+    }
+
+    if (closeSheets) {
+        clearPendingPeerTransfers();
     }
 
     const state = store.state;

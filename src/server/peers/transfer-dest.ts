@@ -98,6 +98,7 @@ import {
     hashPeerTransferIntent,
     type PeerTransferGitSnapshot,
     type PeerTransferWireRequest,
+    validatePeerTransferReceiptLookupWireRequest,
     validatePeerTransferWireRequest,
 } from "./transfer-contract.ts";
 
@@ -137,6 +138,19 @@ export interface PeerTransferAdmissionOutcome {
     readonly principal: PeerPrincipal;
     readonly effectiveNowMs: number;
 }
+
+export type PeerTransferReceiptLookupOutcome =
+    | {
+          readonly status: "replayed";
+          readonly result: PeerTransferReceiptResult;
+          readonly principal: PeerPrincipal;
+          readonly effectiveNowMs: number;
+      }
+    | {
+          readonly status: "not_found";
+          readonly principal: PeerPrincipal;
+          readonly effectiveNowMs: number;
+      };
 
 interface ValidatedTransferCaller {
     readonly callerPeerId: PeerId;
@@ -495,6 +509,132 @@ export class PeerTransferDestination {
                 this.#inFlightTransfers.delete(flightKey);
             }
         }
+    }
+
+    /**
+     * Strictly read-only signed receipt reconciliation on server B for `(linkId, operationKey, intentHash)`.
+     * Never creates a destination session, never touches Git/worktrees, never mutates durable docs,
+     * and never requires resending the transfer payload.
+     */
+    async lookupTransferReceipt(
+        caller: PeerMutationCaller,
+        rawRequest: unknown,
+        options?: { readonly signal?: AbortSignal },
+    ): Promise<PeerTransferReceiptLookupOutcome> {
+        options?.signal?.throwIfAborted();
+
+        const validatedCaller = this.#validateCallerPreTx(caller);
+        const request = validatePeerTransferReceiptLookupWireRequest(rawRequest);
+        const parsedKey = parsePeerOperationKey(request.operationKey);
+        const durableKey = derivePeerOperationKey(
+            validatedCaller.callerPeerId,
+            validatedCaller.linkId,
+            parsedKey.token,
+        );
+
+        // Verify live transfer authority before reading durable snapshots.
+        this.#verifyLiveTransferPrincipalSync(validatedCaller);
+
+        const flightKey = `${validatedCaller.linkId}:${durableKey}`;
+        const existingFlight = this.#inFlightTransfers.get(flightKey);
+
+        if (existingFlight !== undefined) {
+            if (existingFlight.intentHash !== request.intentHash) {
+                fail(
+                    "OPERATION_KEY_CONFLICT",
+                    409,
+                    "Operation key was already used with a different operation, role, target, or payload.",
+                );
+            }
+
+            fail("OPERATION_PENDING", 409, "Transfer operation is still in progress on this peer.");
+        }
+
+        const [admissionSnap, sessionsSnap, deletedSnap] = await Promise.all([
+            this.#app.harness.snapshot(PeerAdmissionDoc, context),
+            this.#app.harness.snapshot(SessionsDoc, context),
+            this.#app.harness.snapshot(DeletedDoc, context),
+        ]);
+
+        options?.signal?.throwIfAborted();
+
+        // Re-verify live authority after async reads before releasing any receipt metadata.
+        const postPrincipal = this.#verifyLiveTransferPrincipalSync(validatedCaller).principal;
+        const effectiveNowMs = Math.max(
+            admissionSnap?.monotoneNowMs ?? 0,
+            assertSafeNonNegativeInt(this.#clock.now(), "Timestamp"),
+        );
+
+        if (parsedKey.issuedAtMs > effectiveNowMs + this.#futureSkewMs) {
+            fail("CLOCK_SKEW", 401, "Operation key timestamp is too far in the future.");
+        }
+
+        const existingLinkState =
+            admissionSnap !== undefined &&
+            Object.hasOwn(admissionSnap.links, validatedCaller.linkId)
+                ? admissionSnap.links[validatedCaller.linkId]
+                : undefined;
+        const minIssuedAtMs = existingLinkState?.minIssuedAtMs ?? 0;
+        const existingReceipt =
+            existingLinkState === undefined
+                ? undefined
+                : Object.hasOwn(existingLinkState.receipts, durableKey)
+                  ? existingLinkState.receipts[durableKey]
+                  : Object.hasOwn(existingLinkState.stopReceipts, durableKey)
+                    ? existingLinkState.stopReceipts[durableKey]
+                    : undefined;
+
+        if (existingReceipt !== undefined) {
+            const replayed = this.#verifyExistingReceiptForReplaySync(
+                postPrincipal,
+                validatedCaller,
+                parsedKey,
+                request.intentHash,
+                effectiveNowMs,
+                minIssuedAtMs,
+                existingReceipt,
+                sessionsSnap?.items,
+                deletedSnap?.items,
+            );
+            const liveSubject = this.#app.peerSessionSubject(
+                replayed.sessionId as unknown as ConversationId,
+            );
+
+            assertPeerIncomingOperationAccess({
+                principal: postPrincipal,
+                role: validatedCaller.role,
+                operation: "start",
+                subject: liveSubject,
+            });
+
+            return {
+                status: "replayed",
+                result: replayed,
+                principal: postPrincipal,
+                effectiveNowMs,
+            };
+        }
+
+        if (
+            isKeyRetired(
+                parsedKey.issuedAtMs,
+                effectiveNowMs,
+                minIssuedAtMs,
+                this.#operationKeyWindowMs,
+            )
+        ) {
+            fail(
+                "OPERATION_KEY_EXPIRED",
+                409,
+                "Operation key is retired or outside the allowed server time window.",
+            );
+        }
+
+        return {
+            status: "not_found",
+            principal: postPrincipal,
+            effectiveNowMs,
+        };
     }
 
     #validateCallerPreTx(caller: PeerMutationCaller): ValidatedTransferCaller {

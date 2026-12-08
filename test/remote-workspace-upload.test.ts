@@ -33,7 +33,13 @@ import { PassThrough } from "node:stream";
 import { after, test } from "node:test";
 import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import { AgentDoc } from "@earendil-works/pi-durable";
-import { err, type ExecutionEnv, ExecutionError, FileError } from "@earendil-works/pi-durable/env";
+import {
+    err,
+    type ExecutionEnv,
+    ExecutionError,
+    FileError,
+    ok,
+} from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { IssuedUploadsDoc, SessionsDoc, TurnsDoc } from "../src/server/docs.ts";
 import { HttpError } from "../src/server/errors.ts";
@@ -63,10 +69,12 @@ import {
     cleanUp,
     context,
     fakeTab,
+    lastText,
     newSession,
     openApp,
     owner,
     root as helpersRoot,
+    scriptedModel,
     until,
 } from "./helpers.ts";
 import { startSshdOrSkip } from "./ssh-fixture.ts";
@@ -2260,3 +2268,480 @@ test(
         }
     },
 );
+
+test("Workspace.uploadRemoteFile: shared remote folder idle guard blocks sibling Pi/shell work (pre-dispatch, locked recheck, and normalized aliases) while preserving unrelated folders and machines", async () => {
+    const outer = makeTempDir("shared-idle-upload");
+    const wsMain = join(outer, "ws-main");
+    const wsOther = join(outer, "ws-other");
+
+    mkdirSync(wsMain, { recursive: true });
+    mkdirSync(wsOther, { recursive: true });
+
+    const latchesToRelease: { release(): void }[] = [];
+
+    const trackedLatch = () => {
+        const latch = makeLatch();
+
+        latchesToRelease.push(latch);
+
+        return latch;
+    };
+
+    const waitLatchOrAbort = (
+        latch: ReturnType<typeof makeLatch>,
+        signal?: AbortSignal,
+    ): Promise<void> => {
+        if (signal?.aborted) {
+            return Promise.resolve();
+        }
+
+        return new Promise<void>((resolve) => {
+            const done = () => resolve();
+
+            signal?.addEventListener("abort", done, { once: true });
+            void latch.wait().then(() => {
+                signal?.removeEventListener("abort", done);
+                resolve();
+            });
+        });
+    };
+
+    let activePiLatch: ReturnType<typeof makeLatch> | undefined;
+    const faux = scriptedModel(async (reqCtx, options) => {
+        const { text } = lastText(reqCtx as never);
+
+        if (text.includes("hold-pi") && activePiLatch !== undefined) {
+            const latch = activePiLatch;
+
+            latch.enter();
+            await waitLatchOrAbort(
+                latch,
+                (options as { signal?: AbortSignal } | undefined)?.signal,
+            );
+        }
+
+        return fauxAssistantMessage([fauxText("ok")]);
+    });
+
+    const app = await openApp(faux, join(helpersRoot, "data-rwu-shared-idle"));
+    const ownerUser = owner(app);
+
+    let activeShellLatch: ReturnType<typeof makeLatch> | undefined;
+    let uploadRemoteTouches = 0;
+
+    const makeStubEnv = (rootDir: string, countTouches: boolean): ExecutionEnv => {
+        const base = new NodeExecutionEnv({ cwd: rootDir });
+
+        return new Proxy(base, {
+            get(target, prop) {
+                if (prop === "exec") {
+                    return async (
+                        command: string | readonly string[],
+                        options: Parameters<ExecutionEnv["exec"]>[1],
+                        ctx: Parameters<ExecutionEnv["exec"]>[2],
+                    ) => {
+                        if (
+                            typeof command === "string" &&
+                            command.includes("hold-shell") &&
+                            activeShellLatch !== undefined
+                        ) {
+                            const latch = activeShellLatch;
+
+                            latch.enter();
+                            await waitLatchOrAbort(latch, ctx?.abortSignal);
+
+                            if (ctx?.abortSignal?.aborted) {
+                                return err(new ExecutionError("aborted", "aborted"));
+                            }
+
+                            return ok({ exitCode: 0 });
+                        }
+
+                        if (countTouches) {
+                            uploadRemoteTouches += 1;
+                        }
+
+                        return target.exec(command, options, ctx);
+                    };
+                }
+
+                const value = Reflect.get(target, prop, target) as unknown;
+
+                if (typeof value === "function") {
+                    return (...args: unknown[]) => {
+                        if (countTouches) {
+                            uploadRemoteTouches += 1;
+                        }
+
+                        return (value as (...a: unknown[]) => unknown).apply(target, args);
+                    };
+                }
+
+                return value;
+            },
+        });
+    };
+
+    const mainUploadAccess = new EnvWorkspaceAccess({
+        env: makeStubEnv(wsMain, true),
+        rootPath: wsMain,
+        platform: "linux",
+        allowWrites: { uploadFile: true },
+    });
+
+    const removeStub = app.registerWorkspaceProvider("stub", {
+        isolated: true,
+        env: (cwd) => makeStubEnv(cwd.includes(wsOther) ? wsOther : wsMain, false),
+        resolveCwd: async (cwd) => cwd,
+        describe: (cwd) => ({
+            platform: "linux",
+            displayPath: cwd.includes(wsOther) ? wsOther : wsMain,
+        }),
+        workspaceGeneration: () => "stub-upload-gen-1",
+        workspaceWriteCapabilities: () => ({ uploadFile: true }),
+        workspaceAccess: () => mainUploadAccess,
+    });
+
+    const setCwd = async (id: Awaited<ReturnType<typeof newSession>>, cwd: string) => {
+        await app.harness.commit(async (tx) => {
+            (await tx.doc(SessionsDoc)).items[String(id)]!.cwd = cwd;
+            (await tx.doc(AgentDoc, id)).cwd = cwd;
+        }, context);
+    };
+
+    const bodyWithFlag = (text: string, mark: () => void): AsyncIterable<Uint8Array> => ({
+        [Symbol.asyncIterator]() {
+            mark();
+
+            let done = false;
+
+            return {
+                next() {
+                    if (done) {
+                        return Promise.resolve({ value: undefined, done: true });
+                    }
+
+                    done = true;
+
+                    return Promise.resolve({ value: Buffer.from(text), done: false });
+                },
+            };
+        },
+    });
+
+    try {
+        const sTarget = await newSession(app, wsMain);
+        const sSibling = await newSession(app, wsMain);
+        const sAliasTrailing = await newSession(app, wsMain);
+        const sAliasDot = await newSession(app, wsMain);
+        const sOtherFolder = await newSession(app, wsOther);
+        const sOtherMachine = await newSession(app, wsMain);
+        const sLocal = await newSession(app, wsMain);
+
+        const targetCwd = `stub://box${wsMain}`;
+
+        await setCwd(sTarget, targetCwd);
+        await setCwd(sSibling, targetCwd);
+        await setCwd(sAliasTrailing, `${targetCwd}/`);
+        await setCwd(sAliasDot, `${targetCwd}/.`);
+        await setCwd(sOtherFolder, `stub://box${wsOther}`);
+        await setCwd(sOtherMachine, `stub://box2${wsMain}`);
+
+        const caps = app.workspace.remoteWriteCapabilities(sTarget, ownerUser);
+
+        assert.ok(caps);
+
+        // 1. Sibling Pi work blocks upload pre-dispatch before reading body or touching remote.
+        const piLatch1 = trackedLatch();
+
+        activePiLatch = piLatch1;
+
+        try {
+            await app.commands.submit(sSibling, ownerUser, {
+                text: "hold-pi upload-sib-1",
+                requestId: "req-up-pi-sib-1",
+            });
+            await until(() => app.isBusy(sSibling), "sibling Pi active for upload");
+
+            let bodyRead = false;
+
+            await assert.rejects(
+                () =>
+                    app.workspace.uploadRemoteFile(sTarget, ownerUser, {
+                        confirm: true,
+                        expectedCwd: targetCwd,
+                        expectedGeneration: caps.generation,
+                        originalName: "blocked-pi.txt",
+                        bytes: bodyWithFlag("nope\n", () => {
+                            bodyRead = true;
+                        }),
+                    }),
+                (error: unknown) =>
+                    error instanceof HttpError &&
+                    error.status === 409 &&
+                    /another session/i.test(error.message),
+            );
+            assert.equal(bodyRead, false);
+            assert.equal(uploadRemoteTouches, 0);
+        } finally {
+            piLatch1.release();
+            await until(() => !app.isBusy(sSibling), "sibling Pi idle for upload");
+        }
+
+        // 2. Sibling `!` shell work blocks upload pre-dispatch before reading body or touching remote.
+        const shellLatch1 = trackedLatch();
+
+        activeShellLatch = shellLatch1;
+
+        try {
+            await app.shell.start(sSibling, ownerUser, {
+                command: "hold-shell upload-sib-1",
+                context: false,
+                requestId: "req-up-sh-sib-1",
+            });
+            await until(() => app.shell.hasRunning(sSibling), "sibling shell active for upload");
+
+            let bodyRead = false;
+
+            await assert.rejects(
+                () =>
+                    app.workspace.uploadRemoteFile(sTarget, ownerUser, {
+                        confirm: true,
+                        expectedCwd: targetCwd,
+                        expectedGeneration: caps.generation,
+                        originalName: "blocked-shell.txt",
+                        bytes: bodyWithFlag("nope\n", () => {
+                            bodyRead = true;
+                        }),
+                    }),
+                (error: unknown) =>
+                    error instanceof HttpError &&
+                    error.status === 409 &&
+                    /shell command.*another session/i.test(error.message),
+            );
+            assert.equal(bodyRead, false);
+            assert.equal(uploadRemoteTouches, 0);
+        } finally {
+            shellLatch1.release();
+            await until(() => !app.shell.hasRunning(sSibling), "sibling shell idle for upload");
+        }
+
+        // 3. Normalized folder aliases (trailing slash `/` and `/.`) block upload.
+        const piLatchAlias = trackedLatch();
+
+        activePiLatch = piLatchAlias;
+
+        try {
+            await app.commands.submit(sAliasTrailing, ownerUser, {
+                text: "hold-pi upload-alias-trailing",
+                requestId: "req-up-pi-alias-1",
+            });
+            await until(() => app.isBusy(sAliasTrailing), "alias trailing Pi active");
+
+            await assert.rejects(
+                () =>
+                    app.workspace.uploadRemoteFile(sTarget, ownerUser, {
+                        confirm: true,
+                        expectedCwd: targetCwd,
+                        expectedGeneration: caps.generation,
+                        originalName: "blocked-alias-pi.txt",
+                        bytes: Buffer.from("nope\n"),
+                    }),
+                (error: unknown) => error instanceof HttpError && error.status === 409,
+            );
+            assert.equal(uploadRemoteTouches, 0);
+        } finally {
+            piLatchAlias.release();
+            await until(() => !app.isBusy(sAliasTrailing), "alias trailing Pi idle");
+        }
+
+        const shellLatchAlias = trackedLatch();
+
+        activeShellLatch = shellLatchAlias;
+
+        try {
+            await app.shell.start(sAliasDot, ownerUser, {
+                command: "hold-shell upload-alias-dot",
+                context: false,
+                requestId: "req-up-sh-alias-1",
+            });
+            await until(() => app.shell.hasRunning(sAliasDot), "alias dot shell active");
+
+            await assert.rejects(
+                () =>
+                    app.workspace.uploadRemoteFile(sTarget, ownerUser, {
+                        confirm: true,
+                        expectedCwd: targetCwd,
+                        expectedGeneration: caps.generation,
+                        originalName: "blocked-alias-shell.txt",
+                        bytes: Buffer.from("nope\n"),
+                    }),
+                (error: unknown) => error instanceof HttpError && error.status === 409,
+            );
+            assert.equal(uploadRemoteTouches, 0);
+        } finally {
+            shellLatchAlias.release();
+            await until(() => !app.shell.hasRunning(sAliasDot), "alias dot shell idle");
+        }
+
+        // 4. Final locked recheck (`beforePublish`): sibling Pi becomes active while upload holds lock.
+        const streamLatch = trackedLatch();
+        const piLatchLocked = trackedLatch();
+
+        activePiLatch = piLatchLocked;
+
+        try {
+            const slowBody = (async function* () {
+                yield Buffer.from("part-1\n");
+                streamLatch.enter();
+                await streamLatch.wait();
+                yield Buffer.from("part-2\n");
+            })();
+
+            const pendingUpload = app.workspace.uploadRemoteFile(sTarget, ownerUser, {
+                confirm: true,
+                expectedCwd: targetCwd,
+                expectedGeneration: caps.generation,
+                originalName: "blocked-before-publish.txt",
+                bytes: slowBody,
+            });
+
+            await streamLatch.entered;
+            assert.equal(app.workspace.hasRemoteMutationInFlight(sTarget), true);
+            assert.equal(app.workspace.hasRemoteMutationInFlight(sAliasTrailing), true);
+
+            const siblingConv = await app.conversation(sSibling);
+
+            await siblingConv.submit(
+                {
+                    type: "input",
+                    content: "hold-pi upload-locked-recheck",
+                    whenBusy: "followUp",
+                    requestId: "req-up-locked-sib",
+                },
+                context,
+            );
+            await until(() => app.isBusy(sSibling), "sibling Pi active before upload publish");
+
+            streamLatch.release();
+
+            await assert.rejects(
+                () => pendingUpload,
+                (error: unknown) =>
+                    error instanceof HttpError &&
+                    error.status === 409 &&
+                    /another session/i.test(error.message),
+            );
+            assert.equal(app.workspace.hasRemoteMutationInFlight(sTarget), false);
+            assert.equal(uploadRemoteTouches, 0);
+            assert.equal(existsSync(join(wsMain, REMOTE_UPLOAD_BASE_DIR)), false);
+        } finally {
+            streamLatch.release();
+            piLatchLocked.release();
+            await until(() => !app.isBusy(sSibling), "sibling Pi idle after locked upload check");
+        }
+
+        // 5. Unrelated folder on the SAME remote machine does NOT block upload.
+        const piLatchOtherFolder = trackedLatch();
+        const shellLatchOtherFolder = trackedLatch();
+
+        activePiLatch = piLatchOtherFolder;
+        activeShellLatch = shellLatchOtherFolder;
+
+        try {
+            await app.commands.submit(sOtherFolder, ownerUser, {
+                text: "hold-pi upload-other-folder",
+                requestId: "req-up-pi-other-folder",
+            });
+            await app.shell.start(sOtherFolder, ownerUser, {
+                command: "hold-shell upload-other-folder",
+                context: false,
+                requestId: "req-up-sh-other-folder",
+            });
+            await until(
+                () => app.isBusy(sOtherFolder) && app.shell.hasRunning(sOtherFolder),
+                "other-folder Pi and shell active",
+            );
+
+            const resOtherFolder = await app.workspace.uploadRemoteFile(sTarget, ownerUser, {
+                confirm: true,
+                expectedCwd: targetCwd,
+                expectedGeneration: caps.generation,
+                originalName: "allowed-other-folder.txt",
+                bytes: Buffer.from("allowed-1\n"),
+            });
+
+            assert.equal(
+                readFileSync(join(wsMain, resOtherFolder.relativePath), "utf8"),
+                "allowed-1\n",
+            );
+        } finally {
+            piLatchOtherFolder.release();
+            shellLatchOtherFolder.release();
+            await until(
+                () => !app.isBusy(sOtherFolder) && !app.shell.hasRunning(sOtherFolder),
+                "other-folder work finished",
+            );
+        }
+
+        // 6. Same path on a DIFFERENT remote machine (and local session) does NOT block upload.
+        const piLatchOtherMachine = trackedLatch();
+        const shellLatchOtherMachine = trackedLatch();
+
+        activePiLatch = piLatchOtherMachine;
+        activeShellLatch = shellLatchOtherMachine;
+
+        try {
+            await app.commands.submit(sOtherMachine, ownerUser, {
+                text: "hold-pi upload-other-machine",
+                requestId: "req-up-pi-other-machine",
+            });
+            await app.commands.submit(sLocal, ownerUser, {
+                text: "hold-pi upload-local-same",
+                requestId: "req-up-pi-local-same",
+            });
+            await app.shell.start(sOtherMachine, ownerUser, {
+                command: "hold-shell upload-other-machine",
+                context: false,
+                requestId: "req-up-sh-other-machine",
+            });
+            await until(
+                () =>
+                    app.isBusy(sOtherMachine) &&
+                    app.isBusy(sLocal) &&
+                    app.shell.hasRunning(sOtherMachine),
+                "other-machine and local work active",
+            );
+
+            const resOtherMachine = await app.workspace.uploadRemoteFile(sTarget, ownerUser, {
+                confirm: true,
+                expectedCwd: targetCwd,
+                expectedGeneration: caps.generation,
+                originalName: "allowed-other-machine.txt",
+                bytes: Buffer.from("allowed-2\n"),
+            });
+
+            assert.equal(
+                readFileSync(join(wsMain, resOtherMachine.relativePath), "utf8"),
+                "allowed-2\n",
+            );
+        } finally {
+            piLatchOtherMachine.release();
+            shellLatchOtherMachine.release();
+            await until(
+                () =>
+                    !app.isBusy(sOtherMachine) &&
+                    !app.isBusy(sLocal) &&
+                    !app.shell.hasRunning(sOtherMachine),
+                "other-machine and local work finished",
+            );
+        }
+    } finally {
+        for (const latch of latchesToRelease) {
+            latch.release();
+        }
+
+        removeStub();
+        await app.close();
+    }
+});

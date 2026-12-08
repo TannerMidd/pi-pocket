@@ -44,6 +44,7 @@ import {
     MAX_PEER_MESSAGE_BODY_BYTES,
     MAX_PEER_START_BODY_BYTES,
     MAX_PEER_TRANSFER_BODY_BYTES,
+    MAX_PEER_TRANSFER_RECONCILE_BODY_BYTES,
     MAX_RESPONSE_BYTES,
     parseBoundedJson,
     type PeerApprovalDecideRequest,
@@ -1329,6 +1330,20 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                     MAX_PEER_TRANSFER_BODY_BYTES,
                     "Transfer request",
                 );
+                const isReconcileLookup =
+                    isPlainRecord(parsedBody) && parsedBody.mode === "reconcile";
+
+                if (
+                    isReconcileLookup &&
+                    rawBody.byteLength > MAX_PEER_TRANSFER_RECONCILE_BODY_BYTES
+                ) {
+                    throw new PeerProtocolError(
+                        "SIZE_LIMIT",
+                        413,
+                        "Transfer receipt lookup exceeded size limit.",
+                    );
+                }
+
                 const caller: PeerMutationCaller = {
                     callerPeerId: verified.callerPeerId,
                     linkId: link.linkId,
@@ -1344,6 +1359,93 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
 
                 try {
                     await limits.beforeMutation?.(spec.op, link.linkId);
+
+                    if (isReconcileLookup) {
+                        const lookup = await destination.lookupTransferReceipt(caller, parsedBody, {
+                            signal,
+                        });
+
+                        if (app.peerService() !== service) {
+                            return sendPeerJson(response, 404, { error: "Not found" });
+                        }
+
+                        if (service.storageFaulted) {
+                            throw new PeerProtocolError(
+                                "STORAGE_DAMAGED",
+                                503,
+                                "Peer storage is unavailable.",
+                            );
+                        }
+
+                        const currentLink = service.getIncomingLink(link.linkId);
+
+                        if (
+                            currentLink === undefined ||
+                            !peerIdsEqual(currentLink.peerId, link.peerId)
+                        ) {
+                            throw new PeerProtocolError(
+                                "INVALID_SIGNATURE",
+                                401,
+                                "Peer link is no longer active.",
+                            );
+                        }
+
+                        const currentPrincipal = createPeerPrincipal(currentLink);
+
+                        if (
+                            currentPrincipal.ceiling.sandboxOnly === true ||
+                            currentPrincipal.ceiling.allowTransfer !== true
+                        ) {
+                            throw new PeerProtocolError(
+                                "SCOPE_FORBIDDEN",
+                                403,
+                                "Peer link permissions changed.",
+                            );
+                        }
+
+                        if (lookup.status === "replayed") {
+                            assertPeerIncomingOperationAccess({
+                                principal: currentPrincipal,
+                                role: verified.role,
+                                operation: "start",
+                                subject: app.peerSessionSubject(
+                                    lookup.result.sessionId as unknown as ConversationId,
+                                ),
+                            });
+                        } else {
+                            assertPeerScope(currentPrincipal, "start");
+                            assertPeerIncomingOperationAccess({
+                                principal: currentPrincipal,
+                                role: verified.role,
+                                operation: "start",
+                            });
+                        }
+
+                        if (
+                            work.signal.aborted ||
+                            service.generation !== serviceGeneration ||
+                            service.policyGeneration !== servicePolicyGeneration ||
+                            service.linkPolicyGeneration(link.linkId) !== linkPolicyGeneration
+                        ) {
+                            throw new PeerProtocolError(
+                                "GENERATION_MISMATCH",
+                                403,
+                                "Peer link permissions changed.",
+                            );
+                        }
+
+                        if (lookup.status === "not_found") {
+                            return sendSigned(200, {
+                                op: "transfer",
+                                status: "not_found",
+                            });
+                        }
+
+                        return sendSigned(200, {
+                            ...lookup.result,
+                            status: "replayed",
+                        });
+                    }
 
                     const outcome = await destination.admitTransfer(caller, parsedBody, { signal });
 

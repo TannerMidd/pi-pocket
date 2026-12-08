@@ -26,10 +26,12 @@ import { createServer, type Server } from "node:http";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import { AgentDoc } from "@earendil-works/pi-durable";
-import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
+import { type ExecutionEnv, ExecutionError, err, ok } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { SessionsDoc, TurnsDoc } from "../src/server/docs.ts";
+import { HttpError } from "../src/server/errors.ts";
 import { createRemoteMachinesRuntime } from "../src/server/extensions/remote-machines/runtime.ts";
 import { createHandler } from "../src/server/http.ts";
 import {
@@ -43,6 +45,7 @@ import {
     cleanUp,
     context,
     fakeTab,
+    lastText,
     newSession,
     openApp,
     owner,
@@ -1695,3 +1698,533 @@ test(
         }
     },
 );
+
+test("shared remote folder idle guard: sibling Pi/shell work blocks remote revert & branch switch (pre-dispatch, locked recheck, and normalized aliases) while preserving unrelated folders and machines", async () => {
+    const outer = makeTempDir("shared-idle");
+    const repoDir = join(outer, "repo");
+    const otherDir = join(outer, "other");
+
+    mkdirSync(repoDir, { recursive: true });
+    mkdirSync(otherDir, { recursive: true });
+
+    gitInit(repoDir, "main");
+    writeFileSync(join(repoDir, "app.txt"), "v1\n");
+    gitCommitAll(repoDir, "initial");
+    git(repoDir, ["checkout", "-q", "-b", "feature/other"]);
+    writeFileSync(join(repoDir, "branch-only.txt"), "feature\n");
+    gitCommitAll(repoDir, "feature commit");
+    git(repoDir, ["checkout", "-q", "main"]);
+    writeFileSync(join(repoDir, "app.txt"), "v2\n");
+
+    const latchesToRelease: { release(): void }[] = [];
+
+    const trackedLatch = () => {
+        const latch = makeLatch();
+
+        latchesToRelease.push(latch);
+
+        return latch;
+    };
+
+    const waitLatchOrAbort = (
+        latch: ReturnType<typeof makeLatch>,
+        signal?: AbortSignal,
+    ): Promise<void> => {
+        if (signal?.aborted) {
+            return Promise.resolve();
+        }
+
+        return new Promise<void>((resolve) => {
+            const done = () => resolve();
+
+            signal?.addEventListener("abort", done, { once: true });
+            void latch.wait().then(() => {
+                signal?.removeEventListener("abort", done);
+                resolve();
+            });
+        });
+    };
+
+    let activePiLatch: ReturnType<typeof makeLatch> | undefined;
+    const faux = scriptedModel(async (reqCtx, options) => {
+        const { text } = lastText(reqCtx as never);
+
+        if (text.includes("hold-pi") && activePiLatch !== undefined) {
+            const latch = activePiLatch;
+
+            latch.enter();
+            await waitLatchOrAbort(
+                latch,
+                (options as { signal?: AbortSignal } | undefined)?.signal,
+            );
+        }
+
+        return fauxAssistantMessage([fauxText("ok")]);
+    });
+
+    const app = await openApp(faux, join(helpersRoot, "data-rww-shared-idle"));
+    const me = owner(app);
+
+    let activeShellLatch: ReturnType<typeof makeLatch> | undefined;
+    let beforeDispatchHook: (() => Promise<void>) | undefined;
+
+    const makeStubEnv = (rootDir: string): ExecutionEnv => {
+        const base = new NodeExecutionEnv({ cwd: rootDir });
+
+        return new Proxy(base, {
+            get(target, prop) {
+                if (prop === "exec") {
+                    return async (
+                        command: string | readonly string[],
+                        options: Parameters<ExecutionEnv["exec"]>[1],
+                        ctx: Parameters<ExecutionEnv["exec"]>[2],
+                    ) => {
+                        if (
+                            typeof command === "string" &&
+                            command.includes("hold-shell") &&
+                            activeShellLatch !== undefined
+                        ) {
+                            const latch = activeShellLatch;
+
+                            latch.enter();
+                            await waitLatchOrAbort(latch, ctx?.abortSignal);
+
+                            if (ctx?.abortSignal?.aborted) {
+                                return err(new ExecutionError("aborted", "aborted"));
+                            }
+
+                            return ok({ exitCode: 0 });
+                        }
+
+                        return target.exec(command, options, ctx);
+                    };
+                }
+
+                const value = Reflect.get(target, prop, target) as unknown;
+
+                return typeof value === "function"
+                    ? (value as (...args: unknown[]) => unknown).bind(target)
+                    : value;
+            },
+        });
+    };
+
+    const repoAccess = new EnvWorkspaceAccess({
+        env: new NodeExecutionEnv({ cwd: repoDir }),
+        rootPath: repoDir,
+        platform: "linux",
+        allowWrites: { revertChange: true, switchLocalBranch: true },
+    });
+
+    const stubAccess: WorkspaceAccess = {
+        writeCapabilities: { revertChange: true, switchLocalBranch: true },
+        listDir: (...args) => repoAccess.listDir(...args),
+        listFiles: (...args) => repoAccess.listFiles(...args),
+        viewFile: (...args) => repoAccess.viewFile(...args),
+        readFile: (...args) => repoAccess.readFile(...args),
+        gitHead: (...args) => repoAccess.gitHead(...args),
+        gitChanges: (...args) => repoAccess.gitChanges(...args),
+        gitDiff: (...args) => repoAccess.gitDiff(...args),
+        gitBranches: (...args) => repoAccess.gitBranches(...args),
+        gitRevertPreflight: (...args) => repoAccess.gitRevertPreflight(...args),
+        gitRevertChange: async (req, opts) => {
+            if (beforeDispatchHook !== undefined) {
+                const hook = beforeDispatchHook;
+
+                beforeDispatchHook = undefined;
+                await hook();
+            }
+
+            return repoAccess.gitRevertChange(req, opts);
+        },
+        gitSwitchBranchPreflight: (...args) => repoAccess.gitSwitchBranchPreflight(...args),
+        gitSwitchLocalBranch: async (req, opts) => {
+            if (beforeDispatchHook !== undefined) {
+                const hook = beforeDispatchHook;
+
+                beforeDispatchHook = undefined;
+                await hook();
+            }
+
+            return repoAccess.gitSwitchLocalBranch(req, opts);
+        },
+    };
+
+    const removeStub = app.registerWorkspaceProvider("stub", {
+        isolated: true,
+        env: (cwd) => makeStubEnv(cwd.includes(otherDir) ? otherDir : repoDir),
+        resolveCwd: async (cwd) => cwd,
+        describe: (cwd) => ({
+            platform: "linux",
+            displayPath: cwd.includes(otherDir) ? otherDir : repoDir,
+        }),
+        workspaceWriteCapabilities: () => ({ revertChange: true, switchLocalBranch: true }),
+        workspaceGeneration: () => "stub:gen1",
+        workspaceAccess: () => stubAccess,
+    });
+
+    const setCwd = async (id: Awaited<ReturnType<typeof newSession>>, cwd: string) => {
+        await app.harness.commit(async (tx) => {
+            (await tx.doc(SessionsDoc)).items[String(id)]!.cwd = cwd;
+            (await tx.doc(AgentDoc, id)).cwd = cwd;
+        }, context);
+    };
+
+    try {
+        const sTarget = await newSession(app, repoDir);
+        const sSibling = await newSession(app, repoDir);
+        const sAliasTrailing = await newSession(app, repoDir);
+        const sAliasDot = await newSession(app, repoDir);
+        const sOtherFolder = await newSession(app, otherDir);
+        const sOtherMachine = await newSession(app, repoDir);
+        const sLocal = await newSession(app, repoDir);
+
+        await setCwd(sTarget, `stub://box${repoDir}`);
+        await setCwd(sSibling, `stub://box${repoDir}`);
+        await setCwd(sAliasTrailing, `stub://box${repoDir}/`);
+        await setCwd(sAliasDot, `stub://box${repoDir}/.`);
+        await setCwd(sOtherFolder, `stub://box${otherDir}`);
+        await setCwd(sOtherMachine, `stub://box2${repoDir}`);
+
+        const revertPre = await app.workspace.preflightRemoteRevert(sTarget, me, "app.txt");
+        const switchPre = await app.workspace.preflightRemoteSwitchBranch(
+            sTarget,
+            me,
+            "feature/other",
+        );
+
+        assert.equal(revertPre.supported, true);
+        assert.ok(revertPre.pin);
+        assert.equal(switchPre.supported, true);
+        assert.ok(switchPre.pin);
+
+        // 1. Sibling session with active Pi work blocks revert & switch pre-dispatch.
+        const piLatch1 = trackedLatch();
+
+        activePiLatch = piLatch1;
+
+        try {
+            await app.commands.submit(sSibling, me, {
+                text: "hold-pi sibling-1",
+                requestId: "req-pi-sib-1",
+            });
+            await until(() => app.isBusy(sSibling), "sibling Pi run active");
+
+            await assert.rejects(
+                () => app.workspace.preflightRemoteRevert(sTarget, me, "app.txt"),
+                (error: unknown) =>
+                    error instanceof HttpError &&
+                    error.status === 409 &&
+                    /another session/i.test(error.message),
+            );
+            await assert.rejects(
+                () => app.workspace.revertChange(sTarget, me, "app.txt", revertPre.pin),
+                (error: unknown) =>
+                    error instanceof HttpError &&
+                    error.status === 409 &&
+                    /another session/i.test(error.message),
+            );
+            await assert.rejects(
+                () => app.workspace.preflightRemoteSwitchBranch(sTarget, me, "feature/other"),
+                (error: unknown) =>
+                    error instanceof HttpError &&
+                    error.status === 409 &&
+                    /another session/i.test(error.message),
+            );
+            await assert.rejects(
+                () =>
+                    app.workspace.switchBranch(sTarget, me, {
+                        name: "feature/other",
+                        confirm: switchPre.pin,
+                    }),
+                (error: unknown) =>
+                    error instanceof HttpError &&
+                    error.status === 409 &&
+                    /another session/i.test(error.message),
+            );
+
+            assert.equal(readFileSync(join(repoDir, "app.txt"), "utf8"), "v2\n");
+            assert.equal(git(repoDir, ["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+        } finally {
+            piLatch1.release();
+            await until(() => !app.isBusy(sSibling), "sibling Pi run finished");
+        }
+
+        // 2. Sibling session with active `!` shell work blocks revert & switch pre-dispatch.
+        const shellLatch1 = trackedLatch();
+
+        activeShellLatch = shellLatch1;
+
+        try {
+            await app.shell.start(sSibling, me, {
+                command: "hold-shell sibling-1",
+                context: false,
+                requestId: "req-sh-sib-1",
+            });
+            await until(() => app.shell.hasRunning(sSibling), "sibling shell active");
+
+            await assert.rejects(
+                () => app.workspace.preflightRemoteRevert(sTarget, me, "app.txt"),
+                (error: unknown) =>
+                    error instanceof HttpError &&
+                    error.status === 409 &&
+                    /shell command.*another session/i.test(error.message),
+            );
+            await assert.rejects(
+                () => app.workspace.revertChange(sTarget, me, "app.txt", revertPre.pin),
+                (error: unknown) =>
+                    error instanceof HttpError &&
+                    error.status === 409 &&
+                    /shell command.*another session/i.test(error.message),
+            );
+            await assert.rejects(
+                () => app.workspace.preflightRemoteSwitchBranch(sTarget, me, "feature/other"),
+                (error: unknown) =>
+                    error instanceof HttpError &&
+                    error.status === 409 &&
+                    /shell command.*another session/i.test(error.message),
+            );
+            await assert.rejects(
+                () =>
+                    app.workspace.switchBranch(sTarget, me, {
+                        name: "feature/other",
+                        confirm: switchPre.pin,
+                    }),
+                (error: unknown) =>
+                    error instanceof HttpError &&
+                    error.status === 409 &&
+                    /shell command.*another session/i.test(error.message),
+            );
+
+            assert.equal(readFileSync(join(repoDir, "app.txt"), "utf8"), "v2\n");
+            assert.equal(git(repoDir, ["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+        } finally {
+            shellLatch1.release();
+            await until(() => !app.shell.hasRunning(sSibling), "sibling shell finished");
+        }
+
+        // 3. Normalized folder aliases (trailing slash `/` and `/.`) block revert & switch.
+        const piLatchAlias = trackedLatch();
+
+        activePiLatch = piLatchAlias;
+
+        try {
+            await app.commands.submit(sAliasTrailing, me, {
+                text: "hold-pi alias-trailing",
+                requestId: "req-pi-alias-1",
+            });
+            await until(() => app.isBusy(sAliasTrailing), "trailing-slash alias Pi run active");
+
+            await assert.rejects(
+                () => app.workspace.revertChange(sTarget, me, "app.txt", revertPre.pin),
+                (error: unknown) => error instanceof HttpError && error.status === 409,
+            );
+            await assert.rejects(
+                () =>
+                    app.workspace.switchBranch(sTarget, me, {
+                        name: "feature/other",
+                        confirm: switchPre.pin,
+                    }),
+                (error: unknown) => error instanceof HttpError && error.status === 409,
+            );
+        } finally {
+            piLatchAlias.release();
+            await until(() => !app.isBusy(sAliasTrailing), "trailing-slash alias Pi run finished");
+        }
+
+        const shellLatchAlias = trackedLatch();
+
+        activeShellLatch = shellLatchAlias;
+
+        try {
+            await app.shell.start(sAliasDot, me, {
+                command: "hold-shell alias-dot",
+                context: false,
+                requestId: "req-sh-alias-1",
+            });
+            await until(() => app.shell.hasRunning(sAliasDot), "dot alias shell active");
+
+            await assert.rejects(
+                () => app.workspace.revertChange(sTarget, me, "app.txt", revertPre.pin),
+                (error: unknown) => error instanceof HttpError && error.status === 409,
+            );
+            await assert.rejects(
+                () =>
+                    app.workspace.switchBranch(sTarget, me, {
+                        name: "feature/other",
+                        confirm: switchPre.pin,
+                    }),
+                (error: unknown) => error instanceof HttpError && error.status === 409,
+            );
+        } finally {
+            shellLatchAlias.release();
+            await until(() => !app.shell.hasRunning(sAliasDot), "dot alias shell finished");
+        }
+
+        // 4. Final locked recheck (`beforeDispatch`): sibling Pi becomes active AFTER lock acquisition.
+        const piLatchLockedRevert = trackedLatch();
+
+        activePiLatch = piLatchLockedRevert;
+
+        try {
+            beforeDispatchHook = async () => {
+                // Mutation lock must also cover normalized aliases while held.
+                assert.equal(app.workspace.hasRemoteMutationInFlight(sTarget), true);
+                assert.equal(app.workspace.hasRemoteMutationInFlight(sAliasTrailing), true);
+
+                // Simulate a sibling turn admitted right before the lock that becomes active before dispatch.
+                const siblingConv = await app.conversation(sSibling);
+
+                await siblingConv.submit(
+                    {
+                        type: "input",
+                        content: "hold-pi locked-revert",
+                        whenBusy: "followUp",
+                        requestId: "req-locked-revert-sib",
+                    },
+                    context,
+                );
+                await until(() => app.isBusy(sSibling), "sibling Pi active before revert dispatch");
+            };
+
+            await assert.rejects(
+                () => app.workspace.revertChange(sTarget, me, "app.txt", revertPre.pin),
+                (error: unknown) =>
+                    error instanceof HttpError &&
+                    error.status === 409 &&
+                    /another session/i.test(error.message),
+            );
+            assert.equal(app.workspace.hasRemoteMutationInFlight(sTarget), false);
+            assert.equal(readFileSync(join(repoDir, "app.txt"), "utf8"), "v2\n");
+        } finally {
+            piLatchLockedRevert.release();
+            await until(() => !app.isBusy(sSibling), "sibling Pi finished after locked revert");
+        }
+
+        const piLatchLockedSwitch = trackedLatch();
+
+        activePiLatch = piLatchLockedSwitch;
+
+        try {
+            beforeDispatchHook = async () => {
+                const siblingConv = await app.conversation(sSibling);
+
+                await siblingConv.submit(
+                    {
+                        type: "input",
+                        content: "hold-pi locked-switch",
+                        whenBusy: "followUp",
+                        requestId: "req-locked-switch-sib",
+                    },
+                    context,
+                );
+                await until(() => app.isBusy(sSibling), "sibling Pi active before switch dispatch");
+            };
+
+            await assert.rejects(
+                () =>
+                    app.workspace.switchBranch(sTarget, me, {
+                        name: "feature/other",
+                        confirm: switchPre.pin,
+                    }),
+                (error: unknown) =>
+                    error instanceof HttpError &&
+                    error.status === 409 &&
+                    /another session/i.test(error.message),
+            );
+            assert.equal(app.workspace.hasRemoteMutationInFlight(sTarget), false);
+            assert.equal(git(repoDir, ["symbolic-ref", "--short", "HEAD"]).trim(), "main");
+        } finally {
+            piLatchLockedSwitch.release();
+            await until(() => !app.isBusy(sSibling), "sibling Pi finished after locked switch");
+        }
+
+        // 5. Unrelated folder on the SAME remote machine does NOT block remote revert.
+        const piLatchOtherFolder = trackedLatch();
+        const shellLatchOtherFolder = trackedLatch();
+
+        activePiLatch = piLatchOtherFolder;
+        activeShellLatch = shellLatchOtherFolder;
+
+        try {
+            await app.commands.submit(sOtherFolder, me, {
+                text: "hold-pi other-folder",
+                requestId: "req-pi-other-folder",
+            });
+            await app.shell.start(sOtherFolder, me, {
+                command: "hold-shell other-folder",
+                context: false,
+                requestId: "req-sh-other-folder",
+            });
+            await until(
+                () => app.isBusy(sOtherFolder) && app.shell.hasRunning(sOtherFolder),
+                "other-folder Pi and shell active",
+            );
+
+            await app.workspace.revertChange(sTarget, me, "app.txt", revertPre.pin);
+            assert.equal(readFileSync(join(repoDir, "app.txt"), "utf8"), "v1\n");
+        } finally {
+            piLatchOtherFolder.release();
+            shellLatchOtherFolder.release();
+            await until(
+                () => !app.isBusy(sOtherFolder) && !app.shell.hasRunning(sOtherFolder),
+                "other-folder work finished",
+            );
+        }
+
+        // 6. Same path on a DIFFERENT remote machine (and local session) does NOT block branch switch.
+        const piLatchOtherMachine = trackedLatch();
+        const shellLatchOtherMachine = trackedLatch();
+
+        activePiLatch = piLatchOtherMachine;
+        activeShellLatch = shellLatchOtherMachine;
+
+        try {
+            await app.commands.submit(sOtherMachine, me, {
+                text: "hold-pi other-machine",
+                requestId: "req-pi-other-machine",
+            });
+            await app.commands.submit(sLocal, me, {
+                text: "hold-pi local-same-path",
+                requestId: "req-pi-local-same",
+            });
+            await app.shell.start(sOtherMachine, me, {
+                command: "hold-shell other-machine",
+                context: false,
+                requestId: "req-sh-other-machine",
+            });
+            await until(
+                () =>
+                    app.isBusy(sOtherMachine) &&
+                    app.isBusy(sLocal) &&
+                    app.shell.hasRunning(sOtherMachine),
+                "other-machine and local work active",
+            );
+
+            const switched = await app.workspace.switchBranch(sTarget, me, {
+                name: "feature/other",
+                confirm: switchPre.pin,
+            });
+
+            assert.equal(switched.branch, "feature/other");
+            assert.equal(git(repoDir, ["symbolic-ref", "--short", "HEAD"]).trim(), "feature/other");
+        } finally {
+            piLatchOtherMachine.release();
+            shellLatchOtherMachine.release();
+            await until(
+                () =>
+                    !app.isBusy(sOtherMachine) &&
+                    !app.isBusy(sLocal) &&
+                    !app.shell.hasRunning(sOtherMachine),
+                "other-machine and local work finished",
+            );
+        }
+    } finally {
+        for (const latch of latchesToRelease) {
+            latch.release();
+        }
+
+        removeStub();
+        await app.close();
+    }
+});

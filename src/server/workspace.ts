@@ -37,7 +37,7 @@ import type { ReadableFile, UploadContent } from "./upload-content.ts";
 import { uploadDirectory } from "./upload-references.ts";
 import { filePolicy } from "./file-policy.ts";
 import { FileLists, type FileList, type FileListing, type FileView, viewFile } from "./files.ts";
-import { displayPath, expandHome } from "./paths.ts";
+import { displayPath, expandHome, workspaceBoundary, workspaceScheme } from "./paths.ts";
 import type { ClientEntry } from "./projection.ts";
 import {
     isInsidePosixRoot,
@@ -451,6 +451,36 @@ function buildRemoteFileListing(files: string[], truncated: boolean): FileListin
     };
 }
 
+/**
+ * Canonical remote workspace folder identity for in-process mutation locking and shared-folder
+ * idle checks: lower-cased scheme, verbatim machine/authority boundary, and normalized POSIX path
+ * without trailing slash (preserving `//` for `/`). Returns `undefined` for local folders.
+ */
+function canonicalRemoteFolderKey(cwd: string): string | undefined {
+    const scheme = workspaceScheme(cwd);
+
+    if (scheme === undefined) {
+        return undefined;
+    }
+
+    const boundary = workspaceBoundary(cwd);
+
+    if (boundary === undefined) {
+        return `${scheme}://${cwd.slice(scheme.length + 3)}`;
+    }
+
+    const rawPath = cwd.slice(boundary.length);
+
+    if (cwd.includes("\\") || WINDOWS_URI_PATH.test(cwd)) {
+        return `${boundary}${rawPath}`;
+    }
+
+    const normalized = posix.normalize(rawPath === "" ? "/" : rawPath);
+    const cleanPath = normalized === "/" ? "//" : normalized.replace(/\/+$/, "");
+
+    return `${boundary}${cleanPath}`;
+}
+
 export class Workspace {
     readonly #app: PocketApp;
 
@@ -507,9 +537,9 @@ export class Workspace {
             return true;
         }
 
-        const cwd = this.#app.cwdOf(id);
+        const key = canonicalRemoteFolderKey(this.#app.cwdOf(id));
 
-        return this.#app.workspaceScheme(cwd) !== undefined && this.#remoteMutationsByCwd.has(cwd);
+        return key !== undefined && this.#remoteMutationsByCwd.has(key);
     }
 
     async #withRemoteMutationLock<T>(
@@ -517,18 +547,20 @@ export class Workspace {
         cwd: string,
         work: () => Promise<T>,
     ): Promise<T> {
-        if (this.#remoteMutationsBySession.has(id) || this.#remoteMutationsByCwd.has(cwd)) {
+        const key = canonicalRemoteFolderKey(cwd) ?? cwd;
+
+        if (this.#remoteMutationsBySession.has(id) || this.#remoteMutationsByCwd.has(key)) {
             throw new HttpError(409, REMOTE_MUTATION_IN_FLIGHT_MESSAGE);
         }
 
         this.#remoteMutationsBySession.add(id);
-        this.#remoteMutationsByCwd.add(cwd);
+        this.#remoteMutationsByCwd.add(key);
 
         try {
             return await work();
         } finally {
             this.#remoteMutationsBySession.delete(id);
-            this.#remoteMutationsByCwd.delete(cwd);
+            this.#remoteMutationsByCwd.delete(key);
         }
     }
 
@@ -838,7 +870,69 @@ export class Workspace {
         );
     }
 
-    /** Refuse remote workspace mutations while Pi, compaction, or a `!` shell command is running. */
+    /** Other sessions/conversations currently sharing the same canonical remote folder as `id`. */
+    #otherConversationsInRemoteFolder(id: ConversationId, targetKey: string): ConversationId[] {
+        const matched = new Set<ConversationId>();
+
+        const addIfMatching = (cid: ConversationId): void => {
+            if (cid === id || matched.has(cid)) {
+                return;
+            }
+
+            if (canonicalRemoteFolderKey(this.#app.cwdOf(cid)) === targetKey) {
+                matched.add(cid);
+            }
+        };
+
+        // Every active Pi run (sessions, subagents, PiP, archived).
+        for (const cid of this.#app.busyConversations()) {
+            addIfMatching(cid);
+        }
+
+        // Every active `!` shell run (even if rooted outside the session catalogue).
+        for (const cid of this.#app.shell.runningConversations()) {
+            addIfMatching(cid);
+        }
+
+        // Every session in the catalogue sharing this folder, plus any subagents rooted under it.
+        const checkedRoots = new Set<ConversationId>();
+
+        const checkRoot = (rootId: ConversationId): void => {
+            if (checkedRoots.has(rootId)) {
+                return;
+            }
+
+            checkedRoots.add(rootId);
+
+            for (const cid of this.#app.conversationsOf(rootId)) {
+                addIfMatching(cid);
+            }
+        };
+
+        for (const rawId of Object.keys(this.#app.sessionCatalogue())) {
+            const numeric = Number(rawId);
+
+            if (!Number.isSafeInteger(numeric)) {
+                continue;
+            }
+
+            const sessionId = numeric as unknown as ConversationId;
+
+            if (canonicalRemoteFolderKey(this.#app.cwdOf(sessionId)) === targetKey) {
+                addIfMatching(sessionId);
+                checkRoot(sessionId);
+            }
+        }
+
+        checkRoot(this.#app.rootOf(id));
+
+        return [...matched];
+    }
+
+    /**
+     * Refuse remote workspace mutations while Pi, compaction, or a `!` shell command is running
+     * in this session or any other session sharing the same canonical remote folder.
+     */
     #assertRemoteIdle(id: ConversationId, action: "revert" | "switch" | "upload"): void {
         if (this.#app.isBusy(id)) {
             throw new HttpError(
@@ -869,6 +963,45 @@ export class Workspace {
                       ? "A shell command is running here: wait for it, or stop it, before switching branches."
                       : "A shell command is running here: wait for it, or stop it, before uploading a file to the remote machine.",
             );
+        }
+
+        const targetKey = canonicalRemoteFolderKey(this.#app.cwdOf(id));
+
+        if (targetKey === undefined) {
+            return;
+        }
+
+        for (const otherId of this.#otherConversationsInRemoteFolder(id, targetKey)) {
+            if (this.#app.isBusy(otherId)) {
+                throw new HttpError(
+                    409,
+                    action === "revert"
+                        ? "Another session is working in this remote folder: wait for it, or stop it, before undoing a file."
+                        : action === "switch"
+                          ? "Another session is working in this remote folder: wait for it, or stop it, before switching branches."
+                          : "Another session is working in this remote folder: wait for it, or stop it, before uploading a file to the remote machine.",
+                );
+            }
+
+            if (this.#app.isCompacting(otherId)) {
+                throw new HttpError(
+                    409,
+                    action === "upload"
+                        ? "Another session in this remote folder is compacting: wait for it to finish before uploading a file to the remote machine."
+                        : "Another session in this remote folder is compacting: wait for it to finish before making remote Git changes.",
+                );
+            }
+
+            if (this.#app.shell.hasRunning(otherId)) {
+                throw new HttpError(
+                    409,
+                    action === "revert"
+                        ? "A shell command is running in another session in this remote folder: wait for it, or stop it, before undoing a file."
+                        : action === "switch"
+                          ? "A shell command is running in another session in this remote folder: wait for it, or stop it, before switching branches."
+                          : "A shell command is running in another session in this remote folder: wait for it, or stop it, before uploading a file to the remote machine.",
+                );
+            }
         }
     }
 
@@ -1737,8 +1870,8 @@ export class Workspace {
             const result = await this.#withRemoteMutationLock(id, fence.cwd, async () => {
                 // Recheck driver and idle right after acquiring lock.
                 await this.#app.requireDriver(id, fence.liveUser);
-                this.#assertRemoteIdle(id, "switch");
                 fence.assertCurrent();
+                this.#assertRemoteIdle(id, "switch");
 
                 try {
                     return await fence.access.gitSwitchLocalBranch!({
@@ -2210,8 +2343,8 @@ export class Workspace {
 
             const result = await this.#withRemoteMutationLock(id, fence.cwd, async () => {
                 await this.#app.requireDriver(id, fence.liveUser);
-                this.#assertRemoteIdle(id, "revert");
                 fence.assertCurrent();
+                this.#assertRemoteIdle(id, "revert");
 
                 try {
                     return await fence.access.gitRevertChange!({

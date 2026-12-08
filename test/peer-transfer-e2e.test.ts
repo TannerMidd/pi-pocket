@@ -35,8 +35,10 @@ import {
     ceilingFromPreset,
     formatPeerOperationKey,
     generatePeerNonce,
+    hashPeerTransferIntentFromDigest,
     loadPeerIdentity,
     type PeerAuditOp,
+    PeerProtocolError,
     signPeerRequest,
 } from "../src/server/peers/index.ts";
 
@@ -1670,5 +1672,541 @@ describe("peer session transfer E2E (two disposable loopback servers)", () => {
             a.app.harness.commit = origCommit;
             client.transferSession = origTransferSession;
         }
+    });
+
+    test("signed receipt reconciliation after lost reply + source transcript/Git drift, not-found read-only safety, and full denial matrix", async () => {
+        const makeDeferred = <T = void>() => {
+            let resolve!: (value: T | PromiseLike<T>) => void;
+            const promise = new Promise<T>((res) => {
+                resolve = res;
+            });
+
+            return { promise, resolve };
+        };
+
+        const bag = makeBag();
+
+        activeBags.push(bag);
+
+        const { repoA, repoB } = createSharedSyntheticRepos(bag);
+        const a = await startDisposableServer(bag, {
+            name: "Pocket A Reconcile",
+            cwd: repoA,
+            withGuest: true,
+        });
+        const b = await startDisposableServer(bag, {
+            name: "Pocket B Reconcile",
+            cwd: repoB,
+        });
+
+        const { linkId } = await pairConfirmProbe(a, b, {
+            folderPath: repoB,
+            allowTransfer: true,
+            allowWorktree: true,
+        });
+        const secondLink = await pairConfirmProbe(a, b, {
+            folderPath: repoB,
+            allowTransfer: true,
+            allowWorktree: true,
+        });
+        const noTransferLink = await pairConfirmProbe(a, b, {
+            folderPath: repoB,
+            allowTransfer: false,
+            allowWorktree: false,
+        });
+
+        // Pair a sandbox-only link via PeerService offer/confirm + A HTTP pair/probe to verify
+        // sandboxOnly denial cleanly without requiring a live Gondolin VM on the test host.
+        const sandboxCeiling = ceilingFromPreset("orchestrate", {
+            folders: [],
+            models: [ALLOWED_MODEL],
+            sandboxOnly: true,
+            allowTransfer: false,
+        });
+        const sandboxOffer = b.app.peerService()!.createPairingOffer({
+            endpoint: b.url,
+            ceiling: sandboxCeiling,
+        });
+        const sandboxPairRes = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            "/api/peers/outgoing/pair",
+            { pairingString: sandboxOffer.pairingString },
+        );
+
+        assert.equal(sandboxPairRes.status, 201, JSON.stringify(sandboxPairRes.data));
+
+        const sandboxLinkId = (sandboxPairRes.data.link as { linkId: string }).linkId;
+
+        b.app
+            .peerService()!
+            .confirmPendingPairing(
+                sandboxLinkId,
+                a.app.peerService()!.publicIdentity().fingerprint,
+            );
+
+        const sandboxProbeRes = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${sandboxLinkId}/probe`,
+            {},
+        );
+
+        assert.equal(sandboxProbeRes.status, 200, JSON.stringify(sandboxProbeRes.data));
+
+        const sourceId = await createIdleLocalSessionWithHistory(a.app, repoA, "Lost reply move", [
+            { role: "user", text: "Initial question before lost reply." },
+            { role: "assistant", text: "Initial answer before lost reply." },
+        ]);
+
+        writeFileSync(
+            join(repoA, "README.md"),
+            "# Demo Project\nline one\noriginal tracked edit\n",
+            "utf8",
+        );
+
+        const previewRes = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/preview`,
+            {
+                sessionId: sourceId,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: true,
+            },
+        );
+
+        assert.equal(previewRes.status, 200, JSON.stringify(previewRes.data));
+
+        const confirmationHash = previewRes.data.confirmationHash as string;
+        const payloadDigest = previewRes.data.payloadDigest as string;
+
+        assert.match(confirmationHash, /^[a-f0-9]{64}$/);
+        assert.match(payloadDigest, /^[a-f0-9]{64}$/);
+
+        // 1. Simulate lost reply AFTER B genuinely commits (archiveSource was true on original confirm).
+        const opKey = formatPeerOperationKey(Date.now(), "lost-reply-drift-0001");
+        const client = a.app.peerClient();
+        const origTransferSession = client.transferSession.bind(client);
+        const origReconcileReceipt = client.reconcileTransferReceipt.bind(client);
+        let committedRemoteSessionId = 0;
+        let committedWorktreeBranch = "";
+
+        client.transferSession = async (...args) => {
+            const committed = await origTransferSession(...args);
+
+            committedRemoteSessionId = committed.sessionId;
+            committedWorktreeBranch = committed.worktreeBranch ?? "";
+
+            throw new PeerProtocolError(
+                "TRANSPORT_TIMEOUT",
+                504,
+                "Simulated lost reply after destination peer committed.",
+            );
+        };
+
+        try {
+            const lostConfirm = await apiJson(
+                a.url,
+                a.ownerToken,
+                "POST",
+                `/api/peers/outgoing/${linkId}/transfer/confirm`,
+                {
+                    sessionId: sourceId,
+                    folder: "repo",
+                    model: ALLOWED_MODEL,
+                    includeGit: true,
+                    confirmationHash,
+                    operationKey: opKey,
+                    archiveSource: true,
+                },
+            );
+
+            assert.equal(lostConfirm.status, 504, JSON.stringify(lostConfirm.data));
+            assert.equal(lostConfirm.data.code, "TRANSPORT_TIMEOUT");
+        } finally {
+            client.transferSession = origTransferSession;
+        }
+
+        assert.ok(committedRemoteSessionId >= 1);
+        assert.match(committedWorktreeBranch, /^pocket\/peer-move-/);
+
+        // 2. Source A now drifts in BOTH transcript AND Git working tree after B committed!
+        await a.app.harness.commit(async (tx) => {
+            await tx.appendEntry(UserEntry, sourceId as unknown as ConversationId, {
+                model: [
+                    {
+                        role: "user",
+                        content: [{ type: "text", text: "Post-timeout local follow-up on A." }],
+                        timestamp: Date.now(),
+                    },
+                ],
+            });
+        }, BACKGROUND_CONTEXT);
+        writeFileSync(
+            join(repoA, "README.md"),
+            "# Demo Project\nline one\npost-timeout drifted edit on A\n",
+            "utf8",
+        );
+
+        // Retrying confirm directly fails with SOURCE_MODIFIED (does not blindly resend).
+        const driftedConfirm = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/confirm`,
+            {
+                sessionId: sourceId,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                includeGit: true,
+                confirmationHash,
+                operationKey: opKey,
+                archiveSource: true,
+            },
+        );
+
+        assert.equal(driftedConfirm.status, 409, JSON.stringify(driftedConfirm.data));
+        assert.equal(driftedConfirm.data.code, "SOURCE_MODIFIED");
+
+        // 3. Signed receipt reconciliation succeeds WITHOUT resending payload and WITHOUT archiving changed A!
+        const reconcileRes = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/reconcile`,
+            {
+                sessionId: sourceId,
+                operationKey: opKey,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                payloadDigest,
+            },
+        );
+
+        assert.equal(reconcileRes.status, 200, JSON.stringify(reconcileRes.data));
+        assert.equal(reconcileRes.data.ok, true);
+        assert.equal(reconcileRes.data.found, true);
+        assert.equal(reconcileRes.data.reconciled, true);
+        assert.equal(reconcileRes.data.status, "replayed");
+        assert.equal(reconcileRes.data.remoteSessionId, committedRemoteSessionId);
+        assert.equal(reconcileRes.data.worktreeBranch, committedWorktreeBranch);
+        assert.equal(reconcileRes.data.importedEntries, 2);
+        assert.equal(reconcileRes.data.sourceArchived, false);
+        assert.equal(typeof reconcileRes.data.nextAction, "string");
+
+        // Only ONE session and ONE worktree branch exist on B; zero model calls on B.
+        const bSessions = await b.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
+
+        assert.equal(Object.keys(bSessions?.items ?? {}).length, 1);
+        assert.equal(b.modelCalls(), 0);
+
+        const bBranches = runGitSync(repoB, ["branch", "--list", "pocket/peer-move-*"])
+            .split("\n")
+            .filter((line) => line.trim() !== "");
+
+        assert.equal(bBranches.length, 1);
+
+        // Changed source A is NOT auto-archived and keeps its drifted Git file intact.
+        const aSessionsAfterReconcile = await a.app.harness.snapshot(
+            SessionsDoc,
+            BACKGROUND_CONTEXT,
+        );
+
+        assert.equal(aSessionsAfterReconcile?.items[String(sourceId)]?.archived, undefined);
+        assert.equal(
+            readFileSync(join(repoA, "README.md"), "utf8"),
+            "# Demo Project\nline one\npost-timeout drifted edit on A\n",
+        );
+
+        // 4. Not-found lookup returns 404 RECEIPT_NOT_FOUND without creating any session on B.
+        const unknownKey = formatPeerOperationKey(Date.now(), "never-committed-0001");
+        const notFoundRes = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/reconcile`,
+            {
+                sessionId: sourceId,
+                operationKey: unknownKey,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                payloadDigest,
+            },
+        );
+
+        assert.equal(notFoundRes.status, 404, JSON.stringify(notFoundRes.data));
+        assert.equal(notFoundRes.data.ok, false);
+        assert.equal(notFoundRes.data.found, false);
+        assert.equal(notFoundRes.data.status, "not_found");
+        assert.equal(notFoundRes.data.code, "RECEIPT_NOT_FOUND");
+
+        const bSessionsAfterNotFound = await b.app.harness.snapshot(
+            SessionsDoc,
+            BACKGROUND_CONTEXT,
+        );
+
+        assert.equal(Object.keys(bSessionsAfterNotFound?.items ?? {}).length, 1);
+
+        // 5. Denials: raw payload rejected, guest denied, unauthenticated/CSRF denied, wrong intentHash,
+        //    wrong link, no-transfer link, sandbox-only link, agent role, oversize lookup, and owner revocation.
+        const rawPayloadRejected = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/reconcile`,
+            {
+                sessionId: sourceId,
+                operationKey: opKey,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                payloadDigest,
+                payload: { version: 1, title: "nope", entries: [], git: null },
+            },
+        );
+
+        assert.equal(rawPayloadRejected.status, 400);
+
+        assert.ok(a.guestToken !== undefined);
+
+        const guestReconcile = await apiJson(
+            a.url,
+            a.guestToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/reconcile`,
+            {
+                sessionId: sourceId,
+                operationKey: opKey,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                payloadDigest,
+            },
+        );
+
+        assert.equal(guestReconcile.status, 403);
+
+        const unauthResp = await fetch(`${a.url}/api/peers/outgoing/${linkId}/transfer/reconcile`, {
+            method: "POST",
+            headers: { "x-pocket": "1", "content-type": "application/json" },
+            body: JSON.stringify({
+                sessionId: sourceId,
+                operationKey: opKey,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                payloadDigest,
+            }),
+        });
+
+        assert.equal(unauthResp.status, 401);
+
+        const wrongIntentRes = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/reconcile`,
+            {
+                sessionId: sourceId,
+                operationKey: opKey,
+                intentHash: "0".repeat(64),
+            },
+        );
+
+        assert.equal(wrongIntentRes.status, 409, JSON.stringify(wrongIntentRes.data));
+        assert.equal(wrongIntentRes.data.code, "OPERATION_KEY_CONFLICT");
+
+        const wrongLinkRes = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${secondLink.linkId}/transfer/reconcile`,
+            {
+                sessionId: sourceId,
+                operationKey: opKey,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                payloadDigest,
+            },
+        );
+
+        assert.equal(wrongLinkRes.status, 404, JSON.stringify(wrongLinkRes.data));
+        assert.equal(wrongLinkRes.data.found, false);
+        assert.equal(wrongLinkRes.data.code, "RECEIPT_NOT_FOUND");
+
+        const noTransferRes = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${noTransferLink.linkId}/transfer/reconcile`,
+            {
+                sessionId: sourceId,
+                operationKey: opKey,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                payloadDigest,
+            },
+        );
+
+        assert.equal(noTransferRes.status, 403, JSON.stringify(noTransferRes.data));
+        assert.equal(noTransferRes.data.code, "SCOPE_FORBIDDEN");
+
+        const sandboxRes = await apiJson(
+            a.url,
+            a.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${sandboxLinkId}/transfer/reconcile`,
+            {
+                sessionId: sourceId,
+                operationKey: opKey,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                payloadDigest,
+            },
+        );
+
+        assert.equal(sandboxRes.status, 403, JSON.stringify(sandboxRes.data));
+        assert.equal(sandboxRes.data.code, "WORKSPACE_FORBIDDEN");
+
+        // Direct signed agent-role lookup and oversize lookup to B -> 403 / 413.
+        const aIdentity = loadPeerIdentity(a.dataDir)!;
+        const bPeerId = b.app.peerService()!.publicIdentity().id;
+        const exactIntentHash = hashPeerTransferIntentFromDigest({
+            operationKey: opKey,
+            folder: "repo",
+            model: ALLOWED_MODEL,
+            payloadDigest,
+            role: "person",
+        });
+        const agentLookupBody = Buffer.from(
+            JSON.stringify({ mode: "reconcile", operationKey: opKey, intentHash: exactIntentHash }),
+            "utf8",
+        );
+        const signedAgentLookup = signPeerRequest({
+            identity: aIdentity,
+            targetPeerId: bPeerId,
+            linkId,
+            role: "agent",
+            method: "POST",
+            path: "/peer/v1/sessions/transfer",
+            query: "",
+            rawBody: agentLookupBody,
+            nonce: generatePeerNonce(),
+        });
+        const agentLookupResp = await fetch(`${b.url}/peer/v1/sessions/transfer`, {
+            method: "POST",
+            headers: { ...signedAgentLookup.headers, "content-type": "application/json" },
+            body: agentLookupBody,
+        });
+
+        assert.equal(agentLookupResp.status, 403);
+        assert.equal(((await agentLookupResp.json()) as { code?: string }).code, "ROLE_FORBIDDEN");
+
+        const oversizeLookupBody = Buffer.from(
+            JSON.stringify({
+                mode: "reconcile",
+                operationKey: opKey,
+                intentHash: exactIntentHash,
+                pad: "x".repeat(1200),
+            }),
+            "utf8",
+        );
+        const signedOversizeLookup = signPeerRequest({
+            identity: aIdentity,
+            targetPeerId: bPeerId,
+            linkId,
+            role: "person",
+            method: "POST",
+            path: "/peer/v1/sessions/transfer",
+            query: "",
+            rawBody: oversizeLookupBody,
+            nonce: generatePeerNonce(),
+        });
+        const oversizeLookupResp = await fetch(`${b.url}/peer/v1/sessions/transfer`, {
+            method: "POST",
+            headers: { ...signedOversizeLookup.headers, "content-type": "application/json" },
+            body: oversizeLookupBody,
+        });
+
+        assert.equal(oversizeLookupResp.status, 413);
+
+        // Live-owner token rotation mid-flight during reconcile -> static 401 without leaking remoteSessionId.
+        const paused = makeDeferred<void>();
+        const gate = makeDeferred<void>();
+
+        client.reconcileTransferReceipt = async (...args) => {
+            const res = await origReconcileReceipt(...args);
+
+            paused.resolve();
+            await gate.promise;
+
+            return res;
+        };
+
+        try {
+            const revokePromise = apiJson(
+                a.url,
+                a.app.config.ownerToken,
+                "POST",
+                `/api/peers/outgoing/${linkId}/transfer/reconcile`,
+                {
+                    sessionId: sourceId,
+                    operationKey: opKey,
+                    folder: "repo",
+                    model: ALLOWED_MODEL,
+                    payloadDigest,
+                },
+            );
+
+            await paused.promise;
+            a.app.config.rotateOwnerToken();
+            gate.resolve();
+
+            const revokeRes = await revokePromise;
+
+            assert.equal(revokeRes.status, 401, JSON.stringify(revokeRes.data));
+            assert.equal(revokeRes.data.remoteSessionId, undefined);
+            assert.equal(revokeRes.data.openOnMachine, undefined);
+            assert.deepEqual(revokeRes.data, { error: "Sign in again." });
+        } finally {
+            client.reconcileTransferReceipt = origReconcileReceipt;
+            gate.resolve();
+        }
+
+        // Narrow allowTransfer off on B -> reconcile denied (403 SCOPE_FORBIDDEN).
+        const narrowRes = await apiJson(
+            b.url,
+            b.ownerToken,
+            "POST",
+            `/api/peers/links/${linkId}/narrow`,
+            {
+                ceiling: ceilingFromPreset("orchestrate", {
+                    folders: ["repo"],
+                    models: [ALLOWED_MODEL],
+                    allowTransfer: false,
+                }),
+            },
+        );
+
+        assert.equal(narrowRes.status, 200, JSON.stringify(narrowRes.data));
+
+        const afterNarrowRes = await apiJson(
+            a.url,
+            a.app.config.ownerToken,
+            "POST",
+            `/api/peers/outgoing/${linkId}/transfer/reconcile`,
+            {
+                sessionId: sourceId,
+                operationKey: opKey,
+                folder: "repo",
+                model: ALLOWED_MODEL,
+                payloadDigest,
+            },
+        );
+
+        assert.equal(afterNarrowRes.status, 403, JSON.stringify(afterNarrowRes.data));
+        assert.equal(afterNarrowRes.data.code, "SCOPE_FORBIDDEN");
     });
 });

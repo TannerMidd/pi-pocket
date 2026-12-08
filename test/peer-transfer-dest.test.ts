@@ -44,6 +44,7 @@ import {
 import {
     HARD_TRANSFER_MAX_ENTRIES,
     HARD_TRANSFER_MAX_ENTRY_BYTES,
+    hashPeerTransferIntent,
     TRANSFER_EXPORT_VERSION,
     type PeerTransferGitChangedFile,
     type PeerTransferGitSnapshot,
@@ -1461,6 +1462,261 @@ describe("PeerTransferDestination", () => {
             assert.equal(worktreeCreateHooks, 1);
             assert.equal(listPeerMoveBranches(fx.repoDir).length, 1);
             assert.equal(listWorktreeDirs(fx.dataDir).length, 1);
+        } finally {
+            await fx.close();
+        }
+    });
+
+    test("9. read-only receipt reconciliation returns verified receipt without payload, reports not_found without mutating B, and enforces strict denials", async () => {
+        const fx = await createFixture("receipt-reconcile");
+
+        try {
+            const transferCeiling = ceilingFromPreset("orchestrate", {
+                folders: ["Repo"],
+                models: [ALLOWED_MODEL],
+                allowTransfer: true,
+                allowWorktree: true,
+            });
+            const peer1 = fx.pairIncoming(transferCeiling, "Peer 1");
+            const peer2 = fx.pairIncoming(transferCeiling, "Peer 2");
+            const noTransferPeer = fx.pairIncoming(
+                ceilingFromPreset("orchestrate", {
+                    folders: ["Repo"],
+                    models: [ALLOWED_MODEL],
+                    allowTransfer: false,
+                }),
+                "No Transfer Peer",
+            );
+            const sandboxPeer = fx.pairIncoming(
+                ceilingFromPreset("orchestrate", {
+                    folders: [],
+                    models: [ALLOWED_MODEL],
+                    sandboxOnly: true,
+                    allowTransfer: false,
+                }),
+                "Sandbox Peer",
+            );
+
+            let releaseGate!: () => void;
+            let enteredWorktreeHook!: () => void;
+            let gateReleased = false;
+            const gate = new Promise<void>((resolve) => {
+                releaseGate = () => {
+                    if (!gateReleased) {
+                        gateReleased = true;
+                        resolve();
+                    }
+                };
+            });
+            const hookEntered = new Promise<void>((resolve) => {
+                enteredWorktreeHook = resolve;
+            });
+
+            const dest = fx.destination({
+                afterWorktreeCreate: async () => {
+                    enteredWorktreeHook();
+                    await gate;
+                },
+            });
+
+            const built = buildPatchFromRepoAtCommit(fx.repoDir, fx.secondSha, (scratch) => {
+                writeFileSync(join(scratch, "README.md"), "Line 1\nreconcile\nLine 3\n", "utf8");
+            });
+            const opKey = makeOpKey(fx.clock, "reconcile");
+            const req = makeBaseTransferRequest(fx.clock, {
+                operationKey: opKey,
+                folder: "Repo",
+                model: ALLOWED_MODEL,
+                title: "Reconcile transfer",
+                git: {
+                    headSha: fx.secondSha,
+                    branch: "main",
+                    changedFiles: built.changedFiles,
+                    diffPatch: built.diffPatch,
+                    diffBytes: built.diffBytes,
+                },
+            });
+            const intentHash = hashPeerTransferIntent(req, "person");
+            const wrongIntentHash = "f".repeat(64);
+
+            // 1. Before transfer commits, read-only lookup returns not_found with zero sessions/worktrees created.
+            const beforeLookup = await dest.lookupTransferReceipt(peer1.caller(), {
+                mode: "reconcile",
+                operationKey: opKey,
+                intentHash,
+            });
+
+            assert.equal(beforeLookup.status, "not_found");
+            assert.equal(listPeerMoveBranches(fx.repoDir).length, 0);
+            assert.equal(listWorktreeDirs(fx.dataDir).length, 0);
+
+            const sessionsBefore = await fx.app.harness.snapshot(SessionsDoc, context);
+
+            assert.equal(Object.keys(sessionsBefore?.items ?? {}).length, 0);
+
+            // 2. Rejects any raw payload field in lookup request fail-closed.
+            await assertPeerError(
+                dest.lookupTransferReceipt(peer1.caller(), {
+                    mode: "reconcile",
+                    operationKey: opKey,
+                    intentHash,
+                    payload: req.payload,
+                }),
+                "INVALID_INPUT",
+                400,
+            );
+
+            // 3. While transfer is in-flight, matching intentHash returns OPERATION_PENDING and wrong intentHash returns OPERATION_KEY_CONFLICT.
+            const inFlight = dest.admitTransfer(peer1.caller(), req);
+
+            try {
+                await hookEntered;
+
+                await assertPeerError(
+                    dest.lookupTransferReceipt(peer1.caller(), {
+                        mode: "reconcile",
+                        operationKey: opKey,
+                        intentHash,
+                    }),
+                    "OPERATION_PENDING",
+                    409,
+                );
+                await assertPeerError(
+                    dest.lookupTransferReceipt(peer1.caller(), {
+                        mode: "reconcile",
+                        operationKey: opKey,
+                        intentHash: wrongIntentHash,
+                    }),
+                    "OPERATION_KEY_CONFLICT",
+                    409,
+                );
+            } finally {
+                releaseGate();
+            }
+
+            const committed = await inFlight;
+
+            assert.equal(committed.status, "executed");
+
+            // 4. After commit, read-only lookup returns exact receipt without payload or duplicate creation.
+            const found = await dest.lookupTransferReceipt(peer1.caller(), {
+                mode: "reconcile",
+                operationKey: opKey,
+                intentHash,
+            });
+
+            assert.equal(found.status, "replayed");
+            assert.deepEqual(found.result, committed.result);
+            assert.equal(listPeerMoveBranches(fx.repoDir).length, 1);
+            assert.equal(listWorktreeDirs(fx.dataDir).length, 1);
+            assert.equal(fx.modelCalls.count, 0);
+
+            const sessionsAfter = await fx.app.harness.snapshot(SessionsDoc, context);
+
+            assert.equal(Object.keys(sessionsAfter?.items ?? {}).length, 1);
+
+            // 5. Wrong intentHash on same link + opKey -> 409 OPERATION_KEY_CONFLICT.
+            await assertPeerError(
+                dest.lookupTransferReceipt(peer1.caller(), {
+                    mode: "reconcile",
+                    operationKey: opKey,
+                    intentHash: wrongIntentHash,
+                }),
+                "OPERATION_KEY_CONFLICT",
+                409,
+            );
+
+            // 6. Different link cannot read peer1's receipt (strict link isolation -> not_found).
+            const crossLink = await dest.lookupTransferReceipt(peer2.caller(), {
+                mode: "reconcile",
+                operationKey: opKey,
+                intentHash,
+            });
+
+            assert.equal(crossLink.status, "not_found");
+
+            // 7. Strict role, capability/ceiling, sandbox-only, narrow, revoke, and expiry denials.
+            await assertPeerError(
+                dest.lookupTransferReceipt(peer1.caller({ role: "agent" }), {
+                    mode: "reconcile",
+                    operationKey: opKey,
+                    intentHash,
+                }),
+                "ROLE_FORBIDDEN",
+                403,
+            );
+            await assertPeerError(
+                dest.lookupTransferReceipt(noTransferPeer.caller(), {
+                    mode: "reconcile",
+                    operationKey: opKey,
+                    intentHash,
+                }),
+                "SCOPE_FORBIDDEN",
+                403,
+            );
+            await assertPeerError(
+                dest.lookupTransferReceipt(sandboxPeer.caller(), {
+                    mode: "reconcile",
+                    operationKey: opKey,
+                    intentHash,
+                }),
+                "WORKSPACE_FORBIDDEN",
+                403,
+            );
+
+            // Advance clock past 24h operation key window -> OPERATION_KEY_EXPIRED for both existing and unknown keys.
+            fx.clock.advance(25 * 60 * 60_000);
+            await assertPeerError(
+                dest.lookupTransferReceipt(peer1.caller(), {
+                    mode: "reconcile",
+                    operationKey: opKey,
+                    intentHash,
+                }),
+                "OPERATION_KEY_EXPIRED",
+                409,
+            );
+            await assertPeerError(
+                dest.lookupTransferReceipt(peer2.caller(), {
+                    mode: "reconcile",
+                    operationKey: opKey,
+                    intentHash,
+                }),
+                "OPERATION_KEY_EXPIRED",
+                409,
+            );
+
+            // Narrow allowTransfer off on peer1 -> SCOPE_FORBIDDEN.
+            fx.app.peerService()!.narrowIncomingLink(
+                peer1.link.linkId,
+                ceilingFromPreset("orchestrate", {
+                    folders: ["Repo"],
+                    models: [ALLOWED_MODEL],
+                    allowTransfer: false,
+                }),
+            );
+            await assertPeerError(
+                dest.lookupTransferReceipt(peer1.caller(), {
+                    mode: "reconcile",
+                    operationKey: makeOpKey(fx.clock, "after-narrow"),
+                    intentHash,
+                }),
+                "SCOPE_FORBIDDEN",
+                403,
+            );
+
+            // Revoke peer2 -> INVALID_SIGNATURE (401).
+            const peer2CallerBeforeRevoke = peer2.caller();
+
+            await fx.app.revokeIncomingPeerLink(peer2.link.linkId);
+            await assertPeerError(
+                dest.lookupTransferReceipt(peer2CallerBeforeRevoke, {
+                    mode: "reconcile",
+                    operationKey: makeOpKey(fx.clock, "after-revoke"),
+                    intentHash,
+                }),
+                "INVALID_SIGNATURE",
+                401,
+            );
         } finally {
             await fx.close();
         }

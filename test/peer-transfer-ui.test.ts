@@ -23,13 +23,17 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
+import { type ConversationId, UserEntry } from "@earendil-works/pi-durable";
 import { PocketApp } from "../src/server/app.ts";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
+import { SessionsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
+import { ceilingFromPreset, PeerProtocolError } from "../src/server/peers/index.ts";
 import { cleanUp, home, lastText, owner, root, say, scriptedModel, until } from "./helpers.ts";
 
 const ALLOWED_MODEL = "faux/faux-1";
@@ -954,6 +958,543 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
                     "PeerNarrowView locks allowTransfer off on reopen",
                     10_000,
                 );
+            } finally {
+                await releaseBag(bag);
+            }
+        },
+    );
+
+    test(
+        "pending receipt handle persists across reload, preserves recovery guidance on uncertain/not-found/denied, and reconciles after source drift without auto-archiving A",
+        { skip: skipReason, timeout: 60_000 },
+        async () => {
+            const bag = makeBag();
+
+            try {
+                const sandboxDir = mkdtempSync(join(root, "peer-transfer-ui-reconcile-"));
+
+                bag.tempDirs.push(sandboxDir);
+
+                const { repoA, repoB } = createSharedSyntheticGitRepos(sandboxDir);
+                let bModelCalls = 0;
+
+                const nodeA = await openNode(bag, {
+                    dataDir: join(sandboxDir, "a-data"),
+                    cwd: repoA,
+                    displayName: "Home Reconcile UI A",
+                    script: (ctx) => {
+                        const { text } = lastText(ctx as never);
+
+                        return fauxAssistantMessage([fauxText(`Local A reply to: ${text}`)]);
+                    },
+                });
+                const nodeB = await openNode(bag, {
+                    dataDir: join(sandboxDir, "b-data"),
+                    cwd: repoB,
+                    displayName: "Peer Reconcile UI B",
+                    peerFolderBindings: { SharedRepo: repoB },
+                    script: () => {
+                        bModelCalls += 1;
+
+                        return fauxAssistantMessage([fauxText("Unexpected model call on B")]);
+                    },
+                });
+
+                nodeA.app.enablePeers();
+                nodeB.app.enablePeers();
+                await nodeB.app.setPeerFolderBindings({ SharedRepo: repoB });
+
+                // Pair, confirm, and probe via API for fast deterministic setup.
+                const apiCall = async (
+                    base: string,
+                    token: string,
+                    path: string,
+                    body: unknown,
+                ) => {
+                    const res = await fetch(`${base}${path}`, {
+                        method: "POST",
+                        headers: {
+                            authorization: `Bearer ${token}`,
+                            "x-pocket": "1",
+                            "content-type": "application/json",
+                        },
+                        body: JSON.stringify(body),
+                    });
+
+                    return {
+                        status: res.status,
+                        data: (await res.json()) as Record<string, unknown>,
+                    };
+                };
+
+                const ceiling = ceilingFromPreset("orchestrate", {
+                    folders: ["SharedRepo"],
+                    models: [ALLOWED_MODEL],
+                    allowTransfer: true,
+                    allowWorktree: true,
+                });
+                const offerRes = await apiCall(
+                    nodeB.base,
+                    nodeB.app.config.ownerToken,
+                    "/api/peers/offers",
+                    {
+                        endpoint: nodeB.base,
+                        ceiling,
+                        folderBindings: { SharedRepo: repoB },
+                        allowLoopbackHttp: true,
+                    },
+                );
+
+                assert.equal(offerRes.status, 201, JSON.stringify(offerRes.data));
+
+                const pairRes = await apiCall(
+                    nodeA.base,
+                    nodeA.app.config.ownerToken,
+                    "/api/peers/outgoing/pair",
+                    { pairingString: offerRes.data.pairingString },
+                );
+
+                assert.equal(pairRes.status, 201, JSON.stringify(pairRes.data));
+
+                const linkId = (pairRes.data.link as { linkId: string }).linkId;
+                const confirmLinkRes = await apiCall(
+                    nodeB.base,
+                    nodeB.app.config.ownerToken,
+                    `/api/peers/pending/${linkId}/confirm`,
+                    {
+                        fingerprint: nodeA.app.peerService()!.publicIdentity().fingerprint,
+                        folderBindings: { SharedRepo: repoB },
+                    },
+                );
+
+                assert.equal(confirmLinkRes.status, 200, JSON.stringify(confirmLinkRes.data));
+
+                const probeRes = await apiCall(
+                    nodeA.base,
+                    nodeA.app.config.ownerToken,
+                    `/api/peers/outgoing/${linkId}/probe`,
+                    {},
+                );
+
+                assert.equal(probeRes.status, 200, JSON.stringify(probeRes.data));
+
+                nodeA.app.config.lastModel = {
+                    provider: "faux",
+                    modelId: "faux-1",
+                    thinkingLevel: "off",
+                };
+
+                const sentinelTranscript = "UNIQUE_SENSITIVE_TRANSCRIPT_PHRASE_991";
+                const sentinelGitEdit = "UNIQUE_GIT_DIFF_LINE_992";
+                const localSessionA = await nodeA.app.commands.createSession(owner(nodeA.app), {
+                    cwd: repoA,
+                    title: "Reconcile Reload Session",
+                });
+
+                await nodeA.app.commands.configure(localSessionA.id, owner(nodeA.app), {
+                    model: { provider: "faux", modelId: "faux-1" },
+                    thinkingLevel: "off",
+                });
+                await say(nodeA.app, localSessionA.id, sentinelTranscript);
+                writeFileSync(
+                    join(repoA, "notes.txt"),
+                    `base line 1\nbase line 2\n${sentinelGitEdit}\n`,
+                    "utf8",
+                );
+
+                // Intercept A's peerClient.transferSession once so B genuinely commits and the reply is lost.
+                const peerClientA = nodeA.app.peerClient();
+                const origTransferSession = peerClientA.transferSession.bind(peerClientA);
+                let droppedOnce = false;
+                let committedRemoteId = 0;
+
+                peerClientA.transferSession = async (...args) => {
+                    const committed = await origTransferSession(...args);
+
+                    if (!droppedOnce) {
+                        droppedOnce = true;
+                        committedRemoteId = committed.sessionId;
+
+                        throw new PeerProtocolError(
+                            "TRANSPORT_TIMEOUT",
+                            504,
+                            "Simulated lost reply after B committed.",
+                        );
+                    }
+
+                    return committed;
+                };
+
+                const browserDir = mkdtempSync(join(root, "peer-transfer-ui-reconcile-browser-"));
+
+                bag.tempDirs.push(browserDir);
+
+                const browsers = new Browsers({
+                    dataDir: browserDir,
+                    load: async () => undefined,
+                    save: () => {},
+                });
+
+                bag.browsers.push(browsers);
+
+                const pageA = await browsers.open(1);
+
+                await pageA.setViewport(DESKTOP);
+                await pageA.navigate(
+                    `${nodeA.base}/login?token=${encodeURIComponent(nodeA.app.config.ownerToken)}&next=${encodeURIComponent(`/s/${localSessionA.id}`)}`,
+                );
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            pageA,
+                            `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
+                        ),
+                    "pageA loaded",
+                    15_000,
+                );
+                await installSingleOriginGuard(pageA);
+
+                const openMoveSheetForSession = async () => {
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `return JSON.stringify(document.querySelector(${JSON.stringify(`.session-row[data-id="${localSessionA.id}"] [data-part="session-button"]`)}) !== null)`,
+                            ),
+                        "local session row visible in A sidebar",
+                        15_000,
+                    );
+                    await pageA.evaluate(`
+                        const btn = document.querySelector(${JSON.stringify(`.session-row[data-id="${localSessionA.id}"] [data-part="session-button"]`)});
+                        btn.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 80, clientY: 120, button: 2 }));
+                    `);
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `return JSON.stringify([...document.querySelectorAll('[data-part="session-menu"] button')].some((b) => (b.textContent || "").includes("Move to paired Pocket")))`,
+                            ),
+                        '"Move to paired Pocket…" menu item visible',
+                        10_000,
+                    );
+                    await clickButtonIn(
+                        pageA,
+                        '[data-part="session-menu"]',
+                        "Move to paired Pocket",
+                    );
+                };
+
+                try {
+                    await openMoveSheetForSession();
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `const folderSel = document.querySelector('[data-peer-transfer-folder="true"]');
+                                 const modelSel = document.querySelector('[data-peer-transfer-model="true"]');
+                                 const gitCb = document.querySelector('[data-peer-transfer-include-git="true"]');
+                                 return JSON.stringify(Boolean(
+                                     folderSel && [...folderSel.options].some((o) => o.value === "SharedRepo") &&
+                                     modelSel && [...modelSel.options].some((o) => o.value === ${JSON.stringify(ALLOWED_MODEL)}) &&
+                                     gitCb && !gitCb.disabled
+                                 ));`,
+                            ),
+                        "PeerTransferSheet loaded B folders, models, and Git checkbox",
+                        15_000,
+                    );
+
+                    await pageA.evaluate(`
+                        const gitCb = document.querySelector('[data-peer-transfer-include-git="true"]');
+                        if (gitCb && !gitCb.checked) gitCb.click();
+                    `);
+                    await pageA.click({ selector: '[data-peer-transfer-preview-btn="true"]' });
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `return JSON.stringify(document.querySelector('[data-peer-transfer-preview="true"]') !== null)`,
+                            ),
+                        "preview rendered",
+                        15_000,
+                    );
+
+                    // Check "Archive local source" to prove changed A is NEVER auto-archived on reconcile.
+                    await pageA.evaluate(`
+                        const archiveCb = document.querySelector('[data-peer-transfer-archive-source="true"]');
+                        if (archiveCb && !archiveCb.checked) archiveCb.click();
+                    `);
+                    await pageA.click({ selector: '[data-peer-transfer-confirm-btn="true"]' });
+
+                    // Confirm receives simulated 504 after B genuinely commits -> uncertain recovery box renders.
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `return JSON.stringify(document.querySelector('[data-peer-transfer-uncertain="true"]') !== null)`,
+                            ),
+                        "uncertain move recovery panel rendered",
+                        15_000,
+                    );
+                } finally {
+                    peerClientA.transferSession = origTransferSession;
+                }
+
+                assert.ok(committedRemoteId >= 1, "B must have committed the transfer");
+
+                // Inspect sessionStorage handle: must persist nonsecret metadata ONLY (zero transcript/diff/token).
+                const savedHandleAudit = await inPage<{
+                    opKey: string | null;
+                    storageDump: string;
+                    keyCount: number;
+                }>(
+                    pageA,
+                    `const keys = Object.keys(sessionStorage).filter((k) => k.startsWith("pocket.peerTransfer.pending.v1."));
+                     const dump = keys.map((k) => sessionStorage.getItem(k) || "").join("\\n");
+                     const opEl = document.querySelector('[data-peer-transfer-pending-opkey]');
+                     return JSON.stringify({
+                         opKey: opEl?.getAttribute("data-peer-transfer-pending-opkey") ?? null,
+                         storageDump: dump,
+                         keyCount: keys.length,
+                     });`,
+                );
+
+                assert.equal(savedHandleAudit.keyCount, 1);
+                assert.ok(savedHandleAudit.opKey && savedHandleAudit.opKey.length >= 16);
+                assert.equal(savedHandleAudit.storageDump.includes(sentinelTranscript), false);
+                assert.equal(savedHandleAudit.storageDump.includes(sentinelGitEdit), false);
+                assert.equal(
+                    savedHandleAudit.storageDump.includes(nodeA.app.config.ownerToken),
+                    false,
+                );
+
+                // Mutate BOTH source A transcript AND Git working tree, then verify `not_found` ->
+                // "Resend move (same key)" hitting real `409 SOURCE_MODIFIED` preserves pending handle
+                // with `outcome="drift"` (never discarding recovery state) across a full page reload!
+                await nodeA.app.harness.commit(async (tx) => {
+                    await tx.appendEntry(UserEntry, localSessionA.id as unknown as ConversationId, {
+                        model: [
+                            {
+                                role: "user",
+                                content: [{ type: "text", text: "Post-timeout local edit on A" }],
+                                timestamp: Date.now(),
+                            },
+                        ],
+                    });
+                }, BACKGROUND_CONTEXT);
+                writeFileSync(
+                    join(repoA, "notes.txt"),
+                    `base line 1\nbase line 2\n${sentinelGitEdit}\nlocal drift after timeout\n`,
+                    "utf8",
+                );
+
+                await pageA.evaluate(`
+                    window.__oneShotNotFound = true;
+                    const prevFetch0 = window.fetch.bind(window);
+                    window.fetch = (input, init) => {
+                        const url = typeof input === "string" ? input : input?.url ?? "";
+                        if (url.includes("/transfer/reconcile") && window.__oneShotNotFound) {
+                            window.__oneShotNotFound = false;
+                            return Promise.resolve(
+                                new Response(
+                                    JSON.stringify({
+                                        ok: false,
+                                        found: false,
+                                        status: "not_found",
+                                        code: "RECEIPT_NOT_FOUND",
+                                        error: "No completed move receipt was found on Peer Reconcile UI B.",
+                                    }),
+                                    { status: 404, headers: { "content-type": "application/json" } },
+                                ),
+                            );
+                        }
+                        return prevFetch0(input, init);
+                    };
+                `);
+                await pageA.click({ selector: '[data-peer-transfer-reconcile-btn="true"]' });
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            pageA,
+                            `const box = document.querySelector('[data-peer-transfer-uncertain="true"]');
+                             const resendBtn = document.querySelector('[data-peer-transfer-resend-btn="true"]');
+                             return JSON.stringify(Boolean(
+                                 box &&
+                                 box.getAttribute("data-peer-transfer-reconcile-outcome") === "not_found" &&
+                                 resendBtn &&
+                                 !resendBtn.disabled
+                             ));`,
+                        ),
+                    "not_found outcome rendered with Resend button",
+                    10_000,
+                );
+                await pageA.click({ selector: '[data-peer-transfer-resend-btn="true"]' });
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            pageA,
+                            `const box = document.querySelector('[data-peer-transfer-uncertain="true"]');
+                             return JSON.stringify(Boolean(
+                                 box &&
+                                 box.getAttribute("data-peer-transfer-reconcile-outcome") === "drift"
+                             ));`,
+                        ),
+                    "SOURCE_MODIFIED on resend preserves pending handle with drift outcome",
+                    10_000,
+                );
+
+                // Reload pageA and reopen Move sheet -> persisted pending handle must restore automatically!
+                await pageA.navigate(`${nodeA.base}/s/${localSessionA.id}`);
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            pageA,
+                            `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
+                        ),
+                    "pageA reloaded",
+                    15_000,
+                );
+                await installSingleOriginGuard(pageA);
+                await openMoveSheetForSession();
+
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            pageA,
+                            `const box = document.querySelector('[data-peer-transfer-uncertain="true"]');
+                             const opEl = document.querySelector('[data-peer-transfer-pending-opkey]');
+                             return JSON.stringify(Boolean(
+                                 box &&
+                                 box.getAttribute("data-peer-transfer-reconcile-outcome") === "drift" &&
+                                 opEl?.getAttribute("data-peer-transfer-pending-opkey") === ${JSON.stringify(savedHandleAudit.opKey)}
+                             ));`,
+                        ),
+                    "pending transfer handle with drift state restored from sessionStorage after reload",
+                    15_000,
+                );
+
+                // Exercise uncertain, not_found, and denied reconcile responses via browser fetch stub ->
+                // NONE may report false success and ALL must preserve pending retry + recovery guidance.
+                await pageA.evaluate(`
+                    window.__reconcileStubQueue = [
+                        { status: 503, body: { error: "Temporary gateway outage", code: "TRANSPORT_ERROR" } },
+                        { status: 404, body: { ok: false, found: false, status: "not_found", code: "RECEIPT_NOT_FOUND", error: "No completed move receipt was found on Peer Reconcile UI B." } },
+                        { status: 403, body: { error: "This peer link does not currently support confirmed session moves.", code: "SCOPE_FORBIDDEN" } },
+                    ];
+                    const prevFetch = window.fetch.bind(window);
+                    window.fetch = (input, init) => {
+                        const url = typeof input === "string" ? input : input?.url ?? "";
+                        if (url.includes("/transfer/reconcile") && window.__reconcileStubQueue.length > 0) {
+                            const next = window.__reconcileStubQueue.shift();
+                            return Promise.resolve(
+                                new Response(JSON.stringify(next.body), {
+                                    status: next.status,
+                                    headers: { "content-type": "application/json" },
+                                }),
+                            );
+                        }
+                        return prevFetch(input, init);
+                    };
+                `);
+
+                for (const expectedOutcome of ["uncertain", "not_found", "denied"] as const) {
+                    await pageA.click({ selector: '[data-peer-transfer-reconcile-btn="true"]' });
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `const box = document.querySelector('[data-peer-transfer-uncertain="true"]');
+                                 const btn = document.querySelector('[data-peer-transfer-reconcile-btn="true"]');
+                                 return JSON.stringify(Boolean(
+                                     box &&
+                                     btn &&
+                                     !btn.disabled &&
+                                     box.getAttribute("data-peer-transfer-reconcile-outcome") === ${JSON.stringify(expectedOutcome)}
+                                 ));`,
+                            ),
+                        `reconcile outcome "${expectedOutcome}" rendered with recovery guidance preserved`,
+                        10_000,
+                    );
+
+                    const stateAudit = await inPage<{
+                        hasSuccess: boolean;
+                        opKey: string | null;
+                        persistedCount: number;
+                    }>(
+                        pageA,
+                        `return JSON.stringify({
+                            hasSuccess: document.querySelector('[data-peer-transfer-success="true"]') !== null,
+                            opKey: document.querySelector('[data-peer-transfer-pending-opkey]')?.getAttribute("data-peer-transfer-pending-opkey") ?? null,
+                            persistedCount: Object.keys(sessionStorage).filter((k) => k.startsWith("pocket.peerTransfer.pending.v1.")).length,
+                        });`,
+                    );
+
+                    assert.equal(
+                        stateAudit.hasSuccess,
+                        false,
+                        `${expectedOutcome} must never falsely report success`,
+                    );
+                    assert.equal(
+                        stateAudit.opKey,
+                        savedHandleAudit.opKey,
+                        `${expectedOutcome} must preserve the exact pending operationKey`,
+                    );
+                    assert.equal(
+                        stateAudit.persistedCount,
+                        1,
+                        `${expectedOutcome} must preserve the persisted handle`,
+                    );
+                }
+
+                // Now queue is empty -> clicking Check arrival hits REAL A -> REAL B signed receipt lookup!
+                await pageA.click({ selector: '[data-peer-transfer-reconcile-btn="true"]' });
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            pageA,
+                            `return JSON.stringify(document.querySelector('[data-peer-transfer-success="true"]') !== null)`,
+                        ),
+                    "real signed receipt reconciliation succeeded despite source drift",
+                    20_000,
+                );
+
+                const finalAudit = await inPage<{
+                    text: string;
+                    hasReconciledSourceNote: boolean;
+                    worktreeBranch: string | null;
+                    remainingPendingKeys: number;
+                    errors: string[];
+                    foreignFetches: string[];
+                }>(
+                    pageA,
+                    `const box = document.querySelector('[data-peer-transfer-success="true"]');
+                     const wt = box?.querySelector('[data-peer-transfer-worktree-branch]');
+                     return JSON.stringify({
+                         text: box?.textContent || "",
+                         hasReconciledSourceNote: box?.querySelector('[data-peer-transfer-reconciled-source="true"]') !== null,
+                         worktreeBranch: wt?.getAttribute("data-peer-transfer-worktree-branch") ?? null,
+                         remainingPendingKeys: Object.keys(sessionStorage).filter((k) => k.startsWith("pocket.peerTransfer.pending.v1.")).length,
+                         errors: window.__transferUiErrors || [],
+                         foreignFetches: window.__transferForeignFetches || [],
+                     });`,
+                );
+
+                assert.ok(finalAudit.text.includes("Replayed (no duplicate)"));
+                assert.ok(finalAudit.text.includes(`#${committedRemoteId}`));
+                assert.equal(finalAudit.hasReconciledSourceNote, true);
+                assert.ok(finalAudit.worktreeBranch && finalAudit.worktreeBranch.length > 0);
+                assert.equal(finalAudit.remainingPendingKeys, 0);
+                assert.deepEqual(finalAudit.errors, []);
+                assert.deepEqual(finalAudit.foreignFetches, []);
+
+                // Verify server state: ONLY ONE session on B, 0 model calls on B, changed source A NOT archived!
+                const bSnap = await nodeB.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
+
+                assert.equal(Object.keys(bSnap?.items ?? {}).length, 1);
+                assert.equal(bModelCalls, 0);
+
+                const aSnap = await nodeA.app.harness.snapshot(SessionsDoc, BACKGROUND_CONTEXT);
+
+                assert.equal(aSnap?.items[String(localSessionA.id)]?.archived, undefined);
             } finally {
                 await releaseBag(bag);
             }

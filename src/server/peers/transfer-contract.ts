@@ -18,6 +18,7 @@ import {
     assertAllowedKeys,
     assertSafeNonNegativeInt,
     FORBIDDEN_PEER_TEXT,
+    isLowerHex64,
     isPlainRecord,
     PeerProtocolError,
     validatePeerDisplayName,
@@ -50,6 +51,7 @@ export const HARD_TRANSFER_MAX_RAW_SCAN_BYTES = 4 * 1024 * 1024;
 export const MAX_TRANSFER_TITLE_LENGTH = 120;
 export const MAX_TRANSFER_BRANCH_LENGTH = 120;
 export const MAX_TRANSFER_GIT_PATH_LENGTH = 512;
+export const MAX_PEER_TRANSFER_RECONCILE_BODY_BYTES = 1024;
 
 export const TRANSFER_SHA1_HEX_RE = /^[0-9a-f]{40}$/;
 
@@ -147,6 +149,27 @@ export interface PeerTransferWireReply {
     readonly worktreeBranch?: string;
 }
 
+/** Signed read-only receipt reconciliation lookup body sent to `POST /peer/v1/sessions/transfer`. */
+export interface PeerTransferReceiptLookupWireRequest {
+    readonly mode: "reconcile";
+    readonly operationKey: string;
+    readonly intentHash: string;
+}
+
+/** Signed compact reply returned by B for a read-only transfer receipt reconciliation lookup. */
+export type PeerTransferReceiptLookupWireReply =
+    | {
+          readonly op: "transfer";
+          readonly status: "replayed";
+          readonly sessionId: number;
+          readonly importedEntries: number;
+          readonly worktreeBranch?: string;
+      }
+    | {
+          readonly op: "transfer";
+          readonly status: "not_found";
+      };
+
 /** Parsed per-file metadata from independent unified Git diff validation on B. */
 export interface ParsedTransferPatchFile {
     readonly path: string;
@@ -161,6 +184,8 @@ const TRANSCRIPT_ENTRY_KEYS = new Set(["id", "role", "text", "truncated", "at"])
 const GIT_SNAPSHOT_KEYS = new Set(["headSha", "branch", "changedFiles", "diffPatch", "diffBytes"]);
 const GIT_CHANGED_FILE_KEYS = new Set(["path", "status", "added", "removed"]);
 const WIRE_REPLY_KEYS = new Set(["op", "sessionId", "importedEntries", "status", "worktreeBranch"]);
+const RECEIPT_LOOKUP_WIRE_REQUEST_KEYS = new Set(["mode", "operationKey", "intentHash"]);
+const RECEIPT_NOT_FOUND_WIRE_REPLY_KEYS = new Set(["op", "status"]);
 const DIFF_GIT_HEADER_RE = /^diff --git a\/(.+) b\/(.+)$/;
 const MODE_LINE_RE = /^(new file mode|deleted file mode|old mode|new mode) ([0-7]{6})$/;
 const INDEX_LINE_RE = /^index [0-9a-f]+\.\.[0-9a-f]+(?: ([0-7]{6}))?$/;
@@ -996,6 +1021,189 @@ export function validatePeerTransferWireReply(value: unknown): PeerTransferWireR
     });
 }
 
+/** Validate the signed read-only receipt lookup request for `POST /peer/v1/sessions/transfer`. */
+export function validatePeerTransferReceiptLookupWireRequest(
+    value: unknown,
+): PeerTransferReceiptLookupWireRequest {
+    if (!isPlainRecord(value)) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Transfer receipt lookup request must be an object.",
+        );
+    }
+
+    assertAllowedKeys(value, RECEIPT_LOOKUP_WIRE_REQUEST_KEYS, "Transfer receipt lookup request");
+
+    if (value.mode !== "reconcile") {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Transfer receipt lookup mode must be 'reconcile'.",
+        );
+    }
+
+    const operationKey = parsePeerOperationKey(value.operationKey).token;
+
+    if (!isLowerHex64(value.intentHash)) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Transfer receipt lookup intentHash must be a 64-character lowercase hex SHA-256.",
+        );
+    }
+
+    return Object.freeze({
+        mode: "reconcile",
+        operationKey,
+        intentHash: value.intentHash,
+    });
+}
+
+/** Validate the signed compact reply from a read-only transfer receipt lookup on B. */
+export function validatePeerTransferReceiptLookupWireReply(
+    value: unknown,
+): PeerTransferReceiptLookupWireReply {
+    if (!isPlainRecord(value)) {
+        throw new PeerProtocolError(
+            "UNVERIFIED_RESPONSE",
+            502,
+            "Transfer receipt response must be an object.",
+        );
+    }
+
+    if (value.status === "not_found") {
+        assertAllowedKeys(value, RECEIPT_NOT_FOUND_WIRE_REPLY_KEYS, "Transfer receipt response");
+
+        if (value.op !== "transfer") {
+            throw new PeerProtocolError(
+                "UNVERIFIED_RESPONSE",
+                502,
+                "Transfer receipt response op mismatch.",
+            );
+        }
+
+        return Object.freeze({
+            op: "transfer",
+            status: "not_found",
+        });
+    }
+
+    const reply = validatePeerTransferWireReply(value);
+
+    if (reply.status !== "replayed") {
+        throw new PeerProtocolError(
+            "UNVERIFIED_RESPONSE",
+            502,
+            "Transfer receipt lookup cannot return a newly executed transfer.",
+        );
+    }
+
+    return Object.freeze({
+        op: "transfer",
+        status: "replayed",
+        sessionId: reply.sessionId,
+        importedEntries: reply.importedEntries,
+        ...(reply.worktreeBranch === undefined ? {} : { worktreeBranch: reply.worktreeBranch }),
+    });
+}
+
+/**
+ * Canonical SHA-256 digest of a validated portable transfer export payload (non-secret; never
+ * stores raw transcript or Git diff text).
+ */
+export function hashPeerTransferPayload(payload: PeerTransferExportPayload): string {
+    const valid = validatePeerTransferExportPayload(payload);
+
+    return sha256Hex(
+        Buffer.from(
+            JSON.stringify({
+                version: valid.version,
+                title: valid.title,
+                entries: valid.entries.map((entry) => ({
+                    id: entry.id,
+                    role: entry.role,
+                    text: entry.text,
+                    truncated: entry.truncated,
+                    at: entry.at,
+                })),
+                git:
+                    valid.git === null
+                        ? null
+                        : {
+                              headSha: valid.git.headSha,
+                              branch: valid.git.branch,
+                              changedFiles: valid.git.changedFiles.map((file) => ({
+                                  path: file.path,
+                                  status: file.status,
+                                  added: file.added,
+                                  removed: file.removed,
+                              })),
+                              diffPatch: valid.git.diffPatch,
+                              diffBytes: valid.git.diffBytes,
+                          },
+            }),
+            "utf8",
+        ),
+    );
+}
+
+/**
+ * Canonical SHA-256 intent hash derived from destination choices + precomputed `payloadDigest`,
+ * enabling read-only receipt reconciliation without persisting or re-exporting raw payloads.
+ */
+export function hashPeerTransferIntentFromDigest(input: {
+    readonly operationKey: string;
+    readonly folder: string;
+    readonly model: string;
+    readonly thinking?: ModelThinkingLevel;
+    readonly payloadDigest: string;
+    readonly role?: PeerCallerRole;
+}): string {
+    const operationKey = parsePeerOperationKey(input.operationKey).token;
+    const folder = validatePeerDisplayName(input.folder, "Folder label");
+    const model = validatePeerModelId(input.model);
+    let thinking: ModelThinkingLevel | undefined;
+
+    if (input.thinking !== undefined) {
+        if (!isThinkingLevel(input.thinking)) {
+            throw new PeerProtocolError(
+                "INVALID_INPUT",
+                400,
+                "Transfer thinking level is invalid.",
+            );
+        }
+
+        thinking = input.thinking;
+    }
+
+    if (!isLowerHex64(input.payloadDigest)) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Transfer payloadDigest must be a 64-character lowercase hex SHA-256.",
+        );
+    }
+
+    const role = input.role ?? "person";
+
+    if (role !== "person" && role !== "agent") {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Transfer caller role is invalid.");
+    }
+
+    return sha256Hex(
+        encodeCanonicalFrame(DOMAIN_OPERATION_INTENT, [
+            "transfer",
+            operationKey,
+            folder,
+            model,
+            thinking ?? "",
+            input.payloadDigest,
+            role,
+        ]),
+    );
+}
+
 /**
  * Canonical SHA-256 intent hash for a `transfer` operation key, binding caller role,
  * operationKey, destination folder/model/thinking, and every field of the validated payload
@@ -1006,47 +1214,14 @@ export function hashPeerTransferIntent(
     role: PeerCallerRole = "person",
 ): string {
     const valid = validatePeerTransferWireRequest(request);
-    const payloadDigest = sha256Hex(
-        Buffer.from(
-            JSON.stringify({
-                version: valid.payload.version,
-                title: valid.payload.title,
-                entries: valid.payload.entries.map((entry) => ({
-                    id: entry.id,
-                    role: entry.role,
-                    text: entry.text,
-                    truncated: entry.truncated,
-                    at: entry.at,
-                })),
-                git:
-                    valid.payload.git === null
-                        ? null
-                        : {
-                              headSha: valid.payload.git.headSha,
-                              branch: valid.payload.git.branch,
-                              changedFiles: valid.payload.git.changedFiles.map((file) => ({
-                                  path: file.path,
-                                  status: file.status,
-                                  added: file.added,
-                                  removed: file.removed,
-                              })),
-                              diffPatch: valid.payload.git.diffPatch,
-                              diffBytes: valid.payload.git.diffBytes,
-                          },
-            }),
-            "utf8",
-        ),
-    );
+    const payloadDigest = hashPeerTransferPayload(valid.payload);
 
-    return sha256Hex(
-        encodeCanonicalFrame(DOMAIN_OPERATION_INTENT, [
-            "transfer",
-            valid.operationKey,
-            valid.folder,
-            valid.model,
-            valid.thinking ?? "",
-            payloadDigest,
-            role,
-        ]),
-    );
+    return hashPeerTransferIntentFromDigest({
+        operationKey: valid.operationKey,
+        folder: valid.folder,
+        model: valid.model,
+        ...(valid.thinking === undefined ? {} : { thinking: valid.thinking }),
+        payloadDigest,
+        role,
+    });
 }

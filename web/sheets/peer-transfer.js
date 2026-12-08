@@ -6,6 +6,7 @@ import {
     isAmbiguousPeerMutationError,
     makeOperationKey,
     openPeerSession,
+    PENDING_TRANSFER_STORAGE_PREFIX,
     peersApi,
     peersRelayActive,
     refreshPeerSessions,
@@ -49,6 +50,175 @@ const EXCLUDED_COUNT_LABELS = [
 ];
 
 const MAX_DISPLAY_CHANGED_FILES = 25;
+const PENDING_TRANSFER_TTL_MS = 24 * 60 * 60_000;
+const HEX_32_RE = /^[a-f0-9]{32}$/;
+const HEX_64_RE = /^[a-f0-9]{64}$/;
+const PENDING_OUTCOMES = new Set(["in_flight", "uncertain", "not_found", "denied", "drift"]);
+
+function pendingTransferKey(ownerId, sessionId) {
+    return `${PENDING_TRANSFER_STORAGE_PREFIX}${encodeURIComponent(ownerId)}:${Number(sessionId)}`;
+}
+
+function removePendingTransfer(ownerId, sessionId) {
+    if (!ownerId) {
+        return;
+    }
+
+    try {
+        if (typeof sessionStorage !== "undefined") {
+            sessionStorage.removeItem(pendingTransferKey(ownerId, sessionId));
+        }
+    } catch {
+        // Ignore blocked browser storage.
+    }
+}
+
+function savePendingTransfer(handle) {
+    if (!handle || !handle.ownerId) {
+        return;
+    }
+
+    // Store ONLY compact nonsecret handle metadata — never raw transcripts, diffs, or tokens.
+    const serialized = {
+        v: 1,
+        ownerId: handle.ownerId,
+        sessionId: Number(handle.sessionId),
+        linkId: handle.linkId,
+        peerName: String(handle.peerName).slice(0, 120),
+        folder: String(handle.folder).slice(0, 120),
+        model: String(handle.model).slice(0, 160),
+        includeGit: Boolean(handle.includeGit),
+        ...(typeof handle.thinking === "string" && handle.thinking !== ""
+            ? { thinking: handle.thinking }
+            : {}),
+        confirmationHash: handle.confirmationHash,
+        payloadDigest: handle.payloadDigest,
+        operationKey: handle.operationKey,
+        archiveSource: Boolean(handle.archiveSource),
+        createdAt: Number(handle.createdAt),
+        outcome: PENDING_OUTCOMES.has(handle.outcome) ? handle.outcome : "uncertain",
+        message: typeof handle.message === "string" ? handle.message.slice(0, 400) : "",
+    };
+
+    try {
+        if (typeof sessionStorage !== "undefined") {
+            sessionStorage.setItem(
+                pendingTransferKey(handle.ownerId, handle.sessionId),
+                JSON.stringify(serialized),
+            );
+        }
+    } catch {
+        // Ignore blocked or full browser storage; in-memory state still works.
+    }
+}
+
+function loadPendingTransfer(ownerId, sessionId) {
+    if (!ownerId) {
+        return null;
+    }
+
+    const numericId = Number(sessionId);
+
+    if (!Number.isSafeInteger(numericId) || numericId < 1) {
+        return null;
+    }
+
+    try {
+        if (typeof sessionStorage === "undefined") {
+            return null;
+        }
+
+        const raw = sessionStorage.getItem(pendingTransferKey(ownerId, numericId));
+
+        if (!raw) {
+            return null;
+        }
+
+        const parsed = JSON.parse(raw);
+        const now = Date.now();
+
+        if (
+            parsed === null ||
+            typeof parsed !== "object" ||
+            parsed.v !== 1 ||
+            parsed.ownerId !== ownerId ||
+            parsed.sessionId !== numericId ||
+            typeof parsed.linkId !== "string" ||
+            !HEX_32_RE.test(parsed.linkId) ||
+            typeof parsed.peerName !== "string" ||
+            parsed.peerName.length === 0 ||
+            parsed.peerName.length > 120 ||
+            typeof parsed.folder !== "string" ||
+            parsed.folder.length === 0 ||
+            parsed.folder.length > 120 ||
+            typeof parsed.model !== "string" ||
+            parsed.model.length === 0 ||
+            parsed.model.length > 160 ||
+            typeof parsed.includeGit !== "boolean" ||
+            (parsed.thinking !== undefined && typeof parsed.thinking !== "string") ||
+            typeof parsed.confirmationHash !== "string" ||
+            !HEX_64_RE.test(parsed.confirmationHash) ||
+            typeof parsed.payloadDigest !== "string" ||
+            !HEX_64_RE.test(parsed.payloadDigest) ||
+            typeof parsed.operationKey !== "string" ||
+            parsed.operationKey.length < 16 ||
+            parsed.operationKey.length > 128 ||
+            typeof parsed.archiveSource !== "boolean" ||
+            typeof parsed.createdAt !== "number" ||
+            !Number.isFinite(parsed.createdAt) ||
+            now - parsed.createdAt > PENDING_TRANSFER_TTL_MS ||
+            now - parsed.createdAt < -60_000
+        ) {
+            removePendingTransfer(ownerId, numericId);
+
+            return null;
+        }
+
+        const outcome = PENDING_OUTCOMES.has(parsed.outcome) ? parsed.outcome : "uncertain";
+        const defaultInterrupted = `A previous move to ${parsed.peerName} was interrupted before confirmation returned. Check arrival using the saved receipt handle before starting another move.`;
+
+        return {
+            v: 1,
+            ownerId,
+            sessionId: numericId,
+            linkId: parsed.linkId,
+            peerName: parsed.peerName,
+            folder: parsed.folder,
+            model: parsed.model,
+            includeGit: parsed.includeGit,
+            ...(parsed.thinking ? { thinking: parsed.thinking } : {}),
+            confirmationHash: parsed.confirmationHash,
+            payloadDigest: parsed.payloadDigest,
+            operationKey: parsed.operationKey,
+            archiveSource: parsed.archiveSource,
+            createdAt: parsed.createdAt,
+            outcome: outcome === "in_flight" ? "uncertain" : outcome,
+            message:
+                outcome === "in_flight"
+                    ? defaultInterrupted
+                    : typeof parsed.message === "string" && parsed.message !== ""
+                      ? parsed.message
+                      : defaultInterrupted,
+        };
+    } catch {
+        removePendingTransfer(ownerId, numericId);
+
+        return null;
+    }
+}
+
+function pendingOutcomeHeading(outcome) {
+    switch (outcome) {
+        case "not_found":
+            return "No move receipt found on peer";
+        case "denied":
+            return "Move receipt check denied";
+        case "drift":
+            return "Local source changed — check arrival on peer";
+        default:
+            return "Move arrival uncertain";
+    }
+}
 
 function formatBytes(bytes) {
     if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes < 0) {
@@ -90,12 +260,18 @@ function nonzeroExcludedCounts(counts) {
 
 export function PeerTransferSheet({ id }) {
     const active = peersRelayActive(store.state);
+    const ownerId = store.state.me?.role === "owner" ? (store.state.me.id ?? "") : "";
     const session = (store.state.sessions ?? []).find((each) => each.id === id);
     const eligibleGroups = (store.state.peersData?.groups ?? []).filter(
         (group) => group?.status?.actions?.canTransfer === true,
     );
 
-    const [linkId, setLinkId] = useState(() => eligibleGroups[0]?.linkId ?? "");
+    const [pendingTransfer, setPendingTransfer] = useState(() =>
+        ownerId ? loadPendingTransfer(ownerId, id) : null,
+    );
+    const [linkId, setLinkId] = useState(
+        () => pendingTransfer?.linkId ?? eligibleGroups[0]?.linkId ?? "",
+    );
     const [loadingOptions, setLoadingOptions] = useState(false);
     const [optionsError, setOptionsError] = useState("");
     const [folders, setFolders] = useState([]);
@@ -112,10 +288,9 @@ export function PeerTransferSheet({ id }) {
     const [archiveSource, setArchiveSource] = useState(false);
 
     const [confirming, setConfirming] = useState(false);
+    const [reconciling, setReconciling] = useState(false);
     const [confirmError, setConfirmError] = useState("");
     const [driftError, setDriftError] = useState("");
-    // Retained intact across ambiguous transport failures so Retry reuses the exact operationKey.
-    const [pendingConfirm, setPendingConfirm] = useState(null);
     const [successResult, setSuccessResult] = useState(null);
 
     const optionsSeqRef = useRef(0);
@@ -128,18 +303,38 @@ export function PeerTransferSheet({ id }) {
         targetCanTransferGit && canWorktree && selectedFolderObj?.worktree === true;
     const effectiveIncludeGit = folderSupportsGit && includeGit;
 
+    function updatePendingTransfer(nextHandle) {
+        if (nextHandle === null) {
+            removePendingTransfer(ownerId, id);
+            setPendingTransfer(null);
+        } else {
+            savePendingTransfer(nextHandle);
+            setPendingTransfer(nextHandle);
+        }
+    }
+
     function clearPreviewState() {
         setPreview(null);
         setPreviewError("");
         setArchiveSource(false);
         setConfirmError("");
         setDriftError("");
-        setPendingConfirm(null);
     }
+
+    // Re-sync persisted nonsecret handle if sheet switches session or owner.
+    useEffect(() => {
+        const restored = ownerId ? loadPendingTransfer(ownerId, id) : null;
+
+        setPendingTransfer(restored);
+
+        if (restored !== null) {
+            setLinkId(restored.linkId);
+        }
+    }, [ownerId, id]);
 
     // Keep selected target aligned if eligible peers change before confirmation.
     useEffect(() => {
-        if (pendingConfirm !== null || successResult !== null) {
+        if (pendingTransfer !== null || successResult !== null) {
             return;
         }
 
@@ -156,7 +351,7 @@ export function PeerTransferSheet({ id }) {
     }, [
         linkId,
         eligibleGroups.map((group) => group.linkId).join(","),
-        pendingConfirm,
+        pendingTransfer,
         successResult,
     ]);
 
@@ -233,14 +428,24 @@ export function PeerTransferSheet({ id }) {
     }
 
     const controlsLocked =
-        previewing || confirming || pendingConfirm !== null || successResult !== null;
+        previewing ||
+        confirming ||
+        reconciling ||
+        pendingTransfer !== null ||
+        successResult !== null;
 
     async function handlePreview(event) {
         if (event) {
             event.preventDefault();
         }
 
-        if (previewing || confirming || pendingConfirm !== null || successResult !== null) {
+        if (
+            previewing ||
+            confirming ||
+            reconciling ||
+            pendingTransfer !== null ||
+            successResult !== null
+        ) {
             return;
         }
 
@@ -287,15 +492,96 @@ export function PeerTransferSheet({ id }) {
         }
     }
 
-    async function runConfirm(targetLinkId, confirmPayload, targetPeerName) {
-        setConfirming(true);
+    async function runReconcile(handle) {
+        if (confirming || reconciling || !handle) {
+            return;
+        }
+
+        setReconciling(true);
         setConfirmError("");
         setDriftError("");
 
         try {
+            const payload = {
+                sessionId: Number(handle.sessionId),
+                operationKey: handle.operationKey,
+                folder: handle.folder,
+                model: handle.model,
+                ...(handle.thinking ? { thinking: handle.thinking } : {}),
+                payloadDigest: handle.payloadDigest,
+            };
+            const result = await peersApi.transferReconcile(handle.linkId, payload);
+
+            if (result?.ok === true && result?.found === true && result?.status === "replayed") {
+                updatePendingTransfer(null);
+                setSuccessResult({
+                    linkId: handle.linkId,
+                    peerName: handle.peerName,
+                    result,
+                });
+                notify("info", `Reconciled session move on ${handle.peerName} (no duplicate).`);
+                void refreshPeerSessions({ force: true });
+            } else {
+                updatePendingTransfer({
+                    ...handle,
+                    outcome: "uncertain",
+                    message:
+                        "Destination peer returned an unverified receipt response. Local source was left untouched.",
+                });
+            }
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+
+            if (err?.status === 404 && err?.code === "RECEIPT_NOT_FOUND") {
+                updatePendingTransfer({
+                    ...handle,
+                    outcome: "not_found",
+                    message:
+                        msg ||
+                        `No completed move receipt was found on ${handle.peerName} for this operation key. No remote session was created.`,
+                });
+            } else if (isAmbiguousPeerMutationError(err)) {
+                updatePendingTransfer({
+                    ...handle,
+                    outcome: "uncertain",
+                    message: msg,
+                });
+            } else {
+                updatePendingTransfer({
+                    ...handle,
+                    outcome: "denied",
+                    message: msg,
+                });
+            }
+        } finally {
+            setReconciling(false);
+        }
+    }
+
+    async function runConfirm(
+        targetLinkId,
+        confirmPayload,
+        targetPeerName,
+        handleBase,
+        wasAlreadyPending = false,
+    ) {
+        setConfirming(true);
+        setConfirmError("");
+        setDriftError("");
+
+        const inFlightHandle = {
+            ...handleBase,
+            outcome: "in_flight",
+            message: `Move to ${targetPeerName} was interrupted before confirmation returned. Check arrival using the saved receipt handle before starting another move.`,
+        };
+
+        // Persist compact nonsecret handle BEFORE sending so reload/reconnect preserves receipt check.
+        savePendingTransfer(inFlightHandle);
+
+        try {
             const result = await peersApi.transferConfirm(targetLinkId, confirmPayload);
 
-            setPendingConfirm(null);
+            updatePendingTransfer(null);
             setSuccessResult({
                 linkId: targetLinkId,
                 peerName: targetPeerName,
@@ -313,20 +599,35 @@ export function PeerTransferSheet({ id }) {
             const msg = err instanceof Error ? err.message : String(err);
 
             if (err?.code === "SOURCE_MODIFIED") {
-                setPendingConfirm(null);
-                setDriftError(
-                    msg ||
-                        "The local session or Git working tree changed since the preview was created. Local source was left untouched.",
-                );
+                if (wasAlreadyPending) {
+                    updatePendingTransfer({
+                        ...handleBase,
+                        outcome: "drift",
+                        message:
+                            msg ||
+                            `The local session or Git working tree changed since preview. Check arrival on ${targetPeerName} using the saved receipt handle before starting a new move.`,
+                    });
+                } else {
+                    updatePendingTransfer(null);
+                    setDriftError(
+                        msg ||
+                            "The local session or Git working tree changed since the preview was created. Local source was left untouched.",
+                    );
+                }
             } else if (isAmbiguousPeerMutationError(err)) {
-                setPendingConfirm({
-                    linkId: targetLinkId,
-                    peerName: targetPeerName,
-                    payload: confirmPayload,
+                updatePendingTransfer({
+                    ...handleBase,
+                    outcome: "uncertain",
+                    message: msg,
+                });
+            } else if (wasAlreadyPending) {
+                updatePendingTransfer({
+                    ...handleBase,
+                    outcome: "denied",
                     message: msg,
                 });
             } else {
-                setPendingConfirm(null);
+                updatePendingTransfer(null);
                 setConfirmError(msg);
             }
         } finally {
@@ -335,26 +636,52 @@ export function PeerTransferSheet({ id }) {
     }
 
     function handleConfirm() {
-        if (confirming || previewing || preview === null || pendingConfirm !== null) {
+        if (
+            confirming ||
+            reconciling ||
+            previewing ||
+            preview === null ||
+            pendingTransfer !== null
+        ) {
             return;
         }
 
         const destination = preview.destination ?? {};
         const targetLinkId = preview.target?.linkId ?? linkId;
         const targetPeerName = preview.target?.peerName ?? selectedPeerName;
+        const resolvedFolder = destination.folder ?? folder;
+        const resolvedModel = destination.model ?? model;
+        const resolvedIncludeGit = Boolean(destination.includeGit ?? effectiveIncludeGit);
         const resolvedThinking = destination.thinking ?? thinking;
+        const operationKey = makeOperationKey();
         const confirmPayload = {
             sessionId: Number(id),
-            folder: destination.folder ?? folder,
-            model: destination.model ?? model,
-            includeGit: Boolean(destination.includeGit ?? effectiveIncludeGit),
+            folder: resolvedFolder,
+            model: resolvedModel,
+            includeGit: resolvedIncludeGit,
             ...(resolvedThinking === "" ? {} : { thinking: resolvedThinking }),
             confirmationHash: preview.confirmationHash,
-            operationKey: makeOperationKey(),
+            operationKey,
             archiveSource,
         };
+        const handleBase = {
+            v: 1,
+            ownerId,
+            sessionId: Number(id),
+            linkId: targetLinkId,
+            peerName: targetPeerName,
+            folder: resolvedFolder,
+            model: resolvedModel,
+            includeGit: resolvedIncludeGit,
+            ...(resolvedThinking === "" ? {} : { thinking: resolvedThinking }),
+            confirmationHash: preview.confirmationHash,
+            payloadDigest: preview.payloadDigest,
+            operationKey,
+            archiveSource,
+            createdAt: Date.now(),
+        };
 
-        void runConfirm(targetLinkId, confirmPayload, targetPeerName);
+        void runConfirm(targetLinkId, confirmPayload, targetPeerName, handleBase, false);
     }
 
     const sessionTitle = session?.title ?? `Session #${id}`;
@@ -398,16 +725,29 @@ export function PeerTransferSheet({ id }) {
                                   "The local source session changed during the move, so it was kept active to preserve your local changes."
                               }
                           </div>`
-                        : html`<div class="peer-kv-box small">
-                              <span class="muted">Local source session: </span>
-                              <span>
-                                  ${
-                                      res?.sourceArchived
-                                          ? "Archived locally after verification (never deleted)."
-                                          : "Preserved untouched on this machine."
-                                  }
-                              </span>
-                          </div>`
+                        : res?.reconciled
+                          ? html`<div
+                                class="peer-kv-box small"
+                                data-peer-transfer-reconciled-source="true"
+                            >
+                                <span class="muted">Local source session: </span>
+                                <span>
+                                    ${
+                                        res.nextAction ||
+                                        "Preserved unarchived after receipt reconciliation (never auto-archived or deleted)."
+                                    }
+                                </span>
+                            </div>`
+                          : html`<div class="peer-kv-box small">
+                                <span class="muted">Local source session: </span>
+                                <span>
+                                    ${
+                                        res?.sourceArchived
+                                            ? "Archived locally after verification (never deleted)."
+                                            : "Preserved untouched on this machine."
+                                    }
+                                </span>
+                            </div>`
                 }
                 <div class="peer-actions-row">
                     <button
@@ -449,6 +789,12 @@ export function PeerTransferSheet({ id }) {
     const visibleChangedFiles = changedFiles.slice(0, MAX_DISPLAY_CHANGED_FILES);
     const hiddenChangedFileCount = Math.max(0, changedFiles.length - visibleChangedFiles.length);
 
+    const canResendPending =
+        pendingTransfer !== null &&
+        pendingTransfer.outcome === "not_found" &&
+        preview !== null &&
+        preview.confirmationHash === pendingTransfer.confirmationHash;
+
     return html`<${Sheet} title=${`Move "${sessionTitle}"`} wide=${true} onClose=${closeSheet}>
         <div class="peer-start-sheet peer-transfer-sheet">
             <p class="muted small">
@@ -457,14 +803,123 @@ export function PeerTransferSheet({ id }) {
                 never deleted automatically.
             </p>
             ${
-                !session
+                pendingTransfer !== null &&
+                html`<div
+                    class="peer-reconcile-box"
+                    role="alert"
+                    data-peer-transfer-uncertain="true"
+                    data-peer-transfer-reconcile-outcome=${pendingTransfer.outcome}
+                >
+                    <div class="peer-reconcile-title">
+                        <${Icon} name="shield" size=${15} />
+                        <span>${pendingOutcomeHeading(pendingTransfer.outcome)}</span>
+                    </div>
+                    <p class="small">${pendingTransfer.message}</p>
+                    <div class="peer-kv-box small">
+                        <div>
+                            <span class="muted">Machine: </span>
+                            <strong>${pendingTransfer.peerName}</strong>
+                            <span class="muted"> · Folder: </span>
+                            <strong>${pendingTransfer.folder}</strong>
+                        </div>
+                        <div>
+                            <span class="muted">Model: </span>
+                            <span class="mono">${pendingTransfer.model}</span>
+                            <span class="muted"> · Op key: </span>
+                            <span class="mono" data-peer-transfer-pending-opkey=${pendingTransfer.operationKey}>
+                                ${pendingTransfer.operationKey}
+                            </span>
+                        </div>
+                    </div>
+                    <p class="muted small">
+                        Checking arrival performs a read-only signed receipt lookup on
+                        ${" "}${pendingTransfer.peerName} without resending your session or
+                        creating a duplicate. Your local source session is preserved unarchived.
+                    </p>
+                    <div class="peer-actions-row">
+                        <button
+                            type="button"
+                            class="button primary"
+                            data-peer-transfer-retry-btn="true"
+                            data-peer-transfer-reconcile-btn="true"
+                            disabled=${reconciling || confirming}
+                            onClick=${() => void runReconcile(pendingTransfer)}
+                        >
+                            ${
+                                reconciling
+                                    ? "Checking receipt…"
+                                    : pendingTransfer.outcome === "not_found"
+                                      ? "Check receipt again"
+                                      : "Check arrival (receipt lookup)"
+                            }
+                        </button>
+                        ${
+                            canResendPending &&
+                            html`<button
+                                type="button"
+                                class="button"
+                                data-peer-transfer-resend-btn="true"
+                                disabled=${reconciling || confirming}
+                                onClick=${() => {
+                                    const resendPayload = {
+                                        sessionId: Number(pendingTransfer.sessionId),
+                                        folder: pendingTransfer.folder,
+                                        model: pendingTransfer.model,
+                                        includeGit: Boolean(pendingTransfer.includeGit),
+                                        ...(pendingTransfer.thinking
+                                            ? { thinking: pendingTransfer.thinking }
+                                            : {}),
+                                        confirmationHash: pendingTransfer.confirmationHash,
+                                        operationKey: pendingTransfer.operationKey,
+                                        archiveSource: Boolean(pendingTransfer.archiveSource),
+                                    };
+
+                                    void runConfirm(
+                                        pendingTransfer.linkId,
+                                        resendPayload,
+                                        pendingTransfer.peerName,
+                                        pendingTransfer,
+                                        true,
+                                    );
+                                }}
+                            >
+                                ${confirming ? "Moving session…" : "Resend move (same key)"}
+                            </button>`
+                        }
+                        <button
+                            type="button"
+                            class="button"
+                            data-peer-transfer-discard-btn="true"
+                            disabled=${reconciling || confirming}
+                            onClick=${() => {
+                                updatePendingTransfer(null);
+                                clearPreviewState();
+                            }}
+                        >
+                            Start fresh move
+                        </button>
+                        <button
+                            type="button"
+                            class="button"
+                            data-peer-transfer-cancel-btn="true"
+                            disabled=${reconciling || confirming}
+                            onClick=${closeSheet}
+                        >
+                            Keep source & close
+                        </button>
+                    </div>
+                </div>`
+            }
+            ${
+                pendingTransfer === null && !session
                     ? html`<div class="error-box">Source session is no longer available.</div>`
-                    : eligibleGroups.length === 0
+                    : pendingTransfer === null && eligibleGroups.length === 0
                       ? html`<div class="error-box">
                             No ready paired machine currently allows session moves. Enable Session
                             move when pairing a machine and probe it in Machines first.
                         </div>`
-                      : html`<form class="peer-form" onSubmit=${handlePreview} novalidate>
+                      : pendingTransfer === null &&
+                        html`<form class="peer-form" onSubmit=${handlePreview} novalidate>
                             <div class="peer-form-row-between">
                                 <span class="muted small">Step 1 — Choose destination</span>
                                 <button
@@ -685,7 +1140,7 @@ export function PeerTransferSheet({ id }) {
                                                 <button
                                                     type="button"
                                                     class="button"
-                                                    disabled=${previewing || confirming}
+                                                    disabled=${previewing || confirming || reconciling}
                                                     onClick=${closeSheet}
                                                 >
                                                     Cancel
@@ -695,6 +1150,7 @@ export function PeerTransferSheet({ id }) {
                         </form>`
             }
             ${
+                pendingTransfer === null &&
                 preview !== null &&
                 html`<div class="peer-subview" data-peer-transfer-preview="true">
                     <div class="peer-form-row-between">
@@ -840,7 +1296,7 @@ export function PeerTransferSheet({ id }) {
                                 type="checkbox"
                                 data-peer-transfer-archive-source="true"
                                 checked=${archiveSource}
-                                disabled=${confirming || pendingConfirm !== null}
+                                disabled=${confirming || reconciling || pendingTransfer !== null}
                                 onChange=${(event) => setArchiveSource(event.currentTarget.checked)}
                             />
                             <span class="small">
@@ -871,79 +1327,28 @@ export function PeerTransferSheet({ id }) {
                         </div>`
                     }
                     ${
-                        pendingConfirm !== null &&
-                        html`<div
-                            class="peer-reconcile-box"
-                            role="alert"
-                            data-peer-transfer-uncertain="true"
-                        >
-                            <div class="peer-reconcile-title">
-                                <${Icon} name="shield" size=${15} />
-                                <span>Move arrival uncertain</span>
-                            </div>
-                            <p class="small">
-                                ${pendingConfirm.message} Your local source session was left
-                                untouched. Retry with the exact same operation key to check arrival
-                                on ${pendingConfirm.peerName} without creating a duplicate, or keep
-                                the source and close.
-                            </p>
-                            <div class="peer-actions-row">
-                                <button
-                                    type="button"
-                                    class="button primary"
-                                    data-peer-transfer-retry-btn="true"
-                                    disabled=${confirming}
-                                    onClick=${() =>
-                                        void runConfirm(
-                                            pendingConfirm.linkId,
-                                            pendingConfirm.payload,
-                                            pendingConfirm.peerName,
-                                        )}
-                                >
-                                    ${
-                                        confirming
-                                            ? "Checking arrival…"
-                                            : "Retry / check arrival (same move)"
-                                    }
-                                </button>
-                                <button
-                                    type="button"
-                                    class="button"
-                                    data-peer-transfer-cancel-btn="true"
-                                    disabled=${confirming}
-                                    onClick=${closeSheet}
-                                >
-                                    Keep source & close
-                                </button>
-                            </div>
-                        </div>`
-                    }
-                    ${
                         confirmError !== "" &&
                         html`<div class="error-box" role="alert">${confirmError}</div>`
                     }
-                    ${
-                        pendingConfirm === null &&
-                        html`<div class="peer-actions-row">
-                            <button
-                                type="button"
-                                class="button primary"
-                                data-peer-transfer-confirm-btn="true"
-                                disabled=${confirming || previewing || driftError !== ""}
-                                onClick=${handleConfirm}
-                            >
-                                ${confirming ? "Moving session…" : "Confirm move"}
-                            </button>
-                            <button
-                                type="button"
-                                class="button"
-                                disabled=${confirming}
-                                onClick=${closeSheet}
-                            >
-                                Cancel
-                            </button>
-                        </div>`
-                    }
+                    <div class="peer-actions-row">
+                        <button
+                            type="button"
+                            class="button primary"
+                            data-peer-transfer-confirm-btn="true"
+                            disabled=${confirming || reconciling || previewing || driftError !== ""}
+                            onClick=${handleConfirm}
+                        >
+                            ${confirming ? "Moving session…" : "Confirm move"}
+                        </button>
+                        <button
+                            type="button"
+                            class="button"
+                            disabled=${confirming || reconciling}
+                            onClick=${closeSheet}
+                        >
+                            Cancel
+                        </button>
+                    </div>
                 </div>`
             }
         </div>

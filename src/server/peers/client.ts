@@ -140,7 +140,10 @@ import {
 import type { OutgoingLinkView, PeerService } from "./service.ts";
 import {
     hashPeerTransferIntent,
+    MAX_PEER_TRANSFER_RECONCILE_BODY_BYTES,
     type PeerTransferWireRequest,
+    validatePeerTransferReceiptLookupWireReply,
+    validatePeerTransferReceiptLookupWireRequest,
     validatePeerTransferWireRequest,
 } from "./transfer-contract.ts";
 import {
@@ -428,6 +431,30 @@ export interface RelayedPeerTransferResponse {
     readonly operationKey: string;
     readonly openOnMachine: PeerOpenOnMachine;
 }
+
+export type RelayedPeerTransferReceiptResponse =
+    | {
+          readonly found: true;
+          readonly linkId: string;
+          readonly peerId: PeerId;
+          readonly peerName: string;
+          readonly op: "transfer";
+          readonly sessionId: number;
+          readonly importedEntries: number;
+          readonly worktreeBranch?: string;
+          readonly status: "replayed";
+          readonly operationKey: string;
+          readonly openOnMachine: PeerOpenOnMachine;
+      }
+    | {
+          readonly found: false;
+          readonly linkId: string;
+          readonly peerId: PeerId;
+          readonly peerName: string;
+          readonly op: "transfer";
+          readonly status: "not_found";
+          readonly operationKey: string;
+      };
 
 export interface RelayedPeerMessageResponse {
     readonly linkId: string;
@@ -2660,6 +2687,140 @@ export class PeerClient {
                 ? {}
                 : { worktreeBranch: parsed.worktreeBranch }),
             status: parsed.status,
+            operationKey: validated.operationKey,
+            openOnMachine: buildPeerOpenOnMachine(
+                result.view,
+                parsed.sessionId,
+                result.service.allowLoopbackHttp,
+            ),
+        });
+    }
+
+    /**
+     * Strictly read-only signed receipt reconciliation over `POST /peer/v1/sessions/transfer`
+     * (`mode: "reconcile"`). Never resends raw payloads and never creates a destination session.
+     */
+    async reconcileTransferReceipt(
+        linkId: string,
+        rawInput: { readonly operationKey: string; readonly intentHash: string } | unknown,
+        options: PeerClientCallOptions = {},
+    ): Promise<RelayedPeerTransferReceiptResponse> {
+        const lookupInput = isPlainRecord(rawInput) ? { mode: "reconcile", ...rawInput } : rawInput;
+        const validated = validatePeerTransferReceiptLookupWireRequest(lookupInput);
+        const wireBody = Buffer.from(
+            JSON.stringify({
+                mode: "reconcile",
+                operationKey: validated.operationKey,
+                intentHash: validated.intentHash,
+            }),
+            "utf8",
+        );
+
+        if (wireBody.byteLength > MAX_PEER_TRANSFER_RECONCILE_BODY_BYTES) {
+            throw new PeerProtocolError(
+                "SIZE_LIMIT",
+                413,
+                `Transfer receipt lookup exceeds the ${MAX_PEER_TRANSFER_RECONCILE_BODY_BYTES}-byte limit.`,
+            );
+        }
+
+        const result = await this.#executeSignedRelay({
+            linkId,
+            role: "person",
+            operation: "sessions.transfer",
+            auditOp: "peer.sessions.transfer",
+            method: "POST",
+            path: "/peer/v1/sessions/transfer",
+            query: "",
+            rawBody: wireBody,
+            maxRequestBytes: MAX_PEER_TRANSFER_RECONCILE_BODY_BYTES,
+            requiredScope: "start",
+            requiredCapabilities: [PEER_CAPABILITY_TRANSFER_V1],
+            maxResponseBytes: Math.min(MAX_PEER_TRANSFER_RESPONSE_BYTES, this.#maxResponseBytes),
+            timeoutMs: options.timeoutMs ?? this.#actionTimeoutMs,
+            signal: options.signal,
+            isPoller: false,
+            auditSuccess: true,
+            acceptStatuses: new Set([200]),
+            mutationDedup: {
+                operationKey: validated.operationKey,
+                intentHash: validated.intentHash,
+            },
+            preCheckLink: (view) => {
+                if (view.ceiling.sandboxOnly === true) {
+                    throw new PeerProtocolError(
+                        "WORKSPACE_FORBIDDEN",
+                        403,
+                        "Session transfer to a sandbox-only peer link is not supported.",
+                    );
+                }
+
+                if (view.ceiling.allowTransfer !== true) {
+                    throw new PeerProtocolError(
+                        "SCOPE_FORBIDDEN",
+                        403,
+                        "This peer link does not grant session transfers.",
+                    );
+                }
+            },
+        });
+        const maxReplyBytes = Math.min(MAX_PEER_TRANSFER_RESPONSE_BYTES, this.#maxResponseBytes);
+        const parsed = this.#parseReplyOrDefect(
+            result.localPeerId,
+            result.service,
+            result.view,
+            "peer.sessions.transfer",
+            () => {
+                let rawParsed: unknown;
+
+                try {
+                    rawParsed = parseBoundedJson(
+                        result.rawBody,
+                        maxReplyBytes,
+                        "Peer transfer receipt reply",
+                    );
+                } catch (error) {
+                    if (error instanceof PeerProtocolError && error.code === "SIZE_LIMIT") {
+                        throw error;
+                    }
+
+                    throw new PeerProtocolError(
+                        "UNVERIFIED_RESPONSE",
+                        502,
+                        "Peer transfer receipt reply is not valid JSON.",
+                    );
+                }
+
+                return validatePeerTransferReceiptLookupWireReply(rawParsed);
+            },
+        );
+
+        if (parsed.status === "not_found") {
+            return Object.freeze({
+                found: false,
+                linkId: result.view.linkId,
+                peerId: result.view.peerId,
+                peerName: result.view.peerName,
+                op: "transfer",
+                status: "not_found",
+                operationKey: validated.operationKey,
+            });
+        }
+
+        this.#invalidateAgentListCache(result.localPeerId, result.service.generation, result.view);
+
+        return Object.freeze({
+            found: true,
+            linkId: result.view.linkId,
+            peerId: result.view.peerId,
+            peerName: result.view.peerName,
+            op: "transfer",
+            sessionId: parsed.sessionId,
+            importedEntries: parsed.importedEntries,
+            ...(parsed.worktreeBranch === undefined
+                ? {}
+                : { worktreeBranch: parsed.worktreeBranch }),
+            status: "replayed",
             operationKey: validated.operationKey,
             openOnMachine: buildPeerOpenOnMachine(
                 result.view,
