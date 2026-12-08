@@ -5,6 +5,7 @@
  * (F3), hostile remote-path validation (F1 / rule 23), and remote text redaction/sanitizing
  * (F2 / rules 20 & 24).
  */
+import { randomBytes } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -24,7 +25,11 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { HttpError } from "../../errors.ts";
 import { INVISIBLE_CLASS } from "../../fence.ts";
 import type { PocketHost, WebSession, WorkspaceProvider } from "../../host.ts";
-import { EnvWorkspaceAccess, type WorkspaceAccess } from "../../workspace-access.ts";
+import {
+    EnvWorkspaceAccess,
+    type WorkspaceAccess,
+    type WorkspaceWriteCapabilities,
+} from "../../workspace-access.ts";
 import { displayPath, formatAddress, parseAddress } from "./address.ts";
 import { type AuditActor, AuditLog, ToolExecTracker, wrapAuditEnv } from "./audit.ts";
 import {
@@ -381,8 +386,10 @@ export function createRemoteMachinesRuntime(
         { machineId: string; archived: boolean; updatedAt: number }
     >();
     let lastFileStamp: string | undefined;
+    let lastKnownHostsStamp: string | undefined;
     let lastStampCheckAt = 0;
     let lastMachinesFingerprint: string | undefined;
+    const runtimeNonce = randomBytes(8).toString("hex");
     let stateGeneration = 0;
     let sshVersionPromise: Promise<SshVersionInfo> | undefined;
     let closed = false;
@@ -557,9 +564,9 @@ export function createRemoteMachinesRuntime(
         }
     };
 
-    const readFileStamp = (): string => {
+    const readFileStamp = (filePath: string): string => {
         try {
-            const stat = lstatSync(registry.file);
+            const stat = lstatSync(filePath);
 
             return `${stat.mtimeMs}:${stat.size}:${stat.ino}`;
         } catch {
@@ -572,7 +579,16 @@ export function createRemoteMachinesRuntime(
             return;
         }
 
-        lastFileStamp = readFileStamp();
+        lastFileStamp = readFileStamp(registry.file);
+        const nextKnownHostsStamp = readFileStamp(knownHostsFile);
+
+        if (lastKnownHostsStamp !== undefined && nextKnownHostsStamp !== lastKnownHostsStamp) {
+            stateGeneration += 1;
+            knownHostsCache.refresh();
+            connections?.invalidateKnownHosts();
+        }
+
+        lastKnownHostsStamp = nextKnownHostsStamp;
         lastStampCheckAt = Date.now();
         const { machines } = registry.readSync();
         const nextFingerprint = JSON.stringify(
@@ -681,8 +697,17 @@ export function createRemoteMachinesRuntime(
 
         lastStampCheckAt = now;
 
-        if (readFileStamp() !== lastFileStamp) {
+        if (readFileStamp(registry.file) !== lastFileStamp) {
             sync();
+        } else {
+            const nextKnownHostsStamp = readFileStamp(knownHostsFile);
+
+            if (lastKnownHostsStamp !== undefined && nextKnownHostsStamp !== lastKnownHostsStamp) {
+                lastKnownHostsStamp = nextKnownHostsStamp;
+                stateGeneration += 1;
+                knownHostsCache.refresh();
+                connections?.invalidateKnownHosts();
+            }
         }
     };
 
@@ -715,6 +740,7 @@ export function createRemoteMachinesRuntime(
 
     const invalidateKnownHosts = (): void => {
         stateGeneration += 1;
+        lastKnownHostsStamp = readFileStamp(knownHostsFile);
         knownHostsCache.refresh();
         connections?.invalidateKnownHosts();
     };
@@ -1086,7 +1112,100 @@ export function createRemoteMachinesRuntime(
                 ...(platform === undefined ? {} : { platform }),
                 checkAvailable,
                 generation,
+                allowWrites: {
+                    revertChange: true,
+                    switchLocalBranch: true,
+                },
+                onWriteAudit: (event) => {
+                    void audit.record({
+                        kind: "exec",
+                        machine: parsed.id,
+                        folder: parsed.path,
+                        subject: `${event.operation}: ${event.subject}`,
+                        exitCode: event.ok ? 0 : 1,
+                        ...(event.detail === undefined ? {} : { detail: event.detail }),
+                    });
+                },
             });
+        },
+
+        workspaceWriteCapabilities(cwd: string): WorkspaceWriteCapabilities | undefined {
+            if (closed) {
+                return undefined;
+            }
+
+            let parsed: { id: string; path: string };
+
+            try {
+                parsed = parseAddress(cwd);
+            } catch {
+                return undefined;
+            }
+
+            syncIfChanged(true);
+
+            if (availabilityProblem(parsed.id) !== undefined) {
+                return undefined;
+            }
+
+            const machine = machinesById.get(parsed.id);
+
+            if (machine === undefined) {
+                return undefined;
+            }
+
+            const platform = machine.platform?.platform;
+
+            if (
+                (platform !== "linux" && platform !== "darwin" && platform !== "android") ||
+                WINDOWS_DRIVE_PATH.test(parsed.path) ||
+                parsed.path.includes("\\")
+            ) {
+                return undefined;
+            }
+
+            return {
+                revertChange: true,
+                switchLocalBranch: true,
+            };
+        },
+
+        workspaceGeneration(cwd: string): string | undefined {
+            if (closed) {
+                return undefined;
+            }
+
+            let parsed: { id: string; path: string };
+
+            try {
+                parsed = parseAddress(cwd);
+            } catch {
+                return undefined;
+            }
+
+            syncIfChanged(true);
+
+            if (availabilityProblem(parsed.id) !== undefined) {
+                return undefined;
+            }
+
+            const machine = machinesById.get(parsed.id);
+
+            if (machine === undefined) {
+                return undefined;
+            }
+
+            const platform = machine.platform?.platform;
+
+            if (
+                platform === "win32" ||
+                WINDOWS_DRIVE_PATH.test(parsed.path) ||
+                parsed.path.includes("\\")
+            ) {
+                return undefined;
+            }
+
+            return `${runtimeNonce}:${parsed.id}:${stateGeneration}`;
         },
 
         shutdown(): void {

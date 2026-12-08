@@ -235,6 +235,13 @@ export class Commands {
         user = this.#queue.requireRequester(id, user.id);
         await app.requireDriver(id, user);
 
+        if (app.workspace?.hasRemoteMutationInFlight?.(id) === true) {
+            throw new HttpError(
+                409,
+                "A remote Git change is already in progress here: wait for it to finish first.",
+            );
+        }
+
         // PiP turned off takes nothing, from its person either: it would run without its rules, and be compacted without
         // its own summary (`pip-compact.ts`). What else goes to it (reports, schedules, watches) waits meanwhile.
         if (app.pip.ownerOf(id) !== undefined && !app.pip.available(user)) {
@@ -342,23 +349,30 @@ export class Commands {
             via === undefined ? written : `[via ${via}] ${written}`,
         );
         const about = this.#prep.aboutSession(id, user, request.about);
-        const mentionCwd = app.cwdOf(id);
-        const mentionRemote = app.workspaceScheme(mentionCwd) !== undefined;
-        const mentionProviderToken = mentionRemote
-            ? app.workspaceProviderToken(mentionCwd)
-            : undefined;
+        const mentionCwd = request.inlineFiles === true ? app.cwdOf(id) : undefined;
+        const mentionRemoteCwd =
+            mentionCwd !== undefined && app.workspaceScheme(mentionCwd) !== undefined
+                ? mentionCwd
+                : undefined;
+        const mentionProviderToken =
+            mentionRemoteCwd === undefined
+                ? undefined
+                : app.workspaceProviderToken(mentionRemoteCwd);
+        const mentionGeneration =
+            mentionRemoteCwd === undefined ? undefined : app.workspaceGeneration(mentionRemoteCwd);
         const mentioned =
-            request.inlineFiles === true && (via === undefined || !mentionRemote)
+            request.inlineFiles === true && (via === undefined || mentionRemoteCwd === undefined)
                 ? await this.#prep.mentionedFiles(id, user, typed, model.input.includes("image"))
                 : [];
 
         // If remote `@` mention expansion returned file content, verify principal, cwd, provider
         // generation, and availability still hold before assembling or persisting the message.
         const remoteMentioned =
-            mentionRemote && mentioned.length > 0
+            mentionRemoteCwd !== undefined && mentioned.length > 0
                 ? app.workspace.remoteReadCapabilities(id, user) !== undefined &&
-                  app.cwdOf(id) === mentionCwd &&
-                  app.workspaceProviderToken(mentionCwd) === mentionProviderToken
+                  app.cwdOf(id) === mentionRemoteCwd &&
+                  app.workspaceProviderToken(mentionRemoteCwd) === mentionProviderToken &&
+                  app.workspaceGeneration(mentionRemoteCwd) === mentionGeneration
                     ? mentioned
                     : []
                 : mentioned;
@@ -434,18 +448,19 @@ export class Commands {
 
         const checkRemoteMention = () => {
             if (
-                mentionRemote &&
+                mentionRemoteCwd !== undefined &&
                 remoteMentioned.length > 0 &&
                 (app.workspace.remoteReadCapabilities(id, user) === undefined ||
-                    app.cwdOf(id) !== mentionCwd ||
-                    app.workspaceProviderToken(mentionCwd) !== mentionProviderToken)
+                    app.cwdOf(id) !== mentionRemoteCwd ||
+                    app.workspaceProviderToken(mentionRemoteCwd) !== mentionProviderToken ||
+                    app.workspaceGeneration(mentionRemoteCwd) !== mentionGeneration)
             ) {
                 throw new HttpError(409, "The remote workspace is currently unavailable.");
             }
         };
 
         const effectiveCheckCurrent =
-            mentionRemote && remoteMentioned.length > 0
+            mentionRemoteCwd !== undefined && remoteMentioned.length > 0
                 ? () => {
                       checkCurrent?.();
                       checkRemoteMention();
@@ -751,6 +766,13 @@ export class Commands {
 
         app.requireSee(user, id);
         await app.requireDriver(id, user);
+
+        if (request.cwd !== undefined && app.workspace?.hasRemoteMutationInFlight?.(id) === true) {
+            throw new HttpError(
+                409,
+                "A remote Git change is already in progress here: wait for it to finish first.",
+            );
+        }
 
         if (request.pipPanel === true && app.pip.ownerOf(id) !== user.id) {
             throw new HttpError(403, "Only your own PiP can use this control.");

@@ -193,7 +193,11 @@ import { presentedBuild } from "./entry-presentation.ts";
 import { compactionReader, type ReserveModel } from "./compaction.ts";
 import { configureHttp } from "./net.ts";
 import { workspaceBoundary, workspaceNamespace, workspaceScheme } from "./paths.ts";
-import { isWorkspaceAccess, type WorkspaceAccess } from "./workspace-access.ts";
+import {
+    isWorkspaceAccess,
+    type WorkspaceAccess,
+    type WorkspaceWriteCapabilities,
+} from "./workspace-access.ts";
 import { PiSessions } from "./pi-sessions.ts";
 import { Hooks } from "./hooks.ts";
 import { Inbox } from "./inbox.ts";
@@ -790,8 +794,9 @@ export class PocketApp {
     readonly #envs = new Map<string, ExecutionEnv>();
     readonly #workspaceProviders = new Map<
         string,
-        { token: symbol; provider: WorkspaceProvider }[]
+        { token: symbol; seq: number; provider: WorkspaceProvider }[]
     >();
+    #workspaceProviderSeq = 0;
     readonly #busy = new Map<ConversationId, NonNullable<LiveState["run"]>["taskId"]>();
     /** When each conversation's last run ended, since this server started: peek tiles show sessions done since a look. */
     readonly #endedAt = new Map<ConversationId, number>();
@@ -2799,6 +2804,10 @@ export class PocketApp {
             (provider.maySteer !== undefined && typeof provider.maySteer !== "function") ||
             (provider.workspaceAccess !== undefined &&
                 typeof provider.workspaceAccess !== "function") ||
+            (provider.workspaceWriteCapabilities !== undefined &&
+                typeof provider.workspaceWriteCapabilities !== "function") ||
+            (provider.workspaceGeneration !== undefined &&
+                typeof provider.workspaceGeneration !== "function") ||
             (provider.shutdown !== undefined && typeof provider.shutdown !== "function")
         ) {
             throw new Error("Invalid workspace provider registration");
@@ -2806,9 +2815,10 @@ export class PocketApp {
 
         const key = scheme.toLowerCase();
         const token = Symbol(key);
+        const seq = ++this.#workspaceProviderSeq;
         const registrations = this.#workspaceProviders.get(key) ?? [];
 
-        registrations.push({ token, provider });
+        registrations.push({ token, seq, provider });
         this.#workspaceProviders.set(key, registrations);
         this.workspace.invalidateRemoteScheme(key);
         this.refreshViews();
@@ -2944,6 +2954,94 @@ export class PocketApp {
         }
 
         return this.#workspaceProviders.get(scheme)?.at(-1)?.token;
+    }
+
+    /**
+     * Opaque, synchronous generation token combining the active provider registration sequence and
+     * any provider-supplied machine/trust generation (`workspaceGeneration`). Never performs
+     * network I/O; returns `undefined` when unavailable or when a provider's generation check fails
+     * closed.
+     */
+    workspaceGeneration(cwd: string): string | undefined {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return undefined;
+        }
+
+        const entry = this.#workspaceProviders.get(scheme)?.at(-1);
+
+        if (entry === undefined || this.workspaceUnavailable(cwd) !== undefined) {
+            return undefined;
+        }
+
+        if (typeof entry.provider.workspaceGeneration !== "function") {
+            return `p${entry.seq}`;
+        }
+
+        let raw: unknown;
+
+        try {
+            raw = entry.provider.workspaceGeneration(cwd);
+        } catch {
+            return undefined;
+        }
+
+        if (
+            typeof raw !== "string" ||
+            raw.length === 0 ||
+            raw.length > 128 ||
+            DESCRIBE_DISALLOWED.test(raw)
+        ) {
+            return undefined;
+        }
+
+        return `p${entry.seq}:${raw}`;
+    }
+
+    /**
+     * Synchronous declaration of which bounded write operations the active provider opts into for
+     * `cwd`, or `undefined` when absent, unavailable, or none are opted in.
+     */
+    workspaceWriteCapabilities(cwd: string): WorkspaceWriteCapabilities | undefined {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return undefined;
+        }
+
+        const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
+
+        if (
+            provider === undefined ||
+            typeof provider.workspaceAccess !== "function" ||
+            typeof provider.workspaceWriteCapabilities !== "function" ||
+            this.workspaceUnavailable(cwd) !== undefined
+        ) {
+            return undefined;
+        }
+
+        let raw: unknown;
+
+        try {
+            raw = provider.workspaceWriteCapabilities(cwd);
+        } catch {
+            return undefined;
+        }
+
+        if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+            return undefined;
+        }
+
+        const candidate = raw as Record<string, unknown>;
+        const revertChange = candidate.revertChange === true;
+        const switchLocalBranch = candidate.switchLocalBranch === true;
+
+        if (!revertChange && !switchLocalBranch) {
+            return undefined;
+        }
+
+        return { revertChange, switchLocalBranch };
     }
 
     /**
@@ -5157,6 +5255,10 @@ export class PocketApp {
 
     isBusy(id: ConversationId): boolean {
         return this.#busy.has(id);
+    }
+
+    isCompacting(id: ConversationId): boolean {
+        return this.#compacting.has(id);
     }
 
     /**

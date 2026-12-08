@@ -711,20 +711,50 @@ export async function conversationRoutes(
         return json(response, 200, await app.workspace.viewFile(id, user, requested));
     }
 
-    if (third === "changes" && fourth === "revert" && method === "POST") {
+    if (
+        third === "changes" &&
+        fourth === "revert" &&
+        parts[4] === "preflight" &&
+        method === "POST"
+    ) {
         const body = await readJson<{ path?: unknown }>(request);
 
         if (typeof body.path !== "string" || body.path === "") {
             throw new HttpError(400, "path is required");
         }
 
-        await app.workspace.revertChange(id, user, body.path);
+        return json(response, 200, await app.workspace.preflightRemoteRevert(id, user, body.path));
+    }
+
+    if (third === "changes" && fourth === "revert" && parts[4] === undefined && method === "POST") {
+        const body = await readJson<{ path?: unknown; confirm?: unknown }>(request);
+
+        if (typeof body.path !== "string" || body.path === "") {
+            throw new HttpError(400, "path is required");
+        }
+
+        await app.workspace.revertChange(id, user, body.path, body.confirm);
 
         return json(response, 200, { ok: true });
     }
 
     if (third === "branches" && fourth === undefined && method === "GET") {
         return json(response, 200, await app.workspace.branches(id, user));
+    }
+
+    if (
+        third === "branch" &&
+        fourth === "preflight" &&
+        parts[4] === undefined &&
+        method === "POST"
+    ) {
+        const body = (await readJson<{ name?: unknown }>(request)) ?? {};
+
+        return json(
+            response,
+            200,
+            await app.workspace.preflightRemoteSwitchBranch(id, user, body.name),
+        );
     }
 
     if (third === "branch" && fourth === undefined && method === "POST") {

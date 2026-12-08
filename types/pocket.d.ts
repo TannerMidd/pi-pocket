@@ -126,7 +126,18 @@ export interface ToolOptions {
 // ─── The host ────────────────────────────────────────────────────────────────
 
 /**
- * Bounded, read-only workspace access returned on demand by `WorkspaceProvider.workspaceAccess(cwd)`.
+ * Optional per-operation write capabilities advertised by an opted-in `WorkspaceProvider` /
+ * `WorkspaceAccess`.
+ * @since 0.34.0
+ * @experimental
+ */
+export interface WorkspaceWriteCapabilities {
+    readonly revertChange?: boolean;
+    readonly switchLocalBranch?: boolean;
+}
+
+/**
+ * Bounded workspace access returned on demand by `WorkspaceProvider.workspaceAccess(cwd)`.
  *
  * Confinement is fail-closed owner-only by default: pathname-based checks provide best-effort
  * path and portable-secret filtering rather than a descriptor-anchored security sandbox, so core
@@ -136,6 +147,7 @@ export interface ToolOptions {
  * @experimental
  */
 export interface WorkspaceAccess {
+    readonly writeCapabilities?: WorkspaceWriteCapabilities;
     listDir(
         path?: string,
         options?: {
@@ -217,6 +229,86 @@ export interface WorkspaceAccess {
         more: number;
         changed: number;
     }>;
+    gitRevertPreflight?(
+        path: string,
+        options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+    ): Promise<{
+        readonly supported: boolean;
+        readonly reason?: string;
+        readonly path: string;
+        readonly kind?: "modified" | "added" | "deleted" | "renamed" | "new";
+        readonly head?: { branch: string } | { detached: string };
+        readonly pin?: {
+            readonly repoId: string;
+            readonly headRef: string | null;
+            readonly headSha: string;
+            readonly path: string;
+            readonly statusCode: string;
+            readonly kind: "modified" | "deleted";
+            readonly headBlob: string;
+            readonly indexBlob: string | null;
+            readonly worktreeVersion: string | null;
+            readonly worktreeSha256: string | null;
+        };
+    }>;
+    gitRevertChange?(
+        request: {
+            readonly pin: {
+                readonly repoId: string;
+                readonly headRef: string | null;
+                readonly headSha: string;
+                readonly path: string;
+                readonly statusCode: string;
+                readonly kind: "modified" | "deleted";
+                readonly headBlob: string;
+                readonly indexBlob: string | null;
+                readonly worktreeVersion: string | null;
+                readonly worktreeSha256: string | null;
+            };
+            readonly beforeDispatch?: () => void;
+        },
+        options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+    ): Promise<{
+        readonly path: string;
+        readonly kind: "modified" | "deleted";
+        readonly deleted: false;
+    }>;
+    gitSwitchBranchPreflight?(
+        name: string,
+        options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+    ): Promise<{
+        readonly supported: boolean;
+        readonly reason?: string;
+        readonly name: string;
+        readonly currentHead?: { branch: string } | { detached: string };
+        readonly targetCommit?: string;
+        readonly targetSubject?: string;
+        readonly changedCount?: number;
+        readonly pin?: {
+            readonly repoId: string;
+            readonly headRef: string | null;
+            readonly headSha: string | null;
+            readonly branch: string;
+            readonly targetCommit: string;
+        };
+    }>;
+    gitSwitchLocalBranch?(
+        request: {
+            readonly pin: {
+                readonly repoId: string;
+                readonly headRef: string | null;
+                readonly headSha: string | null;
+                readonly branch: string;
+                readonly targetCommit: string;
+            };
+            readonly beforeDispatch?: () => void;
+        },
+        options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+    ): Promise<{
+        readonly branch: string;
+        readonly previousBranch?: string;
+        readonly head: { branch: string } | { detached: string };
+    }>;
 }
 
 /**
@@ -265,7 +357,8 @@ export interface WorkspaceProvider {
      */
     maySteer?(cwd: string, user: { id: string; role: string }): boolean;
     /**
-     * Optional on-demand read-only workspace access for Files, Changes, current branch, and `@` suggestions.
+     * Optional on-demand workspace access for Files, Changes, current branch, `@` suggestions, and
+     * explicitly opted-in owner-only Git write operations.
      * Must return promptly without performing network I/O; return `undefined` when unavailable.
      *
      * Confinement is fail-closed owner-only by default: core checks live account-owner authority
@@ -273,6 +366,18 @@ export interface WorkspaceProvider {
      * @experimental @since 0.34.0
      */
     workspaceAccess?(cwd: string): WorkspaceAccess | undefined;
+    /**
+     * Optional synchronous declaration of which bounded write operations this provider opts into
+     * for `cwd` (never performs network I/O). Missing or falsy entries keep writes disabled.
+     * @experimental @since 0.34.0
+     */
+    workspaceWriteCapabilities?(cwd: string): WorkspaceWriteCapabilities | undefined;
+    /**
+     * Optional synchronous opaque machine/trust generation token for `cwd` (never performs network
+     * I/O). Must change whenever machine identity, target configuration, or host trust changes.
+     * @experimental @since 0.34.0
+     */
+    workspaceGeneration?(cwd: string): string | undefined;
     /**
      * Called once during server shutdown, after the harness closes, for each provider that was registered when close
      * began (even if the module's disposer unregistered it meanwhile). Bounded to 5 s; a throw is logged and shutdown

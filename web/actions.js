@@ -41,9 +41,13 @@ export const actions = {
     /** What changed in the session's folder: git's uncommitted changes, and Pi's edits. */
     changes: (id = current()) => api(`c/${id}/changes`),
     branches: () => api(`c/${current()}/branches`),
+    switchBranchPreflight: (name) => api(`c/${current()}/branch/preflight`, { name }),
     switchBranch: (target) => api(`c/${current()}/branch`, target),
-    /** Undo the uncommitted changes to one file. */
-    revert: (path) => api(`c/${current()}/changes/revert`, { path }),
+    /** Preflight a remote file revert (returns pinned identity or withholding reason). */
+    revertPreflight: (path) => api(`c/${current()}/changes/revert/preflight`, { path }),
+    /** Undo the uncommitted changes to one file (passes `confirm` pin on remote workspaces). */
+    revert: (path, confirm = undefined) =>
+        api(`c/${current()}/changes/revert`, confirm === undefined ? { path } : { path, confirm }),
     abort: () => api(`c/${current()}/abort`, {}),
     /** Send the request of a run that waits for its provider's limit now, not at its time. */
     retryLimit: (id = current()) => api(`c/${id}/limit/retry`, {}),

@@ -21,11 +21,19 @@
  * - Portable secret exclusion: `.env` files (non-templates) and `/.pi/agent/auth.json` are omitted
  *   from listings and change summaries and refused on direct read/view/diff (both lexically and
  *   after symlink resolution).
- * - Fixed read-only Git actions only (no arbitrary command execution, no `git fetch`, no shell
- *   string interpolation — argv arrays only). Every remote Git invocation carries rule 33 `-c`
- *   overrides and safe env vars before the subcommand; `--no-ext-diff` and `--no-textconv` are
- *   passed only on `diff` subcommands where syntactically supported; `status` and `diff` inspect
- *   effective `filter.*` / `diff.*` driver config key names fail-closed first and neutralize them.
+ * - Fixed Git actions only (no arbitrary command execution, no `git fetch`, no shell string
+ *   interpolation — argv arrays only). Every remote Git invocation carries rule 33 `-c` overrides
+ *   and safe env vars before the subcommand; `--no-ext-diff` and `--no-textconv` are passed only on
+ *   `diff` subcommands where syntactically supported; `status`, `diff`, and mutating Git actions
+ *   inspect effective `filter.*` / `diff.*` driver config key names fail-closed first and neutralize
+ *   them.
+ * - Remote write limits: remote revert only restores single tracked regular files committed in
+ *   `HEAD` (deleting untracked or never-committed newly added files is not supported remotely).
+ *   Confirmations pin canonical repository root and real `.git` physical filesystem identity
+ *   (`st_dev`/`st_ino`) via a fixed bounded `stat` argv call separately from Git commit/branch/file
+ *   state, failing closed when physical identity cannot be verified. All pin checks are
+ *   pre-dispatch checks, not atomic locks against unrelated OS processes or external sessions
+ *   modifying the remote host concurrently.
  * - Redacted errors: caller-visible `WorkspaceAccessError` messages are static, non-secret-bearing
  *   categories by code and never propagate raw provider diagnostics, Git stderr, config text,
  *   argv, or remote paths.
@@ -33,6 +41,7 @@
  *   `onOutput` byte/time enforcement that aborts and kills the remote subprocess immediately rather
  *   than tail-truncating after buffering unbounded output.
  */
+import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import {
     awaitWithContext,
@@ -109,6 +118,27 @@ const DEFAULT_GIT_REFS_BYTES = 4 * 1024 * 1024;
 const MAX_CHANGED_FILES = 500;
 const MAX_UNTRACKED_COUNTS = 100;
 const MAX_COUNTED_BYTES = 2_000_000;
+/** Maximum stdout/stderr bytes accepted from bounded physical directory `stat` probes. */
+const MAX_STAT_STDOUT_BYTES = 512;
+const MAX_STAT_STDERR_BYTES = 4096;
+const POSIX_S_IFMT = 0o170000;
+const POSIX_S_IFDIR = 0o040000;
+/** Maximum size of a tracked file hashed for exact remote revert identity (2 MiB). */
+const MAX_REVERT_HASH_BYTES = 2 * 1024 * 1024;
+/** Chunk size when hashing a file through `openBinaryReader` (256 KiB). */
+const REVERT_HASH_CHUNK_BYTES = 256 * 1024;
+/** Maximum length of a branch name accepted by remote branch switch. */
+const MAX_BRANCH_NAME_LENGTH = 255;
+/** Git repository markers indicating an in-progress merge, rebase, cherry-pick, revert, or bisect. */
+const ACTIVE_GIT_OP_MARKERS = [
+    "MERGE_HEAD",
+    "REBASE_HEAD",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "BISECT_LOG",
+    "rebase-merge",
+    "rebase-apply",
+] as const;
 const MAX_BRANCHES = 1_000;
 const GIT_CONCURRENCY = 4;
 
@@ -149,6 +179,12 @@ export const SAFE_REMOTE_GIT_FLAGS = [
     "-c",
     "submodule.recurse=false",
     "-c",
+    "fetch.recurseSubmodules=false",
+    "-c",
+    "gc.auto=0",
+    "-c",
+    "maintenance.auto=false",
+    "-c",
     "protocol.allow=never",
     "-c",
     "protocol.file.allow=never",
@@ -188,12 +224,15 @@ export const SAFE_REMOTE_GIT_ENV: Readonly<Record<string, string>> = {
 /** Typed failure codes returned by `WorkspaceAccessError`. */
 export type WorkspaceAccessErrorCode =
     | "unsupported_platform"
+    | "unsupported_operation"
     | "invalid_path"
     | "forbidden"
     | "not_found"
     | "not_directory"
     | "is_directory"
     | "not_repository"
+    | "stale"
+    | "conflict"
     | "limit_exceeded"
     | "timeout"
     | "aborted"
@@ -307,8 +346,98 @@ export interface WorkspaceGitChanges {
 
 export type WorkspaceGitBranches = Branches;
 
+/** Optional per-operation write capabilities advertised by an opted-in `WorkspaceProvider` / `WorkspaceAccess`. */
+export interface WorkspaceWriteCapabilities {
+    readonly revertChange?: boolean;
+    readonly switchLocalBranch?: boolean;
+}
+
+/** Pinned remote repository + tracked file identity carried from preflight to revert dispatch. */
+export interface WorkspaceGitRevertPin {
+    /** Opaque physical checkout identity binding canonical root + `.git` `(st_dev, st_ino)`. */
+    readonly repoId: string;
+    readonly headRef: string | null;
+    readonly headSha: string;
+    readonly path: string;
+    readonly statusCode: string;
+    readonly kind: "modified" | "deleted";
+    readonly headBlob: string;
+    readonly indexBlob: string | null;
+    readonly worktreeVersion: string | null;
+    readonly worktreeSha256: string | null;
+}
+
+/** Result of bounded remote revert preflight. */
+export interface WorkspaceGitRevertPreflight {
+    readonly supported: boolean;
+    readonly reason?: string;
+    readonly path: string;
+    readonly kind?: ChangeKind;
+    readonly head?: WorkspaceGitHead;
+    readonly pin?: WorkspaceGitRevertPin;
+}
+
+/** Pinned request passed to `WorkspaceAccess.gitRevertChange`. */
+export interface WorkspaceGitRevertRequest {
+    readonly pin: WorkspaceGitRevertPin;
+    /** Optional synchronous callback run immediately before the mutating command to recheck live authority/idle state. */
+    readonly beforeDispatch?: () => void;
+}
+
+/** Result of a completed remote tracked-file revert. */
+export interface WorkspaceGitRevertResult {
+    readonly path: string;
+    readonly kind: "modified" | "deleted";
+    readonly deleted: false;
+}
+
+/** Pinned remote repository + target local branch commit carried from preflight to branch switch dispatch. */
+export interface WorkspaceGitSwitchBranchPin {
+    /** Opaque physical checkout identity binding canonical root + `.git` `(st_dev, st_ino)`. */
+    readonly repoId: string;
+    readonly headRef: string | null;
+    readonly headSha: string | null;
+    readonly branch: string;
+    readonly targetCommit: string;
+}
+
+/** Result of bounded remote local-branch switch preflight. */
+export interface WorkspaceGitSwitchBranchPreflight {
+    readonly supported: boolean;
+    readonly reason?: string;
+    readonly name: string;
+    readonly currentHead?: WorkspaceGitHead;
+    readonly targetCommit?: string;
+    readonly targetSubject?: string;
+    readonly changedCount?: number;
+    readonly pin?: WorkspaceGitSwitchBranchPin;
+}
+
+/** Pinned request passed to `WorkspaceAccess.gitSwitchLocalBranch`. */
+export interface WorkspaceGitSwitchBranchRequest {
+    readonly pin: WorkspaceGitSwitchBranchPin;
+    /** Optional synchronous callback run immediately before the mutating command to recheck live authority/idle state. */
+    readonly beforeDispatch?: () => void;
+}
+
+/** Result of a completed remote local-branch switch. */
+export interface WorkspaceGitSwitchBranchResult {
+    readonly branch: string;
+    readonly previousBranch?: string;
+    readonly head: WorkspaceGitHead;
+}
+
+/** Audit event emitted only when a mutating remote Git operation is dispatched. */
+export interface WorkspaceWriteAuditEvent {
+    readonly operation: "git-revert" | "git-switch-branch";
+    readonly subject: string;
+    readonly ok: boolean;
+    readonly detail?: string;
+}
+
 /**
- * Bounded, read-only workspace access for Files, Changes, current branch, and `@` suggestions.
+ * Bounded workspace access for Files, Changes, current branch, `@` suggestions, and optional
+ * operation-scoped owner-only Git writes (`revertChange`, `switchLocalBranch`).
  * Providers expose this optionally via `WorkspaceProvider.workspaceAccess(cwd)`.
  *
  * Confinement is fail-closed owner-only by default: pathname-based checks are best-effort
@@ -316,6 +445,7 @@ export type WorkspaceGitBranches = Branches;
  * `WorkspaceAccess` to the live account owner before provider acquisition or network I/O.
  */
 export interface WorkspaceAccess {
+    readonly writeCapabilities?: WorkspaceWriteCapabilities;
     listDir(path?: string, options?: WorkspaceListDirOptions): Promise<WorkspaceDirListing>;
     listFiles(options?: WorkspaceListFilesOptions): Promise<WorkspaceFileListing>;
     viewFile(path: string, options?: WorkspaceViewOptions): Promise<WorkspaceFileView>;
@@ -324,6 +454,22 @@ export interface WorkspaceAccess {
     gitChanges(options?: WorkspaceGitOptions): Promise<WorkspaceGitChanges>;
     gitDiff(path: string, options?: WorkspaceGitOptions): Promise<string>;
     gitBranches(options?: WorkspaceGitOptions): Promise<WorkspaceGitBranches>;
+    gitRevertPreflight?(
+        path: string,
+        options?: WorkspaceGitOptions,
+    ): Promise<WorkspaceGitRevertPreflight>;
+    gitRevertChange?(
+        request: WorkspaceGitRevertRequest,
+        options?: WorkspaceGitOptions,
+    ): Promise<WorkspaceGitRevertResult>;
+    gitSwitchBranchPreflight?(
+        name: string,
+        options?: WorkspaceGitOptions,
+    ): Promise<WorkspaceGitSwitchBranchPreflight>;
+    gitSwitchLocalBranch?(
+        request: WorkspaceGitSwitchBranchRequest,
+        options?: WorkspaceGitOptions,
+    ): Promise<WorkspaceGitSwitchBranchResult>;
 }
 
 export interface EnvWorkspaceAccessOptions {
@@ -338,6 +484,10 @@ export interface EnvWorkspaceAccessOptions {
     readonly generation?: () => number;
     /** Optional limit overrides (clamped to hard ceilings). */
     readonly limits?: Partial<WorkspaceAccessLimits>;
+    /** Explicit opt-in per-operation write capabilities; disabled by default. */
+    readonly allowWrites?: WorkspaceWriteCapabilities;
+    /** Optional audit hook called only when an actual remote write primitive is dispatched. */
+    readonly onWriteAudit?: (event: WorkspaceWriteAuditEvent) => void;
 }
 
 /** Runtime shape guard for untrusted provider `workspaceAccess(cwd)` return values. */
@@ -797,13 +947,210 @@ class OutputLimitSentinel extends Error {
 class RemoteGitExitError extends Error {
     readonly exitCode: number;
     readonly quiet: boolean;
+    /** Internal-only stderr for redacted error classification; never surfaced directly. */
+    readonly internalStderr: string;
 
-    constructor(exitCode: number, quiet: boolean) {
+    constructor(exitCode: number, quiet: boolean, internalStderr = "") {
         super("Remote Git command failed.");
         this.name = "RemoteGitExitError";
         this.exitCode = exitCode;
         this.quiet = quiet;
+        this.internalStderr = internalStderr;
     }
+}
+
+/** Classify `git switch` failure stderr into a safe, redacted user message without leaking raw stderr. */
+function classifyGitSwitchStderr(stderr: string): string {
+    const lower = stderr.toLowerCase();
+
+    if (
+        lower.includes("would be overwritten") ||
+        lower.includes("please commit your changes or stash them") ||
+        lower.includes("cannot switch branch while merging") ||
+        lower.includes("unresolved conflict")
+    ) {
+        return "Cannot switch branches because uncommitted changes would be overwritten. Commit, stash, or revert them first.";
+    }
+
+    if (lower.includes("already used by worktree") || lower.includes("already checked out at")) {
+        return "That branch is already checked out in another worktree.";
+    }
+
+    if (lower.includes("index.lock") || lower.includes("unable to create")) {
+        return "The remote Git repository is locked by another Git operation. Wait for it to finish and refresh.";
+    }
+
+    if (lower.includes("invalid reference")) {
+        return "That local branch no longer exists. Refresh and try again.";
+    }
+
+    return "Could not switch to that branch cleanly. Refresh and inspect the repository state.";
+}
+
+/** Parse one NUL-terminated `git ls-tree -z` output record. */
+function parseLsTreeSingle(
+    output: string,
+    expectedPath: string,
+): { readonly mode: string; readonly type: string; readonly sha: string } | undefined {
+    const entries = output.split("\0").filter((entry) => entry !== "");
+
+    if (entries.length !== 1) {
+        return undefined;
+    }
+
+    const tab = entries[0]!.indexOf("\t");
+
+    if (tab < 0) {
+        return undefined;
+    }
+
+    const meta = entries[0]!.slice(0, tab).split(" ");
+    const entryPath = entries[0]!.slice(tab + 1);
+
+    if (meta.length !== 3 || entryPath !== expectedPath) {
+        return undefined;
+    }
+
+    const [mode = "", type = "", sha = ""] = meta;
+
+    if (!/^[0-7]{6}$/.test(mode) || !/^[0-9a-f]{40,64}$/.test(sha)) {
+        return undefined;
+    }
+
+    return { mode, type, sha };
+}
+
+/** Parse NUL-terminated `git ls-files --stage -z` output for one path. */
+function parseLsFilesStage(
+    output: string,
+    expectedPath: string,
+): { readonly mode: string; readonly sha: string; readonly stage: string }[] {
+    const records: { readonly mode: string; readonly sha: string; readonly stage: string }[] = [];
+
+    for (const entry of output.split("\0")) {
+        if (entry === "") {
+            continue;
+        }
+
+        const tab = entry.indexOf("\t");
+
+        if (tab < 0) {
+            continue;
+        }
+
+        const meta = entry.slice(0, tab).split(" ");
+        const entryPath = entry.slice(tab + 1);
+
+        if (meta.length !== 3 || entryPath !== expectedPath) {
+            continue;
+        }
+
+        const [mode = "", sha = "", stage = ""] = meta;
+
+        if (!/^[0-7]{6}$/.test(mode) || !/^[0-9a-f]{40,64}$/.test(sha)) {
+            continue;
+        }
+
+        records.push({ mode, sha, stage });
+    }
+
+    return records;
+}
+
+/**
+ * Parse exact two-line `dev:ino:hexmode` output from a non-dereferencing (`lstat`) `stat` call on
+ * `(canonicalRoot, dotGit)`. Requires both entries to be directories (`S_IFDIR`) with distinct
+ * `(dev, ino)` pairs; returns `undefined` on any malformed, truncated, or non-directory output.
+ */
+export function parsePhysicalDirStatOutput(stdout: string):
+    | {
+          readonly root: { readonly dev: string; readonly ino: string };
+          readonly dotGit: { readonly dev: string; readonly ino: string };
+      }
+    | undefined {
+    if (stdout === "" || stdout.includes("\r") || stdout.includes("\0")) {
+        return undefined;
+    }
+
+    const trimmed = stdout.endsWith("\n") ? stdout.slice(0, -1) : stdout;
+    const lines = trimmed.split("\n");
+
+    if (lines.length !== 2) {
+        return undefined;
+    }
+
+    const parsed: { readonly dev: string; readonly ino: string }[] = [];
+
+    for (const line of lines) {
+        const match = /^(-?[0-9]{1,20}):([0-9]{1,20}):([0-9a-fA-F]{4,8})$/.exec(line);
+
+        if (match === null) {
+            return undefined;
+        }
+
+        const dev = match[1]!;
+        const ino = match[2]!;
+        const mode = Number.parseInt(match[3]!, 16);
+
+        if (!Number.isSafeInteger(mode) || (mode & POSIX_S_IFMT) !== POSIX_S_IFDIR) {
+            return undefined;
+        }
+
+        parsed.push({ dev, ino });
+    }
+
+    const [root, dotGit] = parsed as [
+        { readonly dev: string; readonly ino: string },
+        { readonly dev: string; readonly ino: string },
+    ];
+
+    if (root.dev === dotGit.dev && root.ino === dotGit.ino) {
+        return undefined;
+    }
+
+    return { root, dotGit };
+}
+
+function physicalStatArgv(
+    platform: string | undefined,
+    canonicalRoot: string,
+    dotGit: string,
+): readonly string[] | undefined {
+    const normalized = platform?.trim().toLowerCase();
+
+    if (normalized === "linux" || normalized === "android") {
+        // GNU coreutils, BusyBox, and Toybox `stat` use `lstat` by default (no `-L`).
+        return ["stat", "-c", "%d:%i:%f", "--", canonicalRoot, dotGit];
+    }
+
+    if (normalized === "darwin") {
+        // Apple's BSD `/usr/bin/stat` uses `lstat` by default (no `-L`) and avoids Homebrew GNU `stat` shadowing.
+        return ["/usr/bin/stat", "-f", "%d:%i:%Xp", "--", canonicalRoot, dotGit];
+    }
+
+    return undefined;
+}
+
+function isConflictStatusCode(code: string): boolean {
+    return code.includes("U") || code === "AA" || code === "DD";
+}
+
+function isValidLocalBranchInput(name: string): boolean {
+    if (
+        typeof name !== "string" ||
+        name.length === 0 ||
+        name.length > MAX_BRANCH_NAME_LENGTH ||
+        name.startsWith("-") ||
+        name.startsWith("refs/") ||
+        name.includes("\0") ||
+        ROOT_CONTROL_CHARS.test(name) ||
+        name === "HEAD" ||
+        name.trim() !== name
+    ) {
+        return false;
+    }
+
+    return true;
 }
 
 function changeKindOf(code: string): ChangeKind {
@@ -869,6 +1216,10 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
     readonly #checkAvailable: (() => string | undefined) | undefined;
     readonly #generation: (() => number) | undefined;
     readonly #limits: WorkspaceAccessLimits;
+    readonly #allowWrites: Readonly<{ revertChange: boolean; switchLocalBranch: boolean }>;
+    readonly #onWriteAudit: ((event: WorkspaceWriteAuditEvent) => void) | undefined;
+
+    readonly writeCapabilities: WorkspaceWriteCapabilities;
 
     constructor(options: EnvWorkspaceAccessOptions) {
         this.#env = options.env;
@@ -877,6 +1228,12 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
         this.#checkAvailable = options.checkAvailable;
         this.#generation = options.generation;
         this.#limits = resolveLimits(options.limits);
+        this.#allowWrites = {
+            revertChange: options.allowWrites?.revertChange === true,
+            switchLocalBranch: options.allowWrites?.switchLocalBranch === true,
+        };
+        this.#onWriteAudit = options.onWriteAudit;
+        this.writeCapabilities = Object.freeze({ ...this.#allowWrites });
     }
 
     #captureGeneration(): number | undefined {
@@ -1810,7 +2167,7 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
                 return { stdout, stderr, exitCode, truncated: false };
             }
 
-            throw new RemoteGitExitError(exitCode, stdout === "" && stderr === "");
+            throw new RemoteGitExitError(exitCode, stdout === "" && stderr === "", stderr);
         } finally {
             scope.signal.removeEventListener("abort", onScopeAbort);
         }
@@ -2620,6 +2977,1492 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
             }
 
             throw new WorkspaceAccessError("unavailable", "Remote Git branch listing failed.");
+        } finally {
+            scope.dispose();
+        }
+    }
+
+    async #readHeadRef(repoRoot: string, scope: DeadlineScope): Promise<string | null> {
+        try {
+            const sym = await this.#runGit(repoRoot, ["symbolic-ref", "--quiet", "HEAD"], {
+                maxStdoutBytes: DEFAULT_GIT_SMALL_BYTES,
+                scope,
+            });
+            const ref = sym.stdout.trim();
+
+            return /^refs\/heads\/.+$/.test(ref) ? ref : null;
+        } catch (error) {
+            if (error instanceof RemoteGitExitError) {
+                return null;
+            }
+
+            throw error;
+        }
+    }
+
+    /**
+     * Pin physical remote filesystem identity of the canonical repository root and its real `.git`
+     * directory using a fixed bounded `lstat`-based `stat` argv call (no shell interpolation, no
+     * commit-history walk). Fails closed whenever the platform lacks a supported `stat` primitive
+     * or output is missing, errored, or unparseable.
+     */
+    async #readPhysicalRepoIdentity(
+        canonicalRoot: string,
+        dotGit: string,
+        scope: DeadlineScope,
+    ): Promise<string | undefined> {
+        const argv = physicalStatArgv(this.#platform, canonicalRoot, dotGit);
+
+        if (argv === undefined) {
+            return undefined;
+        }
+
+        throwIfStopped(scope);
+        const remainingMs = scope.remainingMs();
+
+        if (remainingMs <= 0) {
+            throw new WorkspaceAccessError("timeout", "Remote workspace operation timed out.");
+        }
+
+        const execController = new AbortController();
+        const onScopeAbort = () => execController.abort();
+
+        if (scope.signal.aborted) {
+            execController.abort();
+        } else {
+            scope.signal.addEventListener("abort", onScopeAbort, { once: true });
+        }
+
+        const execCtx = withAbortSignal(execController.signal, BACKGROUND_CONTEXT);
+        const stdoutChunks: string[] = [];
+        const stderrChunks: string[] = [];
+        let stdoutBytes = 0;
+        let stderrBytes = 0;
+        let outputExceeded = false;
+
+        try {
+            let result: Awaited<ReturnType<ExecutionEnv["exec"]>>;
+
+            try {
+                result = await awaitWithContext(
+                    this.#env.exec(
+                        argv,
+                        {
+                            cwd: canonicalRoot,
+                            env: { LC_ALL: "C" },
+                            inheritEnv: true,
+                            timeout: Math.max(0.1, remainingMs / 1000),
+                            onOutput: (text, _ctx, info) => {
+                                if (text === "") {
+                                    return;
+                                }
+
+                                const chunkBytes = Buffer.byteLength(text, "utf8");
+
+                                if (info.stream === "stderr") {
+                                    if (stderrBytes + chunkBytes > MAX_STAT_STDERR_BYTES) {
+                                        outputExceeded = true;
+                                        execController.abort();
+
+                                        throw new OutputLimitSentinel();
+                                    }
+
+                                    stderrChunks.push(text);
+                                    stderrBytes += chunkBytes;
+
+                                    return;
+                                }
+
+                                if (stdoutBytes + chunkBytes > MAX_STAT_STDOUT_BYTES) {
+                                    outputExceeded = true;
+                                    execController.abort();
+
+                                    throw new OutputLimitSentinel();
+                                }
+
+                                stdoutChunks.push(text);
+                                stdoutBytes += chunkBytes;
+                            },
+                        },
+                        execCtx,
+                    ),
+                    execCtx,
+                );
+            } catch (error) {
+                if (outputExceeded) {
+                    return undefined;
+                }
+
+                throwIfStopped(scope);
+
+                if (error instanceof WorkspaceAccessError) {
+                    throw error;
+                }
+
+                return undefined;
+            }
+
+            if (outputExceeded) {
+                return undefined;
+            }
+
+            throwIfStopped(scope);
+
+            if (!result.ok) {
+                if (result.error.code === "timeout") {
+                    throw new WorkspaceAccessError(
+                        "timeout",
+                        "Remote workspace operation timed out.",
+                    );
+                }
+
+                if (result.error.code === "aborted") {
+                    throw new WorkspaceAccessError(
+                        "aborted",
+                        "Remote workspace operation was aborted.",
+                    );
+                }
+
+                return undefined;
+            }
+
+            if (result.value.exitCode !== 0 || stderrChunks.join("") !== "") {
+                return undefined;
+            }
+
+            const physical = parsePhysicalDirStatOutput(stdoutChunks.join(""));
+
+            if (physical === undefined) {
+                return undefined;
+            }
+
+            return createHash("sha256")
+                .update(
+                    `pocket-remote-repo-phys-v2\0${canonicalRoot}\0${physical.root.dev}:${physical.root.ino}\0${dotGit}\0${physical.dotGit.dev}:${physical.dotGit.ino}`,
+                )
+                .digest("hex");
+        } finally {
+            scope.signal.removeEventListener("abort", onScopeAbort);
+        }
+    }
+
+    async #hasActiveGitOperation(dotGit: string, scope: DeadlineScope): Promise<boolean> {
+        for (const marker of ACTIVE_GIT_OP_MARKERS) {
+            throwIfStopped(scope);
+            const info = await runInScope(
+                this.#env.fileInfo(posix.join(dotGit, marker), scope.ctx),
+                scope,
+            );
+
+            if (info.ok) {
+                return true;
+            }
+
+            if (info.error.code !== "not_found" && info.error.code !== "not_directory") {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Resolve a strictly mutable Git repository root:
+     * - Session canonical root MUST equal canonical Git toplevel (no ancestor/sibling mutation from a subfolder).
+     * - Must be inside a non-bare working tree with no superproject (no bare repos or submodules).
+     * - `<root>/.git` MUST be a real directory (not a symlink or `.git` file from a linked worktree/submodule),
+     *   and both `--absolute-git-dir` and `--git-common-dir` must canonicalize to `<root>/.git`.
+     */
+    async #resolveStrictMutableGitRepo(
+        canonicalRoot: string,
+        scope: DeadlineScope,
+    ): Promise<
+        | {
+              readonly ok: true;
+              readonly repoRoot: string;
+              readonly dotGit: string;
+              readonly repoId: string;
+              readonly headRef: string | null;
+              readonly headSha: string | null;
+              readonly head: WorkspaceGitHead | undefined;
+              readonly activeOp: boolean;
+          }
+        | {
+              readonly ok: false;
+              readonly code: "not_repository" | "unsupported_operation";
+              readonly reason: string;
+          }
+    > {
+        let isInsideWorkTree = "";
+        let isBare = "";
+
+        try {
+            const probe = await this.#runGit(
+                canonicalRoot,
+                ["rev-parse", "--is-inside-work-tree", "--is-bare-repository"],
+                {
+                    maxStdoutBytes: DEFAULT_GIT_SMALL_BYTES,
+                    scope,
+                },
+            );
+            const lines = probe.stdout.trim().split("\n");
+
+            isInsideWorkTree = lines[0]?.trim() ?? "";
+            isBare = lines[1]?.trim() ?? "";
+        } catch (error) {
+            if (error instanceof RemoteGitExitError) {
+                return {
+                    ok: false,
+                    code: "not_repository",
+                    reason: "This session's folder is not in a git repository.",
+                };
+            }
+
+            throw error;
+        }
+
+        if (isBare === "true" || isInsideWorkTree !== "true") {
+            return {
+                ok: false,
+                code: "unsupported_operation",
+                reason: "Bare repositories and non-standard working trees cannot be modified remotely.",
+            };
+        }
+
+        const repo = await this.#resolveGitRepo(canonicalRoot, scope);
+
+        if (repo === undefined) {
+            return {
+                ok: false,
+                code: "not_repository",
+                reason: "This session's folder is not in a git repository.",
+            };
+        }
+
+        if (repo.repoRoot !== canonicalRoot || repo.prefix !== "") {
+            return {
+                ok: false,
+                code: "unsupported_operation",
+                reason: "Remote Git changes require a session opened at the repository root, not in a subfolder.",
+            };
+        }
+
+        // Verify `--show-prefix` and `--show-superproject-working-tree` are both empty.
+        try {
+            const [prefixRes, superRes] = await Promise.all([
+                this.#runGit(canonicalRoot, ["rev-parse", "--show-prefix"], {
+                    maxStdoutBytes: DEFAULT_GIT_SMALL_BYTES,
+                    scope,
+                }),
+                this.#runGit(canonicalRoot, ["rev-parse", "--show-superproject-working-tree"], {
+                    maxStdoutBytes: DEFAULT_GIT_SMALL_BYTES,
+                    scope,
+                }),
+            ]);
+
+            if (prefixRes.stdout.trim() !== "") {
+                return {
+                    ok: false,
+                    code: "unsupported_operation",
+                    reason: "Remote Git changes require a session opened at the repository root, not in a subfolder.",
+                };
+            }
+
+            if (superRes.stdout.trim() !== "") {
+                return {
+                    ok: false,
+                    code: "unsupported_operation",
+                    reason: "Git submodules cannot be modified remotely.",
+                };
+            }
+        } catch (error) {
+            if (error instanceof RemoteGitExitError) {
+                return {
+                    ok: false,
+                    code: "unsupported_operation",
+                    reason: "This Git repository layout cannot be modified remotely.",
+                };
+            }
+
+            throw error;
+        }
+
+        // Verify `<canonicalRoot>/.git` is a real directory (not a symlink or `.git` pointer file).
+        const dotGit = posix.join(canonicalRoot, ".git");
+        const dotGitInfo = await runInScope(this.#env.fileInfo(dotGit, scope.ctx), scope);
+
+        if (!dotGitInfo.ok) {
+            return {
+                ok: false,
+                code: "unsupported_operation",
+                reason: "This Git repository does not have a standard local .git directory.",
+            };
+        }
+
+        if (dotGitInfo.value.kind === "symlink") {
+            return {
+                ok: false,
+                code: "unsupported_operation",
+                reason: "Repositories with a symbolic-link .git entry cannot be modified remotely.",
+            };
+        }
+
+        if (dotGitInfo.value.kind !== "directory") {
+            return {
+                ok: false,
+                code: "unsupported_operation",
+                reason: "Linked worktrees, submodules, and external .git pointers cannot be modified remotely.",
+            };
+        }
+
+        const canonicalDotGitRes = await runInScope(
+            this.#env.canonicalPath(dotGit, scope.ctx),
+            scope,
+        );
+
+        if (!canonicalDotGitRes.ok || posix.normalize(canonicalDotGitRes.value) !== dotGit) {
+            return {
+                ok: false,
+                code: "unsupported_operation",
+                reason: "Repositories with a redirected .git directory cannot be modified remotely.",
+            };
+        }
+
+        // Confirm `--absolute-git-dir` and `--git-common-dir` both canonicalize to `<canonicalRoot>/.git`.
+        try {
+            const dirRes = await this.#runGit(
+                canonicalRoot,
+                ["rev-parse", "--absolute-git-dir", "--git-common-dir"],
+                {
+                    maxStdoutBytes: DEFAULT_GIT_SMALL_BYTES,
+                    scope,
+                },
+            );
+            const [rawAbsGitDir = "", rawCommonDir = ""] = dirRes.stdout.trim().split("\n");
+            const absGitDirInput = rawAbsGitDir.trim();
+            const commonDirInput = rawCommonDir.trim();
+
+            if (absGitDirInput === "" || commonDirInput === "") {
+                return {
+                    ok: false,
+                    code: "unsupported_operation",
+                    reason: "This Git repository layout cannot be modified remotely.",
+                };
+            }
+
+            const resolvedCommon = commonDirInput.startsWith("/")
+                ? commonDirInput
+                : posix.resolve(canonicalRoot, commonDirInput);
+            const [canonAbs, canonCommon] = await Promise.all([
+                runInScope(this.#env.canonicalPath(absGitDirInput, scope.ctx), scope),
+                runInScope(this.#env.canonicalPath(resolvedCommon, scope.ctx), scope),
+            ]);
+
+            if (
+                !canonAbs.ok ||
+                !canonCommon.ok ||
+                posix.normalize(canonAbs.value) !== dotGit ||
+                posix.normalize(canonCommon.value) !== dotGit
+            ) {
+                return {
+                    ok: false,
+                    code: "unsupported_operation",
+                    reason: "Linked worktrees, submodules, and external Git directories cannot be modified remotely.",
+                };
+            }
+        } catch (error) {
+            if (error instanceof RemoteGitExitError) {
+                return {
+                    ok: false,
+                    code: "unsupported_operation",
+                    reason: "This Git repository layout cannot be modified remotely.",
+                };
+            }
+
+            throw error;
+        }
+
+        const [headRef, headShaRaw, activeOp, repoId] = await Promise.all([
+            this.#readHeadRef(canonicalRoot, scope),
+            this.#readHeadSha(canonicalRoot, scope),
+            this.#hasActiveGitOperation(dotGit, scope),
+            this.#readPhysicalRepoIdentity(canonicalRoot, dotGit, scope),
+        ]);
+
+        if (repoId === undefined) {
+            return {
+                ok: false,
+                code: "unsupported_operation",
+                reason: "Remote repository physical identity could not be verified on this host.",
+            };
+        }
+
+        const headSha = headShaRaw ?? null;
+        const head: WorkspaceGitHead | undefined =
+            headRef !== null
+                ? { branch: headRef.slice("refs/heads/".length) }
+                : headSha !== null
+                  ? { detached: headSha.slice(0, 7) }
+                  : undefined;
+
+        return {
+            ok: true,
+            repoRoot: canonicalRoot,
+            dotGit,
+            repoId,
+            headRef,
+            headSha,
+            head,
+            activeOp,
+        };
+    }
+
+    /** Ensure no existing parent component of `relPath` beneath `canonicalRoot` is a symlink or non-directory. */
+    async #checkNoSymlinkAncestors(
+        canonicalRoot: string,
+        relPath: string,
+        scope: DeadlineScope,
+    ): Promise<string | undefined> {
+        const segments = relPath.split("/");
+
+        for (let i = 0; i < segments.length - 1; i += 1) {
+            throwIfStopped(scope);
+            const ancestor = posix.join(canonicalRoot, ...segments.slice(0, i + 1));
+
+            if (isPortableSecretPath(ancestor)) {
+                return "Secret paths cannot be modified remotely.";
+            }
+
+            const info = await runInScope(this.#env.fileInfo(ancestor, scope.ctx), scope);
+
+            if (!info.ok) {
+                if (info.error.code === "not_found") {
+                    // Missing parent directories are valid when restoring a deleted tracked file.
+                    return undefined;
+                }
+
+                return "Parent folder could not be verified safely.";
+            }
+
+            if (info.value.kind === "symlink") {
+                return "Paths through symbolic links cannot be modified remotely.";
+            }
+
+            if (info.value.kind !== "directory") {
+                return "Target path is not inside a regular directory.";
+            }
+        }
+
+        return undefined;
+    }
+
+    /** Compute bounded SHA-256 of a regular file opened with `noFollow: true` (exact identity check). */
+    async #hashBoundedRegularFile(
+        canonicalTarget: string,
+        expectedSize: number,
+        scope: DeadlineScope,
+    ): Promise<string> {
+        if (expectedSize < 0 || expectedSize > MAX_REVERT_HASH_BYTES) {
+            throw new WorkspaceAccessError(
+                "limit_exceeded",
+                "File exceeds the maximum size allowed for exact identity verification.",
+            );
+        }
+
+        const opened = await runInScope(
+            this.#env.openBinaryReader(canonicalTarget, { noFollow: true }, scope.ctx),
+            scope,
+        );
+
+        if (!opened.ok) {
+            throw mapFileError(opened.error, scope.isTimedOut());
+        }
+
+        const reader = opened.value;
+
+        try {
+            const infoResult = await runInScope(reader.info(scope.ctx), scope);
+
+            if (!infoResult.ok) {
+                throw mapFileError(infoResult.error, scope.isTimedOut());
+            }
+
+            if (infoResult.value.kind !== "file") {
+                throw new WorkspaceAccessError("invalid_path", "Target is not a regular file.");
+            }
+
+            if (infoResult.value.size > MAX_REVERT_HASH_BYTES) {
+                throw new WorkspaceAccessError(
+                    "limit_exceeded",
+                    "File exceeds the maximum size allowed for exact identity verification.",
+                );
+            }
+
+            const hash = createHash("sha256");
+            const total = infoResult.value.size;
+            let offset = 0;
+
+            while (offset < total) {
+                throwIfStopped(scope);
+                const toRead = Math.min(REVERT_HASH_CHUNK_BYTES, total - offset);
+                const chunk = await runInScope(reader.read(offset, toRead, scope.ctx), scope);
+
+                if (!chunk.ok) {
+                    throw mapFileError(chunk.error, scope.isTimedOut());
+                }
+
+                if (chunk.value.byteLength === 0) {
+                    break;
+                }
+
+                hash.update(chunk.value);
+                offset += chunk.value.byteLength;
+            }
+
+            if (offset !== total) {
+                throw new WorkspaceAccessError(
+                    "stale",
+                    "That file changed while it was being inspected. Refresh and try again.",
+                );
+            }
+
+            return hash.digest("hex");
+        } finally {
+            await reader.close(BACKGROUND_CONTEXT).catch(() => {});
+        }
+    }
+
+    async #inspectRevertTarget(
+        canonicalRoot: string,
+        path: string,
+        scope: DeadlineScope,
+    ): Promise<
+        | {
+              readonly supported: true;
+              readonly repoRoot: string;
+              readonly driverFlags: readonly string[];
+              readonly head: WorkspaceGitHead | undefined;
+              readonly canonicalFile: string;
+              readonly pin: WorkspaceGitRevertPin;
+          }
+        | {
+              readonly supported: false;
+              readonly code?: WorkspaceAccessErrorCode;
+              readonly reason: string;
+              readonly kind?: ChangeKind;
+              readonly head?: WorkspaceGitHead;
+          }
+    > {
+        if (typeof path !== "string" || path === "" || path.includes("\0")) {
+            throw new WorkspaceAccessError("invalid_path", "File path is invalid.");
+        }
+
+        if (looksLikeWindowsPath(path) || path.includes("\\")) {
+            throw new WorkspaceAccessError(
+                "unsupported_platform",
+                "Remote Git mutations do not support Windows paths.",
+            );
+        }
+
+        if (!isValidRelativeEntryPath(path)) {
+            throw new WorkspaceAccessError("invalid_path", "File path is outside the workspace.");
+        }
+
+        const absPath = posix.join(canonicalRoot, path);
+
+        if (!isInsidePosixRoot(canonicalRoot, absPath)) {
+            throw new WorkspaceAccessError("invalid_path", "File path is outside the workspace.");
+        }
+
+        if (isPortableSecretPath(absPath)) {
+            throw new WorkspaceAccessError("forbidden", "Secret files cannot be reverted.");
+        }
+
+        const repo = await this.#resolveStrictMutableGitRepo(canonicalRoot, scope);
+
+        if (!repo.ok) {
+            if (repo.code === "not_repository") {
+                throw new WorkspaceAccessError("not_repository", repo.reason);
+            }
+
+            return { supported: false, code: "unsupported_operation", reason: repo.reason };
+        }
+
+        const driverFlags = await this.#neutralizeDriverFlags(repo.repoRoot, scope);
+        const statusOut = (
+            await this.#runGit(
+                repo.repoRoot,
+                ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+                {
+                    driverFlags,
+                    maxStdoutBytes: this.#limits.maxGitStatusBytes,
+                    scope,
+                },
+            )
+        ).stdout;
+        const parsedStatus = parseStatus(statusOut);
+        const change = parsedStatus.find((each) => each.path === path || each.from === path);
+
+        if (change === undefined) {
+            return {
+                supported: false,
+                code: "not_found",
+                reason: "That file has no uncommitted changes.",
+                head: repo.head,
+            };
+        }
+
+        if (isConflictStatusCode(change.code)) {
+            return {
+                supported: false,
+                code: "conflict",
+                reason: "This file has a merge conflict and must be resolved with Git.",
+                kind: changeKindOf(change.code),
+                head: repo.head,
+            };
+        }
+
+        if (change.from === path || change.code.includes("R") || change.code.includes("C")) {
+            return {
+                supported: false,
+                code: "unsupported_operation",
+                reason: "Renamed or copied files change two paths and cannot be reverted remotely.",
+                kind: "renamed",
+                head: repo.head,
+            };
+        }
+
+        if (change.code.includes("T")) {
+            return {
+                supported: false,
+                code: "unsupported_operation",
+                reason: "File type changes cannot be reverted remotely.",
+                kind: changeKindOf(change.code),
+                head: repo.head,
+            };
+        }
+
+        // Check HEAD tree entry (when HEAD exists) and index stage entries conservatively.
+        let headBlob: string | null = null;
+
+        if (repo.headSha !== null) {
+            const treeRes = await this.#runGit(
+                repo.repoRoot,
+                ["ls-tree", "-z", "HEAD", "--", path],
+                {
+                    maxStdoutBytes: DEFAULT_GIT_SMALL_BYTES,
+                    scope,
+                },
+            );
+
+            if (treeRes.stdout !== "") {
+                const entry = parseLsTreeSingle(treeRes.stdout, path);
+
+                if (entry === undefined) {
+                    return {
+                        supported: false,
+                        code: "unsupported_operation",
+                        reason: "Only single regular files can be reverted remotely.",
+                        kind: changeKindOf(change.code),
+                        head: repo.head,
+                    };
+                }
+
+                if (entry.mode === "160000") {
+                    return {
+                        supported: false,
+                        code: "unsupported_operation",
+                        reason: "Submodule entries cannot be reverted remotely.",
+                        kind: changeKindOf(change.code),
+                        head: repo.head,
+                    };
+                }
+
+                if (entry.mode === "120000") {
+                    return {
+                        supported: false,
+                        code: "unsupported_operation",
+                        reason: "Symbolic links cannot be reverted remotely.",
+                        kind: changeKindOf(change.code),
+                        head: repo.head,
+                    };
+                }
+
+                if (entry.mode !== "100644" && entry.mode !== "100755") {
+                    return {
+                        supported: false,
+                        code: "unsupported_operation",
+                        reason: "Only regular files can be reverted remotely.",
+                        kind: changeKindOf(change.code),
+                        head: repo.head,
+                    };
+                }
+
+                headBlob = entry.sha;
+            }
+        }
+
+        const stageRes = await this.#runGit(
+            repo.repoRoot,
+            ["ls-files", "--stage", "-z", "--", path],
+            {
+                maxStdoutBytes: DEFAULT_GIT_SMALL_BYTES,
+                scope,
+            },
+        );
+        const stageEntries = parseLsFilesStage(stageRes.stdout, path);
+
+        if (stageEntries.length > 1 || stageEntries.some((entry) => entry.stage !== "0")) {
+            return {
+                supported: false,
+                code: "conflict",
+                reason: "This file has a merge conflict and must be resolved with Git.",
+                kind: changeKindOf(change.code),
+                head: repo.head,
+            };
+        }
+
+        let indexBlob: string | null = null;
+
+        if (stageEntries.length === 1) {
+            const staged = stageEntries[0]!;
+
+            if (staged.mode === "160000") {
+                return {
+                    supported: false,
+                    code: "unsupported_operation",
+                    reason: "Submodule entries cannot be reverted remotely.",
+                    kind: changeKindOf(change.code),
+                    head: repo.head,
+                };
+            }
+
+            if (staged.mode === "120000") {
+                return {
+                    supported: false,
+                    code: "unsupported_operation",
+                    reason: "Symbolic links cannot be reverted remotely.",
+                    kind: changeKindOf(change.code),
+                    head: repo.head,
+                };
+            }
+
+            if (staged.mode !== "100644" && staged.mode !== "100755") {
+                return {
+                    supported: false,
+                    code: "unsupported_operation",
+                    reason: "Only regular files can be reverted remotely.",
+                    kind: changeKindOf(change.code),
+                    head: repo.head,
+                };
+            }
+
+            indexBlob = staged.sha;
+        }
+
+        const ancestorProblem = await this.#checkNoSymlinkAncestors(canonicalRoot, path, scope);
+
+        if (ancestorProblem !== undefined) {
+            return {
+                supported: false,
+                code: "unsupported_operation",
+                reason: ancestorProblem,
+                kind: changeKindOf(change.code),
+                head: repo.head,
+            };
+        }
+
+        const kind = changeKindOf(change.code);
+        const infoResult = await runInScope(this.#env.fileInfo(absPath, scope.ctx), scope);
+        let worktreeVersion: string | null = null;
+        let worktreeSha256: string | null = null;
+        let canonicalFile = absPath;
+
+        if (!infoResult.ok) {
+            if (infoResult.error.code === "not_found") {
+                // Missing working-tree file is valid when restoring a deleted tracked file.
+            } else if (infoResult.error.code === "invalid") {
+                return {
+                    supported: false,
+                    code: "unsupported_operation",
+                    reason: "Special files cannot be reverted remotely.",
+                    kind,
+                    head: repo.head,
+                };
+            } else {
+                throw mapFileError(infoResult.error, scope.isTimedOut());
+            }
+        } else {
+            const info = infoResult.value;
+
+            if (info.kind === "symlink") {
+                return {
+                    supported: false,
+                    code: "unsupported_operation",
+                    reason: "Symbolic links cannot be reverted remotely.",
+                    kind,
+                    head: repo.head,
+                };
+            }
+
+            if (info.kind === "directory") {
+                return {
+                    supported: false,
+                    code: "unsupported_operation",
+                    reason: "Directories and nested repositories cannot be reverted remotely.",
+                    kind,
+                    head: repo.head,
+                };
+            }
+
+            if (info.kind !== "file") {
+                return {
+                    supported: false,
+                    code: "unsupported_operation",
+                    reason: "Only regular files can be reverted remotely.",
+                    kind,
+                    head: repo.head,
+                };
+            }
+
+            const canonRes = await runInScope(this.#env.canonicalPath(absPath, scope.ctx), scope);
+
+            if (!canonRes.ok) {
+                throw mapFileError(canonRes.error, scope.isTimedOut());
+            }
+
+            const normalizedCanon = posix.normalize(canonRes.value);
+
+            if (normalizedCanon !== absPath || !isInsidePosixRoot(canonicalRoot, normalizedCanon)) {
+                return {
+                    supported: false,
+                    code: "unsupported_operation",
+                    reason: "Paths resolving outside the workspace root cannot be reverted remotely.",
+                    kind,
+                    head: repo.head,
+                };
+            }
+
+            if (isPortableSecretPath(normalizedCanon)) {
+                throw new WorkspaceAccessError("forbidden", "Secret files cannot be reverted.");
+            }
+
+            canonicalFile = normalizedCanon;
+            worktreeVersion = `${info.size}:${info.mtimeMs}`;
+        }
+
+        // Refuse untracked or never-committed newly added files before hashing or mutating:
+        // pathname unlinks and two-step `git rm --cached` + unlink are not conditional on a pinned object.
+        if (kind === "new" || change.code === "??") {
+            return {
+                supported: false,
+                code: "unsupported_operation",
+                reason: "Deleting untracked files is not supported remotely.",
+                kind: "new",
+                head: repo.head,
+            };
+        }
+
+        if (
+            kind === "added" ||
+            change.code.includes("A") ||
+            repo.headSha === null ||
+            headBlob === null
+        ) {
+            return {
+                supported: false,
+                code: "unsupported_operation",
+                reason: "Deleting newly added files that are not in HEAD is not supported remotely.",
+                kind,
+                head: repo.head,
+            };
+        }
+
+        if (kind !== "modified" && kind !== "deleted") {
+            return {
+                supported: false,
+                code: "unsupported_operation",
+                reason: "Only tracked modified or deleted regular files can be reverted remotely.",
+                kind,
+                head: repo.head,
+            };
+        }
+
+        if (infoResult.ok && infoResult.value.size <= MAX_REVERT_HASH_BYTES) {
+            worktreeSha256 = await this.#hashBoundedRegularFile(
+                canonicalFile,
+                infoResult.value.size,
+                scope,
+            );
+        }
+
+        return {
+            supported: true,
+            repoRoot: repo.repoRoot,
+            driverFlags,
+            head: repo.head,
+            canonicalFile,
+            pin: {
+                repoId: repo.repoId,
+                headRef: repo.headRef,
+                headSha: repo.headSha,
+                path,
+                statusCode: change.code,
+                kind,
+                headBlob,
+                indexBlob,
+                worktreeVersion,
+                worktreeSha256,
+            },
+        };
+    }
+
+    async gitRevertPreflight(
+        path: string,
+        options?: WorkspaceGitOptions,
+    ): Promise<WorkspaceGitRevertPreflight> {
+        if (!this.#allowWrites.revertChange) {
+            throw new WorkspaceAccessError(
+                "unsupported_operation",
+                "Remote file revert is not enabled for this workspace.",
+            );
+        }
+
+        const timeoutMs = clampBound(
+            options?.timeoutMs,
+            this.#limits.gitTimeoutMs,
+            HARD_MAX_TIMEOUT_MS,
+        );
+        const scope = createDeadlineScope(timeoutMs, options?.signal);
+
+        try {
+            const gen = this.#captureGeneration();
+            const canonicalRoot = await this.#resolveCanonicalRoot(scope);
+            const inspected = await this.#inspectRevertTarget(canonicalRoot, path, scope);
+
+            this.#assertReady(gen);
+
+            if (!inspected.supported) {
+                return {
+                    supported: false,
+                    reason: inspected.reason,
+                    path,
+                    ...(inspected.kind === undefined ? {} : { kind: inspected.kind }),
+                    ...(inspected.head === undefined ? {} : { head: inspected.head }),
+                };
+            }
+
+            return {
+                supported: true,
+                path,
+                kind: inspected.pin.kind,
+                ...(inspected.head === undefined ? {} : { head: inspected.head }),
+                pin: inspected.pin,
+            };
+        } catch (error) {
+            if (error instanceof WorkspaceAccessError) {
+                throw error;
+            }
+
+            throw new WorkspaceAccessError("unavailable", "Remote revert preflight failed.");
+        } finally {
+            scope.dispose();
+        }
+    }
+
+    async gitRevertChange(
+        request: WorkspaceGitRevertRequest,
+        options?: WorkspaceGitOptions,
+    ): Promise<WorkspaceGitRevertResult> {
+        if (!this.#allowWrites.revertChange) {
+            throw new WorkspaceAccessError(
+                "unsupported_operation",
+                "Remote file revert is not enabled for this workspace.",
+            );
+        }
+
+        const expected = request.pin;
+        const rawRequest = request as { readonly deleteUntracked?: unknown };
+        const expectedKind = expected.kind as string;
+
+        // Fail closed before any remote I/O on old-style untracked/added pins or deleteUntracked requests.
+        if (
+            rawRequest.deleteUntracked === true ||
+            (expectedKind !== "modified" && expectedKind !== "deleted") ||
+            expected.statusCode === "??" ||
+            expected.statusCode.includes("A") ||
+            !expected.headSha ||
+            !expected.headBlob
+        ) {
+            throw new WorkspaceAccessError(
+                "unsupported_operation",
+                "Deleting untracked or newly added files is not supported remotely.",
+            );
+        }
+
+        const timeoutMs = clampBound(
+            options?.timeoutMs,
+            this.#limits.gitTimeoutMs,
+            HARD_MAX_TIMEOUT_MS,
+        );
+        const scope = createDeadlineScope(timeoutMs, options?.signal);
+
+        try {
+            const gen = this.#captureGeneration();
+            const canonicalRoot = await this.#resolveCanonicalRoot(scope);
+            const inspected = await this.#inspectRevertTarget(canonicalRoot, expected.path, scope);
+
+            if (!inspected.supported) {
+                if (inspected.code === "not_found") {
+                    throw new WorkspaceAccessError(
+                        "stale",
+                        "That file is no longer changed. Refresh to see the current state.",
+                    );
+                }
+
+                throw new WorkspaceAccessError(
+                    inspected.code ?? "unsupported_operation",
+                    inspected.reason,
+                );
+            }
+
+            const actual = inspected.pin;
+
+            if (actual.repoId !== expected.repoId) {
+                throw new WorkspaceAccessError(
+                    "stale",
+                    "The remote repository changed after preflight. Refresh and confirm again.",
+                );
+            }
+
+            if (actual.headRef !== expected.headRef || actual.headSha !== expected.headSha) {
+                throw new WorkspaceAccessError(
+                    "stale",
+                    "The remote branch or commit changed after preflight. Refresh and confirm again.",
+                );
+            }
+
+            if (
+                actual.statusCode !== expected.statusCode ||
+                actual.kind !== expected.kind ||
+                actual.headBlob !== expected.headBlob ||
+                actual.indexBlob !== expected.indexBlob ||
+                actual.worktreeVersion !== expected.worktreeVersion ||
+                actual.worktreeSha256 !== expected.worktreeSha256
+            ) {
+                throw new WorkspaceAccessError(
+                    "stale",
+                    "That file changed after you reviewed it. Refresh and confirm again.",
+                );
+            }
+
+            this.#assertReady(gen);
+            request.beforeDispatch?.();
+            this.#assertReady(gen);
+
+            let auditOk = false;
+            let auditDetail: string | undefined;
+
+            try {
+                await this.#runGit(
+                    inspected.repoRoot,
+                    ["restore", "--source=HEAD", "--staged", "--worktree", "--", actual.path],
+                    {
+                        driverFlags: inspected.driverFlags,
+                        maxStdoutBytes: DEFAULT_GIT_SMALL_BYTES,
+                        scope,
+                    },
+                );
+
+                auditOk = true;
+            } catch (error) {
+                auditDetail = error instanceof WorkspaceAccessError ? error.code : "failed";
+
+                throw error;
+            } finally {
+                this.#onWriteAudit?.({
+                    operation: "git-revert",
+                    subject: `restore ${actual.path}`,
+                    ok: auditOk,
+                    ...(auditDetail === undefined ? {} : { detail: auditDetail }),
+                });
+            }
+
+            return {
+                path: actual.path,
+                kind: actual.kind,
+                deleted: false,
+            };
+        } catch (error) {
+            if (error instanceof WorkspaceAccessError) {
+                throw error;
+            }
+
+            if (error instanceof RemoteGitExitError) {
+                throw new WorkspaceAccessError(
+                    "conflict",
+                    "Could not revert that file cleanly. Refresh and inspect the repository state.",
+                );
+            }
+
+            // Preserve HttpError or custom authority errors thrown by `beforeDispatch`.
+            if (
+                typeof error === "object" &&
+                error !== null &&
+                "status" in error &&
+                typeof (error as { status: unknown }).status === "number"
+            ) {
+                throw error;
+            }
+
+            throw new WorkspaceAccessError("unavailable", "Remote file revert failed.");
+        } finally {
+            scope.dispose();
+        }
+    }
+
+    async #inspectBranchSwitchTarget(
+        canonicalRoot: string,
+        name: string,
+        scope: DeadlineScope,
+    ): Promise<
+        | {
+              readonly supported: true;
+              readonly repoRoot: string;
+              readonly driverFlags: readonly string[];
+              readonly currentHead: WorkspaceGitHead | undefined;
+              readonly targetSubject: string;
+              readonly changedCount: number;
+              readonly pin: WorkspaceGitSwitchBranchPin;
+          }
+        | {
+              readonly supported: false;
+              readonly code?: WorkspaceAccessErrorCode;
+              readonly reason: string;
+              readonly currentHead?: WorkspaceGitHead;
+          }
+    > {
+        if (!isValidLocalBranchInput(name)) {
+            throw new WorkspaceAccessError("invalid_path", "That cannot be a local branch name.");
+        }
+
+        const repo = await this.#resolveStrictMutableGitRepo(canonicalRoot, scope);
+
+        if (!repo.ok) {
+            if (repo.code === "not_repository") {
+                throw new WorkspaceAccessError("not_repository", repo.reason);
+            }
+
+            return { supported: false, code: "unsupported_operation", reason: repo.reason };
+        }
+
+        if (repo.activeOp) {
+            return {
+                supported: false,
+                code: "conflict",
+                reason: "A Git merge, rebase, or other repository operation is in progress.",
+                currentHead: repo.head,
+            };
+        }
+
+        try {
+            await this.#runGit(repo.repoRoot, ["check-ref-format", "--branch", name], {
+                maxStdoutBytes: DEFAULT_GIT_SMALL_BYTES,
+                scope,
+            });
+        } catch (error) {
+            if (error instanceof RemoteGitExitError) {
+                throw new WorkspaceAccessError(
+                    "invalid_path",
+                    "That cannot be a local branch name.",
+                );
+            }
+
+            throw error;
+        }
+
+        const driverFlags = await this.#neutralizeDriverFlags(repo.repoRoot, scope);
+        const fullRef = `refs/heads/${name}`;
+        const [refRes, statusRes] = await Promise.all([
+            this.#runGit(
+                repo.repoRoot,
+                [
+                    "for-each-ref",
+                    "--format=%(refname)%00%(objectname)%00%(subject)%00%(worktreepath)%00",
+                    fullRef,
+                ],
+                {
+                    maxStdoutBytes: DEFAULT_GIT_SMALL_BYTES,
+                    scope,
+                },
+            ),
+            this.#runGit(repo.repoRoot, ["status", "--porcelain=v1", "-z"], {
+                driverFlags,
+                maxStdoutBytes: this.#limits.maxGitStatusBytes,
+                scope,
+            }),
+        ]);
+
+        const values = refRes.stdout.split("\0");
+        const matchedRef = (values[0] ?? "").replace(/^\n/, "");
+        const targetCommit = (values[1] ?? "").trim();
+        const targetSubject = (values[2] ?? "").replace(/[\r\n]+/g, " ").slice(0, 200);
+        const worktreePath = (values[3] ?? "").trim();
+
+        if (matchedRef !== fullRef || !/^[0-9a-f]{40,64}$/.test(targetCommit)) {
+            return {
+                supported: false,
+                code: "not_found",
+                reason: "That local branch does not exist in this repository.",
+                currentHead: repo.head,
+            };
+        }
+
+        if (repo.headRef === fullRef) {
+            return {
+                supported: false,
+                code: "conflict",
+                reason: "That branch is already checked out.",
+                currentHead: repo.head,
+            };
+        }
+
+        if (worktreePath !== "") {
+            return {
+                supported: false,
+                code: "conflict",
+                reason: "That branch is checked out in another worktree.",
+                currentHead: repo.head,
+            };
+        }
+
+        const parsedStatus = parseStatus(statusRes.stdout);
+
+        if (parsedStatus.some((entry) => isConflictStatusCode(entry.code))) {
+            return {
+                supported: false,
+                code: "conflict",
+                reason: "Resolve uncommitted merge conflicts before switching branches.",
+                currentHead: repo.head,
+            };
+        }
+
+        const changedCount = parsedStatus.filter(({ path }) =>
+            this.#isConfinedRepoPath(repo.repoRoot, canonicalRoot, "", path),
+        ).length;
+
+        return {
+            supported: true,
+            repoRoot: repo.repoRoot,
+            driverFlags,
+            currentHead: repo.head,
+            targetSubject,
+            changedCount,
+            pin: {
+                repoId: repo.repoId,
+                headRef: repo.headRef,
+                headSha: repo.headSha,
+                branch: name,
+                targetCommit,
+            },
+        };
+    }
+
+    async gitSwitchBranchPreflight(
+        name: string,
+        options?: WorkspaceGitOptions,
+    ): Promise<WorkspaceGitSwitchBranchPreflight> {
+        if (!this.#allowWrites.switchLocalBranch) {
+            throw new WorkspaceAccessError(
+                "unsupported_operation",
+                "Remote branch switching is not enabled for this workspace.",
+            );
+        }
+
+        const timeoutMs = clampBound(
+            options?.timeoutMs,
+            this.#limits.gitTimeoutMs,
+            HARD_MAX_TIMEOUT_MS,
+        );
+        const scope = createDeadlineScope(timeoutMs, options?.signal);
+
+        try {
+            const gen = this.#captureGeneration();
+            const canonicalRoot = await this.#resolveCanonicalRoot(scope);
+            const inspected = await this.#inspectBranchSwitchTarget(canonicalRoot, name, scope);
+
+            this.#assertReady(gen);
+
+            if (!inspected.supported) {
+                return {
+                    supported: false,
+                    reason: inspected.reason,
+                    name,
+                    ...(inspected.currentHead === undefined
+                        ? {}
+                        : { currentHead: inspected.currentHead }),
+                };
+            }
+
+            return {
+                supported: true,
+                name,
+                ...(inspected.currentHead === undefined
+                    ? {}
+                    : { currentHead: inspected.currentHead }),
+                targetCommit: inspected.pin.targetCommit,
+                targetSubject: inspected.targetSubject,
+                changedCount: inspected.changedCount,
+                pin: inspected.pin,
+            };
+        } catch (error) {
+            if (error instanceof WorkspaceAccessError) {
+                throw error;
+            }
+
+            throw new WorkspaceAccessError("unavailable", "Remote branch preflight failed.");
+        } finally {
+            scope.dispose();
+        }
+    }
+
+    async gitSwitchLocalBranch(
+        request: WorkspaceGitSwitchBranchRequest,
+        options?: WorkspaceGitOptions,
+    ): Promise<WorkspaceGitSwitchBranchResult> {
+        if (!this.#allowWrites.switchLocalBranch) {
+            throw new WorkspaceAccessError(
+                "unsupported_operation",
+                "Remote branch switching is not enabled for this workspace.",
+            );
+        }
+
+        const timeoutMs = clampBound(
+            options?.timeoutMs,
+            this.#limits.gitTimeoutMs,
+            HARD_MAX_TIMEOUT_MS,
+        );
+        const scope = createDeadlineScope(timeoutMs, options?.signal);
+
+        try {
+            const gen = this.#captureGeneration();
+            const canonicalRoot = await this.#resolveCanonicalRoot(scope);
+            const expected = request.pin;
+            const inspected = await this.#inspectBranchSwitchTarget(
+                canonicalRoot,
+                expected.branch,
+                scope,
+            );
+
+            if (!inspected.supported) {
+                if (inspected.code === "not_found") {
+                    throw new WorkspaceAccessError(
+                        "stale",
+                        "That local branch no longer exists. Refresh and try again.",
+                    );
+                }
+
+                throw new WorkspaceAccessError(
+                    inspected.code ?? "unsupported_operation",
+                    inspected.reason,
+                );
+            }
+
+            const actual = inspected.pin;
+
+            if (actual.repoId !== expected.repoId) {
+                throw new WorkspaceAccessError(
+                    "stale",
+                    "The remote repository changed after preflight. Refresh and confirm again.",
+                );
+            }
+
+            if (actual.headRef !== expected.headRef || actual.headSha !== expected.headSha) {
+                throw new WorkspaceAccessError(
+                    "stale",
+                    "The current branch or commit changed after preflight. Refresh and confirm again.",
+                );
+            }
+
+            if (actual.targetCommit !== expected.targetCommit) {
+                throw new WorkspaceAccessError(
+                    "stale",
+                    "The target branch moved to a different commit after preflight. Refresh and confirm again.",
+                );
+            }
+
+            this.#assertReady(gen);
+            request.beforeDispatch?.();
+            this.#assertReady(gen);
+
+            const previousBranch =
+                inspected.currentHead !== undefined && "branch" in inspected.currentHead
+                    ? inspected.currentHead.branch
+                    : undefined;
+            let auditOk = false;
+            let auditDetail: string | undefined;
+
+            try {
+                await this.#runGit(
+                    inspected.repoRoot,
+                    ["switch", "--no-guess", "--no-recurse-submodules", actual.branch],
+                    {
+                        driverFlags: inspected.driverFlags,
+                        maxStdoutBytes: DEFAULT_GIT_SMALL_BYTES,
+                        scope,
+                    },
+                );
+                auditOk = true;
+            } catch (error) {
+                if (error instanceof RemoteGitExitError) {
+                    auditDetail = "conflict";
+
+                    throw new WorkspaceAccessError(
+                        "conflict",
+                        classifyGitSwitchStderr(error.internalStderr),
+                    );
+                }
+
+                auditDetail = error instanceof WorkspaceAccessError ? error.code : "failed";
+
+                throw error;
+            } finally {
+                this.#onWriteAudit?.({
+                    operation: "git-switch-branch",
+                    subject: `switch ${actual.branch}`,
+                    ok: auditOk,
+                    ...(auditDetail === undefined ? {} : { detail: auditDetail }),
+                });
+            }
+
+            return {
+                branch: actual.branch,
+                ...(previousBranch === undefined ? {} : { previousBranch }),
+                head: { branch: actual.branch },
+            };
+        } catch (error) {
+            if (error instanceof WorkspaceAccessError) {
+                throw error;
+            }
+
+            if (error instanceof RemoteGitExitError) {
+                throw new WorkspaceAccessError(
+                    "conflict",
+                    classifyGitSwitchStderr(error.internalStderr),
+                );
+            }
+
+            // Preserve HttpError or custom authority errors thrown by `beforeDispatch`.
+            if (
+                typeof error === "object" &&
+                error !== null &&
+                "status" in error &&
+                typeof (error as { status: unknown }).status === "number"
+            ) {
+                throw error;
+            }
+
+            throw new WorkspaceAccessError("unavailable", "Remote branch switch failed.");
         } finally {
             scope.dispose();
         }

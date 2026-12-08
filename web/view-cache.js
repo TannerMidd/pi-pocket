@@ -53,13 +53,13 @@ function keepable(view) {
     );
 }
 
-/** Strip per-client remote capability and branch state before keeping or restoring a cached view. */
+/** Strip per-client remote capability, write generation, and branch state before keeping or restoring a cached view. */
 function scrubRemoteReadState(view) {
     if (!isWorkspaceUri(view.agent?.cwd) && !isWorkspaceUri(view.conversation?.cwd)) {
         return view;
     }
 
-    return { ...view, workspaceRead: null, branch: null };
+    return { ...view, workspaceRead: null, workspaceWrite: null, branch: null };
 }
 
 /**
@@ -628,10 +628,19 @@ export function applyView(data) {
             ? Boolean(next.workspaceRead?.branches)
             : state.me?.role !== "viewer";
 
+        const prevGen = prev.workspaceWrite?.generation ?? null;
+        const nextGen = next.workspaceWrite?.generation ?? null;
+        const prevBranch = JSON.stringify(prev.branch ?? null);
+        const nextBranch = JSON.stringify(next.branch ?? null);
+
         if (
             prev.conversation?.id !== next.conversation?.id ||
             prevCwd !== nextCwd ||
-            Boolean(prev.workspaceRead) !== Boolean(next.workspaceRead)
+            Boolean(prev.workspaceRead) !== Boolean(next.workspaceRead) ||
+            prevGen !== nextGen ||
+            JSON.stringify(prev.workspaceWrite ?? null) !==
+                JSON.stringify(next.workspaceWrite ?? null) ||
+            (nextRemote && prevBranch !== nextBranch)
         ) {
             clearId = next.conversation?.id ?? data.conversation.id;
         }

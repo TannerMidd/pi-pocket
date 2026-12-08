@@ -76,6 +76,8 @@ import {
     dismiss,
     filesShown,
     holdNotice,
+    canCreateOrTrackBranch,
+    canSwitchLocalBranch,
     isRemoteWorkspace,
     navigate,
     navigateUp,
@@ -89,7 +91,6 @@ import {
     store,
     toggleNavigation,
     workspaceOrder,
-    workspaceWritable,
 } from "./store.js";
 import { prefs, setPrefs, startTheme } from "./theme.js";
 import { Transcript } from "./transcript.js";
@@ -262,7 +263,8 @@ function Topbar() {
               .split("/")
               .pop();
     const remote = isRemoteWorkspace();
-    const writable = workspaceWritable();
+    const canSwitchBranch = canSwitchLocalBranch();
+    const canMakeBranch = canCreateOrTrackBranch();
     const branch =
         remote && !view.workspaceRead?.branches
             ? ""
@@ -345,20 +347,26 @@ function Topbar() {
                                   ? html`<button
                                         class="title-branch"
                                         aria-label=${
-                                            writable
+                                            canMakeBranch
                                                 ? view.branch?.detached
                                                     ? `No branch, at ${branch}: switch to one`
                                                     : `Branch ${branch}: switch or make a branch`
-                                                : view.branch?.detached
-                                                  ? `No branch, at ${branch}: inspect branches (read-only)`
-                                                  : `Branch ${branch}: inspect branches (read-only)`
+                                                : canSwitchBranch
+                                                  ? view.branch?.detached
+                                                      ? `No branch, at ${branch}: switch to a local branch`
+                                                      : `Branch ${branch}: switch to a local branch`
+                                                  : view.branch?.detached
+                                                    ? `No branch, at ${branch}: inspect branches (read-only)`
+                                                    : `Branch ${branch}: inspect branches (read-only)`
                                         }
                                         title=${
-                                            writable
+                                            canMakeBranch
                                                 ? view.branch?.detached
                                                     ? "No branch: switch to one"
                                                     : "Switch or make a branch"
-                                                : "Inspect branches (read-only)"
+                                                : canSwitchBranch
+                                                  ? "Switch to a local branch"
+                                                  : "Inspect branches (read-only)"
                                         }
                                         onClick=${() => openSheet({ type: "branch" })}
                                     >

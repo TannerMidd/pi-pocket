@@ -92,6 +92,7 @@ export const emptyView = () => ({
     watch: null,
     branch: null,
     workspaceRead: null,
+    workspaceWrite: null,
     workspaceUnavailable: null,
     steerBlocked: null,
     uploads: null,
@@ -121,9 +122,34 @@ export const isRemoteWorkspace = (state = store.state) =>
 export const remoteWorkspaceRead = (state = store.state) =>
     isRemoteWorkspace(state) ? (state.view.workspaceRead ?? null) : null;
 
-/** Whether workspace mutations (revert, switch/create branch, reveal, download) are allowed here. */
+/** Per-client operation-scoped remote write capabilities + generation, or null. */
+export const remoteWorkspaceWrite = (state = store.state) =>
+    isRemoteWorkspace(state) ? (state.view.workspaceWrite ?? null) : null;
+
+/** Current opaque machine/provider generation for a remote workspace, or `""`. */
+export const remoteWorkspaceGeneration = (state = store.state) =>
+    isRemoteWorkspace(state) ? (state.view.workspaceWrite?.generation ?? "") : "";
+
+/** Whether blanket local-style workspace writes (download, reveal, create/track branch) are allowed here. */
 export const workspaceWritable = (state = store.state) =>
     !isRemoteWorkspace(state) || state.view.workspaceRead?.write === true;
+
+/** Whether reverting a single changed file is available on this room. */
+export const canRevertWorkspaceChange = (state = store.state) =>
+    isRemoteWorkspace(state)
+        ? Boolean(state.view.workspaceRead?.changes && state.view.workspaceWrite?.revertChange)
+        : true;
+
+/** Whether switching to an existing local branch is available on this room. */
+export const canSwitchLocalBranch = (state = store.state) =>
+    isRemoteWorkspace(state)
+        ? Boolean(
+              state.view.workspaceRead?.branches && state.view.workspaceWrite?.switchLocalBranch,
+          )
+        : true;
+
+/** Whether creating a new branch or tracking a remote branch is available on this room (local only). */
+export const canCreateOrTrackBranch = (state = store.state) => !isRemoteWorkspace(state);
 
 /** Extract the POSIX path component of a workspace URI (`ssh://id/a/b` -> `/a/b`), or `""`. */
 export function remoteWorkspacePath(cwd) {

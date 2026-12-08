@@ -360,8 +360,9 @@ test(
             );
             await attachErrorWatch(ownerPage);
 
-            // 2a. Branch sheet (read-only): shows `main` and `release/v1`, read-only notice, disabled
-            //     non-current branch, and no "Make the branch" option when typing a new name.
+            // 2a. Branch sheet on eligible POSIX SSH repo: shows `main` and `release/v1`, permits
+            //     confirmed switching to existing local branches, and still withholds "Make the branch"
+            //     and remote-tracking creation (and keeps `inRepository` false so worktrees stay off).
             await ownerPage.click({ selector: ".topbar button.title-branch" });
             await until(
                 async () =>
@@ -376,20 +377,28 @@ test(
                 blockedText: string | null;
                 releaseDisabled: boolean;
                 placeholder: string | null;
+                inRepository: boolean;
             }>(
                 ownerPage,
-                `const rows = [...document.querySelectorAll(".branch-picker .pop-menu-row")];
+                `const { store } = await import("/store.js");
+                const rows = [...document.querySelectorAll(".branch-picker .pop-menu-row")];
                 const rel = rows.find((el) => el.textContent?.includes("release/v1"));
                 return JSON.stringify({
                     blockedText: document.querySelector(".branch-picker .branch-blocked")?.textContent ?? null,
                     releaseDisabled: Boolean(rel?.disabled),
                     placeholder: document.querySelector(".branch-picker input")?.getAttribute("placeholder") ?? null,
+                    inRepository: Boolean(store.state.view.conversation?.inRepository),
                 });`,
             );
 
-            assert.match(branchSheetInfo.blockedText ?? "", /Read-only in remote workspaces/i);
-            assert.equal(branchSheetInfo.releaseDisabled, true);
-            assert.equal(branchSheetInfo.placeholder, "Filter branches");
+            assert.equal(branchSheetInfo.blockedText, null);
+            assert.equal(branchSheetInfo.releaseDisabled, false);
+            assert.equal(branchSheetInfo.placeholder, "Switch to a local branch");
+            assert.equal(
+                branchSheetInfo.inRepository,
+                false,
+                "remote SSH session must keep inRepository false so worktrees stay disabled",
+            );
 
             // Typing a non-existent branch name must NOT offer "Make the branch".
             await ownerPage.evaluate(`
@@ -571,7 +580,11 @@ test(
                 `return JSON.stringify(document.querySelector('.dr-file button[aria-label="Undo changes"]') !== null)`,
             );
 
-            assert.equal(hasRemoteUndo, false, "remote Changes must not render Undo/Revert button");
+            assert.equal(
+                hasRemoteUndo,
+                true,
+                "eligible owner on opted-in POSIX SSH repo gets Undo button (confirm-gated, no write dispatched without preflight+confirm)",
+            );
 
             // Close Files tile on mobile.
             await ownerPage.click({ selector: ".files-back" });

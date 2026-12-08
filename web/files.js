@@ -1,7 +1,7 @@
 // Files to mention with @ in the message box ("look at @src/app.ts"). The session folder's list comes from the server
 // once and is checked again in the background (an unchanged list costs one short reply); matching happens here as
 // people type, so suggestions never wait on the network. Pi gets the text as written and reads what it names.
-import { api, canSteer, isRemoteWorkspace, store } from "./store.js";
+import { api, canSteer, isRemoteWorkspace, remoteWorkspaceGeneration, store } from "./store.js";
 
 /** How old a list may be before a new mention checks it again. */
 const RECHECK_MS = 5_000;
@@ -30,8 +30,10 @@ export function filesReadAvailable(state = store.state) {
 function listScopeKey(id, state = store.state) {
     const folder = state.view.agent?.cwd ?? state.view.conversation?.cwd ?? "";
     const read = isRemoteWorkspace(state) ? Boolean(state.view.workspaceRead?.files) : "local";
+    const gen = remoteWorkspaceGeneration(state);
+    const branch = isRemoteWorkspace(state) ? JSON.stringify(state.view.branch ?? null) : "";
 
-    return `${id}\u0000${folder}\u0000${state.me?.id ?? ""}\u0000${state.me?.role ?? ""}\u0000${read}`;
+    return `${id}\u0000${folder}\u0000${state.me?.id ?? ""}\u0000${state.me?.role ?? ""}\u0000${read}\u0000${gen}\u0000${branch}`;
 }
 
 /** Clear cached file lists for one conversation or all conversations. */

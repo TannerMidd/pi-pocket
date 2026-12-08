@@ -43,7 +43,7 @@ import type { AppEventName, AppEvents } from "./app-events.ts";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { SettingField, SettingValue } from "./extension-settings.ts";
 import type { PeerRequestOp, PeerRequestRole } from "./requests.ts";
-import type { WorkspaceAccess } from "./workspace-access.ts";
+import type { WorkspaceAccess, WorkspaceWriteCapabilities } from "./workspace-access.ts";
 import type { ApprovalTransition, PendingApprovalsApi } from "./pending-approvals.ts";
 import type { SurfaceComponentSpec } from "./surfaces/components.ts";
 import type { SurfacesRelayApi } from "./surfaces/relay.ts";
@@ -820,7 +820,8 @@ export interface WorkspaceProvider {
      */
     maySteer?(cwd: string, user: { id: string; role: string }): boolean;
     /**
-     * Optional on-demand read-only workspace access for Files, Changes, current branch, and `@` suggestions.
+     * Optional on-demand workspace access for Files, Changes, current branch, `@` suggestions, and
+     * explicitly opted-in owner-only Git write operations.
      * Must return promptly without performing network I/O; return `undefined` when unavailable.
      *
      * Confinement is fail-closed owner-only by default: pathname-based checks provide best-effort
@@ -829,6 +830,19 @@ export interface WorkspaceProvider {
      * @experimental @since 0.34.0
      */
     workspaceAccess?(cwd: string): WorkspaceAccess | undefined;
+    /**
+     * Optional synchronous declaration of which bounded write operations this provider opts into
+     * for `cwd` (never performs network I/O). Missing or falsy entries keep writes disabled.
+     * @experimental @since 0.34.0
+     */
+    workspaceWriteCapabilities?(cwd: string): WorkspaceWriteCapabilities | undefined;
+    /**
+     * Optional synchronous opaque machine/trust generation token for `cwd` (never performs network
+     * I/O). Must change whenever machine identity, target configuration, or host trust changes so
+     * core can invalidate caches and reject stale write confirmations behind the same `cwd`.
+     * @experimental @since 0.34.0
+     */
+    workspaceGeneration?(cwd: string): string | undefined;
     /**
      * Optional cleanup called once during server shutdown, after the harness closes, so in-flight remote tool calls
      * resume as interrupted after a restart instead of failing with a closed connection. Bounded to 5 s.

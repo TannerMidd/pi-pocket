@@ -15,6 +15,7 @@ import {
     isRemoteWorkspace,
     panelsBeside,
     remoteRelativePath,
+    remoteWorkspaceGeneration,
     remoteWorkspacePath,
     store,
 } from "./store.js";
@@ -106,8 +107,10 @@ function folderScopeKey(state = store.state) {
     const id = state.conversationId;
     const cwd = state.view.agent?.cwd ?? state.view.conversation?.cwd ?? "";
     const read = isRemoteWorkspace(state) ? Boolean(state.view.workspaceRead?.files) : "local";
+    const gen = remoteWorkspaceGeneration(state);
+    const branch = isRemoteWorkspace(state) ? JSON.stringify(state.view.branch ?? null) : "";
 
-    return `${id}\u0000${cwd}\u0000${state.me?.id ?? ""}\u0000${state.me?.role ?? ""}\u0000${read}`;
+    return `${id}\u0000${cwd}\u0000${state.me?.id ?? ""}\u0000${state.me?.role ?? ""}\u0000${read}\u0000${gen}\u0000${branch}`;
 }
 
 function clearFoldersFor(conversationId = null) {

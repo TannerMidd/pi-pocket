@@ -659,11 +659,14 @@ export class Room {
                         const hadRead =
                             client.sentFields?.get("workspaceRead") !== undefined &&
                             client.sentFields.get("workspaceRead") !== "null";
+                        const hadWrite =
+                            client.sentFields?.get("workspaceWrite") !== undefined &&
+                            client.sentFields.get("workspaceWrite") !== "null";
                         const hadBranch =
                             client.sentFields?.get("branch") !== undefined &&
                             client.sentFields.get("branch") !== "null";
 
-                        if (hadRead || hadBranch) {
+                        if (hadRead || hadWrite || hadBranch) {
                             this.push(client, false);
                         }
                     }
@@ -915,6 +918,9 @@ export class Room {
         const remoteRead = isRemoteWorkspace
             ? this.#app.workspace.remoteReadCapabilities(this.id, client.user)
             : undefined;
+        const remoteWrite = isRemoteWorkspace
+            ? this.#app.workspace.remoteWriteCapabilities(this.id, client.user)
+            : undefined;
         let branch: Head | null;
 
         if (!isRemoteWorkspace) {
@@ -1037,6 +1043,8 @@ export class Room {
             branch,
             // Read-only remote workspace capability metadata: advertised ONLY to an eligible live owner, null for all others.
             workspaceRead: remoteRead ?? null,
+            // Operation-scoped remote write capabilities + generation: advertised ONLY to an eligible live owner on an opted-in provider.
+            workspaceWrite: remoteWrite ?? null,
             workspaceUnavailable: this.#app.workspaceUnavailable(effectiveCwd) ?? null,
             goal:
                 this.goal === undefined

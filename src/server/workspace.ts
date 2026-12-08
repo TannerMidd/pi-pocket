@@ -44,6 +44,11 @@ import {
     isPortableSecretPath,
     type WorkspaceAccess,
     WorkspaceAccessError,
+    type WorkspaceGitRevertPin,
+    type WorkspaceGitRevertPreflight,
+    type WorkspaceGitSwitchBranchPin,
+    type WorkspaceGitSwitchBranchPreflight,
+    type WorkspaceWriteCapabilities,
 } from "./workspace-access.ts";
 
 const gzip = promisify(gzipCallback);
@@ -77,6 +82,143 @@ export type RemoteWorkspaceReadCapabilities = {
     readonly write: false;
 };
 
+/** Per-client operation-scoped remote write capabilities advertised ONLY to an eligible live owner. */
+export type RemoteWorkspaceWriteCapabilities = {
+    readonly revertChange: boolean;
+    readonly switchLocalBranch: boolean;
+    readonly generation: string;
+};
+
+export type RemoteRevertConfirmPin = WorkspaceGitRevertPin & {
+    readonly cwd: string;
+    readonly generation: string;
+};
+
+export type RemoteRevertPreflight = Omit<WorkspaceGitRevertPreflight, "pin"> & {
+    readonly pin?: RemoteRevertConfirmPin;
+};
+
+export type RemoteSwitchBranchConfirmPin = WorkspaceGitSwitchBranchPin & {
+    readonly cwd: string;
+    readonly generation: string;
+};
+
+export type RemoteSwitchBranchPreflight = Omit<WorkspaceGitSwitchBranchPreflight, "pin"> & {
+    readonly pin?: RemoteSwitchBranchConfirmPin;
+};
+
+const VALID_REVERT_KINDS = new Set(["modified", "deleted"]);
+const REMOTE_MUTATION_IN_FLIGHT_MESSAGE =
+    "A remote Git change is already in progress here: wait for it to finish first.";
+
+function isShortString(value: unknown, maxLength: number): value is string {
+    return typeof value === "string" && value.length > 0 && value.length <= maxLength;
+}
+
+function isNullableShortString(value: unknown, maxLength: number): value is string | null {
+    return value === null || isShortString(value, maxLength);
+}
+
+function parseRemoteRevertConfirm(raw: unknown, expectedPath: string): RemoteRevertConfirmPin {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+        throw new HttpError(400, "Remote revert requires a fresh preflight confirmation.");
+    }
+
+    const body = raw as Record<string, unknown>;
+
+    if (
+        body.deleteUntracked === true ||
+        body.kind === "new" ||
+        body.kind === "added" ||
+        body.statusCode === "??" ||
+        (typeof body.statusCode === "string" && body.statusCode.includes("A")) ||
+        body.headSha === null ||
+        body.headBlob === null
+    ) {
+        throw new HttpError(
+            409,
+            "Deleting untracked or newly added files is not supported remotely.",
+        );
+    }
+
+    if (
+        !isShortString(body.cwd, 2048) ||
+        !isShortString(body.generation, 256) ||
+        !isShortString(body.repoId, 128) ||
+        !isNullableShortString(body.headRef, 512) ||
+        !isShortString(body.headSha, 128) ||
+        !isShortString(body.path, 4096) ||
+        !isShortString(body.statusCode, 8) ||
+        typeof body.kind !== "string" ||
+        !VALID_REVERT_KINDS.has(body.kind) ||
+        !isShortString(body.headBlob, 128) ||
+        !isNullableShortString(body.indexBlob, 128) ||
+        !isNullableShortString(body.worktreeVersion, 128) ||
+        !isNullableShortString(body.worktreeSha256, 128)
+    ) {
+        throw new HttpError(400, "Remote revert confirmation is incomplete or invalid.");
+    }
+
+    if (body.path !== expectedPath) {
+        throw new HttpError(400, "Confirmation path does not match the requested file.");
+    }
+
+    return {
+        cwd: body.cwd,
+        generation: body.generation,
+        repoId: body.repoId,
+        headRef: body.headRef,
+        headSha: body.headSha,
+        path: body.path,
+        statusCode: body.statusCode,
+        kind: body.kind as "modified" | "deleted",
+        headBlob: body.headBlob,
+        indexBlob: body.indexBlob,
+        worktreeVersion: body.worktreeVersion,
+        worktreeSha256: body.worktreeSha256,
+    };
+}
+
+function parseRemoteSwitchBranchConfirm(
+    raw: unknown,
+    expectedBranch: string,
+): RemoteSwitchBranchConfirmPin {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+        throw new HttpError(
+            400,
+            "Remote branch switching requires a fresh preflight confirmation.",
+        );
+    }
+
+    const body = raw as Record<string, unknown>;
+
+    if (
+        !isShortString(body.cwd, 2048) ||
+        !isShortString(body.generation, 256) ||
+        !isShortString(body.repoId, 128) ||
+        !isNullableShortString(body.headRef, 512) ||
+        !isNullableShortString(body.headSha, 128) ||
+        !isShortString(body.branch, 256) ||
+        !isShortString(body.targetCommit, 128)
+    ) {
+        throw new HttpError(400, "Remote branch switch confirmation is incomplete or invalid.");
+    }
+
+    if (body.branch !== expectedBranch) {
+        throw new HttpError(400, "Confirmation branch does not match the requested branch.");
+    }
+
+    return {
+        cwd: body.cwd,
+        generation: body.generation,
+        repoId: body.repoId,
+        headRef: body.headRef,
+        headSha: body.headSha,
+        branch: body.branch,
+        targetCommit: body.targetCommit,
+    };
+}
+
 const REMOTE_READ_CAPABILITIES: RemoteWorkspaceReadCapabilities = {
     files: true,
     changes: true,
@@ -98,6 +240,7 @@ export interface RemoteReadFence {
     readonly cwd: string;
     readonly liveUser: User;
     readonly providerToken: symbol;
+    readonly generation: string;
     readonly access: WorkspaceAccess;
     /** Throw a redacted HttpError (403/404/409/400) and invalidate caches if no longer valid. */
     assertCurrent(): void;
@@ -107,7 +250,7 @@ export interface RemoteReadFence {
 
 function mapWorkspaceAccessError(
     error: unknown,
-    operation: "list" | "view" | "changes" | "diff" | "branches",
+    operation: "list" | "view" | "changes" | "diff" | "branches" | "revert" | "switch",
 ): HttpError {
     if (error instanceof HttpError) {
         return error;
@@ -118,22 +261,51 @@ function mapWorkspaceAccessError(
             case "unsupported_platform":
                 return new HttpError(
                     400,
-                    "Read-only workspace access is not supported for this remote platform.",
+                    operation === "revert" || operation === "switch"
+                        ? "Remote workspace mutations are not supported for this remote platform."
+                        : "Read-only workspace access is not supported for this remote platform.",
+                );
+            case "unsupported_operation":
+                return new HttpError(
+                    409,
+                    error.message || "That remote workspace operation is not supported here.",
+                );
+            case "stale":
+                return new HttpError(
+                    409,
+                    error.message || "The remote workspace changed. Refresh and confirm again.",
+                );
+            case "conflict":
+                return new HttpError(
+                    409,
+                    error.message || "That remote Git change was refused due to a conflict.",
                 );
             case "invalid_path":
-                return new HttpError(400, "That path cannot be accessed in this remote workspace.");
+                return new HttpError(
+                    400,
+                    operation === "switch"
+                        ? "That cannot be a local branch name."
+                        : "That path cannot be accessed in this remote workspace.",
+                );
             case "not_directory":
                 return new HttpError(400, "That path is not a folder.");
             case "is_directory":
                 return new HttpError(400, "That path is a folder, not a file.");
             case "forbidden":
-                return new HttpError(403, "Access to that file is not permitted.");
+                return new HttpError(
+                    403,
+                    operation === "revert" && error.message
+                        ? error.message
+                        : "Access to that file is not permitted.",
+                );
             case "not_found":
                 return new HttpError(
                     404,
-                    operation === "diff"
+                    operation === "diff" || operation === "revert"
                         ? "That file has no uncommitted changes."
-                        : "That file or folder is not there.",
+                        : operation === "switch"
+                          ? "That local branch does not exist in this repository."
+                          : "That file or folder is not there.",
                 );
             case "not_repository":
                 return new HttpError(404, "This session's folder is not in a git repository.");
@@ -263,20 +435,27 @@ export class Workspace {
 
     /** The files in each folder, for `@` mentions. */
     readonly #files = new FileLists();
-    /** Short-TTL remote file listings, strictly gated behind live owner auth + availability. */
+    /** Short-TTL remote file listings, strictly gated behind live owner auth + availability + generation. */
     readonly #remoteFiles = new Map<
         string,
-        { at: number; freshFor: number; providerToken: symbol; listing: Promise<FileListing> }
+        {
+            at: number;
+            freshFor: number;
+            providerToken: symbol;
+            generation: string;
+            listing: Promise<FileListing>;
+        }
     >();
-    /** Short-TTL remote Git HEAD cache, strictly gated behind live owner auth + availability. */
+    /** Short-TTL remote Git HEAD cache, strictly gated behind live owner auth + availability + generation. */
     readonly #remoteHeads = new Map<
         string,
-        { head: Head | null; at: number; providerToken: symbol }
+        { head: Head | null; at: number; providerToken: symbol; generation: string }
     >();
     readonly #remoteHeadUnderWay = new Map<
         string,
         {
             providerToken: symbol;
+            generation: string;
             pending: Promise<{
                 readonly changed: boolean;
                 readonly head: Head | null;
@@ -286,8 +465,46 @@ export class Workspace {
     >();
     readonly #remoteChangesUnderWay = new Map<
         string,
-        { providerToken: symbol; pending: Promise<Changes> }
+        { providerToken: symbol; generation: string; pending: Promise<Changes> }
     >();
+    /**
+     * Active remote Git mutations keyed by conversation and by canonical remote `cwd` to serialize
+     * Pi Pocket's own turns, `!` shell commands, folder changes, and Git writes. This is an
+     * in-process Pi Pocket gate and does not lock unrelated OS processes on the remote host.
+     */
+    readonly #remoteMutationsBySession = new Set<ConversationId>();
+    readonly #remoteMutationsByCwd = new Set<string>();
+
+    /** Whether a remote Git mutation is currently running on `id` or its remote workspace `cwd`. */
+    hasRemoteMutationInFlight(id: ConversationId): boolean {
+        if (this.#remoteMutationsBySession.has(id)) {
+            return true;
+        }
+
+        const cwd = this.#app.cwdOf(id);
+
+        return this.#app.workspaceScheme(cwd) !== undefined && this.#remoteMutationsByCwd.has(cwd);
+    }
+
+    async #withRemoteMutationLock<T>(
+        id: ConversationId,
+        cwd: string,
+        work: () => Promise<T>,
+    ): Promise<T> {
+        if (this.#remoteMutationsBySession.has(id) || this.#remoteMutationsByCwd.has(cwd)) {
+            throw new HttpError(409, REMOTE_MUTATION_IN_FLIGHT_MESSAGE);
+        }
+
+        this.#remoteMutationsBySession.add(id);
+        this.#remoteMutationsByCwd.add(cwd);
+
+        try {
+            return await work();
+        } finally {
+            this.#remoteMutationsBySession.delete(id);
+            this.#remoteMutationsByCwd.delete(cwd);
+        }
+    }
 
     /** Refuse a local file or Git action for a session on a workspace URI. */
     requireLocal(id: ConversationId): void {
@@ -448,6 +665,7 @@ export class Workspace {
         cwd: string,
         liveUser: User,
         providerToken: symbol,
+        generation: string,
         access: WorkspaceAccess,
     ): RemoteReadFence {
         const assertCurrent = (): void => {
@@ -461,7 +679,8 @@ export class Workspace {
 
             if (
                 !this.#app.hasWorkspaceAccessProvider(cwd) ||
-                this.#app.workspaceProviderToken(cwd) !== providerToken
+                this.#app.workspaceProviderToken(cwd) !== providerToken ||
+                this.#app.workspaceGeneration(cwd) !== generation
             ) {
                 this.#invalidateRemoteCaches(cwd);
 
@@ -486,6 +705,7 @@ export class Workspace {
             cwd,
             liveUser,
             providerToken,
+            generation,
             access,
             assertCurrent,
             isCurrent: () => {
@@ -531,8 +751,9 @@ export class Workspace {
         }
 
         const providerToken = this.#app.workspaceProviderToken(cwd);
+        const generation = this.#app.workspaceGeneration(cwd);
 
-        if (providerToken === undefined) {
+        if (providerToken === undefined || generation === undefined) {
             this.#invalidateRemoteCaches(cwd);
 
             throw new HttpError(409, REMOTE_WORKSPACE_UNAVAILABLE_MESSAGE);
@@ -546,7 +767,15 @@ export class Workspace {
             throw new HttpError(409, REMOTE_WORKSPACE_UNAVAILABLE_MESSAGE);
         }
 
-        return this.#buildRemoteReadFence(id, user, cwd, liveUser, providerToken, access);
+        return this.#buildRemoteReadFence(
+            id,
+            user,
+            cwd,
+            liveUser,
+            providerToken,
+            generation,
+            access,
+        );
     }
 
     /** Non-throwing fence acquisition for background head refresh and `@` mention expansion. */
@@ -558,8 +787,9 @@ export class Workspace {
         const cwd = this.#app.cwdOf(id);
         const liveUser = this.#app.config.userById(user.id);
         const providerToken = this.#app.workspaceProviderToken(cwd);
+        const generation = this.#app.workspaceGeneration(cwd);
 
-        if (liveUser === undefined || providerToken === undefined) {
+        if (liveUser === undefined || providerToken === undefined || generation === undefined) {
             return undefined;
         }
 
@@ -571,7 +801,144 @@ export class Workspace {
             return undefined;
         }
 
-        return this.#buildRemoteReadFence(id, user, cwd, liveUser, providerToken, access);
+        return this.#buildRemoteReadFence(
+            id,
+            user,
+            cwd,
+            liveUser,
+            providerToken,
+            generation,
+            access,
+        );
+    }
+
+    /** Refuse remote Git mutations while Pi, compaction, or a `!` shell command is running. */
+    #assertRemoteIdle(id: ConversationId, action: "revert" | "switch"): void {
+        if (this.#app.isBusy(id)) {
+            throw new HttpError(
+                409,
+                action === "revert"
+                    ? "Pi is working here: wait for it, or stop it, before undoing a file."
+                    : "Pi is working here: wait for it, or stop it, before switching branches.",
+            );
+        }
+
+        if (this.#app.isCompacting(id)) {
+            throw new HttpError(
+                409,
+                "This session is compacting: wait for it to finish before making remote Git changes.",
+            );
+        }
+
+        if (this.#app.shell.hasRunning(id)) {
+            throw new HttpError(
+                409,
+                action === "revert"
+                    ? "A shell command is running here: wait for it, or stop it, before undoing a file."
+                    : "A shell command is running here: wait for it, or stop it, before switching branches.",
+            );
+        }
+    }
+
+    /**
+     * Gate a scoped remote Git write (`revertChange` or `switchLocalBranch`) fail-closed to:
+     * live unscoped owner, non-peer session, trusted opted-in provider/machine, supported POSIX
+     * workspace, current driver, and idle session.
+     */
+    async #requireRemoteWrite(
+        id: ConversationId,
+        user: User,
+        operation: keyof WorkspaceWriteCapabilities,
+        action: "revert" | "switch",
+    ): Promise<RemoteReadFence> {
+        const { cwd, liveUser } = this.#assertRemoteReadAuthorized(id, user);
+
+        if (!this.#app.hasWorkspaceAccessProvider(cwd)) {
+            throw new HttpError(
+                400,
+                "Local file and Git operations are not available for remote workspaces.",
+            );
+        }
+
+        if (this.#app.workspaceUnavailable(cwd) !== undefined) {
+            this.#invalidateRemoteCaches(cwd);
+
+            throw new HttpError(409, REMOTE_WORKSPACE_UNAVAILABLE_MESSAGE);
+        }
+
+        if (this.#isKnownUnsupportedRemotePlatform(cwd)) {
+            this.#invalidateRemoteCaches(cwd);
+
+            throw new HttpError(
+                400,
+                "Remote workspace mutations are not supported for this remote platform.",
+            );
+        }
+
+        const providerCaps = this.#app.workspaceWriteCapabilities(cwd);
+
+        if (providerCaps?.[operation] !== true) {
+            throw new HttpError(
+                400,
+                operation === "revertChange"
+                    ? "Remote file revert is not enabled for this workspace provider."
+                    : "Remote branch switching is not enabled for this workspace provider.",
+            );
+        }
+
+        await this.#app.requireDriver(id, liveUser);
+        this.#assertRemoteIdle(id, action);
+
+        const fence = this.#requireRemoteRead(id, user);
+
+        if (
+            fence.access.writeCapabilities?.[operation] !== true ||
+            (operation === "revertChange" &&
+                (typeof fence.access.gitRevertPreflight !== "function" ||
+                    typeof fence.access.gitRevertChange !== "function")) ||
+            (operation === "switchLocalBranch" &&
+                (typeof fence.access.gitSwitchBranchPreflight !== "function" ||
+                    typeof fence.access.gitSwitchLocalBranch !== "function"))
+        ) {
+            throw new HttpError(
+                400,
+                operation === "revertChange"
+                    ? "Remote file revert is not enabled for this workspace provider."
+                    : "Remote branch switching is not enabled for this workspace provider.",
+            );
+        }
+
+        return fence;
+    }
+
+    /**
+     * Non-throwing check for operation-scoped remote write capabilities for `user` on `id`.
+     * Performs ZERO provider acquisition or network I/O.
+     */
+    remoteWriteCapabilities(
+        id: ConversationId,
+        user: User,
+    ): RemoteWorkspaceWriteCapabilities | undefined {
+        if (this.remoteReadCapabilities(id, user) === undefined) {
+            return undefined;
+        }
+
+        const cwd = this.#app.cwdOf(id);
+        const caps = this.#app.workspaceWriteCapabilities(cwd);
+        const generation = this.#app.workspaceGeneration(cwd);
+
+        if (caps === undefined || generation === undefined) {
+            return undefined;
+        }
+
+        const revertChange = caps.revertChange === true;
+        const switchLocalBranch = caps.switchLocalBranch === true;
+
+        if (!revertChange && !switchLocalBranch) {
+            return undefined;
+        }
+
+        return { revertChange, switchLocalBranch, generation };
     }
 
     #isKnownUnsupportedRemotePlatform(cwd: string): boolean {
@@ -676,6 +1043,7 @@ export class Workspace {
 
         const cwd = this.#app.cwdOf(id);
         const providerToken = this.#app.workspaceProviderToken(cwd);
+        const generation = this.#app.workspaceGeneration(cwd);
         const key = `${id}:${cwd}`;
         const entry = this.#remoteHeads.get(key);
 
@@ -683,7 +1051,12 @@ export class Workspace {
             return undefined;
         }
 
-        if (providerToken === undefined || entry.providerToken !== providerToken) {
+        if (
+            providerToken === undefined ||
+            generation === undefined ||
+            entry.providerToken !== providerToken ||
+            entry.generation !== generation
+        ) {
             this.#remoteHeads.delete(key);
 
             return undefined;
@@ -715,8 +1088,9 @@ export class Workspace {
 
         const cwd = this.#app.cwdOf(id);
         const providerToken = this.#app.workspaceProviderToken(cwd);
+        const generation = this.#app.workspaceGeneration(cwd);
 
-        if (providerToken === undefined) {
+        if (providerToken === undefined || generation === undefined) {
             return undefined;
         }
 
@@ -727,6 +1101,7 @@ export class Workspace {
             options?.force !== true &&
             existing !== undefined &&
             existing.providerToken === providerToken &&
+            existing.generation === generation &&
             Date.now() - existing.at < REMOTE_HEAD_TTL_MS
         ) {
             return { changed: false, head: existing.head };
@@ -734,13 +1109,18 @@ export class Workspace {
 
         const underWay = this.#remoteHeadUnderWay.get(key);
 
-        if (underWay !== undefined && underWay.providerToken === providerToken) {
+        if (
+            underWay !== undefined &&
+            underWay.providerToken === providerToken &&
+            underWay.generation === generation
+        ) {
             const shared = await underWay.pending;
 
             if (
                 this.remoteReadCapabilities(id, user) === undefined ||
                 this.#app.cwdOf(id) !== cwd ||
-                this.#app.workspaceProviderToken(cwd) !== providerToken
+                this.#app.workspaceProviderToken(cwd) !== providerToken ||
+                this.#app.workspaceGeneration(cwd) !== generation
             ) {
                 return { changed: true, head: null, invalidated: true };
             }
@@ -776,6 +1156,7 @@ export class Workspace {
                 head: next,
                 at: Date.now(),
                 providerToken: fence.providerToken,
+                generation: fence.generation,
             });
 
             while (this.#remoteHeads.size > REMOTE_HEADS_KEPT) {
@@ -792,7 +1173,11 @@ export class Workspace {
             }
         });
 
-        this.#remoteHeadUnderWay.set(key, { providerToken: fence.providerToken, pending });
+        this.#remoteHeadUnderWay.set(key, {
+            providerToken: fence.providerToken,
+            generation: fence.generation,
+            pending,
+        });
 
         return pending;
     }
@@ -812,13 +1197,14 @@ export class Workspace {
     }
 
     #remoteFileList(fence: RemoteReadFence): Promise<FileListing> {
-        const { cwd, providerToken, access } = fence;
+        const { cwd, providerToken, generation, access } = fence;
         const kept = this.#remoteFiles.get(cwd);
         const now = Date.now();
 
         if (
             kept !== undefined &&
             kept.providerToken === providerToken &&
+            kept.generation === generation &&
             now - kept.at < kept.freshFor
         ) {
             return kept.listing;
@@ -828,11 +1214,13 @@ export class Workspace {
             at: number;
             freshFor: number;
             providerToken: symbol;
+            generation: string;
             listing: Promise<FileListing>;
         } = {
             at: now,
             freshFor: Number.POSITIVE_INFINITY,
             providerToken,
+            generation,
             listing: access
                 .listFiles()
                 .then(({ files, truncated }) => buildRemoteFileListing(files, truncated))
@@ -963,16 +1351,179 @@ export class Workspace {
     }
 
     /**
+     * Bounded preflight for switching an eligible idle remote session to an existing local branch.
+     * Pins `cwd`, `generation`, `repoId`, current `HEAD`, and the target branch commit.
+     */
+    async preflightRemoteSwitchBranch(
+        id: ConversationId,
+        user: User,
+        nameInput: unknown,
+    ): Promise<RemoteSwitchBranchPreflight> {
+        const cwd = this.#app.cwdOf(id);
+
+        if (this.#app.workspaceScheme(cwd) === undefined) {
+            throw new HttpError(400, "Branch preflight is only used for remote workspaces.");
+        }
+
+        const name = typeof nameInput === "string" ? nameInput.trim() : "";
+
+        if (name === "") {
+            throw new HttpError(400, "Choose a local branch to switch to.");
+        }
+
+        const fence = await this.#requireRemoteWrite(id, user, "switchLocalBranch", "switch");
+        let preflight: WorkspaceGitSwitchBranchPreflight;
+
+        try {
+            preflight = await fence.access.gitSwitchBranchPreflight!(name);
+        } catch (error) {
+            fence.assertCurrent();
+
+            throw mapWorkspaceAccessError(error, "switch");
+        }
+
+        fence.assertCurrent();
+        this.#assertRemoteIdle(id, "switch");
+
+        if (!preflight.supported || preflight.pin === undefined) {
+            return {
+                supported: false,
+                ...(preflight.reason === undefined ? {} : { reason: preflight.reason }),
+                name: preflight.name,
+                ...(preflight.currentHead === undefined
+                    ? {}
+                    : { currentHead: preflight.currentHead }),
+            };
+        }
+
+        return {
+            supported: true,
+            name: preflight.name,
+            ...(preflight.currentHead === undefined ? {} : { currentHead: preflight.currentHead }),
+            ...(preflight.targetCommit === undefined
+                ? {}
+                : { targetCommit: preflight.targetCommit }),
+            ...(preflight.targetSubject === undefined
+                ? {}
+                : { targetSubject: preflight.targetSubject }),
+            ...(preflight.changedCount === undefined
+                ? {}
+                : { changedCount: preflight.changedCount }),
+            pin: {
+                ...preflight.pin,
+                cwd: fence.cwd,
+                generation: fence.generation,
+            },
+        };
+    }
+
+    /**
      * Switch a session's folder to another branch: one there already, a new one from what is checked out (`create`),
-     * or a new one following a remote branch (`track`). It changes the files under Pi, so as with moving the session to
-     * another folder it takes the right to drive, someone not invited to one session only, and Pi not working; Pi is
-     * told with its next message.
+     * or a new one following a remote branch (`track`). For remote workspaces, only switching to an existing local
+     * branch with a fresh pinned preflight confirmation is permitted, and only for the idle live owner/driver.
      */
     async switchBranch(
         id: ConversationId,
         user: User,
-        request: { name?: unknown; create?: unknown; track?: unknown },
+        request: { name?: unknown; create?: unknown; track?: unknown; confirm?: unknown },
     ): Promise<{ branch: string }> {
+        const cwd = this.#app.cwdOf(id);
+
+        if (this.#app.workspaceScheme(cwd) !== undefined) {
+            if (request.create === true) {
+                throw new HttpError(
+                    400,
+                    "Creating a new branch is not supported in remote workspaces.",
+                );
+            }
+
+            if (request.track !== undefined) {
+                throw new HttpError(
+                    400,
+                    "Tracking a remote branch is not supported in remote workspaces.",
+                );
+            }
+
+            const name = typeof request.name === "string" ? request.name.trim() : "";
+
+            if (name === "") {
+                throw new HttpError(400, "Choose an existing local branch to switch to.");
+            }
+
+            const fence = await this.#requireRemoteWrite(id, user, "switchLocalBranch", "switch");
+            const confirm = parseRemoteSwitchBranchConfirm(request.confirm, name);
+
+            if (confirm.cwd !== fence.cwd) {
+                this.#invalidateRemoteCaches(fence.cwd);
+
+                throw new HttpError(
+                    409,
+                    "This session moved to a different folder. Refresh and confirm again.",
+                );
+            }
+
+            if (confirm.generation !== fence.generation) {
+                this.#invalidateRemoteCaches(fence.cwd);
+
+                throw new HttpError(
+                    409,
+                    "The remote machine configuration or trust state changed. Refresh and confirm again.",
+                );
+            }
+
+            const result = await this.#withRemoteMutationLock(id, fence.cwd, async () => {
+                // Recheck driver and idle right after acquiring lock.
+                await this.#app.requireDriver(id, fence.liveUser);
+                this.#assertRemoteIdle(id, "switch");
+                fence.assertCurrent();
+
+                try {
+                    return await fence.access.gitSwitchLocalBranch!({
+                        pin: {
+                            repoId: confirm.repoId,
+                            headRef: confirm.headRef,
+                            headSha: confirm.headSha,
+                            branch: confirm.branch,
+                            targetCommit: confirm.targetCommit,
+                        },
+                        beforeDispatch: () => {
+                            fence.assertCurrent();
+                            this.#assertRemoteIdle(id, "switch");
+                        },
+                    });
+                } catch (error) {
+                    if (error instanceof HttpError) {
+                        throw error;
+                    }
+
+                    throw mapWorkspaceAccessError(error, "switch");
+                } finally {
+                    this.#invalidateRemoteCaches(fence.cwd);
+                    this.#forgetChanges(id);
+                }
+            });
+
+            if (fence.isCurrent()) {
+                this.#remoteHeads.set(`${id}:${fence.cwd}`, {
+                    head: result.head,
+                    at: Date.now(),
+                    providerToken: fence.providerToken,
+                    generation: fence.generation,
+                });
+            }
+
+            this.#app.refreshViews();
+
+            const from =
+                result.previousBranch !== undefined ? ` from ${result.previousBranch}` : "";
+            const what = `switched the branch${from} to ${result.branch}`;
+
+            await this.#app.commands.note(id, fence.liveUser, what);
+            await this.#app.collab.activity(id, fence.liveUser, what);
+
+            return { branch: result.branch };
+        }
+
         this.#app.requireSee(user, id);
         this.requireLocal(id);
         this.#app.requireSteerIn(id, user);
@@ -986,7 +1537,6 @@ export class Workspace {
         const track = typeof request.track === "string" ? request.track : undefined;
         const name =
             typeof request.name === "string" ? request.name.trim() : track && localName(track);
-        const cwd = this.#app.cwdOf(id);
 
         if (track !== undefined && !(await isRemoteBranch(cwd, track))) {
             throw new HttpError(400, `${track} is not a remote branch here.`);
@@ -1308,10 +1858,137 @@ export class Workspace {
     }
 
     /**
+     * Bounded preflight for reverting one changed file in an eligible idle remote session.
+     * Pins `cwd`, `generation`, `repoId`, `HEAD`, and exact file identity before owner confirmation.
+     */
+    async preflightRemoteRevert(
+        id: ConversationId,
+        user: User,
+        path: string,
+    ): Promise<RemoteRevertPreflight> {
+        const cwd = this.#app.cwdOf(id);
+
+        if (this.#app.workspaceScheme(cwd) === undefined) {
+            throw new HttpError(400, "Revert preflight is only used for remote workspaces.");
+        }
+
+        const fence = await this.#requireRemoteWrite(id, user, "revertChange", "revert");
+        let preflight: WorkspaceGitRevertPreflight;
+
+        try {
+            preflight = await fence.access.gitRevertPreflight!(path);
+        } catch (error) {
+            fence.assertCurrent();
+
+            throw mapWorkspaceAccessError(error, "revert");
+        }
+
+        fence.assertCurrent();
+        this.#assertRemoteIdle(id, "revert");
+
+        if (!preflight.supported || preflight.pin === undefined) {
+            return {
+                supported: false,
+                ...(preflight.reason === undefined ? {} : { reason: preflight.reason }),
+                path: preflight.path,
+                ...(preflight.kind === undefined ? {} : { kind: preflight.kind }),
+                ...(preflight.head === undefined ? {} : { head: preflight.head }),
+            };
+        }
+
+        return {
+            supported: true,
+            path: preflight.path,
+            ...(preflight.kind === undefined ? {} : { kind: preflight.kind }),
+            ...(preflight.head === undefined ? {} : { head: preflight.head }),
+            pin: {
+                ...preflight.pin,
+                cwd: fence.cwd,
+                generation: fence.generation,
+            },
+        };
+    }
+
+    /**
      * Undo the uncommitted changes to one file of a session's repository. It changes files under Pi, so it takes the
      * right to drive and waits until Pi is not working; Pi is told, with its next message.
+     * For remote workspaces, strictly requires live owner/driver, idle session, opted-in provider, and a fresh
+     * pinned preflight confirmation for a tracked regular file in HEAD (deleting untracked/new files is refused).
      */
-    async revertChange(id: ConversationId, user: User, path: string): Promise<void> {
+    async revertChange(
+        id: ConversationId,
+        user: User,
+        path: string,
+        confirm?: unknown,
+    ): Promise<void> {
+        const cwd = this.#app.cwdOf(id);
+
+        if (this.#app.workspaceScheme(cwd) !== undefined) {
+            const fence = await this.#requireRemoteWrite(id, user, "revertChange", "revert");
+            const pin = parseRemoteRevertConfirm(confirm, path);
+
+            if (pin.cwd !== fence.cwd) {
+                this.#invalidateRemoteCaches(fence.cwd);
+
+                throw new HttpError(
+                    409,
+                    "This session moved to a different folder. Refresh and confirm again.",
+                );
+            }
+
+            if (pin.generation !== fence.generation) {
+                this.#invalidateRemoteCaches(fence.cwd);
+
+                throw new HttpError(
+                    409,
+                    "The remote machine configuration or trust state changed. Refresh and confirm again.",
+                );
+            }
+
+            const result = await this.#withRemoteMutationLock(id, fence.cwd, async () => {
+                await this.#app.requireDriver(id, fence.liveUser);
+                this.#assertRemoteIdle(id, "revert");
+                fence.assertCurrent();
+
+                try {
+                    return await fence.access.gitRevertChange!({
+                        pin: {
+                            repoId: pin.repoId,
+                            headRef: pin.headRef,
+                            headSha: pin.headSha,
+                            path: pin.path,
+                            statusCode: pin.statusCode,
+                            kind: pin.kind,
+                            headBlob: pin.headBlob,
+                            indexBlob: pin.indexBlob,
+                            worktreeVersion: pin.worktreeVersion,
+                            worktreeSha256: pin.worktreeSha256,
+                        },
+                        beforeDispatch: () => {
+                            fence.assertCurrent();
+                            this.#assertRemoteIdle(id, "revert");
+                        },
+                    });
+                } catch (error) {
+                    if (error instanceof HttpError) {
+                        throw error;
+                    }
+
+                    throw mapWorkspaceAccessError(error, "revert");
+                } finally {
+                    this.#invalidateRemoteCaches(fence.cwd);
+                    this.#forgetChanges(id);
+                }
+            });
+
+            const what = `undid the uncommitted changes to ${result.path}`;
+
+            await this.#app.commands.note(id, fence.liveUser, what);
+            await this.#app.collab.activity(id, fence.liveUser, what);
+
+            return;
+        }
+
         this.#app.requireSee(user, id);
         this.requireLocal(id);
         await this.#app.requireDriver(id, user);
@@ -1346,7 +2023,11 @@ export class Workspace {
             const underWay = this.#remoteChangesUnderWay.get(key);
             let pending: Promise<Changes>;
 
-            if (underWay !== undefined && underWay.providerToken === fence.providerToken) {
+            if (
+                underWay !== undefined &&
+                underWay.providerToken === fence.providerToken &&
+                underWay.generation === fence.generation
+            ) {
                 pending = underWay.pending;
             } else {
                 const created = (async (): Promise<Changes> => {
@@ -1425,6 +2106,7 @@ export class Workspace {
 
                 this.#remoteChangesUnderWay.set(key, {
                     providerToken: fence.providerToken,
+                    generation: fence.generation,
                     pending: created,
                 });
                 pending = created;
