@@ -37,7 +37,7 @@ import {
     type TerminalOpenResult,
 } from "../src/server/extensions/remote-machines/terminal-route.ts";
 import type { ExtensionWeb, WebHandler } from "../src/server/host.ts";
-import { WorkspaceAccessError } from "../src/server/workspace-access.ts";
+import { WorkspaceAccessError, noClobberLinkArgv } from "../src/server/workspace-access.ts";
 
 const DUMMY_PUBKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyDataForWorkspaceRaceTest";
 const HOST_PLATFORM: "linux" | "darwin" | "android" =
@@ -420,6 +420,21 @@ function countGitSubcommand(
     ).length;
 }
 
+function isUploadPublishArgv(
+    argv: readonly string[],
+    platform: "linux" | "darwin" | "android",
+): boolean {
+    const expected = noClobberLinkArgv(platform, "/src", "/dst");
+
+    if (expected === undefined) {
+        return false;
+    }
+
+    const prefix = expected.slice(0, -2);
+
+    return argv.length === expected.length && prefix.every((token, index) => argv[index] === token);
+}
+
 after(() => {
     cleanUp();
 });
@@ -776,7 +791,7 @@ test(
 
             assert.equal(fx.runtime.hasBusySession("machine-a"), false);
 
-            // --- Ordering 1b: Upload latched at final publish (`ln`) -> terminal open rejected ---
+            // --- Ordering 1b: Upload latched at final publish (`ln -P -T --` / `/bin/link`) -> terminal open rejected ---
             const gen2 = fx.app.workspaceGeneration(fx.cwdA);
 
             assert.ok(gen2 !== undefined);
@@ -784,7 +799,7 @@ test(
             const publishLatch = makeLatch();
 
             fx.envHooks.exec = async (machineId, argv) => {
-                if (machineId === "machine-a" && (argv[0] === "ln" || argv[0] === "/bin/ln")) {
+                if (machineId === "machine-a" && isUploadPublishArgv(argv, HOST_PLATFORM)) {
                     publishLatch.enter();
                     await publishLatch.wait();
                 }
@@ -1581,6 +1596,77 @@ test(
         } finally {
             fx.app.requireDriver = origRequireDriver;
             await fx.dispose();
+        }
+    },
+);
+
+test(
+    "(g) upload publish latch matcher matches platform no-clobber link argv including Darwin /bin/link",
+    { timeout: 10_000 },
+    async () => {
+        const stagePath = "/repo/.pi-pocket-uploads/session-1/.staging-1/publish.txt";
+        const destPath = "/repo/.pi-pocket-uploads/session-1/publish.txt";
+        const darwinPublish = noClobberLinkArgv("darwin", stagePath, destPath);
+        const linuxPublish = noClobberLinkArgv("linux", stagePath, destPath);
+        const androidPublish = noClobberLinkArgv("android", stagePath, destPath);
+
+        assert.deepEqual(darwinPublish, ["/bin/link", stagePath, destPath]);
+        assert.deepEqual(linuxPublish, ["ln", "-P", "-T", "--", stagePath, destPath]);
+        assert.deepEqual(androidPublish, ["ln", "-P", "-T", "--", stagePath, destPath]);
+
+        assert.equal(isUploadPublishArgv(darwinPublish, "darwin"), true);
+        assert.equal(isUploadPublishArgv(linuxPublish, "linux"), true);
+        assert.equal(isUploadPublishArgv(androidPublish, "android"), true);
+
+        // Must reject cross-platform argv, non-publish helpers, and legacy/invalid link forms.
+        assert.equal(isUploadPublishArgv(linuxPublish, "darwin"), false);
+        assert.equal(isUploadPublishArgv(darwinPublish, "linux"), false);
+        assert.equal(isUploadPublishArgv(["/bin/ln", stagePath, destPath], "darwin"), false);
+        assert.equal(
+            isUploadPublishArgv(["/bin/link", "--", stagePath, destPath], "darwin"),
+            false,
+        );
+        assert.equal(isUploadPublishArgv(["/bin/chmod", "--", "0600", stagePath], "darwin"), false);
+        assert.equal(
+            isUploadPublishArgv(["/bin/rmdir", "--", "/repo/.staging-1"], "darwin"),
+            false,
+        );
+        assert.equal(isUploadPublishArgv(["chmod", "--", "0600", stagePath], "linux"), false);
+
+        // Deterministically verify a Darwin publish helper sequence hits the latch before finishing.
+        const publishLatch = makeLatch();
+        const darwinSequence: readonly (readonly string[])[] = [
+            ["/usr/bin/id", "-u"],
+            ["/bin/mkdir", "-m", "0700", "--", "/repo/.pi-pocket-uploads/session-1"],
+            [
+                "/usr/bin/stat",
+                "-f",
+                "%d:%i:%Xp:%u:%z:%l",
+                "--",
+                "/repo/.pi-pocket-uploads/session-1",
+            ],
+            ["/bin/chmod", "--", "0600", stagePath],
+            darwinPublish,
+            ["/bin/rmdir", "--", "/repo/.pi-pocket-uploads/session-1/.staging-1"],
+        ];
+        let latchedArgv: readonly string[] | undefined;
+
+        const simulatedUpload = (async () => {
+            for (const argv of darwinSequence) {
+                if (isUploadPublishArgv(argv, "darwin")) {
+                    latchedArgv = argv;
+                    publishLatch.enter();
+                    await publishLatch.wait();
+                }
+            }
+        })();
+
+        try {
+            await awaitLatchOrFailure(publishLatch, simulatedUpload, "darwin upload publish");
+            assert.deepEqual(latchedArgv, darwinPublish);
+        } finally {
+            publishLatch.release();
+            await simulatedUpload;
         }
     },
 );
