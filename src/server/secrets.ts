@@ -531,8 +531,16 @@ export class CoreSecrets {
         }
 
         const pathApi = remote.style === "win32" ? win32 : posix;
+        const targets =
+            tool === "remote_mcp" &&
+            args.action === "call" &&
+            args.arguments !== null &&
+            typeof args.arguments === "object" &&
+            !Array.isArray(args.arguments)
+                ? [...paths(args), ...nestedPaths(args.arguments as Record<string, unknown>)]
+                : paths(args);
 
-        for (const target of paths(args)) {
+        for (const target of targets) {
             const expanded = expandRemoteHome(target, remote.style);
             const resolved = pathApi.resolve(remote.cwd, expanded);
             const why = this.#protectedRemote(resolved, isEnvFile, remote.style);
@@ -828,6 +836,46 @@ function paths(args: Record<string, unknown>): string[] {
     }
 
     return out.filter((each) => each !== "");
+}
+
+const NESTED_PATH_KEY =
+    /^(path|file|filePath|filepath|filename|from|source|target|uri|paths|files)$/i;
+
+/** Recursively collect path-like strings nested inside `remote_mcp` `arguments` (bounded depth). */
+function nestedPaths(root: Record<string, unknown>, maxDepth = 6): string[] {
+    const out: string[] = [];
+
+    const walk = (value: unknown, depth: number, inPathKey: boolean): void => {
+        if (depth > maxDepth || value === null || value === undefined) {
+            return;
+        }
+
+        if (typeof value === "string") {
+            if (inPathKey && value !== "") {
+                out.push(value);
+            }
+
+            return;
+        }
+
+        if (Array.isArray(value)) {
+            for (const each of value) {
+                walk(each, depth + 1, inPathKey);
+            }
+
+            return;
+        }
+
+        if (typeof value === "object") {
+            for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
+                walk(nested, depth + 1, NESTED_PATH_KEY.test(key));
+            }
+        }
+    };
+
+    walk(root, 0, false);
+
+    return out;
 }
 
 /** Every key and token in Pi's `auth.json`, by provider. */

@@ -20,6 +20,7 @@ import {
     HostKeyUnknownError,
     isConnectionLost,
     nodePlatform,
+    openProcess as piEnvOpenProcess,
     packagedDaemon,
     RemoteError,
     RemoteExecutionEnv,
@@ -89,6 +90,24 @@ export type MachineEntry = ManagedMachineEntry | UserConfigMachineEntry;
 
 export type DisconnectReason = "closed by the app" | "lost" | "removed" | "turned off";
 
+/** Narrow stdio process-open options over an existing SSH `pi-env` daemon (no custom env/shell). */
+export interface RemoteProcessOpenOptions {
+    readonly cwd: string;
+    readonly argv: readonly string[];
+    readonly onStdout: (bytes: Uint8Array) => void;
+    readonly onStderr?: (bytes: Uint8Array) => void;
+    readonly signal?: AbortSignal;
+}
+
+/** Handle to one remote stdio process started through `pi-env` `openProcess`. */
+export interface RemoteProcessHandle {
+    readonly pid: number;
+    readonly exited: Promise<number>;
+    write(data: Uint8Array | string): void;
+    closeStdin(): void;
+    close(): void;
+}
+
 /** Optional dependency overrides used by local unit tests (production uses `@earendil-works/pi-env`). */
 export interface MachineConnectionsDeps {
     readonly detectPlatform: (target: SshTarget) => Promise<RemotePlatform>;
@@ -108,6 +127,10 @@ export interface MachineConnectionsDeps {
         readonly token: string;
         readonly events: TransportEvents;
     }) => Transport;
+    readonly openProcess?: (
+        id: string,
+        options: RemoteProcessOpenOptions,
+    ) => Promise<RemoteProcessHandle>;
 }
 
 export interface MachineConnectionsOptions {
@@ -846,6 +869,7 @@ export class MachineConnections {
     readonly #entryRevision = new Map<string, number>();
     readonly #trustRevision = new Map<string, number>();
     readonly #slots = new Map<string, ConnectionSlot>();
+    readonly #activeProcesses = new Map<string, Set<RemoteProcessHandle>>();
     /**
      * Changed-key latches keyed ONLY by the affected machine id whose pin in `known_hosts`
      * changed. Dependent destinations inherit the block dynamically through `#changedHostKeyErrorForRoute`.
@@ -879,6 +903,9 @@ export class MachineConnections {
             ...(options.deps?.createTransport === undefined
                 ? {}
                 : { createTransport: options.deps.createTransport }),
+            ...(options.deps?.openProcess === undefined
+                ? {}
+                : { openProcess: options.deps.openProcess }),
         };
         this.#ssh = options.ssh;
         this.#onLog = options.onLog;
@@ -1133,6 +1160,176 @@ export class MachineConnections {
             id: `pocket-remote:${id}`,
             cwd: remotePath,
         });
+    }
+
+    /**
+     * Start one direct-argv stdio program on remote machine `id` over `@earendil-works/pi-env`'s
+     * `openProcess`, failing closed when the machine is disabled/untrusted/changed or the remote
+     * daemon lacks the `process` feature. Never injects host `commandEnv` or falls back to local
+     * process spawning.
+     */
+    async openProcess(id: string, options: RemoteProcessOpenOptions): Promise<RemoteProcessHandle> {
+        options.signal?.throwIfAborted();
+        const { snapshot } = this.#assertConnectAllowed(id);
+
+        if (options.argv.length === 0) {
+            throw new RemoteError({
+                code: "invalid_argument",
+                message: "Remote process argv must not be empty.",
+            });
+        }
+
+        let proc: RemoteProcessHandle;
+
+        if (this.#deps.openProcess !== undefined) {
+            const opened = this.#deps.openProcess(id, options);
+
+            if (options.signal === undefined) {
+                proc = await opened;
+            } else {
+                try {
+                    proc = await raceSignal(opened, options.signal);
+                } catch (error) {
+                    void opened
+                        .then((lateProc) => {
+                            lateProc.exited.catch(() => {});
+                            lateProc.close();
+                        })
+                        .catch(() => {});
+
+                    throw error;
+                }
+            }
+        } else {
+            const guarded = this.#guardedConnection(id);
+            const info = await guarded.info(options.signal);
+
+            options.signal?.throwIfAborted();
+
+            const pinnedSlot = this.#slots.get(id);
+
+            if (pinnedSlot === undefined || this.#isObsoleteOrDisabled(id, snapshot)) {
+                this.#assertConnectAllowed(id, { expectedSnapshot: snapshot });
+
+                throw new RemoteError({
+                    code: "spawn_error",
+                    message: `Connection for remote machine "${id}" was closed or reconfigured.`,
+                    lost: true,
+                });
+            }
+
+            if (!Array.isArray(info.features) || !info.features.includes("process")) {
+                throw new RemoteError({
+                    code: "not_supported",
+                    message:
+                        "The remote pi-env daemon does not support stdio process pipes; update the remote daemon.",
+                });
+            }
+
+            const opened = piEnvOpenProcess(pinnedSlot.connection, {
+                cwd: options.cwd,
+                argv: [...options.argv],
+                onStdout: options.onStdout,
+                ...(options.onStderr === undefined ? {} : { onStderr: options.onStderr }),
+            });
+
+            if (options.signal === undefined) {
+                proc = await opened;
+            } else {
+                const signal = options.signal;
+
+                try {
+                    proc = await raceSignal(opened, signal);
+                } catch (error) {
+                    void opened
+                        .then((lateProc) => {
+                            lateProc.exited.catch(() => {});
+                            lateProc.close();
+                        })
+                        .catch(() => {});
+
+                    throw error;
+                }
+            }
+
+            if (this.#slots.get(id) !== pinnedSlot) {
+                proc.exited.catch(() => {});
+                proc.close();
+
+                throw new RemoteError({
+                    code: "spawn_error",
+                    message: `Connection for remote machine "${id}" was closed or reconfigured.`,
+                    lost: true,
+                });
+            }
+        }
+
+        if (options.signal?.aborted || this.#isObsoleteOrDisabled(id, snapshot)) {
+            proc.exited.catch(() => {});
+            proc.close();
+            options.signal?.throwIfAborted();
+            this.#assertConnectAllowed(id, { expectedSnapshot: snapshot });
+
+            throw new RemoteError({
+                code: "spawn_error",
+                message: `Connection for remote machine "${id}" was closed or reconfigured.`,
+                lost: true,
+            });
+        }
+
+        let tracked = this.#activeProcesses.get(id);
+
+        if (tracked === undefined) {
+            tracked = new Set();
+            this.#activeProcesses.set(id, tracked);
+        }
+
+        tracked.add(proc);
+        void proc.exited
+            .catch(() => {})
+            .finally(() => {
+                const set = this.#activeProcesses.get(id);
+
+                set?.delete(proc);
+
+                if (set !== undefined && set.size === 0) {
+                    this.#activeProcesses.delete(id);
+                }
+            });
+
+        return proc;
+    }
+
+    #closeTrackedProcesses(id?: string): void {
+        if (id !== undefined) {
+            const tracked = this.#activeProcesses.get(id);
+
+            if (tracked !== undefined) {
+                for (const proc of [...tracked]) {
+                    try {
+                        proc.close();
+                    } catch {
+                        // Ignore close races during teardown.
+                    }
+                }
+
+                this.#activeProcesses.delete(id);
+            }
+
+            return;
+        }
+
+        for (const tracked of this.#activeProcesses.values()) {
+            for (const proc of [...tracked]) {
+                try {
+                    proc.close();
+                } catch {
+                    // Ignore close races during teardown.
+                }
+            }
+        }
+
+        this.#activeProcesses.clear();
     }
 
     /**
@@ -1472,6 +1669,8 @@ export class MachineConnections {
     /** Close one machine's connection, or every open connection when `id` is omitted. */
     close(id?: string, reason: DisconnectReason = "closed by the app"): void {
         if (id !== undefined) {
+            this.#entryRevision.set(id, (this.#entryRevision.get(id) ?? 0) + 1);
+            this.#closeTrackedProcesses(id);
             const slot = this.#slots.get(id);
 
             if (slot !== undefined) {
@@ -1487,6 +1686,7 @@ export class MachineConnections {
         }
 
         this.#globalEpoch += 1;
+        this.#closeTrackedProcesses();
 
         for (const slot of this.#slots.values()) {
             if (slot.activeTransport !== undefined) {

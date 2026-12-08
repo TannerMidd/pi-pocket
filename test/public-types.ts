@@ -98,7 +98,9 @@ type Internal =
     | "isPeerOriginConversation"
     | "assertPeerOriginModelAllowed"
     | "isOwnerOnlyGuardConversation"
-    | "workspacePolicyChanged";
+    | "workspacePolicyChanged"
+    | "resolveSshToolAuthority"
+    | "onOwnerAuthChanged";
 
 type PublicHost = Pick<PocketHost, keyof Host>;
 

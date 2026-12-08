@@ -7,6 +7,7 @@
  * `alerts.ts`, provider sign-ins in `providers.ts`, and each conversation's shared live view in `room.ts`.
  */
 import { type ManagedFolderProof, ManagedStorage } from "./managed-storage.ts";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { cpus, homedir, hostname, loadavg } from "node:os";
@@ -1464,7 +1465,18 @@ export class PocketApp {
                                 this.isIsolatedWorkspace(cwd) ||
                                 this.isIsolatedConversation(api.conversationId)
                             ) {
-                                const block = isolatedToolBlock(call.name, call.arguments);
+                                const activeScheme = this.workspaceScheme(cwd);
+                                const activeSsh =
+                                    activeScheme === "ssh" && this.#workspaceProviders.has("ssh")
+                                        ? "ssh"
+                                        : undefined;
+                                const block = isolatedToolBlock(
+                                    call.name,
+                                    call.arguments,
+                                    activeSsh === undefined
+                                        ? undefined
+                                        : { workspaceScheme: activeSsh },
+                                );
 
                                 if (block !== undefined) {
                                     return { block };
@@ -4206,6 +4218,180 @@ export class PocketApp {
             this.maySteerConversation(id, person)
             ? person
             : undefined;
+    }
+
+    /**
+     * Positive live unscoped-owner authority check for SSH tool execution (`remote-machines`
+     * `beforeTool` and `remote_mcp`). Inspects active `LiveDoc.run.inputs` first so a stale
+     * session author can never mask an unattributed, guest, scoped, or peer active input, while
+     * preserving legitimate owner turns, owner subagents, and owner continuations.
+     */
+    async resolveSshToolAuthority(
+        id: ConversationId,
+        hookContext?: Context,
+    ): Promise<
+        | {
+              readonly ok: true;
+              readonly ownerId: string;
+              readonly ownerName: string;
+              readonly ownerGeneration: string;
+              readonly providerToken: symbol;
+              readonly cwd: string;
+              readonly rootCwd: string;
+              readonly runTaskId: string;
+          }
+        | {
+              readonly ok: false;
+              readonly reason: string;
+          }
+    > {
+        const ctx = hookContext ?? context;
+        const root = this.rootOf(id);
+        const meta = this.sessionMeta(root);
+
+        if (meta === undefined) {
+            return { ok: false, reason: "This remote SSH session no longer exists." };
+        }
+
+        if (meta.pip !== undefined) {
+            return { ok: false, reason: "SSH remote tools are not available in PiP sessions." };
+        }
+
+        if (this.isPeerOriginConversation(id)) {
+            return {
+                ok: false,
+                reason: "SSH remote tools are not available in peer-origin sessions.",
+            };
+        }
+
+        const agent = await this.harness.snapshot(AgentDoc, id, ctx);
+        const cwd = agent?.cwd ?? this.cwdOf(id);
+        const rootAgent = root === id ? agent : await this.harness.snapshot(AgentDoc, root, ctx);
+        const rootCwd = root === id ? cwd : (rootAgent?.cwd ?? this.cwdOf(root));
+
+        if (this.workspaceScheme(cwd) !== "ssh" || this.workspaceScheme(rootCwd) !== "ssh") {
+            return {
+                ok: false,
+                reason: "This tool is only available inside an SSH remote session.",
+            };
+        }
+
+        const boundary = workspaceBoundary(cwd);
+        const rootBoundary = workspaceBoundary(rootCwd);
+
+        if (boundary === undefined || boundary !== rootBoundary) {
+            return {
+                ok: false,
+                reason: "SSH remote tool boundary does not match the session's root machine.",
+            };
+        }
+
+        const providerToken = this.workspaceProviderToken(cwd);
+
+        if (providerToken === undefined) {
+            return {
+                ok: false,
+                reason: "The SSH remote machines provider is not active.",
+            };
+        }
+
+        if (this.attribution.activeExclusivePeerRun(id) !== undefined) {
+            return {
+                ok: false,
+                reason: "Peer-requested turns cannot authorize SSH remote tools.",
+            };
+        }
+
+        const live = await this.harness.snapshot(LiveDoc, id, ctx);
+
+        if (live?.run === undefined) {
+            return {
+                ok: false,
+                reason: "No active authorized owner run was found for this SSH remote session.",
+            };
+        }
+
+        const inputs = live.run.inputs ?? [];
+
+        if (inputs.length === 0) {
+            return {
+                ok: false,
+                reason: "No attributed active owner input was found for this SSH remote session.",
+            };
+        }
+
+        let activeOwner: User | undefined;
+
+        for (const subId of inputs) {
+            const subNum = Number(subId);
+            const requestId =
+                this.attribution.requestIdOf(subNum) ??
+                (await (await this.harness.submission(subId, ctx))?.status(ctx))?.requestId;
+            const person = requestPerson(requestId);
+
+            if (person === undefined) {
+                return {
+                    ok: false,
+                    reason: "An unattributed input cannot authorize SSH remote tool execution.",
+                };
+            }
+
+            if (person.peer === true) {
+                return {
+                    ok: false,
+                    reason: "Peer-requested turns cannot authorize SSH remote tool execution.",
+                };
+            }
+
+            const candidate = this.config.userById(person.userId);
+
+            if (
+                candidate === undefined ||
+                candidate.role !== "owner" ||
+                candidate.sessions !== undefined ||
+                this.steeringUser(id, candidate.id) === undefined
+            ) {
+                return {
+                    ok: false,
+                    reason: "Only the live unscoped owner can authorize SSH remote tool execution.",
+                };
+            }
+
+            activeOwner = candidate;
+        }
+
+        if (activeOwner === undefined) {
+            return {
+                ok: false,
+                reason: "No active authorized owner requester was found for this SSH remote session.",
+            };
+        }
+
+        const currentRequester = this.attribution.requesterOf(id);
+
+        if (isPeerPrincipalId(currentRequester)) {
+            return {
+                ok: false,
+                reason: "Peer-requested turns cannot authorize SSH remote tool execution.",
+            };
+        }
+
+        const ownerGeneration = createHash("sha256")
+            .update(
+                `${activeOwner.id}\0${activeOwner.role}\0${activeOwner.tokenHash}\0${activeOwner.sessions === undefined ? "unscoped" : activeOwner.sessions.join(",")}`,
+            )
+            .digest("hex");
+
+        return {
+            ok: true,
+            ownerId: activeOwner.id,
+            ownerName: activeOwner.name,
+            ownerGeneration,
+            providerToken,
+            cwd,
+            rootCwd,
+            runTaskId: String(live.run.taskId),
+        };
     }
 
     /**

@@ -14,8 +14,67 @@ import { checkDisplayName, readPrivateJsonSync, SerialQueue, writePrivateFile } 
 /** Maximum number of stored remote machines. */
 export const MAX_MACHINES = 50;
 
+/** Maximum number of owner-configured machine-local MCP servers per remote machine. */
+export const MAX_MCP_SERVERS_PER_MACHINE = 16;
+
+/** Pattern every remote MCP server identifier must match within a machine. */
+export const MCP_SERVER_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+
+/** Maximum length of a remote MCP executable path or program name. */
+export const MAX_MCP_COMMAND_CHARS = 512;
+
+/** Maximum number of explicit argv arguments per remote MCP server. */
+export const MAX_MCP_ARGS = 32;
+
+/** Maximum length of a single argv argument for a remote MCP server. */
+export const MAX_MCP_ARG_CHARS = 1_024;
+
+/** Maximum combined character length of command + args for a remote MCP server. */
+export const MAX_MCP_TOTAL_ARGV_CHARS = 8_192;
+
+/** Clear owner warning presented wherever remote MCP servers are listed or configured. */
+export const REMOTE_MCP_OWNER_WARNING =
+    "Each configured remote MCP server runs as code under your remote SSH account when Pi calls it. Only add executables and arguments you trust on that machine.";
+
 /** Control characters and Unicode line/paragraph separators refused in stored platform strings. */
 const CONTROL_CHARS = /[\p{Cc}\u2028\u2029]/u;
+
+/** Control characters, bidi controls, and Unicode line/paragraph separators refused in MCP argv. */
+const UNSAFE_MCP_CHARS = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u;
+
+/** Strict allow-list of keys accepted for a machine-local remote MCP server entry. */
+const ALLOWED_MCP_SERVER_KEYS: ReadonlySet<string> = new Set([
+    "id",
+    "name",
+    "command",
+    "args",
+    "enabled",
+]);
+
+/** Stored owner-curated machine-local MCP stdio server entry. */
+export interface StoredMcpServer {
+    readonly id: string;
+    readonly name: string;
+    readonly command: string;
+    readonly args: readonly string[];
+    readonly enabled: boolean;
+}
+
+export interface AddMcpServerInput {
+    readonly id: unknown;
+    readonly name?: unknown;
+    readonly command: unknown;
+    readonly args?: unknown;
+    readonly enabled?: unknown;
+}
+
+export interface UpdateMcpServerPatch {
+    readonly id?: unknown;
+    readonly name?: unknown;
+    readonly command?: unknown;
+    readonly args?: unknown;
+    readonly enabled?: unknown;
+}
 
 export type MachineMode = "managed" | "user-config";
 
@@ -51,6 +110,7 @@ export interface StoredMachine {
     readonly addedAt: number;
     readonly platform?: StoredMachinePlatform;
     readonly testedAt?: number;
+    readonly mcpServers?: readonly StoredMcpServer[];
 }
 
 export interface AddMachineInput {
@@ -211,6 +271,137 @@ function normalizePlatform(value: unknown, allowWindowsAlias: boolean): StoredMa
     };
 }
 
+function assertAllowedMcpKeys(record: Record<string, unknown>): void {
+    for (const key of Object.keys(record)) {
+        if (!ALLOWED_MCP_SERVER_KEYS.has(key)) {
+            throw new MachineRegistryError(
+                400,
+                `Unsupported remote MCP server field "${key}". Only id, name, command, args, and enabled are allowed.`,
+            );
+        }
+    }
+}
+
+function validateMcpCommand(value: unknown): string {
+    if (typeof value !== "string") {
+        throw new MachineRegistryError(400, "MCP server command must be text.");
+    }
+
+    if (value.length === 0 || value.length > MAX_MCP_COMMAND_CHARS) {
+        throw new MachineRegistryError(
+            400,
+            `MCP server command must be 1 to ${MAX_MCP_COMMAND_CHARS} characters.`,
+        );
+    }
+
+    if (UNSAFE_MCP_CHARS.test(value)) {
+        throw new MachineRegistryError(
+            400,
+            "MCP server command cannot contain control or invisible formatting characters.",
+        );
+    }
+
+    if (/\s/.test(value)) {
+        throw new MachineRegistryError(
+            400,
+            "MCP server command must be a single executable path or program name without spaces; pass arguments separately in args.",
+        );
+    }
+
+    if (value.startsWith("-")) {
+        throw new MachineRegistryError(400, 'MCP server command cannot start with "-".');
+    }
+
+    return value;
+}
+
+function validateMcpArgs(value: unknown, commandLength: number): readonly string[] {
+    if (value === undefined) {
+        return [];
+    }
+
+    if (!Array.isArray(value)) {
+        throw new MachineRegistryError(400, "MCP server args must be an array of strings.");
+    }
+
+    if (value.length > MAX_MCP_ARGS) {
+        throw new MachineRegistryError(
+            400,
+            `MCP server args can contain at most ${MAX_MCP_ARGS} items.`,
+        );
+    }
+
+    let totalChars = commandLength;
+    const args: string[] = [];
+
+    for (let i = 0; i < value.length; i += 1) {
+        const arg = value[i];
+
+        if (typeof arg !== "string") {
+            throw new MachineRegistryError(400, `MCP server arg #${i + 1} must be text.`);
+        }
+
+        if (arg.length > MAX_MCP_ARG_CHARS) {
+            throw new MachineRegistryError(
+                400,
+                `MCP server arg #${i + 1} exceeds ${MAX_MCP_ARG_CHARS} characters.`,
+            );
+        }
+
+        if (UNSAFE_MCP_CHARS.test(arg)) {
+            throw new MachineRegistryError(
+                400,
+                `MCP server arg #${i + 1} cannot contain control, newline, or invisible formatting characters.`,
+            );
+        }
+
+        totalChars += arg.length;
+
+        if (totalChars > MAX_MCP_TOTAL_ARGV_CHARS) {
+            throw new MachineRegistryError(
+                400,
+                `MCP server command and args together exceed ${MAX_MCP_TOTAL_ARGV_CHARS} characters.`,
+            );
+        }
+
+        args.push(arg);
+    }
+
+    return args;
+}
+
+/** Validate one owner-curated machine-local MCP stdio server configuration. */
+export function validateMcpServer(raw: unknown): StoredMcpServer {
+    if (!isRecord(raw)) {
+        throw new MachineRegistryError(400, "MCP server entry must be an object.");
+    }
+
+    assertAllowedMcpKeys(raw);
+
+    if (typeof raw.id !== "string" || !MCP_SERVER_ID.test(raw.id)) {
+        throw new MachineRegistryError(
+            400,
+            "MCP server id must be 1 to 32 lowercase letters, digits, or hyphens, starting with a letter or digit.",
+        );
+    }
+
+    const name = raw.name === undefined ? raw.id : asName(raw.name);
+    const command = validateMcpCommand(raw.command);
+    const args = validateMcpArgs(raw.args, command.length);
+
+    if (raw.enabled !== undefined && typeof raw.enabled !== "boolean") {
+        throw new MachineRegistryError(400, "MCP server enabled must be true or false.");
+    }
+
+    return {
+        id: raw.id,
+        name,
+        command,
+        args,
+        enabled: raw.enabled ?? true,
+    };
+}
+
 function buildValidatedMachine(fields: {
     id: unknown;
     name: unknown;
@@ -224,6 +415,7 @@ function buildValidatedMachine(fields: {
     addedAt: number;
     platform?: StoredMachinePlatform;
     testedAt?: number;
+    mcpServers?: readonly StoredMcpServer[];
 }): StoredMachine {
     if (typeof fields.id !== "string" || !MACHINE_ID.test(fields.id)) {
         throw new MachineRegistryError(
@@ -271,6 +463,9 @@ function buildValidatedMachine(fields: {
             addedAt: fields.addedAt,
             ...(fields.platform === undefined ? {} : { platform: fields.platform }),
             ...(fields.testedAt === undefined ? {} : { testedAt: fields.testedAt }),
+            ...(fields.mcpServers === undefined || fields.mcpServers.length === 0
+                ? {}
+                : { mcpServers: fields.mcpServers }),
         };
     }
 
@@ -307,6 +502,9 @@ function buildValidatedMachine(fields: {
         addedAt: fields.addedAt,
         ...(fields.platform === undefined ? {} : { platform: fields.platform }),
         ...(fields.testedAt === undefined ? {} : { testedAt: fields.testedAt }),
+        ...(fields.mcpServers === undefined || fields.mcpServers.length === 0
+            ? {}
+            : { mcpServers: fields.mcpServers }),
     };
 }
 
@@ -441,6 +639,13 @@ export class MachineRegistry {
                 );
             }
 
+            if ("mcpServers" in input) {
+                throw new MachineRegistryError(
+                    400,
+                    "Configure remote MCP servers separately through the machine's MCP settings.",
+                );
+            }
+
             const mode = asMode(input.mode);
 
             if (input.enabled !== undefined && typeof input.enabled !== "boolean") {
@@ -497,6 +702,13 @@ export class MachineRegistry {
                 throw new MachineRegistryError(
                     400,
                     "Guest steering is not supported on SSH machines; only the owner can steer remote machines.",
+                );
+            }
+
+            if ("mcpServers" in patch) {
+                throw new MachineRegistryError(
+                    400,
+                    "Configure remote MCP servers separately through the machine's MCP settings.",
                 );
             }
 
@@ -581,6 +793,9 @@ export class MachineRegistry {
                 addedAt: existing.addedAt,
                 ...(existing.platform === undefined ? {} : { platform: existing.platform }),
                 ...(existing.testedAt === undefined ? {} : { testedAt: existing.testedAt }),
+                ...(existing.mcpServers === undefined || existing.mcpServers.length === 0
+                    ? {}
+                    : { mcpServers: existing.mcpServers }),
             });
 
             this.#assertJumpAllowed(updated);
@@ -700,9 +915,168 @@ export class MachineRegistry {
         });
     }
 
+    /** List owner-configured machine-local MCP servers for `machineId`. */
+    async listMcpServers(machineId: string): Promise<StoredMcpServer[]> {
+        await this.#queue.drain();
+        this.#assertId(machineId);
+
+        const machine = this.getSync(machineId);
+
+        if (machine === undefined) {
+            throw new MachineRegistryError(404, `Machine "${machineId}" not found.`);
+        }
+
+        return [...(machine.mcpServers ?? [])];
+    }
+
+    /** Add one owner-curated machine-local MCP stdio server to `machineId`. */
+    addMcpServer(machineId: string, input: AddMcpServerInput): Promise<StoredMcpServer> {
+        return this.#queue.enqueue(async () => {
+            this.#assertId(machineId);
+
+            const server = validateMcpServer(input);
+            const { machines, damaged } = this.#read();
+            const index = machines.findIndex((existing) => existing.id === machineId);
+
+            if (index === -1) {
+                throw new MachineRegistryError(404, `Machine "${machineId}" not found.`);
+            }
+
+            const existing = machines[index]!;
+            const current = existing.mcpServers ?? [];
+
+            if (current.some((entry) => entry.id === server.id)) {
+                throw new MachineRegistryError(
+                    409,
+                    `MCP server "${server.id}" already exists on machine "${machineId}".`,
+                );
+            }
+
+            if (current.length >= MAX_MCP_SERVERS_PER_MACHINE) {
+                throw new MachineRegistryError(
+                    409,
+                    `A machine can store ${MAX_MCP_SERVERS_PER_MACHINE} remote MCP servers at most. Remove one first.`,
+                );
+            }
+
+            const updated: StoredMachine = {
+                ...existing,
+                mcpServers: [...current, server],
+            };
+            const next = [...machines];
+
+            next[index] = updated;
+            await this.#save(next, damaged);
+
+            return server;
+        });
+    }
+
+    /** Update one owner-curated machine-local MCP stdio server on `machineId`. */
+    updateMcpServer(
+        machineId: string,
+        serverId: string,
+        patch: UpdateMcpServerPatch,
+    ): Promise<StoredMcpServer> {
+        return this.#queue.enqueue(async () => {
+            this.#assertId(machineId);
+            this.#assertMcpServerId(serverId);
+
+            if (!isRecord(patch)) {
+                throw new MachineRegistryError(400, "MCP server update patch must be an object.");
+            }
+
+            assertAllowedMcpKeys(patch);
+
+            if (patch.id !== undefined && patch.id !== serverId) {
+                throw new MachineRegistryError(400, "MCP server id cannot be changed.");
+            }
+
+            const { machines, damaged } = this.#read();
+            const index = machines.findIndex((existing) => existing.id === machineId);
+
+            if (index === -1) {
+                throw new MachineRegistryError(404, `Machine "${machineId}" not found.`);
+            }
+
+            const existing = machines[index]!;
+            const current = existing.mcpServers ?? [];
+            const serverIndex = current.findIndex((entry) => entry.id === serverId);
+
+            if (serverIndex === -1) {
+                throw new MachineRegistryError(
+                    404,
+                    `MCP server "${serverId}" not found on machine "${machineId}".`,
+                );
+            }
+
+            const prev = current[serverIndex]!;
+            const validated = validateMcpServer({
+                id: serverId,
+                name: patch.name === undefined ? prev.name : patch.name,
+                command: patch.command === undefined ? prev.command : patch.command,
+                args: patch.args === undefined ? [...prev.args] : patch.args,
+                enabled: patch.enabled === undefined ? prev.enabled : patch.enabled,
+            });
+            const nextServers = [...current];
+
+            nextServers[serverIndex] = validated;
+            const updated: StoredMachine = {
+                ...existing,
+                mcpServers: nextServers,
+            };
+            const next = [...machines];
+
+            next[index] = updated;
+            await this.#save(next, damaged);
+
+            return validated;
+        });
+    }
+
+    /** Remove one machine-local MCP stdio server from `machineId`. */
+    removeMcpServer(machineId: string, serverId: string): Promise<void> {
+        return this.#queue.enqueue(async () => {
+            this.#assertId(machineId);
+            this.#assertMcpServerId(serverId);
+
+            const { machines, damaged } = this.#read();
+            const index = machines.findIndex((existing) => existing.id === machineId);
+
+            if (index === -1) {
+                throw new MachineRegistryError(404, `Machine "${machineId}" not found.`);
+            }
+
+            const existing = machines[index]!;
+            const current = existing.mcpServers ?? [];
+
+            if (!current.some((entry) => entry.id === serverId)) {
+                throw new MachineRegistryError(
+                    404,
+                    `MCP server "${serverId}" not found on machine "${machineId}".`,
+                );
+            }
+
+            const remaining = current.filter((entry) => entry.id !== serverId);
+            const { mcpServers: _oldMcp, ...rest } = existing;
+            const updated: StoredMachine =
+                remaining.length === 0 ? rest : { ...rest, mcpServers: remaining };
+            const next = [...machines];
+
+            next[index] = updated;
+            await this.#save(next, damaged);
+        });
+    }
+
     #assertId(id: string): void {
         if (typeof id !== "string" || !MACHINE_ID.test(id)) {
             throw new MachineRegistryError(400, `Invalid machine id: ${JSON.stringify(id)}.`);
+        }
+    }
+
+    #assertMcpServerId(id: string): void {
+        if (typeof id !== "string" || !MCP_SERVER_ID.test(id)) {
+            throw new MachineRegistryError(400, `Invalid MCP server id: ${JSON.stringify(id)}.`);
         }
     }
 
@@ -845,6 +1219,48 @@ export class MachineRegistry {
                 }
             }
 
+            let mcpServers: StoredMcpServer[] | undefined;
+
+            if (raw.mcpServers !== undefined) {
+                if (!Array.isArray(raw.mcpServers)) {
+                    problems.push(`Machine ${label}: mcpServers must be an array.`);
+                } else {
+                    const validServers: StoredMcpServer[] = [];
+                    const seenServerIds = new Set<string>();
+
+                    for (let j = 0; j < raw.mcpServers.length; j += 1) {
+                        if (validServers.length >= MAX_MCP_SERVERS_PER_MACHINE) {
+                            problems.push(
+                                `Machine ${label}: exceeds maximum of ${MAX_MCP_SERVERS_PER_MACHINE} MCP servers.`,
+                            );
+                            break;
+                        }
+
+                        try {
+                            const validatedServer = validateMcpServer(raw.mcpServers[j]);
+
+                            if (seenServerIds.has(validatedServer.id)) {
+                                problems.push(
+                                    `Machine ${label}: duplicate MCP server id ${JSON.stringify(validatedServer.id)}.`,
+                                );
+                                continue;
+                            }
+
+                            seenServerIds.add(validatedServer.id);
+                            validServers.push(validatedServer);
+                        } catch (error) {
+                            problems.push(
+                                `Machine ${label}: MCP server #${j + 1}: ${error instanceof Error ? error.message : String(error)}`,
+                            );
+                        }
+                    }
+
+                    if (validServers.length > 0) {
+                        mcpServers = validServers;
+                    }
+                }
+            }
+
             try {
                 const validated = buildValidatedMachine({
                     id: raw.id,
@@ -859,6 +1275,7 @@ export class MachineRegistry {
                     addedAt: raw.addedAt,
                     ...(platform === undefined ? {} : { platform }),
                     ...(raw.testedAt === undefined ? {} : { testedAt: raw.testedAt }),
+                    ...(mcpServers === undefined ? {} : { mcpServers }),
                 });
 
                 seenIds.add(validated.id);

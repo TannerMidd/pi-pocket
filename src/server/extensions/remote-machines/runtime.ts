@@ -47,6 +47,7 @@ import {
     type StoredMachine,
     type StoredPlatformName,
 } from "./registry.ts";
+import type { RemoteMcpLimits } from "./mcp.ts";
 import { jumpAllowed, routeOf } from "./ssh-config.ts";
 import { detectSshVersion, type SshVersionInfo } from "./ssh-tools.ts";
 import { SerialQueue } from "./store.ts";
@@ -86,6 +87,8 @@ export interface RemoteMachinesOptions {
     readonly envOverride?: (id: string, remotePath: string) => ExecutionEnv;
     /** Optional mocked SSH helper overrides for `MachineConnections` (local unit tests). */
     readonly connectionDeps?: Partial<MachineConnectionsDeps>;
+    /** Optional Remote MCP timeout and budget overrides (for deterministic tests). */
+    readonly mcpLimits?: RemoteMcpLimits;
 }
 
 /** Runtime handle shared by the `ssh` workspace provider, prompt section, hooks, and routes. */
@@ -136,6 +139,14 @@ export interface RemoteMachinesRuntime {
         options?: { readonly by?: string; readonly sessions?: readonly WebSession[] },
     ): Promise<void>;
     notifyPolicyChanged(machineId: string): Promise<void>;
+    /** Synchronous opaque generation string for machine config, trust, and MCP server state. */
+    mcpGeneration(machineId: string): string | undefined;
+    /** Subscribe to machine/server MCP invalidation notifications (trust, config, disable, remove, close). */
+    onMcpInvalidate(
+        listener: (machineId?: string, serverId?: string, reason?: string) => void,
+    ): () => void;
+    /** Immediately notify listeners to terminate active MCP calls for a machine, server, or all. */
+    terminateMcp(machineId?: string, serverId?: string, reason?: string): void;
     sshVersion(): Promise<SshVersionInfo>;
     sync(): void;
     close(flushExecFallbacks?: boolean): void;
@@ -400,10 +411,68 @@ export function createRemoteMachinesRuntime(
     let lastKnownHostsStamp: string | undefined;
     let lastStampCheckAt = 0;
     let lastMachinesFingerprint: string | undefined;
+    let lastMachineBaseFingerprints = new Map<string, string>();
+    let lastMachineMcpFingerprints = new Map<string, Map<string, string>>();
+    const machineGenerations = new Map<string, number>();
+    let trustGeneration = 0;
+    const mcpInvalidationListeners = new Set<
+        (machineId?: string, serverId?: string, reason?: string) => void
+    >();
     const runtimeNonce = randomBytes(8).toString("hex");
     let stateGeneration = 0;
     let sshVersionPromise: Promise<SshVersionInfo> | undefined;
     let closed = false;
+
+    const dependentMachinesOf = (hopId: string): string[] => {
+        const affected = new Set<string>([hopId]);
+
+        for (const machine of machinesById.values()) {
+            try {
+                if (routeForMachine(machine).includes(hopId)) {
+                    affected.add(machine.id);
+                }
+            } catch {
+                // Ignore broken routes while propagating invalidation.
+            }
+        }
+
+        return [...affected];
+    };
+
+    const bumpMachineGeneration = (machineId: string): void => {
+        for (const affectedId of dependentMachinesOf(machineId)) {
+            machineGenerations.set(affectedId, (machineGenerations.get(affectedId) ?? 0) + 1);
+        }
+    };
+
+    const terminateMcp = (machineId?: string, serverId?: string, reason?: string): void => {
+        const targets =
+            machineId === undefined
+                ? [undefined]
+                : serverId !== undefined
+                  ? [machineId]
+                  : dependentMachinesOf(machineId);
+
+        for (const targetId of targets) {
+            for (const listener of [...mcpInvalidationListeners]) {
+                try {
+                    listener(targetId, serverId, reason);
+                } catch {
+                    // Listeners must never block teardown.
+                }
+            }
+        }
+    };
+
+    const onMcpInvalidate = (
+        listener: (machineId?: string, serverId?: string, reason?: string) => void,
+    ): (() => void) => {
+        mcpInvalidationListeners.add(listener);
+
+        return () => {
+            mcpInvalidationListeners.delete(listener);
+        };
+    };
 
     const rememberUser = (actor: AuditActor): void => {
         if (actor.id !== "" && actor.name !== "") {
@@ -595,35 +664,108 @@ export function createRemoteMachinesRuntime(
 
         if (lastKnownHostsStamp !== undefined && nextKnownHostsStamp !== lastKnownHostsStamp) {
             stateGeneration += 1;
+            trustGeneration += 1;
             knownHostsCache.refresh();
             connections?.invalidateKnownHosts();
+            terminateMcp(undefined, undefined, "Remote machine host key trust changed.");
         }
 
         lastKnownHostsStamp = nextKnownHostsStamp;
         lastStampCheckAt = Date.now();
         const { machines } = registry.readSync();
-        const nextFingerprint = JSON.stringify(
-            machines.map((machine) => [
+        const nextBaseFingerprints = new Map<string, string>();
+        const nextMcpFingerprints = new Map<string, Map<string, string>>();
+
+        for (const machine of machines) {
+            nextBaseFingerprints.set(
                 machine.id,
-                machine.mode,
-                machine.enabled,
-                machine.host,
-                machine.user ?? null,
-                machine.port ?? null,
-                machine.identityFile ?? null,
-                machine.proxyJump ?? null,
-                machine.platform?.platform ?? null,
-            ]),
-        );
+                JSON.stringify([
+                    machine.id,
+                    machine.mode,
+                    machine.enabled,
+                    machine.host,
+                    machine.user ?? null,
+                    machine.port ?? null,
+                    machine.identityFile ?? null,
+                    machine.proxyJump ?? null,
+                    machine.platform?.platform ?? null,
+                ]),
+            );
+
+            const serverMap = new Map<string, string>();
+
+            for (const server of machine.mcpServers ?? []) {
+                serverMap.set(
+                    server.id,
+                    JSON.stringify([server.id, server.enabled, server.command, server.args]),
+                );
+            }
+
+            nextMcpFingerprints.set(machine.id, serverMap);
+        }
+
+        const nextFingerprint = JSON.stringify([
+            [...nextBaseFingerprints.entries()],
+            [...nextMcpFingerprints.entries()].map(([id, map]) => [id, [...map.entries()]]),
+        ]);
+        const baseChangedIds: string[] = [];
+        const serverChangedPairs: { machineId: string; serverId: string }[] = [];
 
         if (lastMachinesFingerprint !== undefined && nextFingerprint !== lastMachinesFingerprint) {
             stateGeneration += 1;
+
+            for (const [id, prevBase] of lastMachineBaseFingerprints) {
+                if (nextBaseFingerprints.get(id) !== prevBase) {
+                    baseChangedIds.push(id);
+                } else {
+                    const prevServers = lastMachineMcpFingerprints.get(id) ?? new Map();
+                    const nextServers = nextMcpFingerprints.get(id) ?? new Map();
+
+                    for (const [serverId, prevSig] of prevServers) {
+                        if (nextServers.get(serverId) !== prevSig) {
+                            serverChangedPairs.push({ machineId: id, serverId });
+                        }
+                    }
+
+                    for (const serverId of nextServers.keys()) {
+                        if (!prevServers.has(serverId)) {
+                            machineGenerations.set(id, (machineGenerations.get(id) ?? 0) + 1);
+                        }
+                    }
+                }
+            }
+
+            for (const id of nextBaseFingerprints.keys()) {
+                if (!lastMachineBaseFingerprints.has(id)) {
+                    machineGenerations.set(id, (machineGenerations.get(id) ?? 0) + 1);
+                }
+            }
         }
 
+        lastMachineBaseFingerprints = nextBaseFingerprints;
+        lastMachineMcpFingerprints = nextMcpFingerprints;
         lastMachinesFingerprint = nextFingerprint;
 
         machinesById = new Map(machines.map((machine) => [machine.id, machine]));
         managedList = machines.filter((machine) => machine.mode === "managed");
+
+        for (const changedId of baseChangedIds) {
+            bumpMachineGeneration(changedId);
+            terminateMcp(
+                changedId,
+                undefined,
+                `Remote machine "${changedId}" configuration changed.`,
+            );
+        }
+
+        for (const { machineId, serverId } of serverChangedPairs) {
+            machineGenerations.set(machineId, (machineGenerations.get(machineId) ?? 0) + 1);
+            terminateMcp(
+                machineId,
+                serverId,
+                `Remote MCP server "${serverId}" on "${machineId}" changed.`,
+            );
+        }
 
         for (const id of machineLogs.keys()) {
             if (!machinesById.has(id)) {
@@ -671,6 +813,12 @@ export function createRemoteMachinesRuntime(
                 },
                 onKeyChangedSeen: (machineId, message) => {
                     stateGeneration += 1;
+                    bumpMachineGeneration(machineId);
+                    terminateMcp(
+                        machineId,
+                        undefined,
+                        `Host key of remote machine "${machineId}" changed.`,
+                    );
                     void audit.record({
                         kind: "key-changed-seen",
                         machine: machineId,
@@ -717,8 +865,10 @@ export function createRemoteMachinesRuntime(
             if (lastKnownHostsStamp !== undefined && nextKnownHostsStamp !== lastKnownHostsStamp) {
                 lastKnownHostsStamp = nextKnownHostsStamp;
                 stateGeneration += 1;
+                trustGeneration += 1;
                 knownHostsCache.refresh();
                 connections?.invalidateKnownHosts();
+                terminateMcp(undefined, undefined, "Remote machine host key trust changed.");
             }
         }
     };
@@ -752,9 +902,11 @@ export function createRemoteMachinesRuntime(
 
     const invalidateKnownHosts = (): void => {
         stateGeneration += 1;
+        trustGeneration += 1;
         lastKnownHostsStamp = readFileStamp(knownHostsFile);
         knownHostsCache.refresh();
         connections?.invalidateKnownHosts();
+        terminateMcp(undefined, undefined, "Remote machine host key trust changed.");
     };
 
     const notifyPolicyChanged = async (machineId: string): Promise<void> => {
@@ -763,6 +915,26 @@ export function createRemoteMachinesRuntime(
         if (typeof host.workspacePolicyChanged === "function") {
             await host.workspacePolicyChanged(`ssh://${machineId}`);
         }
+    };
+
+    const mcpGeneration = (machineId: string): string | undefined => {
+        if (closed) {
+            return undefined;
+        }
+
+        syncIfChanged(true);
+
+        if (availabilityProblem(machineId) !== undefined) {
+            return undefined;
+        }
+
+        if (!machinesById.has(machineId)) {
+            return undefined;
+        }
+
+        const rev = machineGenerations.get(machineId) ?? 0;
+
+        return `${runtimeNonce}:${machineId}:${rev}:${trustGeneration}`;
     };
 
     const availabilityProblem = (
@@ -863,6 +1035,8 @@ export function createRemoteMachinesRuntime(
     const close = (flushExecFallbacks = false): void => {
         closed = true;
         stateGeneration += 1;
+        terminateMcp(undefined, undefined, "Remote machines extension closed.");
+        mcpInvalidationListeners.clear();
         unsubscribeRegistry();
         unsubscribeFile();
         execTracker.close(flushExecFallbacks);
@@ -1275,6 +1449,9 @@ export function createRemoteMachinesRuntime(
         untrackSession,
         postMachineActivity,
         notifyPolicyChanged,
+        mcpGeneration,
+        onMcpInvalidate,
+        terminateMcp,
         sshVersion: () => {
             if (sshVersionPromise === undefined) {
                 sshVersionPromise = detectSshVersion(options?.ssh);

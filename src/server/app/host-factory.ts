@@ -92,6 +92,9 @@ export function createPocketHost(
         requesterOf: (conversationId) => app.attribution.requesterOf(conversationId),
         roleOf: (personId) => app.config.userById(personId)?.role,
         canSteer: (id, personId) => app.steeringUser(id, personId) !== undefined,
+        resolveSshToolAuthority: (conversationId, context) =>
+            app.resolveSshToolAuthority(conversationId, context),
+        onOwnerAuthChanged: (listener) => app.config.onOwnerChange(listener),
         isOwnerOnlyGuardConversation: (id) => app.isSshConversation(id),
         workspacePolicyChanged: (boundary) => app.workspacePolicyChanged(boundary),
         peerGuard: Object.freeze({

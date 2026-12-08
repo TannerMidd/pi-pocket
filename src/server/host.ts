@@ -854,6 +854,23 @@ export interface WorkspaceProvider {
 }
 
 /** What the app gives its extensions. Extensions are reloaded on edit; the host is not. */
+/** Internal: positive live owner authority result for SSH tool execution. */
+export type SshToolAuthorityResult =
+    | {
+          readonly ok: true;
+          readonly ownerId: string;
+          readonly ownerName: string;
+          readonly ownerGeneration: string;
+          readonly providerToken: symbol;
+          readonly cwd: string;
+          readonly rootCwd: string;
+          readonly runTaskId: string;
+      }
+    | {
+          readonly ok: false;
+          readonly reason: string;
+      };
+
 export interface PocketHost {
     readonly guard: LancetGuard;
     readonly approvals: Approvals;
@@ -963,6 +980,13 @@ export interface PocketHost {
     roleOf(personId: string): Role | undefined;
     /** Internal: check the current steering access of the person recorded on deferred work. */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
+    /** Internal: verify positive live unscoped owner authority for an SSH tool call (never accepts missing/stale requesters). */
+    resolveSshToolAuthority?(
+        conversationId: ConversationId,
+        context?: Context,
+    ): Promise<SshToolAuthorityResult>;
+    /** Internal: subscribe to owner credential/authority changes (e.g. owner token rotation). */
+    onOwnerAuthChanged?(listener: () => void): () => void;
     /** Internal: whether a conversation (or its root) is on an SSH workspace requiring owner-only Lancet Guard decisions. */
     isOwnerOnlyGuardConversation?(conversationId: ConversationId): boolean;
     /** Internal: notify core that a workspace boundary's steering or availability policy changed. */

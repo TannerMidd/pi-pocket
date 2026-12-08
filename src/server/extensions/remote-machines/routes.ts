@@ -18,10 +18,14 @@ import { HostKeyChangedError, HostKeyUnknownError, hostKeyAlias } from "./connec
 import { POCKET_ID, PocketList, PocketListError } from "./pockets.ts";
 import {
     type AddMachineInput,
+    type AddMcpServerInput,
     jumpPathRefusalReason,
     MachineRegistryError,
+    MCP_SERVER_ID,
+    REMOTE_MCP_OWNER_WARNING,
     type StoredMachine,
     type UpdateMachinePatch,
+    type UpdateMcpServerPatch,
 } from "./registry.ts";
 import { type RemoteMachinesRuntime, validateAndFormatRemotePath } from "./runtime.ts";
 import { jumpAllowed, MACHINE_ID, routeOf as computeRouteOf } from "./ssh-config.ts";
@@ -505,6 +509,7 @@ export function registerMachineRoutes(
                 ssh,
                 jump,
                 problems,
+                mcpWarning: REMOTE_MCP_OWNER_WARNING,
             };
         },
         { access: "owner" },
@@ -1630,6 +1635,174 @@ export function registerMachineRoutes(
                 fingerprints: found.fingerprints,
                 lines: found.lines.length,
             };
+        },
+        { access: "owner" },
+    );
+
+    const requireMcpServerId = (raw: string | undefined): string => {
+        const id = raw ?? "";
+
+        if (!MCP_SERVER_ID.test(id)) {
+            throw web.error(400, "Invalid MCP server id.");
+        }
+
+        return id;
+    };
+
+    // 13a. GET machines/:id/mcp — list owner-configured machine-local MCP stdio servers (no SSH I/O)
+    web.route(
+        "GET",
+        "machines/:id/mcp",
+        async (request) => {
+            const id = requireMachineId(request.params.id);
+
+            runtime.rememberUser(actorOf(request));
+
+            try {
+                const servers = await runtime.registry.listMcpServers(id);
+
+                return {
+                    machineId: id,
+                    warning: REMOTE_MCP_OWNER_WARNING,
+                    servers,
+                };
+            } catch (error) {
+                return mapError(error);
+            }
+        },
+        { access: "owner" },
+    );
+
+    // 13b. POST machines/:id/mcp — add one owner-curated machine-local MCP stdio server
+    web.route(
+        "POST",
+        "machines/:id/mcp",
+        async (request) => {
+            const id = requireMachineId(request.params.id);
+            const by = actorOf(request);
+
+            runtime.rememberUser(by);
+
+            try {
+                const server = await runtime.withTrustLock(async () => {
+                    const added = await runtime.registry.addMcpServer(
+                        id,
+                        request.body as unknown as AddMcpServerInput,
+                    );
+
+                    bumpMachineRev(id);
+
+                    return added;
+                });
+
+                await runtime.audit.record({
+                    kind: "edit",
+                    machine: id,
+                    by,
+                    detail: `mcp add ${server.id}`,
+                });
+
+                web.send("changed");
+
+                return {
+                    server,
+                    warning: REMOTE_MCP_OWNER_WARNING,
+                };
+            } catch (error) {
+                return mapError(error);
+            }
+        },
+        { access: "owner" },
+    );
+
+    // 13c. PUT machines/:id/mcp/:serverId — update or enable/disable one machine-local MCP server
+    web.route(
+        "PUT",
+        "machines/:id/mcp/:serverId",
+        async (request) => {
+            const id = requireMachineId(request.params.id);
+            const serverId = requireMcpServerId(request.params.serverId);
+            const by = actorOf(request);
+
+            runtime.rememberUser(by);
+
+            try {
+                const server = await runtime.withTrustLock(async () => {
+                    const updated = await runtime.registry.updateMcpServer(
+                        id,
+                        serverId,
+                        request.body as unknown as UpdateMcpServerPatch,
+                    );
+
+                    bumpMachineRev(id);
+
+                    return updated;
+                });
+
+                runtime.terminateMcp(
+                    id,
+                    serverId,
+                    `Remote MCP server "${serverId}" on "${id}" was updated.`,
+                );
+                await runtime.notifyPolicyChanged(id);
+
+                await runtime.audit.record({
+                    kind: "edit",
+                    machine: id,
+                    by,
+                    detail: `mcp edit ${server.id} (${server.enabled ? "enabled" : "disabled"})`,
+                });
+
+                web.send("changed");
+
+                return {
+                    server,
+                    warning: REMOTE_MCP_OWNER_WARNING,
+                };
+            } catch (error) {
+                return mapError(error);
+            }
+        },
+        { access: "owner" },
+    );
+
+    // 13d. DELETE machines/:id/mcp/:serverId — remove one machine-local MCP server
+    web.route(
+        "DELETE",
+        "machines/:id/mcp/:serverId",
+        async (request) => {
+            const id = requireMachineId(request.params.id);
+            const serverId = requireMcpServerId(request.params.serverId);
+            const by = actorOf(request);
+
+            runtime.rememberUser(by);
+
+            try {
+                await runtime.withTrustLock(async () => {
+                    await runtime.registry.removeMcpServer(id, serverId);
+                    bumpMachineRev(id);
+                });
+
+                runtime.terminateMcp(
+                    id,
+                    serverId,
+                    `Remote MCP server "${serverId}" on "${id}" was removed.`,
+                );
+                await runtime.notifyPolicyChanged(id);
+
+                await runtime.audit.record({
+                    kind: "edit",
+                    machine: id,
+                    by,
+                    detail: `mcp remove ${serverId}`,
+                });
+
+                web.send("changed");
+
+                return { ok: true };
+            } catch (error) {
+                return mapError(error);
+            }
         },
         { access: "owner" },
     );
