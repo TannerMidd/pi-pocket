@@ -697,8 +697,15 @@ describe("PeerTransferDestination", () => {
             assert.equal(existsSync(join(meta.worktree.path, "obsolete.txt")), false);
 
             if (process.platform !== "win32") {
-                assert.equal(lstatSync(join(meta.worktree.path, "run.sh")).mode & 0o111, 0o111);
+                assert.equal(lstatSync(join(meta.worktree.path, "run.sh")).mode & 0o100, 0o100);
+                assert.equal(lstatSync(join(meta.worktree.path, "README.md")).mode & 0o111, 0);
+                assert.equal(lstatSync(join(meta.worktree.path, "added.txt")).mode & 0o111, 0);
             }
+
+            assert.match(
+                gitSync(meta.worktree.path, ["ls-files", "--stage", "--", "run.sh"]),
+                /^100755 /,
+            );
 
             // Verify source repo on B is completely untouched at `secondSha` and clean.
             assert.equal(gitSync(fx.repoDir, ["rev-parse", "HEAD"]).trim(), fx.secondSha);
