@@ -35,6 +35,7 @@ import {
     uploadData,
     uploadRefs,
 } from "../upload-references.ts";
+import { WorkspaceAccessError } from "../workspace-access.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -232,6 +233,11 @@ export class MessagePrep {
         images: boolean,
     ): Promise<(TextContent | ImageContent)[]> {
         const app = this.#app;
+
+        if (app.workspaceScheme(app.cwdOf(id)) !== undefined) {
+            return this.#mentionedRemoteFiles(id, user, text);
+        }
+
         const parts: (TextContent | ImageContent)[] = [];
         let total = 0;
 
@@ -301,6 +307,92 @@ export class MessagePrep {
         }
 
         return parts;
+    }
+
+    /**
+     * Explicit owner-only `@` mention expansion for remote workspaces. Runs strictly after live
+     * owner authorization (before provider acquisition or network I/O), expands bounded text files
+     * only (skipping images, binaries, folders, secrets, and escapes), and never broadcasts room
+     * notices to other participants.
+     */
+    async #mentionedRemoteFiles(
+        id: ConversationId,
+        user: User,
+        text: string,
+    ): Promise<TextContent[]> {
+        const app = this.#app;
+        const mentions = mentionedPaths(text).slice(0, MAX_MENTIONED);
+
+        if (mentions.length === 0) {
+            return [];
+        }
+
+        const fence = app.workspace.remoteReadFenceForMention(id, user);
+
+        if (fence === undefined) {
+            return [];
+        }
+
+        const parts: TextContent[] = [];
+        let total = 0;
+
+        for (const mention of mentions) {
+            if (total >= MAX_MENTIONED_TOTAL) {
+                break;
+            }
+
+            if (!fence.isCurrent()) {
+                return [];
+            }
+
+            const room = Math.min(MAX_MENTIONED_FILE, MAX_MENTIONED_TOTAL - total);
+
+            for (const candidate of mention.candidates) {
+                if (!fence.isCurrent()) {
+                    return [];
+                }
+
+                try {
+                    const view = await fence.access.viewFile(candidate, { maxBytes: room });
+
+                    // Revalidate authority, cwd, provider generation, and availability before keeping content.
+                    if (!fence.isCurrent()) {
+                        return [];
+                    }
+
+                    if (view.kind !== "text") {
+                        break;
+                    }
+
+                    const content = view.text.slice(0, room);
+
+                    total += content.length;
+                    const cut =
+                        view.truncated || view.text.length > room
+                            ? "\n… (the rest of the file is left out)"
+                            : "";
+
+                    parts.push({
+                        type: "text",
+                        text: `${FILE_BLOCK}${attribute(view.display)}">\n${content}${cut}\n</file>`,
+                    });
+                    break;
+                } catch (error) {
+                    if (!fence.isCurrent()) {
+                        return [];
+                    }
+
+                    if (
+                        error instanceof WorkspaceAccessError &&
+                        (error.code === "unsupported_platform" || error.code === "unavailable")
+                    ) {
+                        return parts;
+                    }
+                }
+            }
+        }
+
+        return fence.isCurrent() ? parts : [];
     }
 
     /** A message to Pi as the model gets it: with more than one person on this server, it says who is talking. */

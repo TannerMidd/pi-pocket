@@ -1,7 +1,17 @@
 // The branch picker: the git branch this session's folder has checked out, and the others to switch to or make, in a
 // menu down from the branch in the top bar.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { actions, attempt, canSteer, closeSheet, notify, scoped, store } from "../store.js";
+import {
+    actions,
+    attempt,
+    canSteer,
+    closeSheet,
+    isRemoteWorkspace,
+    notify,
+    scoped,
+    store,
+    workspaceWritable,
+} from "../store.js";
 import { useDragToClose } from "../gestures.js";
 import {
     anchorStyle,
@@ -17,8 +27,23 @@ import {
 
 const coarsePointer = matchMedia("(pointer: coarse)").matches;
 
-/** The picker is for people who can steer, in a session whose folder is in a git repository. */
-export const branchAvailable = () => canSteer() && Boolean(store.state.view.branch);
+/**
+ * The picker is for people who can steer in a local git repository, or an eligible owner in a
+ * remote git repository (`workspaceRead.branches`).
+ */
+export const branchAvailable = () => {
+    const state = store.state;
+
+    if (!state.view.branch) {
+        return false;
+    }
+
+    if (isRemoteWorkspace(state)) {
+        return Boolean(state.view.workspaceRead?.branches);
+    }
+
+    return canSteer();
+};
 
 /** Where the picker opens: under the branch in the top bar (`popAnchor`), or above the message box without it. */
 const branchAnchor = () => popAnchor(".topbar button.title-branch") ?? popAnchor(".composer");
@@ -32,6 +57,10 @@ const asBranchName = (text) => text.trim().replace(/\s+/g, "-");
 /** Why this person cannot switch branches here now, or null when they can: the server's rules, said before a tap. */
 function whyNot() {
     const { view, me } = store.state;
+
+    if (isRemoteWorkspace() && !workspaceWritable()) {
+        return "Read-only in remote workspaces: switching or creating branches is not available yet.";
+    }
 
     if (!canSteer()) {
         return "Viewers can see the branch, not switch it.";
@@ -96,6 +125,7 @@ export function BranchPicker() {
         onClose: closeSheet,
         enabled: BOTTOM_SHEETS.matches,
     });
+    const readOnly = isRemoteWorkspace() && !workspaceWritable();
     const blocked = whyNot();
     const needle = query.trim().toLowerCase();
     const matches = (name) => needle === "" || name.toLowerCase().includes(needle);
@@ -107,6 +137,7 @@ export function BranchPicker() {
     const name = asBranchName(query);
     // A name typed that is no branch yet, here or as a remote one (which its own row switches to), can be made.
     const make =
+        !readOnly &&
         branches &&
         name !== "" &&
         !branches.local.some((branch) => branch.name === name) &&
@@ -138,8 +169,11 @@ export function BranchPicker() {
         };
     }, []);
     // Read each time the picker opens (one opened again while it was closing, or by `/branch name` while open, is the same
-    // picker) and when the branch changes while it is open.
+    // picker) and when the branch or room changes while it is open.
     const opened = store.state.sheet;
+    const conversationId = store.state.conversationId;
+    const cwd = view.agent?.cwd ?? view.conversation?.cwd ?? "";
+    const canBranches = branchAvailable();
     const head = JSON.stringify(view.branch);
 
     useEffect(() => {
@@ -147,18 +181,34 @@ export function BranchPicker() {
             return;
         }
 
+        if (!canBranches) {
+            setBranches(null);
+            closeSheet();
+
+            return;
+        }
+
         let live = true;
 
+        setBranches(null);
         setError(null);
         actions.branches().then(
-            (each) => live && setBranches(each),
-            (failure) => live && setError(failure.message),
+            (each) => {
+                if (live && store.state.conversationId === conversationId && branchAvailable()) {
+                    setBranches(each);
+                }
+            },
+            (failure) => {
+                if (live && store.state.conversationId === conversationId) {
+                    setError(failure.message);
+                }
+            },
         );
 
         return () => {
             live = false;
         };
-    }, [opened, head]);
+    }, [opened, head, conversationId, cwd, canBranches]);
     useEffect(() => {
         if (opened?.type === "branch" && opened.query !== undefined) {
             setQuery(opened.query);
@@ -178,6 +228,10 @@ export function BranchPicker() {
         if (row.kind === "local" && row.branch.current) {
             closeSheet();
 
+            return;
+        }
+
+        if (readOnly) {
             return;
         }
 
@@ -316,7 +370,7 @@ export function BranchPicker() {
                 <${Icon} name="search" size=${15} />
                 <input
                     ref=${search}
-                    placeholder="Switch to or make a branch"
+                    placeholder=${readOnly ? "Filter branches" : "Switch to or make a branch"}
                     value=${query}
                     disabled=${switching}
                     autocapitalize="off"

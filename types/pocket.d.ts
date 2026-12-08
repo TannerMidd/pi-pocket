@@ -126,6 +126,100 @@ export interface ToolOptions {
 // ─── The host ────────────────────────────────────────────────────────────────
 
 /**
+ * Bounded, read-only workspace access returned on demand by `WorkspaceProvider.workspaceAccess(cwd)`.
+ *
+ * Confinement is fail-closed owner-only by default: pathname-based checks provide best-effort
+ * path and portable-secret filtering rather than a descriptor-anchored security sandbox, so core
+ * restricts remote `WorkspaceAccess` to the live account owner before provider acquisition or
+ * network I/O.
+ * @since 0.34.0
+ * @experimental
+ */
+export interface WorkspaceAccess {
+    listDir(
+        path?: string,
+        options?: {
+            readonly maxEntries?: number;
+            readonly timeoutMs?: number;
+            readonly signal?: AbortSignal;
+        },
+    ): Promise<{
+        readonly path: string;
+        readonly display: string;
+        readonly entries: { readonly name: string; readonly dir: boolean }[];
+        readonly truncated: boolean;
+    }>;
+    listFiles(options?: {
+        readonly maxFiles?: number;
+        readonly timeoutMs?: number;
+        readonly signal?: AbortSignal;
+    }): Promise<{ readonly files: string[]; readonly truncated: boolean }>;
+    viewFile(
+        path: string,
+        options?: {
+            readonly maxBytes?: number;
+            readonly maxEntries?: number;
+            readonly timeoutMs?: number;
+            readonly signal?: AbortSignal;
+        },
+    ): Promise<
+        { readonly path: string; readonly display: string } & (
+            | { kind: "text"; size: number; text: string; truncated: boolean }
+            | { kind: "image" | "binary" | "other"; size: number }
+            | { kind: "folder"; entries: { name: string; dir: boolean }[]; truncated: boolean }
+        )
+    >;
+    readFile(
+        path: string,
+        options?: {
+            readonly maxBytes?: number;
+            readonly timeoutMs?: number;
+            readonly signal?: AbortSignal;
+        },
+    ): Promise<{
+        readonly path: string;
+        readonly display: string;
+        readonly bytes: Uint8Array;
+        readonly size: number;
+        readonly truncated: boolean;
+    }>;
+    gitHead(options?: {
+        readonly timeoutMs?: number;
+        readonly signal?: AbortSignal;
+    }): Promise<{ branch: string } | { detached: string } | undefined>;
+    gitChanges(options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal }): Promise<{
+        readonly root?: string;
+        readonly repo?: { readonly root: string; readonly branch?: string; readonly head?: string };
+        readonly files: {
+            readonly path: string;
+            readonly kind: "modified" | "added" | "deleted" | "renamed" | "new";
+            readonly added?: number;
+            readonly removed?: number;
+            readonly version?: string;
+        }[];
+        readonly more: number;
+    }>;
+    gitDiff(
+        path: string,
+        options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+    ): Promise<string>;
+    gitBranches(options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal }): Promise<{
+        head: { branch: string } | { detached: string } | undefined;
+        local: {
+            name: string;
+            current: boolean;
+            at?: number;
+            subject?: string;
+            upstream?: { name: string; ahead: number; behind: number; gone: boolean };
+            worktree?: string;
+        }[];
+        remote: { name: string; at: number; subject: string }[];
+        more: number;
+        changed: number;
+    }>;
+}
+
+/**
  * An execution provider for one workspace URI scheme.
  * @since 0.28.0
  * @experimental
@@ -170,6 +264,15 @@ export interface WorkspaceProvider {
      * @experimental @since 0.34.0
      */
     maySteer?(cwd: string, user: { id: string; role: string }): boolean;
+    /**
+     * Optional on-demand read-only workspace access for Files, Changes, current branch, and `@` suggestions.
+     * Must return promptly without performing network I/O; return `undefined` when unavailable.
+     *
+     * Confinement is fail-closed owner-only by default: core checks live account-owner authority
+     * before calling this hook or performing network I/O.
+     * @experimental @since 0.34.0
+     */
+    workspaceAccess?(cwd: string): WorkspaceAccess | undefined;
     /**
      * Called once during server shutdown, after the harness closes, for each provider that was registered when close
      * began (even if the module's disposer unregistered it meanwhile). Bounded to 5 s; a throw is logged and shutdown

@@ -193,6 +193,7 @@ import { presentedBuild } from "./entry-presentation.ts";
 import { compactionReader, type ReserveModel } from "./compaction.ts";
 import { configureHttp } from "./net.ts";
 import { workspaceBoundary, workspaceNamespace, workspaceScheme } from "./paths.ts";
+import { isWorkspaceAccess, type WorkspaceAccess } from "./workspace-access.ts";
 import { PiSessions } from "./pi-sessions.ts";
 import { Hooks } from "./hooks.ts";
 import { Inbox } from "./inbox.ts";
@@ -2796,6 +2797,8 @@ export class PocketApp {
             (provider.unavailable !== undefined && typeof provider.unavailable !== "function") ||
             (provider.describe !== undefined && typeof provider.describe !== "function") ||
             (provider.maySteer !== undefined && typeof provider.maySteer !== "function") ||
+            (provider.workspaceAccess !== undefined &&
+                typeof provider.workspaceAccess !== "function") ||
             (provider.shutdown !== undefined && typeof provider.shutdown !== "function")
         ) {
             throw new Error("Invalid workspace provider registration");
@@ -2807,6 +2810,7 @@ export class PocketApp {
 
         registrations.push({ token, provider });
         this.#workspaceProviders.set(key, registrations);
+        this.workspace.invalidateRemoteScheme(key);
         this.refreshViews();
 
         return () => {
@@ -2820,6 +2824,7 @@ export class PocketApp {
                     this.#workspaceProviders.delete(key);
                 }
 
+                this.workspace.invalidateRemoteScheme(key);
                 this.refreshViews();
             }
         };
@@ -2925,6 +2930,68 @@ export class PocketApp {
         }
 
         return { displayPath };
+    }
+
+    /**
+     * Registration token of the active workspace provider for `cwd`, or undefined for local
+     * folders or unregistered schemes. Changes whenever a provider is unregistered or replaced.
+     */
+    workspaceProviderToken(cwd: string): symbol | undefined {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return undefined;
+        }
+
+        return this.#workspaceProviders.get(scheme)?.at(-1)?.token;
+    }
+
+    /**
+     * Whether the active workspace provider for `cwd` implements `workspaceAccess`.
+     * Purely synchronous; performs no provider acquisition or network I/O.
+     */
+    hasWorkspaceAccessProvider(cwd: string): boolean {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return false;
+        }
+
+        const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
+
+        return typeof provider?.workspaceAccess === "function";
+    }
+
+    /**
+     * On-demand read-only workspace access for a workspace URI from its active provider's
+     * `workspaceAccess(cwd)` hook, or undefined for local folders, missing/unavailable providers,
+     * providers without `workspaceAccess`, invalid return values, or throws. Never falls back to
+     * local filesystem paths.
+     */
+    workspaceAccess(cwd: string): WorkspaceAccess | undefined {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return undefined;
+        }
+
+        if (this.workspaceUnavailable(cwd) !== undefined) {
+            return undefined;
+        }
+
+        const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
+
+        if (provider?.workspaceAccess === undefined) {
+            return undefined;
+        }
+
+        try {
+            const access = provider.workspaceAccess(cwd);
+
+            return isWorkspaceAccess(access) ? access : undefined;
+        } catch {
+            return undefined;
+        }
     }
 
     /**
@@ -6337,6 +6404,23 @@ export class PocketApp {
             if (client.board === true) {
                 client.boardSent = undefined;
                 this.#sendBoard(client, this.subagents(user));
+            }
+
+            // Re-push the open room view so per-client capabilities (such as workspaceRead and
+            // remote branch) update immediately when a user's role or scope changes.
+            if (client.conversationId !== undefined) {
+                const pendingRoom = this.#rooms.get(client.conversationId);
+
+                if (pendingRoom !== undefined) {
+                    void pendingRoom.then(
+                        (room) => {
+                            if (room.clients.has(client)) {
+                                room.push(client, false);
+                            }
+                        },
+                        () => {},
+                    );
+                }
             }
         }
     }

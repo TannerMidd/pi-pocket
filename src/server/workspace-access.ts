@@ -1,0 +1,2627 @@
+/**
+ * Bounded, read-only workspace access over `ExecutionEnv` (Files, Changes, current branch, and `@`
+ * suggestions).
+ *
+ * Confinement model and security invariants:
+ * - Best-effort filtering, NOT a security sandbox: `EnvWorkspaceAccess` checks canonical-root
+ *   containment before pathname-based directory walking, file views, and Git/diff commands, and
+ *   opens regular files at their verified canonical path with `noFollow: true` (final-component
+ *   `O_NOFOLLOW` on POSIX). Because `ExecutionEnv` does not expose descriptor-anchored
+ *   (`openat2` / `RESOLVE_BENEATH`) subtree operations, ancestor directories can still change
+ *   between checks on a mutable filesystem. Core therefore restricts remote `WorkspaceAccess`
+ *   fail-closed to the live account owner (who already holds SSH shell authority on the machine)
+ *   before provider acquisition or network I/O, leaving non-owner callers disabled until a provider
+ *   exposes descriptor-anchored confinement throughout every operation.
+ * - POSIX-only in this slice: Windows (`win32`/`windows`) and non-POSIX platforms or Windows-shaped
+ *   paths are explicitly denied with `WorkspaceAccessError("unsupported_platform")` without
+ *   invoking `ExecutionEnv` or applying POSIX rules to Windows paths.
+ * - Canonical confinement: every target path is resolved inside the canonical remote workspace root
+ *   (and never expanded through `~` or `file://`), and symlinks resolving outside the root are
+ *   refused. Regular file reads open the verified canonical path with `noFollow: true`.
+ * - Portable secret exclusion: `.env` files (non-templates) and `/.pi/agent/auth.json` are omitted
+ *   from listings and change summaries and refused on direct read/view/diff (both lexically and
+ *   after symlink resolution).
+ * - Fixed read-only Git actions only (no arbitrary command execution, no `git fetch`, no shell
+ *   string interpolation — argv arrays only). Every remote Git invocation carries rule 33 `-c`
+ *   overrides and safe env vars before the subcommand; `--no-ext-diff` and `--no-textconv` are
+ *   passed only on `diff` subcommands where syntactically supported; `status` and `diff` inspect
+ *   effective `filter.*` / `diff.*` driver config key names fail-closed first and neutralize them.
+ * - Redacted errors: caller-visible `WorkspaceAccessError` messages are static, non-secret-bearing
+ *   categories by code and never propagate raw provider diagnostics, Git stderr, config text,
+ *   argv, or remote paths.
+ * - Real bounds: `openDirReader` page/scan/time limits, `openBinaryReader` byte limits, and live
+ *   `onOutput` byte/time enforcement that aborts and kills the remote subprocess immediately rather
+ *   than tail-truncating after buffering unbounded output.
+ */
+import { posix } from "node:path";
+import {
+    awaitWithContext,
+    BACKGROUND_CONTEXT,
+    type Context,
+    withAbortSignal,
+} from "@earendil-works/chord/context";
+import type { ExecutionEnv, FileError, FileInfo } from "@earendil-works/pi-durable/env";
+import {
+    type Branches,
+    type Head,
+    type LocalBranch,
+    localName,
+    type RemoteBranch,
+} from "./branches.ts";
+import { type ChangeKind, parseNumstat, parseStatus } from "./changes.ts";
+import type { FileView } from "./files.ts";
+import { isEnvFile } from "./secrets.ts";
+
+/** Supported POSIX platform names for `EnvWorkspaceAccess`. */
+const SUPPORTED_POSIX_PLATFORMS = new Set(["linux", "darwin", "android"]);
+/** ASCII control characters and Unicode line/paragraph separators disallowed in root paths. */
+const ROOT_CONTROL_CHARS = /[\p{Cc}\u2028\u2029]/u;
+/** Windows drive prefix (`C:/`, `C:\`, or bare `C:`). */
+const WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:(?:[\\/]|$)/;
+/** Maximum length of a remote canonical root path. */
+const MAX_ROOT_PATH_LENGTH = 4096;
+/** Image extensions matching `src/server/files.ts`. */
+const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i;
+/** Suffix appended when a Git diff is cut at the byte bound (matches `src/server/changes.ts`). */
+const DIFF_TRUNCATION_SUFFIX = "\n… the rest of the diff is left out …\n";
+
+/** Dependency and build folders skipped by bounded walks (matches `src/server/files.ts`). */
+const WALK_SKIP = new Set([
+    "node_modules",
+    "__pycache__",
+    "bower_components",
+    "venv",
+    "site-packages",
+    "target",
+    "dist-newstyle",
+]);
+/** Virtual Linux root directories never walked. */
+const LINUX_ROOT_SKIP = new Set(["/proc", "/sys", "/dev", "/run"]);
+
+/** Hard upper bounds for `EnvWorkspaceAccess` operations. */
+const HARD_MAX_TIMEOUT_MS = 30_000;
+const HARD_MAX_READ_BYTES = 2 * 1024 * 1024;
+const HARD_MAX_DIR_ENTRIES = 5_000;
+const HARD_MAX_DIR_PAGES = 200;
+const HARD_MAX_DIR_SCANNED = 50_000;
+const HARD_MAX_LIST_FILES = 100_000;
+const HARD_MAX_LIST_BYTES = 8 * 1024 * 1024;
+const HARD_MAX_WALK_DIRS = 5_000;
+const HARD_MAX_WALK_PAGES = 500;
+const HARD_MAX_WALK_SCANNED = 100_000;
+const HARD_MAX_DIFF_BYTES = 1024 * 1024;
+const HARD_MAX_GIT_STDOUT_BYTES = 8 * 1024 * 1024;
+const HARD_MAX_GIT_STDERR_BYTES = 64 * 1024;
+
+/** Default operational bounds. */
+const DEFAULT_TIMEOUT_MS = 10_000;
+const DEFAULT_GIT_TIMEOUT_MS = 15_000;
+const DEFAULT_READ_BYTES = 512 * 1024;
+const DEFAULT_DIR_ENTRIES = 1_000;
+const DEFAULT_DIR_PAGE_SIZE = 256;
+const DEFAULT_DIR_SCANNED = 20_000;
+const DEFAULT_LIST_FILES = 50_000;
+const DEFAULT_LIST_BYTES = 4 * 1024 * 1024;
+const DEFAULT_DIFF_BYTES = 300_000;
+const DEFAULT_GIT_STATUS_BYTES = 4 * 1024 * 1024;
+const DEFAULT_GIT_SMALL_BYTES = 64 * 1024;
+const DEFAULT_GIT_REFS_BYTES = 4 * 1024 * 1024;
+const MAX_CHANGED_FILES = 500;
+const MAX_UNTRACKED_COUNTS = 100;
+const MAX_COUNTED_BYTES = 2_000_000;
+const MAX_BRANCHES = 1_000;
+const GIT_CONCURRENCY = 4;
+
+/** Driver config inspection bounds (matches `src/server/worktrees.ts`). */
+const MAX_DRIVER_CONFIG_BYTES = 64 * 1024;
+const MAX_DRIVER_CONFIG_KEYS = 512;
+const MAX_DRIVER_COUNT = 128;
+const MAX_DRIVER_NAME_LENGTH = 256;
+const DRIVER_CONFIG_TIMEOUT_MS = 10_000;
+const DRIVER_CONFIG_KEY_REGEX =
+    "^(filter\\..*\\.(clean|smudge|process|required)|diff\\..*\\.(textconv|command))$";
+
+/**
+ * Per-command Git `-c` flags placed before every remote Git subcommand (security rule 33 plus
+ * hooks, attributes, submodules, protocols, ssh, and prompt neutralization).
+ */
+export const SAFE_REMOTE_GIT_FLAGS = [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.attributesFile=/dev/null",
+    "-c",
+    "core.autocrlf=false",
+    "-c",
+    "diff.external=",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "core.sshCommand=false",
+    "-c",
+    "core.askPass=",
+    "-c",
+    "credential.helper=",
+    "-c",
+    "safe.bareRepository=explicit",
+    "-c",
+    "submodule.recurse=false",
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "protocol.file.allow=never",
+] as const;
+
+/**
+ * Diff-level flags placed after `git diff` (the only subcommand where `--no-ext-diff` and
+ * `--no-textconv` are syntactically valid).
+ */
+export const SAFE_REMOTE_GIT_DIFF_FLAGS = [
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+] as const;
+
+/**
+ * Environment variables set on every remote Git invocation to prevent lazy promisor fetches,
+ * interactive prompts, external diff overrides, optional locks, pathspec globs, and locale drift.
+ */
+export const SAFE_REMOTE_GIT_ENV: Readonly<Record<string, string>> = {
+    GIT_LITERAL_PATHSPECS: "1",
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_ATTR_NOSYSTEM: "1",
+    GIT_NO_LAZY_FETCH: "1",
+    GIT_PAGER: "cat",
+    GIT_EXTERNAL_DIFF: "",
+    GIT_ASKPASS: "",
+    SSH_ASKPASS: "",
+    SSH_ASKPASS_REQUIRE: "never",
+    GIT_SSH_COMMAND: "false",
+    LC_ALL: "C",
+};
+
+/** Typed failure codes returned by `WorkspaceAccessError`. */
+export type WorkspaceAccessErrorCode =
+    | "unsupported_platform"
+    | "invalid_path"
+    | "forbidden"
+    | "not_found"
+    | "not_directory"
+    | "is_directory"
+    | "not_repository"
+    | "limit_exceeded"
+    | "timeout"
+    | "aborted"
+    | "git_unsafe"
+    | "unavailable";
+
+/** Structured error thrown by `WorkspaceAccess` implementations. */
+export class WorkspaceAccessError extends Error {
+    readonly code: WorkspaceAccessErrorCode;
+
+    constructor(code: WorkspaceAccessErrorCode, message: string, options?: ErrorOptions) {
+        super(message, options);
+        this.name = "WorkspaceAccessError";
+        this.code = code;
+    }
+}
+
+export interface WorkspaceAccessLimits {
+    readonly timeoutMs: number;
+    readonly gitTimeoutMs: number;
+    readonly maxReadBytes: number;
+    readonly maxDirEntries: number;
+    readonly dirPageSize: number;
+    readonly maxDirPages: number;
+    readonly maxDirScanned: number;
+    readonly maxListFiles: number;
+    readonly maxListBytes: number;
+    readonly maxWalkDirs: number;
+    readonly maxWalkPages: number;
+    readonly maxWalkScanned: number;
+    readonly maxDiffBytes: number;
+    readonly maxGitStatusBytes: number;
+    readonly maxGitRefsBytes: number;
+    readonly maxGitStderrBytes: number;
+}
+
+export interface WorkspaceListDirOptions {
+    readonly maxEntries?: number;
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+}
+
+export interface WorkspaceDirEntry {
+    readonly name: string;
+    readonly dir: boolean;
+}
+
+export interface WorkspaceDirListing {
+    readonly path: string;
+    readonly display: string;
+    readonly entries: WorkspaceDirEntry[];
+    readonly truncated: boolean;
+}
+
+export interface WorkspaceListFilesOptions {
+    readonly maxFiles?: number;
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+}
+
+export interface WorkspaceFileListing {
+    readonly files: string[];
+    readonly truncated: boolean;
+}
+
+export interface WorkspaceViewOptions {
+    readonly maxBytes?: number;
+    readonly maxEntries?: number;
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+}
+
+export type WorkspaceFileView = { readonly path: string; readonly display: string } & FileView;
+
+export interface WorkspaceReadOptions {
+    readonly maxBytes?: number;
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+}
+
+export interface WorkspaceReadResult {
+    readonly path: string;
+    readonly display: string;
+    readonly bytes: Uint8Array;
+    readonly size: number;
+    readonly truncated: boolean;
+}
+
+export interface WorkspaceGitOptions {
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+}
+
+export type WorkspaceGitHead = Head;
+
+export interface WorkspaceGitChangedFile {
+    readonly path: string;
+    readonly kind: ChangeKind;
+    readonly added?: number;
+    readonly removed?: number;
+    readonly version?: string;
+}
+
+export interface WorkspaceGitChanges {
+    /** Canonical remote workspace root path in the remote namespace (used to join session edits). */
+    readonly root?: string;
+    readonly repo?: { readonly root: string; readonly branch?: string; readonly head?: string };
+    readonly files: WorkspaceGitChangedFile[];
+    readonly more: number;
+}
+
+export type WorkspaceGitBranches = Branches;
+
+/**
+ * Bounded, read-only workspace access for Files, Changes, current branch, and `@` suggestions.
+ * Providers expose this optionally via `WorkspaceProvider.workspaceAccess(cwd)`.
+ *
+ * Confinement is fail-closed owner-only by default: pathname-based checks are best-effort
+ * filtering rather than a descriptor-anchored security sandbox, so core restricts remote
+ * `WorkspaceAccess` to the live account owner before provider acquisition or network I/O.
+ */
+export interface WorkspaceAccess {
+    listDir(path?: string, options?: WorkspaceListDirOptions): Promise<WorkspaceDirListing>;
+    listFiles(options?: WorkspaceListFilesOptions): Promise<WorkspaceFileListing>;
+    viewFile(path: string, options?: WorkspaceViewOptions): Promise<WorkspaceFileView>;
+    readFile(path: string, options?: WorkspaceReadOptions): Promise<WorkspaceReadResult>;
+    gitHead(options?: WorkspaceGitOptions): Promise<WorkspaceGitHead | undefined>;
+    gitChanges(options?: WorkspaceGitOptions): Promise<WorkspaceGitChanges>;
+    gitDiff(path: string, options?: WorkspaceGitOptions): Promise<string>;
+    gitBranches(options?: WorkspaceGitOptions): Promise<WorkspaceGitBranches>;
+}
+
+export interface EnvWorkspaceAccessOptions {
+    readonly env: ExecutionEnv;
+    /** Workspace root in the remote path namespace (must be an absolute POSIX path). */
+    readonly rootPath: string;
+    /** Known remote platform (e.g. `"linux"`, `"darwin"`, `"android"`, `"win32"`). */
+    readonly platform?: string;
+    /** Optional synchronous availability recheck called before and after every operation. */
+    readonly checkAvailable?: () => string | undefined;
+    /** Optional synchronous state/trust generation counter checked across async awaits within one operation. */
+    readonly generation?: () => number;
+    /** Optional limit overrides (clamped to hard ceilings). */
+    readonly limits?: Partial<WorkspaceAccessLimits>;
+}
+
+/** Runtime shape guard for untrusted provider `workspaceAccess(cwd)` return values. */
+export function isWorkspaceAccess(value: unknown): value is WorkspaceAccess {
+    if (typeof value !== "object" || value === null) {
+        return false;
+    }
+
+    const candidate = value as Record<string, unknown>;
+
+    return (
+        typeof candidate.listDir === "function" &&
+        typeof candidate.listFiles === "function" &&
+        typeof candidate.viewFile === "function" &&
+        typeof candidate.readFile === "function" &&
+        typeof candidate.gitHead === "function" &&
+        typeof candidate.gitChanges === "function" &&
+        typeof candidate.gitDiff === "function" &&
+        typeof candidate.gitBranches === "function"
+    );
+}
+
+/** True when `candidate` is `root` or strictly beneath `root` in the POSIX path namespace. */
+export function isInsidePosixRoot(root: string, candidate: string): boolean {
+    if (!root.startsWith("/") || !candidate.startsWith("/")) {
+        return false;
+    }
+
+    const normalizedRoot = posix.normalize(root);
+    const normalizedCandidate = posix.normalize(candidate);
+
+    if (normalizedRoot === "/") {
+        return normalizedCandidate.startsWith("/");
+    }
+
+    const cleanRoot = normalizedRoot.replace(/\/+$/, "");
+
+    return normalizedCandidate === cleanRoot || normalizedCandidate.startsWith(`${cleanRoot}/`);
+}
+
+/**
+ * True when a POSIX path names a portable secret file (`.env` files other than templates, or
+ * `/.pi/agent/auth.json`). Checked case-insensitively and NFC-normalized to cover case-insensitive
+ * filesystems such as macOS APFS.
+ */
+export function isPortableSecretPath(posixPath: string): boolean {
+    const normalized = posixPath.normalize("NFC");
+    const lower = normalized.toLowerCase();
+
+    if (
+        lower === "/.pi/agent/auth.json" ||
+        lower.endsWith("/.pi/agent/auth.json") ||
+        lower.includes("/.pi/agent/auth.json/")
+    ) {
+        return true;
+    }
+
+    const segments = normalized.split("/");
+
+    for (const segment of segments) {
+        if (segment !== "" && isEnvFile(segment)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+function clampBound(value: number | undefined, fallback: number, hardMax: number): number {
+    if (value === undefined || !Number.isFinite(value) || value <= 0) {
+        return fallback;
+    }
+
+    return Math.min(Math.floor(value), hardMax);
+}
+
+function resolveLimits(overrides?: Partial<WorkspaceAccessLimits>): WorkspaceAccessLimits {
+    return {
+        timeoutMs: clampBound(overrides?.timeoutMs, DEFAULT_TIMEOUT_MS, HARD_MAX_TIMEOUT_MS),
+        gitTimeoutMs: clampBound(
+            overrides?.gitTimeoutMs,
+            DEFAULT_GIT_TIMEOUT_MS,
+            HARD_MAX_TIMEOUT_MS,
+        ),
+        maxReadBytes: clampBound(overrides?.maxReadBytes, DEFAULT_READ_BYTES, HARD_MAX_READ_BYTES),
+        maxDirEntries: clampBound(
+            overrides?.maxDirEntries,
+            DEFAULT_DIR_ENTRIES,
+            HARD_MAX_DIR_ENTRIES,
+        ),
+        dirPageSize: clampBound(
+            overrides?.dirPageSize,
+            DEFAULT_DIR_PAGE_SIZE,
+            HARD_MAX_DIR_ENTRIES,
+        ),
+        maxDirPages: clampBound(overrides?.maxDirPages, HARD_MAX_DIR_PAGES, HARD_MAX_DIR_PAGES),
+        maxDirScanned: clampBound(
+            overrides?.maxDirScanned,
+            DEFAULT_DIR_SCANNED,
+            HARD_MAX_DIR_SCANNED,
+        ),
+        maxListFiles: clampBound(overrides?.maxListFiles, DEFAULT_LIST_FILES, HARD_MAX_LIST_FILES),
+        maxListBytes: clampBound(overrides?.maxListBytes, DEFAULT_LIST_BYTES, HARD_MAX_LIST_BYTES),
+        maxWalkDirs: clampBound(overrides?.maxWalkDirs, HARD_MAX_WALK_DIRS, HARD_MAX_WALK_DIRS),
+        maxWalkPages: clampBound(overrides?.maxWalkPages, HARD_MAX_WALK_PAGES, HARD_MAX_WALK_PAGES),
+        maxWalkScanned: clampBound(
+            overrides?.maxWalkScanned,
+            HARD_MAX_WALK_SCANNED,
+            HARD_MAX_WALK_SCANNED,
+        ),
+        maxDiffBytes: clampBound(overrides?.maxDiffBytes, DEFAULT_DIFF_BYTES, HARD_MAX_DIFF_BYTES),
+        maxGitStatusBytes: clampBound(
+            overrides?.maxGitStatusBytes,
+            DEFAULT_GIT_STATUS_BYTES,
+            HARD_MAX_GIT_STDOUT_BYTES,
+        ),
+        maxGitRefsBytes: clampBound(
+            overrides?.maxGitRefsBytes,
+            DEFAULT_GIT_REFS_BYTES,
+            HARD_MAX_GIT_STDOUT_BYTES,
+        ),
+        maxGitStderrBytes: clampBound(
+            overrides?.maxGitStderrBytes,
+            HARD_MAX_GIT_STDERR_BYTES,
+            HARD_MAX_GIT_STDERR_BYTES,
+        ),
+    };
+}
+
+function looksLikeWindowsPath(path: string): boolean {
+    return WINDOWS_DRIVE_PREFIX.test(path) || path.startsWith("\\\\");
+}
+
+function assertSupportedPlatform(platform: string | undefined): void {
+    if (platform === undefined) {
+        return;
+    }
+
+    const normalized = platform.trim().toLowerCase();
+
+    if (!SUPPORTED_POSIX_PLATFORMS.has(normalized)) {
+        throw new WorkspaceAccessError(
+            "unsupported_platform",
+            "Read-only workspace access is not supported for this remote platform.",
+        );
+    }
+}
+
+function validatePosixRootPath(rootPath: string, label: string): string {
+    if (typeof rootPath !== "string" || rootPath.length === 0) {
+        throw new WorkspaceAccessError("invalid_path", `${label} must be a non-empty POSIX path.`);
+    }
+
+    if (looksLikeWindowsPath(rootPath) || rootPath.includes("\\")) {
+        throw new WorkspaceAccessError(
+            "unsupported_platform",
+            "Read-only workspace access does not support Windows paths.",
+        );
+    }
+
+    if (
+        rootPath.length > MAX_ROOT_PATH_LENGTH ||
+        rootPath.includes("\0") ||
+        ROOT_CONTROL_CHARS.test(rootPath)
+    ) {
+        throw new WorkspaceAccessError("invalid_path", `${label} is not a valid POSIX path.`);
+    }
+
+    if (!rootPath.startsWith("/")) {
+        throw new WorkspaceAccessError("invalid_path", `${label} must be an absolute POSIX path.`);
+    }
+
+    if (rootPath.split("/").includes("..")) {
+        throw new WorkspaceAccessError("invalid_path", `${label} must not contain ".." segments.`);
+    }
+
+    const normalized = posix.normalize(rootPath);
+
+    return normalized === "/" ? "/" : normalized.replace(/\/+$/, "");
+}
+
+function isValidRelativeEntryPath(relPath: string): boolean {
+    if (
+        relPath === "" ||
+        relPath.startsWith("/") ||
+        relPath.includes("\0") ||
+        looksLikeWindowsPath(relPath)
+    ) {
+        return false;
+    }
+
+    const segments = relPath.split("/");
+
+    for (const segment of segments) {
+        if (segment === "" || segment === "." || segment === ".." || segment === ".git") {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+function isValidDirEntryName(name: string): boolean {
+    return (
+        name !== "" && name !== "." && name !== ".." && !name.includes("/") && !name.includes("\0")
+    );
+}
+
+function isSafeGitDriverName(name: string): boolean {
+    return (
+        name.length > 0 &&
+        name.length <= MAX_DRIVER_NAME_LENGTH &&
+        !name.includes("=") &&
+        !/[\x00-\x1f\x7f]/.test(name)
+    );
+}
+
+/**
+ * Parse bounded, NUL-terminated machine-formatted key names returned by
+ * `git config --includes --name-only --null --get-regexp`. Fails closed on empty, truncated,
+ * oversize, or unparseable output, or driver names that cannot be unambiguously overridden via
+ * `-c`. Never echoes raw config text in errors.
+ */
+export function parseRemoteDriverConfigKeys(out: string): {
+    readonly filters: readonly string[];
+    readonly diffs: readonly string[];
+} {
+    if (
+        out === "" ||
+        !out.endsWith("\0") ||
+        Buffer.byteLength(out, "utf8") > MAX_DRIVER_CONFIG_BYTES
+    ) {
+        throw new WorkspaceAccessError(
+            "git_unsafe",
+            "Remote Git operation refused: effective Git driver configuration could not be verified.",
+        );
+    }
+
+    const keys = out.slice(0, -1).split("\0");
+
+    if (keys.length === 0 || keys.length > MAX_DRIVER_CONFIG_KEYS) {
+        throw new WorkspaceAccessError(
+            "git_unsafe",
+            "Remote Git operation refused: effective Git driver configuration exceeds safety limits.",
+        );
+    }
+
+    const filters = new Set<string>();
+    const diffs = new Set<string>();
+
+    for (const key of keys) {
+        if (key === "") {
+            throw new WorkspaceAccessError(
+                "git_unsafe",
+                "Remote Git operation refused: effective Git driver configuration could not be parsed.",
+            );
+        }
+
+        const filterMatch = /^filter\.(.+)\.(clean|smudge|process|required)$/.exec(key);
+
+        if (filterMatch !== null) {
+            const name = filterMatch[1]!;
+
+            if (!isSafeGitDriverName(name)) {
+                throw new WorkspaceAccessError(
+                    "git_unsafe",
+                    "Remote Git operation refused: unsupported Git filter driver configuration.",
+                );
+            }
+
+            filters.add(name);
+            continue;
+        }
+
+        const diffMatch = /^diff\.(.+)\.(textconv|command)$/.exec(key);
+
+        if (diffMatch !== null) {
+            const name = diffMatch[1]!;
+
+            if (!isSafeGitDriverName(name)) {
+                throw new WorkspaceAccessError(
+                    "git_unsafe",
+                    "Remote Git operation refused: unsupported Git diff driver configuration.",
+                );
+            }
+
+            diffs.add(name);
+            continue;
+        }
+
+        throw new WorkspaceAccessError(
+            "git_unsafe",
+            "Remote Git operation refused: effective Git driver configuration could not be parsed.",
+        );
+    }
+
+    if (filters.size + diffs.size > MAX_DRIVER_COUNT) {
+        throw new WorkspaceAccessError(
+            "git_unsafe",
+            "Remote Git operation refused: effective Git driver configuration exceeds safety limits.",
+        );
+    }
+
+    return {
+        filters: [...filters],
+        diffs: [...diffs],
+    };
+}
+
+function driverNeutralizationFlags(parsed: {
+    readonly filters: readonly string[];
+    readonly diffs: readonly string[];
+}): string[] {
+    const flags: string[] = [];
+
+    for (const name of parsed.filters) {
+        flags.push(
+            "-c",
+            `filter.${name}.clean=`,
+            "-c",
+            `filter.${name}.smudge=`,
+            "-c",
+            `filter.${name}.process=`,
+            "-c",
+            `filter.${name}.required=false`,
+        );
+    }
+
+    for (const name of parsed.diffs) {
+        flags.push("-c", `diff.${name}.textconv=`, "-c", `diff.${name}.command=`);
+    }
+
+    return flags;
+}
+
+function mapFileError(error: FileError, timedOut: boolean): WorkspaceAccessError {
+    if (timedOut) {
+        return new WorkspaceAccessError("timeout", "Remote workspace operation timed out.");
+    }
+
+    switch (error.code) {
+        case "aborted":
+            return new WorkspaceAccessError("aborted", "Remote workspace operation was aborted.");
+        case "not_found":
+            return new WorkspaceAccessError("not_found", "Path not found.");
+        case "permission_denied":
+            return new WorkspaceAccessError("forbidden", "Permission denied.");
+        case "not_directory":
+            return new WorkspaceAccessError("not_directory", "Path is not a directory.");
+        case "is_directory":
+            return new WorkspaceAccessError("is_directory", "Path is a directory.");
+        case "invalid":
+            return new WorkspaceAccessError("invalid_path", "Invalid path.");
+        default:
+            return new WorkspaceAccessError("unavailable", "Remote workspace operation failed.");
+    }
+}
+
+interface DeadlineScope {
+    readonly ctx: Context;
+    readonly signal: AbortSignal;
+    readonly deadlineMs: number;
+    isTimedOut(): boolean;
+    remainingMs(): number;
+    dispose(): void;
+}
+
+function createDeadlineScope(timeoutMs: number, parentSignal?: AbortSignal): DeadlineScope {
+    const controller = new AbortController();
+    let timedOut = false;
+    const deadlineMs = Date.now() + timeoutMs;
+
+    const onParentAbort = () => {
+        controller.abort();
+    };
+
+    if (parentSignal?.aborted) {
+        controller.abort();
+    } else {
+        parentSignal?.addEventListener("abort", onParentAbort, { once: true });
+    }
+
+    const timer = setTimeout(() => {
+        if (controller.signal.aborted) {
+            return;
+        }
+
+        timedOut = true;
+        controller.abort();
+    }, timeoutMs);
+
+    timer.unref();
+
+    return {
+        ctx: withAbortSignal(controller.signal, BACKGROUND_CONTEXT),
+        signal: controller.signal,
+        deadlineMs,
+        isTimedOut: () => timedOut,
+        remainingMs: () => Math.max(0, deadlineMs - Date.now()),
+        dispose: () => {
+            clearTimeout(timer);
+            parentSignal?.removeEventListener("abort", onParentAbort);
+        },
+    };
+}
+
+function throwIfStopped(scope: DeadlineScope): void {
+    if (scope.isTimedOut()) {
+        throw new WorkspaceAccessError("timeout", "Remote workspace operation timed out.");
+    }
+
+    if (scope.signal.aborted) {
+        throw new WorkspaceAccessError("aborted", "Remote workspace operation was aborted.");
+    }
+}
+
+async function runInScope<T>(promise: Promise<T>, scope: DeadlineScope): Promise<T> {
+    try {
+        const value = await awaitWithContext(promise, scope.ctx);
+
+        throwIfStopped(scope);
+
+        return value;
+    } catch (error) {
+        if (error instanceof WorkspaceAccessError) {
+            throw error;
+        }
+
+        throwIfStopped(scope);
+
+        throw new WorkspaceAccessError("unavailable", "Remote workspace operation failed.");
+    }
+}
+
+/** Truncate UTF-8 text to at most `maxBytes` bytes without emitting broken trailing surrogates. */
+function truncateUtf8(text: string, maxBytes: number): string {
+    if (maxBytes <= 0) {
+        return "";
+    }
+
+    const encoded = Buffer.from(text, "utf8");
+
+    if (encoded.byteLength <= maxBytes) {
+        return text;
+    }
+
+    return new TextDecoder("utf-8", { fatal: false }).decode(encoded.subarray(0, maxBytes));
+}
+
+class OutputLimitSentinel extends Error {
+    constructor() {
+        super("output limit reached");
+        this.name = "OutputLimitSentinel";
+    }
+}
+
+class RemoteGitExitError extends Error {
+    readonly exitCode: number;
+    readonly quiet: boolean;
+
+    constructor(exitCode: number, quiet: boolean) {
+        super("Remote Git command failed.");
+        this.name = "RemoteGitExitError";
+        this.exitCode = exitCode;
+        this.quiet = quiet;
+    }
+}
+
+function changeKindOf(code: string): ChangeKind {
+    if (code === "??") {
+        return "new";
+    }
+
+    if (code.includes("R")) {
+        return "renamed";
+    }
+
+    if (code.includes("A")) {
+        return "added";
+    }
+
+    if (code.includes("D")) {
+        return "deleted";
+    }
+
+    return "modified";
+}
+
+function readTrack(track: string): { ahead: number; behind: number; gone: boolean } {
+    return {
+        ahead: Number(/ahead (\d+)/.exec(track)?.[1] ?? 0),
+        behind: Number(/behind (\d+)/.exec(track)?.[1] ?? 0),
+        gone: track === "gone",
+    };
+}
+
+function viewBytes(file: string, bytes: Uint8Array, size: number, maxBytes: number): FileView {
+    if (IMAGE_EXTENSIONS.test(file)) {
+        return { kind: "image", size };
+    }
+
+    const slice = bytes.byteLength > maxBytes ? bytes.subarray(0, maxBytes) : bytes;
+    const probe = slice.subarray(0, 8_000);
+
+    for (let i = 0; i < probe.byteLength; i += 1) {
+        if (probe[i] === 0) {
+            return { kind: "binary", size };
+        }
+    }
+
+    const text = new TextDecoder("utf-8", { fatal: false }).decode(slice);
+
+    return {
+        kind: "text",
+        size,
+        text,
+        truncated: size > slice.byteLength,
+    };
+}
+
+/**
+ * Core `WorkspaceAccess` implementation backed by any `ExecutionEnv` (such as SSH's
+ * `RemoteExecutionEnv` or `NodeExecutionEnv` in tests).
+ */
+export class EnvWorkspaceAccess implements WorkspaceAccess {
+    readonly #env: ExecutionEnv;
+    readonly #rootPath: string;
+    readonly #platform: string | undefined;
+    readonly #checkAvailable: (() => string | undefined) | undefined;
+    readonly #generation: (() => number) | undefined;
+    readonly #limits: WorkspaceAccessLimits;
+
+    constructor(options: EnvWorkspaceAccessOptions) {
+        this.#env = options.env;
+        this.#rootPath = options.rootPath;
+        this.#platform = options.platform;
+        this.#checkAvailable = options.checkAvailable;
+        this.#generation = options.generation;
+        this.#limits = resolveLimits(options.limits);
+    }
+
+    #captureGeneration(): number | undefined {
+        if (this.#generation === undefined) {
+            return undefined;
+        }
+
+        try {
+            return this.#generation();
+        } catch {
+            throw new WorkspaceAccessError("unavailable", "Remote workspace is unavailable.");
+        }
+    }
+
+    #assertReady(expectedGeneration?: number): string {
+        assertSupportedPlatform(this.#platform);
+
+        const validatedRoot = validatePosixRootPath(this.#rootPath, "Workspace root");
+        let unavailableReason: string | undefined;
+
+        try {
+            unavailableReason = this.#checkAvailable?.();
+        } catch {
+            throw new WorkspaceAccessError("unavailable", "Remote workspace is unavailable.");
+        }
+
+        if (unavailableReason !== undefined) {
+            throw new WorkspaceAccessError("unavailable", "Remote workspace is unavailable.");
+        }
+
+        if (expectedGeneration !== undefined && this.#captureGeneration() !== expectedGeneration) {
+            throw new WorkspaceAccessError("unavailable", "Remote workspace is unavailable.");
+        }
+
+        return validatedRoot;
+    }
+
+    async #resolveCanonicalRoot(scope: DeadlineScope): Promise<string> {
+        const root = this.#assertReady();
+
+        throwIfStopped(scope);
+        const canonicalResult = await runInScope(this.#env.canonicalPath(root, scope.ctx), scope);
+
+        if (!canonicalResult.ok) {
+            throw mapFileError(canonicalResult.error, scope.isTimedOut());
+        }
+
+        const canonicalRoot = validatePosixRootPath(
+            canonicalResult.value,
+            "Canonical workspace root",
+        );
+        const infoResult = await runInScope(this.#env.fileInfo(canonicalRoot, scope.ctx), scope);
+
+        if (!infoResult.ok) {
+            throw mapFileError(infoResult.error, scope.isTimedOut());
+        }
+
+        if (infoResult.value.kind !== "directory") {
+            throw new WorkspaceAccessError("not_directory", "Workspace root is not a directory.");
+        }
+
+        return canonicalRoot;
+    }
+
+    #resolveLexicalTarget(canonicalRoot: string, input: string): string {
+        if (typeof input !== "string" || input.includes("\0")) {
+            throw new WorkspaceAccessError("invalid_path", "Path is invalid.");
+        }
+
+        if (looksLikeWindowsPath(input)) {
+            throw new WorkspaceAccessError(
+                "unsupported_platform",
+                "Read-only workspace access does not support Windows paths.",
+            );
+        }
+
+        const lexical =
+            input === "" || input === "."
+                ? canonicalRoot
+                : input.startsWith("/")
+                  ? posix.resolve(input)
+                  : posix.resolve(canonicalRoot, input);
+
+        if (!isInsidePosixRoot(canonicalRoot, lexical)) {
+            throw new WorkspaceAccessError("invalid_path", "Path is outside the workspace.");
+        }
+
+        if (isPortableSecretPath(lexical)) {
+            throw new WorkspaceAccessError("forbidden", "Secret files cannot be accessed.");
+        }
+
+        return lexical;
+    }
+
+    async #resolveConfinedTarget(
+        canonicalRoot: string,
+        input: string,
+        scope: DeadlineScope,
+    ): Promise<{ readonly canonical: string; readonly display: string }> {
+        const lexical = this.#resolveLexicalTarget(canonicalRoot, input);
+
+        if (lexical === canonicalRoot) {
+            return { canonical: canonicalRoot, display: "." };
+        }
+
+        throwIfStopped(scope);
+        const canonicalResult = await runInScope(
+            this.#env.canonicalPath(lexical, scope.ctx),
+            scope,
+        );
+
+        if (!canonicalResult.ok) {
+            throw mapFileError(canonicalResult.error, scope.isTimedOut());
+        }
+
+        const rawCanonical = canonicalResult.value;
+
+        if (
+            typeof rawCanonical !== "string" ||
+            rawCanonical.length === 0 ||
+            rawCanonical.includes("\0") ||
+            !rawCanonical.startsWith("/") ||
+            looksLikeWindowsPath(rawCanonical)
+        ) {
+            throw new WorkspaceAccessError("invalid_path", "Resolved path is invalid.");
+        }
+
+        const canonical = posix.normalize(rawCanonical);
+
+        if (!isInsidePosixRoot(canonicalRoot, canonical)) {
+            throw new WorkspaceAccessError("invalid_path", "Path resolves outside the workspace.");
+        }
+
+        if (isPortableSecretPath(canonical)) {
+            throw new WorkspaceAccessError("forbidden", "Secret files cannot be accessed.");
+        }
+
+        const display =
+            canonical === canonicalRoot ? "." : posix.relative(canonicalRoot, canonical);
+
+        return { canonical, display };
+    }
+
+    async #readDirBounded(
+        canonicalDir: string,
+        maxEntries: number,
+        scope: DeadlineScope,
+    ): Promise<{ readonly entries: WorkspaceDirEntry[]; readonly truncated: boolean }> {
+        throwIfStopped(scope);
+        const opened = await runInScope(this.#env.openDirReader(canonicalDir, scope.ctx), scope);
+
+        if (!opened.ok) {
+            throw mapFileError(opened.error, scope.isTimedOut());
+        }
+
+        const reader = opened.value;
+        const kept: WorkspaceDirEntry[] = [];
+        const seen = new Set<string>();
+        let scanned = 0;
+        let pages = 0;
+        let truncated = false;
+
+        try {
+            while (true) {
+                throwIfStopped(scope);
+
+                if (pages >= this.#limits.maxDirPages) {
+                    truncated = true;
+                    break;
+                }
+
+                pages += 1;
+                const page = await runInScope(
+                    reader.next(this.#limits.dirPageSize, scope.ctx),
+                    scope,
+                );
+
+                if (!page.ok) {
+                    throw mapFileError(page.error, scope.isTimedOut());
+                }
+
+                for (const entry of page.value.entries) {
+                    scanned += 1;
+
+                    if (scanned > this.#limits.maxDirScanned) {
+                        truncated = true;
+                        break;
+                    }
+
+                    if (!isValidDirEntryName(entry.name) || seen.has(entry.name)) {
+                        continue;
+                    }
+
+                    const entryPath = posix.join(canonicalDir, entry.name);
+
+                    if (isPortableSecretPath(entryPath)) {
+                        continue;
+                    }
+
+                    if (kept.length >= maxEntries) {
+                        truncated = true;
+                        break;
+                    }
+
+                    seen.add(entry.name);
+                    kept.push({
+                        name: entry.name,
+                        dir: entry.kind === "directory",
+                    });
+                }
+
+                if (truncated || page.value.done) {
+                    break;
+                }
+            }
+        } finally {
+            await reader.close(BACKGROUND_CONTEXT).catch(() => {});
+        }
+
+        kept.sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name));
+
+        return { entries: kept, truncated };
+    }
+
+    async listDir(path = ".", options?: WorkspaceListDirOptions): Promise<WorkspaceDirListing> {
+        const timeoutMs = clampBound(
+            options?.timeoutMs,
+            this.#limits.timeoutMs,
+            HARD_MAX_TIMEOUT_MS,
+        );
+        const maxEntries = clampBound(
+            options?.maxEntries,
+            this.#limits.maxDirEntries,
+            HARD_MAX_DIR_ENTRIES,
+        );
+        const scope = createDeadlineScope(timeoutMs, options?.signal);
+
+        try {
+            const gen = this.#captureGeneration();
+            const canonicalRoot = await this.#resolveCanonicalRoot(scope);
+            const { canonical, display } = await this.#resolveConfinedTarget(
+                canonicalRoot,
+                path,
+                scope,
+            );
+            const infoResult = await runInScope(this.#env.fileInfo(canonical, scope.ctx), scope);
+
+            if (!infoResult.ok) {
+                throw mapFileError(infoResult.error, scope.isTimedOut());
+            }
+
+            if (infoResult.value.kind !== "directory") {
+                throw new WorkspaceAccessError("not_directory", "Path is not a directory.");
+            }
+
+            const { entries, truncated } = await this.#readDirBounded(canonical, maxEntries, scope);
+
+            this.#assertReady(gen);
+
+            return { path: canonical, display, entries, truncated };
+        } catch (error) {
+            if (error instanceof WorkspaceAccessError) {
+                throw error;
+            }
+
+            throw new WorkspaceAccessError("unavailable", "Remote workspace operation failed.");
+        } finally {
+            scope.dispose();
+        }
+    }
+
+    async #walkFilesBounded(
+        canonicalRoot: string,
+        maxFiles: number,
+        scope: DeadlineScope,
+    ): Promise<WorkspaceFileListing> {
+        const files: string[] = [];
+        const queue: string[] = [""];
+        let dirsVisited = 0;
+        let pages = 0;
+        let scanned = 0;
+        let truncated = false;
+
+        for (let index = 0; index < queue.length; index += 1) {
+            if (scope.isTimedOut() || scope.remainingMs() <= 0) {
+                truncated = true;
+                break;
+            }
+
+            if (scope.signal.aborted) {
+                throw new WorkspaceAccessError("aborted", "Remote workspace listing was aborted.");
+            }
+
+            if (files.length >= maxFiles || dirsVisited >= this.#limits.maxWalkDirs) {
+                truncated = true;
+                break;
+            }
+
+            dirsVisited += 1;
+            const prefix = queue[index]!;
+            const dirPath = prefix === "" ? canonicalRoot : posix.join(canonicalRoot, prefix);
+            let opened: Awaited<ReturnType<ExecutionEnv["openDirReader"]>>;
+
+            try {
+                opened = await awaitWithContext(
+                    this.#env.openDirReader(dirPath, scope.ctx),
+                    scope.ctx,
+                );
+            } catch (error) {
+                if (scope.isTimedOut()) {
+                    truncated = true;
+                    break;
+                }
+
+                if (scope.signal.aborted) {
+                    throw new WorkspaceAccessError(
+                        "aborted",
+                        "Remote workspace listing was aborted.",
+                    );
+                }
+
+                if (error instanceof WorkspaceAccessError) {
+                    throw error;
+                }
+
+                throw new WorkspaceAccessError("unavailable", "Remote workspace listing failed.");
+            }
+
+            if (!opened.ok) {
+                if (scope.isTimedOut()) {
+                    truncated = true;
+                    break;
+                }
+
+                if (scope.signal.aborted) {
+                    throw new WorkspaceAccessError(
+                        "aborted",
+                        "Remote workspace listing was aborted.",
+                    );
+                }
+
+                if (
+                    opened.error.code === "not_found" ||
+                    opened.error.code === "permission_denied" ||
+                    opened.error.code === "not_directory"
+                ) {
+                    continue;
+                }
+
+                throw mapFileError(opened.error, scope.isTimedOut());
+            }
+
+            const reader = opened.value;
+            const dirEntries: FileInfo[] = [];
+
+            try {
+                while (true) {
+                    if (scope.isTimedOut() || scope.remainingMs() <= 0) {
+                        truncated = true;
+                        break;
+                    }
+
+                    if (scope.signal.aborted) {
+                        throw new WorkspaceAccessError(
+                            "aborted",
+                            "Remote workspace listing was aborted.",
+                        );
+                    }
+
+                    if (pages >= this.#limits.maxWalkPages) {
+                        truncated = true;
+                        break;
+                    }
+
+                    pages += 1;
+                    let page: Awaited<ReturnType<typeof reader.next>>;
+
+                    try {
+                        page = await awaitWithContext(
+                            reader.next(this.#limits.dirPageSize, scope.ctx),
+                            scope.ctx,
+                        );
+                    } catch (error) {
+                        if (scope.isTimedOut()) {
+                            truncated = true;
+                            break;
+                        }
+
+                        if (scope.signal.aborted) {
+                            throw new WorkspaceAccessError(
+                                "aborted",
+                                "Remote workspace listing was aborted.",
+                            );
+                        }
+
+                        throw error;
+                    }
+
+                    if (!page.ok) {
+                        if (scope.isTimedOut()) {
+                            truncated = true;
+                            break;
+                        }
+
+                        if (scope.signal.aborted) {
+                            throw new WorkspaceAccessError(
+                                "aborted",
+                                "Remote workspace listing was aborted.",
+                            );
+                        }
+
+                        throw mapFileError(page.error, scope.isTimedOut());
+                    }
+
+                    for (const entry of page.value.entries) {
+                        scanned += 1;
+
+                        if (scanned > this.#limits.maxWalkScanned) {
+                            truncated = true;
+                            break;
+                        }
+
+                        dirEntries.push(entry);
+                    }
+
+                    if (truncated || page.value.done) {
+                        break;
+                    }
+                }
+            } finally {
+                await reader.close(BACKGROUND_CONTEXT).catch(() => {});
+            }
+
+            dirEntries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+            for (const entry of dirEntries) {
+                if (!isValidDirEntryName(entry.name) || entry.name === ".git") {
+                    continue;
+                }
+
+                const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+                const abs = posix.join(canonicalRoot, rel);
+
+                if (isPortableSecretPath(abs)) {
+                    continue;
+                }
+
+                // Never follow symlinks while walking.
+                if (entry.kind === "directory") {
+                    if (
+                        entry.name.startsWith(".") ||
+                        WALK_SKIP.has(entry.name) ||
+                        LINUX_ROOT_SKIP.has(abs)
+                    ) {
+                        continue;
+                    }
+
+                    if (queue.length - index < this.#limits.maxWalkDirs) {
+                        queue.push(rel);
+                    } else {
+                        truncated = true;
+                    }
+                } else if (entry.kind === "file") {
+                    if (files.length < maxFiles) {
+                        files.push(rel);
+                    } else {
+                        truncated = true;
+                        break;
+                    }
+                }
+            }
+
+            if (truncated && files.length >= maxFiles) {
+                break;
+            }
+        }
+
+        return { files, truncated };
+    }
+
+    async listFiles(options?: WorkspaceListFilesOptions): Promise<WorkspaceFileListing> {
+        const timeoutMs = clampBound(
+            options?.timeoutMs,
+            this.#limits.timeoutMs,
+            HARD_MAX_TIMEOUT_MS,
+        );
+        const maxFiles = clampBound(
+            options?.maxFiles,
+            this.#limits.maxListFiles,
+            HARD_MAX_LIST_FILES,
+        );
+        const scope = createDeadlineScope(timeoutMs, options?.signal);
+
+        try {
+            const gen = this.#captureGeneration();
+            const canonicalRoot = await this.#resolveCanonicalRoot(scope);
+
+            if (typeof this.#env.listFiles === "function") {
+                const listed = await runInScope(
+                    this.#env.listFiles(
+                        canonicalRoot,
+                        {
+                            hidden: true,
+                            gitignore: true,
+                            exclude: [...WALK_SKIP],
+                            maxEntries: maxFiles,
+                            maxBytes: this.#limits.maxListBytes,
+                            timeoutMs: Math.max(1, scope.remainingMs()),
+                        },
+                        scope.ctx,
+                    ),
+                    scope,
+                );
+
+                if (listed.ok) {
+                    const files: string[] = [];
+                    const seen = new Set<string>();
+                    let truncated = listed.value.truncated;
+
+                    for (const entry of listed.value.entries) {
+                        // Only list regular files; symlinks are never followed.
+                        if (entry.kind !== "file") {
+                            continue;
+                        }
+
+                        if (!isValidRelativeEntryPath(entry.path) || seen.has(entry.path)) {
+                            continue;
+                        }
+
+                        const abs = posix.join(canonicalRoot, entry.path);
+
+                        if (!isInsidePosixRoot(canonicalRoot, abs) || isPortableSecretPath(abs)) {
+                            continue;
+                        }
+
+                        if (files.length >= maxFiles) {
+                            truncated = true;
+                            break;
+                        }
+
+                        seen.add(entry.path);
+                        files.push(entry.path);
+                    }
+
+                    this.#assertReady(gen);
+
+                    return { files, truncated };
+                }
+
+                if (listed.error.code !== "not_supported") {
+                    throw mapFileError(listed.error, scope.isTimedOut());
+                }
+            }
+
+            const walked = await this.#walkFilesBounded(canonicalRoot, maxFiles, scope);
+
+            this.#assertReady(gen);
+
+            return walked;
+        } catch (error) {
+            if (error instanceof WorkspaceAccessError) {
+                throw error;
+            }
+
+            throw new WorkspaceAccessError("unavailable", "Remote workspace listing failed.");
+        } finally {
+            scope.dispose();
+        }
+    }
+
+    async #readBoundedFile(
+        canonicalTarget: string,
+        maxBytes: number,
+        scope: DeadlineScope,
+    ): Promise<{ readonly bytes: Uint8Array; readonly size: number; readonly truncated: boolean }> {
+        throwIfStopped(scope);
+        const opened = await runInScope(
+            this.#env.openBinaryReader(canonicalTarget, { noFollow: true }, scope.ctx),
+            scope,
+        );
+
+        if (!opened.ok) {
+            throw mapFileError(opened.error, scope.isTimedOut());
+        }
+
+        const reader = opened.value;
+
+        try {
+            const infoResult = await runInScope(reader.info(scope.ctx), scope);
+
+            if (!infoResult.ok) {
+                throw mapFileError(infoResult.error, scope.isTimedOut());
+            }
+
+            if (infoResult.value.kind !== "file") {
+                throw new WorkspaceAccessError("invalid_path", "Target is not a regular file.");
+            }
+
+            const readLen = Math.min(infoResult.value.size, maxBytes);
+            const chunk =
+                readLen === 0
+                    ? { ok: true as const, value: new Uint8Array(0) }
+                    : await runInScope(reader.read(0, readLen, scope.ctx), scope);
+
+            if (!chunk.ok) {
+                throw mapFileError(chunk.error, scope.isTimedOut());
+            }
+
+            return {
+                bytes: chunk.value,
+                size: infoResult.value.size,
+                truncated: infoResult.value.size > chunk.value.byteLength,
+            };
+        } finally {
+            await reader.close(BACKGROUND_CONTEXT).catch(() => {});
+        }
+    }
+
+    async readFile(path: string, options?: WorkspaceReadOptions): Promise<WorkspaceReadResult> {
+        const timeoutMs = clampBound(
+            options?.timeoutMs,
+            this.#limits.timeoutMs,
+            HARD_MAX_TIMEOUT_MS,
+        );
+        const maxBytes = clampBound(
+            options?.maxBytes,
+            this.#limits.maxReadBytes,
+            HARD_MAX_READ_BYTES,
+        );
+        const scope = createDeadlineScope(timeoutMs, options?.signal);
+
+        try {
+            const gen = this.#captureGeneration();
+            const canonicalRoot = await this.#resolveCanonicalRoot(scope);
+            const { canonical, display } = await this.#resolveConfinedTarget(
+                canonicalRoot,
+                path,
+                scope,
+            );
+            const { bytes, size, truncated } = await this.#readBoundedFile(
+                canonical,
+                maxBytes,
+                scope,
+            );
+
+            this.#assertReady(gen);
+
+            return { path: canonical, display, bytes, size, truncated };
+        } catch (error) {
+            if (error instanceof WorkspaceAccessError) {
+                throw error;
+            }
+
+            throw new WorkspaceAccessError("unavailable", "Remote workspace read failed.");
+        } finally {
+            scope.dispose();
+        }
+    }
+
+    async viewFile(path: string, options?: WorkspaceViewOptions): Promise<WorkspaceFileView> {
+        const timeoutMs = clampBound(
+            options?.timeoutMs,
+            this.#limits.timeoutMs,
+            HARD_MAX_TIMEOUT_MS,
+        );
+        const maxBytes = clampBound(
+            options?.maxBytes,
+            this.#limits.maxReadBytes,
+            HARD_MAX_READ_BYTES,
+        );
+        const maxEntries = clampBound(
+            options?.maxEntries,
+            this.#limits.maxDirEntries,
+            HARD_MAX_DIR_ENTRIES,
+        );
+        const scope = createDeadlineScope(timeoutMs, options?.signal);
+
+        try {
+            const gen = this.#captureGeneration();
+            const canonicalRoot = await this.#resolveCanonicalRoot(scope);
+            const { canonical, display } = await this.#resolveConfinedTarget(
+                canonicalRoot,
+                path,
+                scope,
+            );
+            const infoResult = await runInScope(this.#env.fileInfo(canonical, scope.ctx), scope);
+
+            if (!infoResult.ok) {
+                // `canonicalPath` succeeded, so an `invalid` error from `lstat` marks a FIFO/socket/device.
+                if (infoResult.error.code === "invalid") {
+                    this.#assertReady(gen);
+
+                    return { path: canonical, display, kind: "other", size: 0 };
+                }
+
+                throw mapFileError(infoResult.error, scope.isTimedOut());
+            }
+
+            const info = infoResult.value;
+
+            if (info.kind === "directory") {
+                const { entries, truncated } = await this.#readDirBounded(
+                    canonical,
+                    maxEntries,
+                    scope,
+                );
+
+                this.#assertReady(gen);
+
+                return { path: canonical, display, kind: "folder", entries, truncated };
+            }
+
+            if (info.kind !== "file") {
+                // A symlink appearing after `canonicalPath` indicates a concurrent swap.
+                throw new WorkspaceAccessError("invalid_path", "Target is not a regular file.");
+            }
+
+            if (IMAGE_EXTENSIONS.test(canonical)) {
+                this.#assertReady(gen);
+
+                return { path: canonical, display, kind: "image", size: info.size };
+            }
+
+            const { bytes, size } = await this.#readBoundedFile(canonical, maxBytes, scope);
+
+            this.#assertReady(gen);
+
+            return {
+                path: canonical,
+                display,
+                ...viewBytes(canonical, bytes, size, maxBytes),
+            };
+        } catch (error) {
+            if (error instanceof WorkspaceAccessError) {
+                throw error;
+            }
+
+            throw new WorkspaceAccessError("unavailable", "Remote workspace view failed.");
+        } finally {
+            scope.dispose();
+        }
+    }
+
+    async #runGit(
+        cwd: string,
+        subcommandAndArgs: readonly string[],
+        options: {
+            readonly driverFlags?: readonly string[];
+            readonly allowExit?: readonly number[];
+            readonly maxStdoutBytes: number;
+            readonly truncateStdout?: boolean;
+            readonly rejectStderr?: boolean;
+            readonly scope: DeadlineScope;
+        },
+    ): Promise<{
+        readonly stdout: string;
+        readonly stderr: string;
+        readonly exitCode: number;
+        readonly truncated: boolean;
+    }> {
+        const {
+            driverFlags = [],
+            allowExit = [],
+            maxStdoutBytes,
+            truncateStdout = false,
+            rejectStderr = false,
+            scope,
+        } = options;
+
+        throwIfStopped(scope);
+        const remainingMs = scope.remainingMs();
+
+        if (remainingMs <= 0) {
+            throw new WorkspaceAccessError("timeout", "Remote Git command timed out.");
+        }
+
+        const execController = new AbortController();
+        const onScopeAbort = () => execController.abort();
+
+        if (scope.signal.aborted) {
+            execController.abort();
+        } else {
+            scope.signal.addEventListener("abort", onScopeAbort, { once: true });
+        }
+
+        const execCtx = withAbortSignal(execController.signal, BACKGROUND_CONTEXT);
+        const stdoutChunks: string[] = [];
+        const stderrChunks: string[] = [];
+        let stdoutBytes = 0;
+        let stderrBytes = 0;
+        let stdoutTruncated = false;
+        let outputExceeded: "stdout" | "stderr" | undefined;
+
+        const argv: string[] = [
+            "git",
+            ...SAFE_REMOTE_GIT_FLAGS,
+            ...driverFlags,
+            ...subcommandAndArgs,
+        ];
+
+        try {
+            let result: Awaited<ReturnType<ExecutionEnv["exec"]>>;
+
+            try {
+                result = await awaitWithContext(
+                    this.#env.exec(
+                        argv,
+                        {
+                            cwd,
+                            env: { ...SAFE_REMOTE_GIT_ENV },
+                            inheritEnv: true,
+                            timeout: Math.max(0.1, remainingMs / 1000),
+                            onOutput: (text, _ctx, info) => {
+                                if (text === "") {
+                                    return;
+                                }
+
+                                const chunkBytes = Buffer.byteLength(text, "utf8");
+
+                                if (info.stream === "stderr") {
+                                    if (stderrBytes + chunkBytes > this.#limits.maxGitStderrBytes) {
+                                        outputExceeded = "stderr";
+                                        execController.abort();
+
+                                        throw new OutputLimitSentinel();
+                                    }
+
+                                    stderrChunks.push(text);
+                                    stderrBytes += chunkBytes;
+
+                                    return;
+                                }
+
+                                if (stdoutBytes + chunkBytes > maxStdoutBytes) {
+                                    if (truncateStdout) {
+                                        const room = maxStdoutBytes - stdoutBytes;
+
+                                        if (room > 0) {
+                                            stdoutChunks.push(truncateUtf8(text, room));
+                                            stdoutBytes = maxStdoutBytes;
+                                        }
+
+                                        stdoutTruncated = true;
+                                        execController.abort();
+
+                                        throw new OutputLimitSentinel();
+                                    }
+
+                                    outputExceeded = "stdout";
+                                    execController.abort();
+
+                                    throw new OutputLimitSentinel();
+                                }
+
+                                stdoutChunks.push(text);
+                                stdoutBytes += chunkBytes;
+                            },
+                        },
+                        execCtx,
+                    ),
+                    execCtx,
+                );
+            } catch (error) {
+                if (stdoutTruncated) {
+                    return {
+                        stdout: stdoutChunks.join(""),
+                        stderr: stderrChunks.join(""),
+                        exitCode: 0,
+                        truncated: true,
+                    };
+                }
+
+                if (outputExceeded !== undefined) {
+                    throw new WorkspaceAccessError(
+                        "limit_exceeded",
+                        `Remote Git command exceeded ${outputExceeded} byte limit.`,
+                    );
+                }
+
+                throwIfStopped(scope);
+
+                if (error instanceof WorkspaceAccessError) {
+                    throw error;
+                }
+
+                throw new WorkspaceAccessError("unavailable", "Remote Git command failed.");
+            }
+
+            if (stdoutTruncated) {
+                return {
+                    stdout: stdoutChunks.join(""),
+                    stderr: stderrChunks.join(""),
+                    exitCode: 0,
+                    truncated: true,
+                };
+            }
+
+            if (outputExceeded !== undefined) {
+                throw new WorkspaceAccessError(
+                    "limit_exceeded",
+                    `Remote Git command exceeded ${outputExceeded} byte limit.`,
+                );
+            }
+
+            throwIfStopped(scope);
+
+            if (!result.ok) {
+                if (result.error.code === "timeout") {
+                    throw new WorkspaceAccessError("timeout", "Remote Git command timed out.");
+                }
+
+                if (result.error.code === "aborted") {
+                    throw new WorkspaceAccessError("aborted", "Remote Git command was aborted.");
+                }
+
+                throw new WorkspaceAccessError("unavailable", "Remote Git command could not run.");
+            }
+
+            const stdout = stdoutChunks.join("");
+            const stderr = stderrChunks.join("");
+            const exitCode = result.value.exitCode;
+
+            if (exitCode === 0 || allowExit.includes(exitCode)) {
+                if (rejectStderr && stderr !== "") {
+                    throw new WorkspaceAccessError(
+                        "git_unsafe",
+                        "Remote Git command refused due to unexpected stderr output.",
+                    );
+                }
+
+                return { stdout, stderr, exitCode, truncated: false };
+            }
+
+            throw new RemoteGitExitError(exitCode, stdout === "" && stderr === "");
+        } finally {
+            scope.signal.removeEventListener("abort", onScopeAbort);
+        }
+    }
+
+    async #resolveGitRepo(
+        canonicalRoot: string,
+        scope: DeadlineScope,
+    ): Promise<{ readonly repoRoot: string; readonly prefix: string } | undefined> {
+        let toplevel: string;
+
+        try {
+            const res = await this.#runGit(canonicalRoot, ["rev-parse", "--show-toplevel"], {
+                maxStdoutBytes: DEFAULT_GIT_SMALL_BYTES,
+                scope,
+            });
+
+            toplevel = res.stdout.trim();
+        } catch (error) {
+            if (error instanceof RemoteGitExitError) {
+                return undefined;
+            }
+
+            throw error;
+        }
+
+        if (toplevel === "") {
+            return undefined;
+        }
+
+        const validatedTop = validatePosixRootPath(toplevel, "Git repository root");
+        const canonicalTopResult = await runInScope(
+            this.#env.canonicalPath(validatedTop, scope.ctx),
+            scope,
+        );
+
+        if (!canonicalTopResult.ok) {
+            throw mapFileError(canonicalTopResult.error, scope.isTimedOut());
+        }
+
+        const repoRoot = validatePosixRootPath(
+            canonicalTopResult.value,
+            "Canonical Git repository root",
+        );
+
+        if (!isInsidePosixRoot(repoRoot, canonicalRoot)) {
+            throw new WorkspaceAccessError(
+                "invalid_path",
+                "Git repository root does not enclose the workspace root.",
+            );
+        }
+
+        const prefix =
+            canonicalRoot === repoRoot ? "" : `${posix.relative(repoRoot, canonicalRoot)}/`;
+
+        return { repoRoot, prefix };
+    }
+
+    async #neutralizeDriverFlags(repoRoot: string, scope: DeadlineScope): Promise<string[]> {
+        const driverBudget = Math.min(DRIVER_CONFIG_TIMEOUT_MS, Math.max(1, scope.remainingMs()));
+        const driverScope = createDeadlineScope(driverBudget, scope.signal);
+
+        try {
+            let out: string;
+
+            try {
+                const res = await this.#runGit(
+                    repoRoot,
+                    [
+                        "config",
+                        "--includes",
+                        "--name-only",
+                        "--null",
+                        "--get-regexp",
+                        DRIVER_CONFIG_KEY_REGEX,
+                    ],
+                    {
+                        maxStdoutBytes: MAX_DRIVER_CONFIG_BYTES,
+                        rejectStderr: true,
+                        scope: driverScope,
+                    },
+                );
+
+                out = res.stdout;
+            } catch (error) {
+                if (error instanceof RemoteGitExitError && error.exitCode === 1 && error.quiet) {
+                    return [];
+                }
+
+                if (
+                    error instanceof WorkspaceAccessError &&
+                    (error.code === "timeout" ||
+                        error.code === "aborted" ||
+                        error.code === "unavailable")
+                ) {
+                    throw error;
+                }
+
+                throw new WorkspaceAccessError(
+                    "git_unsafe",
+                    "Remote Git operation refused: effective Git driver configuration could not be verified.",
+                );
+            }
+
+            return driverNeutralizationFlags(parseRemoteDriverConfigKeys(out));
+        } finally {
+            driverScope.dispose();
+        }
+    }
+
+    async #readHeadInRepo(
+        repoRoot: string,
+        scope: DeadlineScope,
+    ): Promise<WorkspaceGitHead | undefined> {
+        try {
+            const sym = await this.#runGit(repoRoot, ["symbolic-ref", "--quiet", "HEAD"], {
+                maxStdoutBytes: DEFAULT_GIT_SMALL_BYTES,
+                scope,
+            });
+            const ref = /^refs\/heads\/(.+)$/.exec(sym.stdout.trim());
+
+            if (ref !== null) {
+                return { branch: ref[1]! };
+            }
+        } catch (error) {
+            if (!(error instanceof RemoteGitExitError)) {
+                throw error;
+            }
+        }
+
+        try {
+            const rev = await this.#runGit(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"], {
+                maxStdoutBytes: DEFAULT_GIT_SMALL_BYTES,
+                scope,
+            });
+            const sha = rev.stdout.trim();
+
+            if (/^[0-9a-f]{40,64}$/.test(sha)) {
+                return { detached: sha.slice(0, 7) };
+            }
+        } catch (error) {
+            if (!(error instanceof RemoteGitExitError)) {
+                throw error;
+            }
+        }
+
+        return undefined;
+    }
+
+    async #readHeadSha(repoRoot: string, scope: DeadlineScope): Promise<string | undefined> {
+        try {
+            const rev = await this.#runGit(repoRoot, ["rev-parse", "--verify", "--quiet", "HEAD"], {
+                maxStdoutBytes: DEFAULT_GIT_SMALL_BYTES,
+                scope,
+            });
+            const sha = rev.stdout.trim();
+
+            return /^[0-9a-f]{40,64}$/.test(sha) ? sha : undefined;
+        } catch (error) {
+            if (error instanceof RemoteGitExitError) {
+                return undefined;
+            }
+
+            throw error;
+        }
+    }
+
+    #isConfinedRepoPath(
+        repoRoot: string,
+        canonicalRoot: string,
+        prefix: string,
+        relPath: string,
+    ): boolean {
+        if (!isValidRelativeEntryPath(relPath)) {
+            return false;
+        }
+
+        if (prefix !== "" && !relPath.startsWith(prefix)) {
+            return false;
+        }
+
+        const abs = posix.join(repoRoot, relPath);
+
+        return isInsidePosixRoot(canonicalRoot, abs) && !isPortableSecretPath(abs);
+    }
+
+    async #inspectConfinedWorkingTreePath(
+        repoRoot: string,
+        canonicalRoot: string,
+        relPath: string,
+        scope: DeadlineScope,
+    ): Promise<
+        | { readonly kind: "missing" }
+        | { readonly kind: "ok"; readonly info: FileInfo; readonly canonical: string }
+        | { readonly kind: "forbidden" }
+        | { readonly kind: "denied" }
+    > {
+        const abs = posix.join(repoRoot, relPath);
+
+        if (!isInsidePosixRoot(canonicalRoot, abs)) {
+            return { kind: "denied" };
+        }
+
+        if (isPortableSecretPath(abs)) {
+            return { kind: "forbidden" };
+        }
+
+        const infoResult = await runInScope(this.#env.fileInfo(abs, scope.ctx), scope);
+
+        if (!infoResult.ok) {
+            if (infoResult.error.code === "not_found") {
+                return { kind: "missing" };
+            }
+
+            return { kind: "denied" };
+        }
+
+        const canonicalResult = await runInScope(this.#env.canonicalPath(abs, scope.ctx), scope);
+
+        if (!canonicalResult.ok) {
+            return { kind: "denied" };
+        }
+
+        const rawCanonical = canonicalResult.value;
+
+        if (
+            typeof rawCanonical !== "string" ||
+            !rawCanonical.startsWith("/") ||
+            rawCanonical.includes("\0") ||
+            looksLikeWindowsPath(rawCanonical)
+        ) {
+            return { kind: "denied" };
+        }
+
+        const canonical = posix.normalize(rawCanonical);
+
+        if (!isInsidePosixRoot(canonicalRoot, canonical)) {
+            return { kind: "denied" };
+        }
+
+        if (isPortableSecretPath(canonical)) {
+            return { kind: "forbidden" };
+        }
+
+        return { kind: "ok", info: infoResult.value, canonical };
+    }
+
+    async gitHead(options?: WorkspaceGitOptions): Promise<WorkspaceGitHead | undefined> {
+        const timeoutMs = clampBound(
+            options?.timeoutMs,
+            this.#limits.gitTimeoutMs,
+            HARD_MAX_TIMEOUT_MS,
+        );
+        const scope = createDeadlineScope(timeoutMs, options?.signal);
+
+        try {
+            const gen = this.#captureGeneration();
+            const canonicalRoot = await this.#resolveCanonicalRoot(scope);
+            const repo = await this.#resolveGitRepo(canonicalRoot, scope);
+
+            if (repo === undefined) {
+                this.#assertReady(gen);
+
+                return undefined;
+            }
+
+            const head = await this.#readHeadInRepo(repo.repoRoot, scope);
+
+            this.#assertReady(gen);
+
+            return head;
+        } catch (error) {
+            if (error instanceof WorkspaceAccessError) {
+                throw error;
+            }
+
+            throw new WorkspaceAccessError("unavailable", "Remote Git head inspection failed.");
+        } finally {
+            scope.dispose();
+        }
+    }
+
+    async gitChanges(options?: WorkspaceGitOptions): Promise<WorkspaceGitChanges> {
+        const timeoutMs = clampBound(
+            options?.timeoutMs,
+            this.#limits.gitTimeoutMs,
+            HARD_MAX_TIMEOUT_MS,
+        );
+        const scope = createDeadlineScope(timeoutMs, options?.signal);
+
+        try {
+            const gen = this.#captureGeneration();
+            const canonicalRoot = await this.#resolveCanonicalRoot(scope);
+            const repo = await this.#resolveGitRepo(canonicalRoot, scope);
+
+            if (repo === undefined) {
+                this.#assertReady(gen);
+
+                return { root: canonicalRoot, files: [], more: 0 };
+            }
+
+            const { repoRoot, prefix } = repo;
+            const driverFlags = await this.#neutralizeDriverFlags(repoRoot, scope);
+            const [headInfo, headSha] = await Promise.all([
+                this.#readHeadInRepo(repoRoot, scope),
+                this.#readHeadSha(repoRoot, scope),
+            ]);
+            const branch =
+                headInfo !== undefined && "branch" in headInfo ? headInfo.branch : undefined;
+
+            const statusArgs =
+                prefix === ""
+                    ? ["status", "--porcelain=v1", "-z", "--untracked-files=all"]
+                    : ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", prefix];
+            const statusOut = (
+                await this.#runGit(repoRoot, statusArgs, {
+                    driverFlags,
+                    maxStdoutBytes: this.#limits.maxGitStatusBytes,
+                    scope,
+                })
+            ).stdout;
+
+            const changed = parseStatus(statusOut).filter(({ path }) =>
+                this.#isConfinedRepoPath(repoRoot, canonicalRoot, prefix, path),
+            );
+            const shown = changed.slice(0, MAX_CHANGED_FILES);
+
+            const counts =
+                headSha === undefined
+                    ? new Map<string, { added?: number; removed?: number }>()
+                    : parseNumstat(
+                          (
+                              await this.#runGit(
+                                  repoRoot,
+                                  prefix === ""
+                                      ? [
+                                            "diff",
+                                            "HEAD",
+                                            "--numstat",
+                                            "-z",
+                                            ...SAFE_REMOTE_GIT_DIFF_FLAGS,
+                                        ]
+                                      : [
+                                            "diff",
+                                            "HEAD",
+                                            "--numstat",
+                                            "-z",
+                                            ...SAFE_REMOTE_GIT_DIFF_FLAGS,
+                                            "--",
+                                            prefix,
+                                        ],
+                                  {
+                                      driverFlags,
+                                      maxStdoutBytes: this.#limits.maxGitStatusBytes,
+                                      scope,
+                                  },
+                              )
+                          ).stdout,
+                      );
+
+            const versions = new Map<string, string>();
+            const excludedPaths = new Set<string>();
+            const uncounted: string[] = [];
+
+            let inspectIndex = 0;
+
+            await Promise.all(
+                Array.from({ length: GIT_CONCURRENCY }, async () => {
+                    while (inspectIndex < shown.length) {
+                        const item = shown[inspectIndex++]!;
+
+                        if (scope.isTimedOut() || scope.remainingMs() <= 0) {
+                            return;
+                        }
+
+                        const checked = await this.#inspectConfinedWorkingTreePath(
+                            repoRoot,
+                            canonicalRoot,
+                            item.path,
+                            scope,
+                        );
+
+                        if (checked.kind === "forbidden" || checked.kind === "denied") {
+                            excludedPaths.add(item.path);
+                            continue;
+                        }
+
+                        if (checked.kind !== "ok") {
+                            continue;
+                        }
+
+                        versions.set(item.path, `${checked.info.size}:${checked.info.mtimeMs}`);
+
+                        if (
+                            (item.code === "??" || headSha === undefined) &&
+                            checked.info.kind === "file" &&
+                            checked.info.size <= MAX_COUNTED_BYTES &&
+                            uncounted.length < MAX_UNTRACKED_COUNTS
+                        ) {
+                            uncounted.push(item.path);
+                        }
+                    }
+                }),
+            );
+
+            let countIndex = 0;
+
+            await Promise.all(
+                Array.from({ length: GIT_CONCURRENCY }, async () => {
+                    while (countIndex < uncounted.length) {
+                        const relPath = uncounted[countIndex++]!;
+
+                        if (scope.isTimedOut() || scope.remainingMs() <= 0) {
+                            return;
+                        }
+
+                        const argPath = relPath === "-" ? "./-" : relPath;
+
+                        try {
+                            const out = (
+                                await this.#runGit(
+                                    repoRoot,
+                                    [
+                                        "diff",
+                                        "--no-index",
+                                        "--numstat",
+                                        "-z",
+                                        ...SAFE_REMOTE_GIT_DIFF_FLAGS,
+                                        "--",
+                                        "/dev/null",
+                                        argPath,
+                                    ],
+                                    {
+                                        driverFlags,
+                                        allowExit: [1],
+                                        maxStdoutBytes: DEFAULT_GIT_SMALL_BYTES,
+                                        scope,
+                                    },
+                                )
+                            ).stdout;
+                            const added = parseNumstat(out).get(argPath);
+
+                            if (added !== undefined) {
+                                counts.set(relPath, added);
+                            }
+                        } catch (error) {
+                            if (
+                                error instanceof WorkspaceAccessError &&
+                                (error.code === "aborted" ||
+                                    error.code === "timeout" ||
+                                    error.code === "git_unsafe")
+                            ) {
+                                throw error;
+                            }
+                        }
+                    }
+                }),
+            );
+
+            const files: WorkspaceGitChangedFile[] = shown
+                .filter(({ path }) => !excludedPaths.has(path))
+                .map(({ code, path }) => {
+                    const count = counts.get(path);
+                    const version = versions.get(path);
+
+                    return {
+                        path,
+                        kind: changeKindOf(code),
+                        ...(count?.added === undefined ? {} : { added: count.added }),
+                        ...(count?.removed === undefined ? {} : { removed: count.removed }),
+                        ...(version === undefined ? {} : { version }),
+                    };
+                });
+
+            this.#assertReady(gen);
+
+            return {
+                root: canonicalRoot,
+                repo: {
+                    root: repoRoot,
+                    ...(branch === undefined ? {} : { branch }),
+                    ...(headSha === undefined ? {} : { head: headSha }),
+                },
+                files,
+                more: changed.length - shown.length,
+            };
+        } catch (error) {
+            if (error instanceof WorkspaceAccessError) {
+                throw error;
+            }
+
+            if (error instanceof RemoteGitExitError) {
+                throw new WorkspaceAccessError("unavailable", "Remote Git status failed.");
+            }
+
+            throw new WorkspaceAccessError("unavailable", "Remote Git status failed.");
+        } finally {
+            scope.dispose();
+        }
+    }
+
+    async gitDiff(path: string, options?: WorkspaceGitOptions): Promise<string> {
+        const timeoutMs = clampBound(
+            options?.timeoutMs,
+            this.#limits.gitTimeoutMs,
+            HARD_MAX_TIMEOUT_MS,
+        );
+        const scope = createDeadlineScope(timeoutMs, options?.signal);
+
+        try {
+            if (typeof path !== "string" || path === "" || path.includes("\0")) {
+                throw new WorkspaceAccessError("invalid_path", "Diff path is invalid.");
+            }
+
+            if (looksLikeWindowsPath(path)) {
+                throw new WorkspaceAccessError(
+                    "unsupported_platform",
+                    "Read-only workspace access does not support Windows paths.",
+                );
+            }
+
+            if (!isValidRelativeEntryPath(path)) {
+                throw new WorkspaceAccessError(
+                    "invalid_path",
+                    "Diff path is outside the workspace.",
+                );
+            }
+
+            const gen = this.#captureGeneration();
+            const canonicalRoot = await this.#resolveCanonicalRoot(scope);
+            const repo = await this.#resolveGitRepo(canonicalRoot, scope);
+
+            if (repo === undefined) {
+                throw new WorkspaceAccessError(
+                    "not_repository",
+                    "Workspace is not in a Git repository.",
+                );
+            }
+
+            const { repoRoot, prefix } = repo;
+
+            if (prefix !== "" && !path.startsWith(prefix)) {
+                throw new WorkspaceAccessError(
+                    "invalid_path",
+                    "Diff path is outside the workspace.",
+                );
+            }
+
+            const absPath = posix.join(repoRoot, path);
+
+            if (!isInsidePosixRoot(canonicalRoot, absPath)) {
+                throw new WorkspaceAccessError(
+                    "invalid_path",
+                    "Diff path is outside the workspace.",
+                );
+            }
+
+            if (isPortableSecretPath(absPath)) {
+                throw new WorkspaceAccessError("forbidden", "Secret files cannot be diffed.");
+            }
+
+            const driverFlags = await this.#neutralizeDriverFlags(repoRoot, scope);
+            const statusArgs =
+                prefix === ""
+                    ? ["status", "--porcelain=v1", "-z", "--untracked-files=all"]
+                    : ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--", prefix];
+            const statusOut = (
+                await this.#runGit(repoRoot, statusArgs, {
+                    driverFlags,
+                    maxStdoutBytes: this.#limits.maxGitStatusBytes,
+                    scope,
+                })
+            ).stdout;
+            const change = parseStatus(statusOut).find((each) => each.path === path);
+
+            if (change === undefined) {
+                throw new WorkspaceAccessError(
+                    "not_found",
+                    "That file has no uncommitted changes.",
+                );
+            }
+
+            const workingCheck = await this.#inspectConfinedWorkingTreePath(
+                repoRoot,
+                canonicalRoot,
+                path,
+                scope,
+            );
+
+            if (workingCheck.kind === "forbidden") {
+                throw new WorkspaceAccessError("forbidden", "Secret files cannot be diffed.");
+            }
+
+            if (workingCheck.kind === "denied") {
+                throw new WorkspaceAccessError(
+                    "invalid_path",
+                    "Target file resolves outside the workspace.",
+                );
+            }
+
+            const headSha = await this.#readHeadSha(repoRoot, scope);
+
+            if (change.code === "??" || headSha === undefined) {
+                if (workingCheck.kind !== "ok") {
+                    throw new WorkspaceAccessError("not_found", "File not found.");
+                }
+
+                const argPath = path === "-" ? "./-" : path;
+                const diffRes = await this.#runGit(
+                    repoRoot,
+                    [
+                        "diff",
+                        "--no-index",
+                        "-U3",
+                        ...SAFE_REMOTE_GIT_DIFF_FLAGS,
+                        "--",
+                        "/dev/null",
+                        argPath,
+                    ],
+                    {
+                        driverFlags,
+                        allowExit: [1],
+                        maxStdoutBytes: this.#limits.maxDiffBytes,
+                        truncateStdout: true,
+                        scope,
+                    },
+                );
+
+                this.#assertReady(gen);
+
+                return diffRes.truncated
+                    ? `${diffRes.stdout}${DIFF_TRUNCATION_SUFFIX}`
+                    : diffRes.stdout;
+            }
+
+            const safeFrom =
+                change.from !== undefined &&
+                this.#isConfinedRepoPath(repoRoot, canonicalRoot, prefix, change.from)
+                    ? change.from
+                    : undefined;
+            const paths = safeFrom === undefined ? [path] : [safeFrom, path];
+            const diffArgs =
+                safeFrom === undefined
+                    ? [
+                          "diff",
+                          "HEAD",
+                          "--no-renames",
+                          "-U3",
+                          ...SAFE_REMOTE_GIT_DIFF_FLAGS,
+                          "--",
+                          ...paths,
+                      ]
+                    : ["diff", "HEAD", "-M", "-U3", ...SAFE_REMOTE_GIT_DIFF_FLAGS, "--", ...paths];
+            const diffRes = await this.#runGit(repoRoot, diffArgs, {
+                driverFlags,
+                maxStdoutBytes: this.#limits.maxDiffBytes,
+                truncateStdout: true,
+                scope,
+            });
+
+            this.#assertReady(gen);
+
+            return diffRes.truncated
+                ? `${diffRes.stdout}${DIFF_TRUNCATION_SUFFIX}`
+                : diffRes.stdout;
+        } catch (error) {
+            if (error instanceof WorkspaceAccessError) {
+                throw error;
+            }
+
+            if (error instanceof RemoteGitExitError) {
+                throw new WorkspaceAccessError("unavailable", "Remote Git diff failed.");
+            }
+
+            throw new WorkspaceAccessError("unavailable", "Remote Git diff failed.");
+        } finally {
+            scope.dispose();
+        }
+    }
+
+    async gitBranches(options?: WorkspaceGitOptions): Promise<WorkspaceGitBranches> {
+        const timeoutMs = clampBound(
+            options?.timeoutMs,
+            this.#limits.gitTimeoutMs,
+            HARD_MAX_TIMEOUT_MS,
+        );
+        const scope = createDeadlineScope(timeoutMs, options?.signal);
+
+        try {
+            const gen = this.#captureGeneration();
+            const canonicalRoot = await this.#resolveCanonicalRoot(scope);
+            const repo = await this.#resolveGitRepo(canonicalRoot, scope);
+
+            if (repo === undefined) {
+                throw new WorkspaceAccessError(
+                    "not_repository",
+                    "Workspace is not in a Git repository.",
+                );
+            }
+
+            const { repoRoot, prefix } = repo;
+            const driverFlags = await this.#neutralizeDriverFlags(repoRoot, scope);
+            const fields = [
+                "%(refname)",
+                "%(committerdate:unix)",
+                "%(subject)",
+                "%(upstream:short)",
+                "%(upstream:track,nobracket)",
+                "%(worktreepath)",
+            ];
+            const statusArgs =
+                prefix === ""
+                    ? ["status", "--porcelain=v1", "-z"]
+                    : ["status", "--porcelain=v1", "-z", "--", prefix];
+            const [head, refsRes, statusRes] = await Promise.all([
+                this.#readHeadInRepo(repoRoot, scope),
+                this.#runGit(
+                    repoRoot,
+                    [
+                        "for-each-ref",
+                        "--sort=-committerdate",
+                        `--format=${fields.join("%00")}%00`,
+                        "refs/heads",
+                        "refs/remotes",
+                    ],
+                    {
+                        maxStdoutBytes: this.#limits.maxGitRefsBytes,
+                        scope,
+                    },
+                ),
+                this.#runGit(repoRoot, statusArgs, {
+                    driverFlags,
+                    maxStdoutBytes: this.#limits.maxGitStatusBytes,
+                    scope,
+                }),
+            ]);
+
+            const checkedOut = head !== undefined && "branch" in head ? head.branch : undefined;
+            const local: LocalBranch[] = [];
+            const remote: RemoteBranch[] = [];
+            const values = refsRes.stdout.split("\0");
+
+            for (let index = 0; index + fields.length <= values.length; index += fields.length) {
+                const [
+                    first = "",
+                    at = "",
+                    subject = "",
+                    upstream = "",
+                    track = "",
+                    worktree = "",
+                ] = values.slice(index, index + fields.length);
+                const ref = first.replace(/^\n/, "");
+
+                if (ref.startsWith("refs/heads/")) {
+                    const name = ref.slice("refs/heads/".length);
+                    const current = name === checkedOut;
+
+                    local.push({
+                        name,
+                        current,
+                        at: Number(at) * 1000,
+                        subject,
+                        ...(upstream === ""
+                            ? {}
+                            : { upstream: { name: upstream, ...readTrack(track) } }),
+                        ...(worktree === "" || current ? {} : { worktree }),
+                    });
+                } else if (ref.startsWith("refs/remotes/") && !ref.endsWith("/HEAD")) {
+                    remote.push({
+                        name: ref.slice("refs/remotes/".length),
+                        at: Number(at) * 1000,
+                        subject,
+                    });
+                }
+            }
+
+            if (checkedOut !== undefined && !local.some((branch) => branch.current)) {
+                local.unshift({ name: checkedOut, current: true });
+            }
+
+            const known = new Set(local.flatMap((branch) => [branch.name, branch.upstream?.name]));
+            const others = remote.filter(
+                (branch) => !known.has(branch.name) && !known.has(localName(branch.name)),
+            );
+            const changedCount = parseStatus(statusRes.stdout).filter(({ path }) =>
+                this.#isConfinedRepoPath(repoRoot, canonicalRoot, prefix, path),
+            ).length;
+
+            this.#assertReady(gen);
+
+            return {
+                head,
+                local: local.slice(0, MAX_BRANCHES),
+                remote: others.slice(0, MAX_BRANCHES),
+                more:
+                    Math.max(0, local.length - MAX_BRANCHES) +
+                    Math.max(0, others.length - MAX_BRANCHES),
+                changed: changedCount,
+            };
+        } catch (error) {
+            if (error instanceof WorkspaceAccessError) {
+                throw error;
+            }
+
+            if (error instanceof RemoteGitExitError) {
+                throw new WorkspaceAccessError("unavailable", "Remote Git branch listing failed.");
+            }
+
+            throw new WorkspaceAccessError("unavailable", "Remote Git branch listing failed.");
+        } finally {
+            scope.dispose();
+        }
+    }
+}

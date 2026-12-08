@@ -6,7 +6,15 @@ import { mentionText } from "../files.js";
 import { highlightLines, langOf } from "../highlight.js";
 import { HtmlPreview } from "../rich.js";
 import { RunFrame } from "../run-frame.js";
-import { actions, canSteer, closeSheet, insertIntoComposer, notify, store } from "../store.js";
+import {
+    actions,
+    canSteer,
+    closeSheet,
+    insertIntoComposer,
+    isRemoteWorkspace,
+    notify,
+    store,
+} from "../store.js";
 import {
     APPLE,
     copyText,
@@ -53,6 +61,9 @@ function useLines(file, path) {
  * marks that line. `onOpen` opens an entry of a folder. `refresh` changes when the same file is asked for again.
  */
 export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
+    const conversationId = store.state.conversationId;
+    const remote = isRemoteWorkspace();
+    const canRead = !remote || Boolean(store.state.view.workspaceRead?.files);
     const [file, setFile] = useState(null);
     const [error, setError] = useState(null);
     const markdown = isMarkdown(path);
@@ -61,7 +72,7 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
     const [running, setRunning] = useState(false);
     const [all, setAll] = useState(line !== undefined && line > FILE_LINES);
     const body = useRef(null);
-    const shownPath = useRef(path);
+    const shownKey = useRef(`${conversationId}\u0000${path}`);
     const { lines, colored } = useLines(file, file?.path ?? path);
     // The same element while the file and the marked line stay the same: Preact then skips its rows on every update of
     // the app, instead of comparing thousands of them.
@@ -72,23 +83,35 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
 
     useEffect(() => {
         let live = true;
+        const nextKey = `${conversationId}\u0000${path}`;
 
-        // The same file asked for again keeps its text until the new text arrives; another file shows the loader.
-        if (shownPath.current !== path) {
-            shownPath.current = path;
+        // The same file asked for again keeps its text until the new text arrives; another file or room shows the loader.
+        if (shownKey.current !== nextKey) {
+            shownKey.current = nextKey;
             setFile(null);
+        }
+
+        if (!canRead) {
+            setFile(null);
+            setError("Files are not available in this workspace.");
+
+            return undefined;
         }
 
         setError(null);
         actions.view(path).then(
             (each) => {
-                if (live) {
+                const stillAllowed =
+                    store.state.conversationId === conversationId &&
+                    (!isRemoteWorkspace() || Boolean(store.state.view.workspaceRead?.files));
+
+                if (live && stillAllowed) {
                     setFile(each);
                     onLoad?.(each);
                 }
             },
             (failure) => {
-                if (live) {
+                if (live && store.state.conversationId === conversationId) {
                     setFile(null);
                     setError(failure.message);
                 }
@@ -98,7 +121,7 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
         return () => {
             live = false;
         };
-    }, [path, refresh]);
+    }, [conversationId, path, refresh, canRead]);
     useEffect(() => {
         setPreview(markdown && line === undefined);
         setRunning(false);
@@ -115,7 +138,7 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
 
     return html`<div class="file-viewer">
         <div class="file-tools">
-            <span class="muted small mono file-path" title=${file?.path ?? path}>
+            <span class="muted small mono file-path" title=${remote ? shown : (file?.path ?? path)}>
                 ${shown}
                 ${file?.size !== undefined ? ` · ${formatBytes(file.size)}` : ""}
                 ${file?.kind === "text" ? ` · ${lines.length} ${lines.length === 1 ? "line" : "lines"}` : ""}
@@ -123,6 +146,7 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
             <${FileActions}
                 file=${file}
                 shown=${shown}
+                remote=${remote}
                 previewable=${markdown || page}
                 preview=${preview}
                 onPreview=${setPreview}
@@ -134,7 +158,9 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
         ${!file && !error && html`<${Loader} label="Opening" />`}
         ${
             file?.kind === "image" &&
-            html`<img class="file-image" src=${fileUrl(file.path)} alt=${name} />`
+            (remote
+                ? html`<p class="muted">Image preview is not available in remote workspaces.</p>`
+                : html`<img class="file-image" src=${fileUrl(file.path)} alt=${name} />`)
         }
         ${file?.kind === "binary" && html`<p class="muted">Binary file.</p>`}
         ${file?.kind === "other" && html`<p class="muted">Cannot preview non-regular file.</p>`}
@@ -148,7 +174,14 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
                             <${Icon} name=${entry.dir ? "folder" : "file"} size=${15} /> ${entry.name}
                             ${entry.dir ? "/" : ""}
                         </span>`,
-                        () => onOpen(`${file.path}/${entry.name}`),
+                        () =>
+                            onOpen(
+                                remote
+                                    ? file.display === "."
+                                        ? entry.name
+                                        : `${file.display}/${entry.name}`
+                                    : `${file.path}/${entry.name}`,
+                            ),
                     ),
                 )}
                 ${
@@ -165,7 +198,7 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
             markdown &&
             html`<${Markdown}
                 text=${file.text}
-                base=${file.path.replace(/[^/]*$/, "")}
+                base=${remote ? null : file.path.replace(/[^/]*$/, "")}
                 breaks=${false}
             />`
         }
@@ -185,6 +218,7 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
             <p class="muted small file-note">
                 Linked styles, scripts, and images do not load in preview.
                 ${
+                    !remote &&
                     store.state.me?.role === "owner" &&
                     browserAvailable() &&
                     html` <button class="link small" onClick=${() => openInBrowser(file.path)}>
@@ -240,7 +274,7 @@ function FileLines({ lines, colored, all, line }) {
  * The viewer's buttons: Preview or Source for Markdown and pages, Run for a previewed page (`running` is null where it
  * does not apply), Download for regular files, Copy, and @ Mention.
  */
-function FileActions({ file, shown, previewable, preview, onPreview, running, onRun }) {
+function FileActions({ file, shown, remote, previewable, preview, onPreview, running, onRun }) {
     return html`${
         file?.kind === "text" &&
         running !== null &&
@@ -271,6 +305,7 @@ function FileActions({ file, shown, previewable, preview, onPreview, running, on
         </button>`
     }
     ${
+        !remote &&
         ["text", "image", "binary"].includes(file?.kind) &&
         html`<a
             class="icon-button"
@@ -295,7 +330,8 @@ function FileActions({ file, shown, previewable, preview, onPreview, running, on
     }
     ${
         // For the owner at the server's machine, with a mouse: show it in that machine's file manager.
-        // Ctrl+click (⌘+click) on a path does the same.
+        // Ctrl+click (⌘+click) on a path does the same. Never shown for remote workspaces.
+        !remote &&
         file &&
         store.state.me?.role === "owner" &&
         matchMedia("(pointer: fine)").matches &&

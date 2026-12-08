@@ -91,6 +91,7 @@ export const emptyView = () => ({
     goal: null,
     watch: null,
     branch: null,
+    workspaceRead: null,
     workspaceUnavailable: null,
     steerBlocked: null,
     uploads: null,
@@ -104,6 +105,68 @@ export const emptyView = () => ({
  * it call them through here, since they cannot import `store.js` back; `store.js` sets them as it loads.
  */
 export const transport = { connect() {}, reconnectNow() {} };
+
+/**
+ * Whether `path` is a workspace address (`ssh://host/path`, `gondolin://...`), matching `workspaceScheme` in
+ * `src/server/paths.ts` (a scheme of at least two characters followed by `://`).
+ */
+export const isWorkspaceUri = (path) =>
+    typeof path === "string" && /^[a-z][a-z0-9+.-]+:\/\//i.test(path);
+
+/** Whether the active session view is a remote workspace URI. */
+export const isRemoteWorkspace = (state = store.state) =>
+    isWorkspaceUri(state.view.agent?.cwd) || isWorkspaceUri(state.view.conversation?.cwd);
+
+/** Per-client read-only capability summary for the active remote room, or null. */
+export const remoteWorkspaceRead = (state = store.state) =>
+    isRemoteWorkspace(state) ? (state.view.workspaceRead ?? null) : null;
+
+/** Whether workspace mutations (revert, switch/create branch, reveal, download) are allowed here. */
+export const workspaceWritable = (state = store.state) =>
+    !isRemoteWorkspace(state) || state.view.workspaceRead?.write === true;
+
+/** Extract the POSIX path component of a workspace URI (`ssh://id/a/b` -> `/a/b`), or `""`. */
+export function remoteWorkspacePath(cwd) {
+    if (!isWorkspaceUri(cwd)) {
+        return "";
+    }
+
+    const match = /^[a-z][a-z0-9+.-]+:\/\/[^/]+(\/.*)$/i.exec(cwd);
+
+    return match ? match[1] : "";
+}
+
+/**
+ * Convert a git-repo-relative `filePath` (under `repoRoot`) into a session-relative path for a
+ * remote workspace `cwd` without exposing absolute host/remote paths.
+ */
+export function remoteRelativePath(repoRoot, cwd, filePath) {
+    const cleanFile = String(filePath ?? "").replace(/^\/+/, "");
+    const sessionPath = remoteWorkspacePath(cwd).replace(/\/+$/, "");
+    const cleanRepo = String(repoRoot ?? "").replace(/\/+$/, "");
+
+    if (!sessionPath || !cleanRepo || sessionPath === cleanRepo) {
+        return cleanFile;
+    }
+
+    const combined = `${cleanRepo}/${cleanFile}`;
+
+    if (combined.startsWith(`${sessionPath}/`)) {
+        return combined.slice(sessionPath.length + 1);
+    }
+
+    return cleanFile;
+}
+
+/**
+ * Clear in-memory browser caches for files, folders, changes, and diffs. Pass a conversation id to
+ * drop one room's caches, or omit it to drop every room (on sign-out, grant/role change, or link switch).
+ */
+export function clearWorkspaceReadCaches(conversationId = null) {
+    if (typeof dispatchEvent === "function" && typeof CustomEvent === "function") {
+        dispatchEvent(new CustomEvent("pocket:workspaceClear", { detail: { conversationId } }));
+    }
+}
 
 export const store = {
     state: {

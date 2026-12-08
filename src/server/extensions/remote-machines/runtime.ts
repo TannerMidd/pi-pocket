@@ -24,6 +24,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { HttpError } from "../../errors.ts";
 import { INVISIBLE_CLASS } from "../../fence.ts";
 import type { PocketHost, WebSession, WorkspaceProvider } from "../../host.ts";
+import { EnvWorkspaceAccess, type WorkspaceAccess } from "../../workspace-access.ts";
 import { displayPath, formatAddress, parseAddress } from "./address.ts";
 import { type AuditActor, AuditLog, ToolExecTracker, wrapAuditEnv } from "./audit.ts";
 import {
@@ -381,6 +382,8 @@ export function createRemoteMachinesRuntime(
     >();
     let lastFileStamp: string | undefined;
     let lastStampCheckAt = 0;
+    let lastMachinesFingerprint: string | undefined;
+    let stateGeneration = 0;
     let sshVersionPromise: Promise<SshVersionInfo> | undefined;
     let closed = false;
 
@@ -572,6 +575,25 @@ export function createRemoteMachinesRuntime(
         lastFileStamp = readFileStamp();
         lastStampCheckAt = Date.now();
         const { machines } = registry.readSync();
+        const nextFingerprint = JSON.stringify(
+            machines.map((machine) => [
+                machine.id,
+                machine.mode,
+                machine.enabled,
+                machine.host,
+                machine.user ?? null,
+                machine.port ?? null,
+                machine.identityFile ?? null,
+                machine.proxyJump ?? null,
+                machine.platform?.platform ?? null,
+            ]),
+        );
+
+        if (lastMachinesFingerprint !== undefined && nextFingerprint !== lastMachinesFingerprint) {
+            stateGeneration += 1;
+        }
+
+        lastMachinesFingerprint = nextFingerprint;
 
         machinesById = new Map(machines.map((machine) => [machine.id, machine]));
         managedList = machines.filter((machine) => machine.mode === "managed");
@@ -621,6 +643,7 @@ export function createRemoteMachinesRuntime(
                     });
                 },
                 onKeyChangedSeen: (machineId, message) => {
+                    stateGeneration += 1;
                     void audit.record({
                         kind: "key-changed-seen",
                         machine: machineId,
@@ -691,6 +714,7 @@ export function createRemoteMachinesRuntime(
     };
 
     const invalidateKnownHosts = (): void => {
+        stateGeneration += 1;
         knownHostsCache.refresh();
         connections?.invalidateKnownHosts();
     };
@@ -792,6 +816,7 @@ export function createRemoteMachinesRuntime(
 
     const close = (flushExecFallbacks = false): void => {
         closed = true;
+        stateGeneration += 1;
         unsubscribeRegistry();
         unsubscribeFile();
         execTracker.close(flushExecFallbacks);
@@ -972,6 +997,96 @@ export function createRemoteMachinesRuntime(
 
         maySteer(_cwd: string, user: { id: string; role: string }): boolean {
             return user.role === "owner";
+        },
+
+        workspaceAccess(cwd: string): WorkspaceAccess | undefined {
+            if (closed) {
+                return undefined;
+            }
+
+            let parsed: { id: string; path: string };
+
+            try {
+                parsed = parseAddress(cwd);
+            } catch {
+                return undefined;
+            }
+
+            syncIfChanged();
+
+            if (availabilityProblem(parsed.id) !== undefined) {
+                return undefined;
+            }
+
+            const machine = machinesById.get(parsed.id);
+
+            if (machine === undefined) {
+                return undefined;
+            }
+
+            const checkAvailable = (): string | undefined => {
+                if (closed) {
+                    return "Remote machines extension is closed.";
+                }
+
+                syncIfChanged(true);
+
+                return availabilityProblem(parsed.id)?.message;
+            };
+
+            const generation = (): number => {
+                syncIfChanged(true);
+
+                return stateGeneration;
+            };
+
+            const platform = machine.platform?.platform;
+
+            // Explicitly deny Windows platforms/paths without creating a connection or applying POSIX logic.
+            if (
+                platform === "win32" ||
+                WINDOWS_DRIVE_PATH.test(parsed.path) ||
+                parsed.path.includes("\\")
+            ) {
+                return new EnvWorkspaceAccess({
+                    env: new UnavailableExecutionEnv(
+                        parsed.id,
+                        parsed.path,
+                        "Read-only workspace access is not supported on Windows remotes.",
+                    ),
+                    rootPath: parsed.path,
+                    platform: platform ?? "win32",
+                    checkAvailable,
+                    generation,
+                });
+            }
+
+            let env: ExecutionEnv;
+
+            if (options?.envOverride !== undefined) {
+                env = options.envOverride(parsed.id, parsed.path);
+            } else {
+                const activeConnections = connections;
+
+                if (activeConnections === undefined) {
+                    return undefined;
+                }
+
+                try {
+                    // Read-only workspace inspection uses the lazy connection directly (reads are not audited per §10).
+                    env = activeConnections.env(parsed.id, parsed.path);
+                } catch {
+                    return undefined;
+                }
+            }
+
+            return new EnvWorkspaceAccess({
+                env,
+                rootPath: parsed.path,
+                ...(platform === undefined ? {} : { platform }),
+                checkAvailable,
+                generation,
+            });
         },
 
         shutdown(): void {

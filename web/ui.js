@@ -9,7 +9,15 @@ import { useDragToClose } from "./gestures.js";
 import { highlight, langOf } from "./highlight.js";
 import { blockMath, inlineMath } from "./math.js";
 import { fenceFor, markdownRevision, mathOn, mountMath } from "./markdown-ext.js";
-import { actions, filesShown, notify, openSheet, store } from "./store.js";
+import {
+    actions,
+    filesShown,
+    isRemoteWorkspace,
+    notify,
+    openSheet,
+    remoteWorkspaceRead,
+    store,
+} from "./store.js";
 
 // `this[0] = 3` stops htm from keeping the elements a template makes: a kept element keeps the app's tree it was first
 // drawn in, and through the rows of the session list, every tree after it. Templates stay parsed once.
@@ -864,6 +872,10 @@ let fileRequests = 0;
  * `path:42` opens it at line 42.
  */
 export function openFile(path) {
+    if (isRemoteWorkspace() && !remoteWorkspaceRead()?.files) {
+        return;
+    }
+
     const match = /^(.*?):(\d+)(?:-\d+)?$/.exec(path);
     const target = { path: match ? match[1] : path, line: match ? Number(match[2]) : undefined };
 
@@ -887,10 +899,16 @@ export function openFile(path) {
  * owner, whose machine the server runs on.
  */
 export const revealAsked = (event) =>
-    (APPLE ? event.metaKey : event.ctrlKey) && store.state.me?.role === "owner";
+    !isRemoteWorkspace() &&
+    (APPLE ? event.metaKey : event.ctrlKey) &&
+    store.state.me?.role === "owner";
 
 /** Show a file (or folder) of the session in the file manager of the machine the server runs on, selected. */
 export function revealFile(path) {
+    if (isRemoteWorkspace()) {
+        return;
+    }
+
     const match = /^(.*?):(\d+)(?:-\d+)?$/.exec(path);
 
     actions.reveal(match ? match[1] : path).then(

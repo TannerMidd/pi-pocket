@@ -1,7 +1,7 @@
 // Files to mention with @ in the message box ("look at @src/app.ts"). The session folder's list comes from the server
 // once and is checked again in the background (an unchanged list costs one short reply); matching happens here as
 // people type, so suggestions never wait on the network. Pi gets the text as written and reads what it names.
-import { api, isWorkspaceUri, store } from "./store.js";
+import { api, canSteer, isRemoteWorkspace, store } from "./store.js";
 
 /** How old a list may be before a new mention checks it again. */
 const RECHECK_MS = 5_000;
@@ -13,6 +13,44 @@ const SHOWN = 50;
  * the folders first (ending in "/"), then the files; `lower` the same in lower case; `bases` where each name starts.
  */
 const lists = new Map();
+
+/** Whether the active room may load and suggest files (`@` mentions and Files filter). */
+export function filesReadAvailable(state = store.state) {
+    if (state.conversationId === null) {
+        return false;
+    }
+
+    if (isRemoteWorkspace(state)) {
+        return Boolean(state.view.workspaceRead?.files);
+    }
+
+    return canSteer();
+}
+
+function listScopeKey(id, state = store.state) {
+    const folder = state.view.agent?.cwd ?? state.view.conversation?.cwd ?? "";
+    const read = isRemoteWorkspace(state) ? Boolean(state.view.workspaceRead?.files) : "local";
+
+    return `${id}\u0000${folder}\u0000${state.me?.id ?? ""}\u0000${state.me?.role ?? ""}\u0000${read}`;
+}
+
+/** Clear cached file lists for one conversation or all conversations. */
+export function clearFileLists(conversationId = null) {
+    if (conversationId === null || conversationId === undefined) {
+        lists.clear();
+    } else {
+        lists.delete(conversationId);
+    }
+}
+
+if (typeof addEventListener === "function") {
+    addEventListener("pocket:workspaceClear", (event) => {
+        clearFileLists(event.detail?.conversationId ?? null);
+    });
+    addEventListener("pocket:signedOut", () => {
+        lists.clear();
+    });
+}
 
 function prepare(files) {
     // Folders are not listed: every folder that holds a file is one.
@@ -51,24 +89,21 @@ export function loadFiles({ ifMissing = false } = {}) {
     const folder = cwd();
     const convCwd = store.state.view.conversation?.cwd;
 
-    if (isWorkspaceUri(folder) || isWorkspaceUri(convCwd)) {
-        return;
-    }
-
     // Wait until a newly opened session reports its folder before prefetching on focus, so workspace sessions never
     // trigger a 400 on `/files` while their view is still hydrating.
     if (ifMissing && folder === undefined && convCwd === undefined) {
         return;
     }
 
-    let list = lists.get(id);
-
-    // Another folder (`/cwd`) is another list. One asked for before the folder was known is the folder's.
-    if (list !== undefined && list.cwd === undefined) {
-        list.cwd = cwd();
+    if (!filesReadAvailable()) {
+        return;
     }
 
-    if (list !== undefined && cwd() !== undefined && list.cwd !== cwd()) {
+    const scopeKey = listScopeKey(id);
+    let list = lists.get(id);
+
+    // Another folder (`/cwd`), account, or capability grant is another list.
+    if (list !== undefined && list.scopeKey !== scopeKey) {
         list = undefined;
     }
 
@@ -77,7 +112,8 @@ export function loadFiles({ ifMissing = false } = {}) {
     }
 
     const entry = list ?? {
-        cwd: cwd(),
+        cwd: folder ?? convCwd,
+        scopeKey,
         version: null,
         truncated: false,
         paths: [],
@@ -93,16 +129,32 @@ export function loadFiles({ ifMissing = false } = {}) {
     lists.set(id, entry);
     const since = entry.version === null ? "" : `?since=${encodeURIComponent(entry.version)}`;
 
+    const stillCurrent = () =>
+        store.state.conversationId === id &&
+        filesReadAvailable() &&
+        listScopeKey(id) === scopeKey &&
+        lists.get(id) === entry;
+
     const done = () => {
         entry.loading = false;
         entry.at = Date.now();
 
-        if (lists.get(id) === entry) {
+        if (stillCurrent()) {
             store.set({ filesLoaded: (store.state.filesLoaded ?? 0) + 1 });
+        } else if (lists.get(id) === entry) {
+            lists.delete(id);
         }
     };
 
     api(`c/${id}/files${since}`).then((data) => {
+        if (!stillCurrent()) {
+            if (lists.get(id) === entry) {
+                lists.delete(id);
+            }
+
+            return;
+        }
+
         if (!data.same) {
             Object.assign(entry, prepare(data.files), {
                 version: data.version,
@@ -275,9 +327,14 @@ const byKind = (list) => (a, b) => {
  * nameHits, parentHits }`. An empty query, or one ending in "/", lists that folder; any other matches the whole list.
  */
 export function suggestFiles(query) {
-    const list = lists.get(store.state.conversationId);
+    if (!filesReadAvailable()) {
+        return { items: [], loading: false, truncated: false };
+    }
 
-    if (list === undefined) {
+    const id = store.state.conversationId;
+    const list = lists.get(id);
+
+    if (list === undefined || list.scopeKey !== listScopeKey(id)) {
         return { items: [], loading: true, truncated: false };
     }
 

@@ -342,14 +342,30 @@ export class Commands {
             via === undefined ? written : `[via ${via}] ${written}`,
         );
         const about = this.#prep.aboutSession(id, user, request.about);
+        const mentionCwd = app.cwdOf(id);
+        const mentionRemote = app.workspaceScheme(mentionCwd) !== undefined;
+        const mentionProviderToken = mentionRemote
+            ? app.workspaceProviderToken(mentionCwd)
+            : undefined;
         const mentioned =
-            request.inlineFiles === true
+            request.inlineFiles === true && (via === undefined || !mentionRemote)
                 ? await this.#prep.mentionedFiles(id, user, typed, model.input.includes("image"))
                 : [];
+
+        // If remote `@` mention expansion returned file content, verify principal, cwd, provider
+        // generation, and availability still hold before assembling or persisting the message.
+        const remoteMentioned =
+            mentionRemote && mentioned.length > 0
+                ? app.workspace.remoteReadCapabilities(id, user) !== undefined &&
+                  app.cwdOf(id) === mentionCwd &&
+                  app.workspaceProviderToken(mentionCwd) === mentionProviderToken
+                    ? mentioned
+                    : []
+                : mentioned;
         // A file's text that a message brings along hides what extensions hide (`host.hide`), as the message does.
         const parts: (TextContent | ImageContent)[] = [
             ...(body === "" && modelOnly ? [] : [{ type: "text" as const, text: body }]),
-            ...mentioned.map((part) =>
+            ...remoteMentioned.map((part) =>
                 part.type === "text" ? { ...part, text: app.hidden.replace(part.text, id) } : part,
             ),
             ...(about === undefined ? [] : [{ type: "text" as const, text: about }]),
@@ -415,6 +431,31 @@ export class Commands {
                   });
               }
             : checkPolicy;
+
+        const checkRemoteMention = () => {
+            if (
+                mentionRemote &&
+                remoteMentioned.length > 0 &&
+                (app.workspace.remoteReadCapabilities(id, user) === undefined ||
+                    app.cwdOf(id) !== mentionCwd ||
+                    app.workspaceProviderToken(mentionCwd) !== mentionProviderToken)
+            ) {
+                throw new HttpError(409, "The remote workspace is currently unavailable.");
+            }
+        };
+
+        const effectiveCheckCurrent =
+            mentionRemote && remoteMentioned.length > 0
+                ? () => {
+                      checkCurrent?.();
+                      checkRemoteMention();
+                  }
+                : checkCurrent;
+
+        if (request.mode === "interrupt" && via === undefined) {
+            checkRemoteMention();
+        }
+
         const admitted = await (
             request.mode === "interrupt" && via === undefined
                 ? this.#queue.interrupt(id, draft, submitContext, modelOnly ? cwd : undefined)
@@ -426,7 +467,7 @@ export class Commands {
                       text,
                       known,
                       submitContext,
-                      checkCurrent,
+                      effectiveCheckCurrent,
                       submitPolicy,
                   )
         ).finally(() => admission?.afterSubmit());
@@ -880,6 +921,10 @@ export class Commands {
                     }
                 }, context);
             }
+        }
+
+        if (cwd !== undefined && cwd !== current?.cwd) {
+            app.workspace.invalidateRemoteForConversation(id, current?.cwd);
         }
 
         if (ref !== undefined && request.pipPanel !== true) {

@@ -43,6 +43,7 @@ import type { AppEventName, AppEvents } from "./app-events.ts";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { SettingField, SettingValue } from "./extension-settings.ts";
 import type { PeerRequestOp, PeerRequestRole } from "./requests.ts";
+import type { WorkspaceAccess } from "./workspace-access.ts";
 import type { ApprovalTransition, PendingApprovalsApi } from "./pending-approvals.ts";
 import type { SurfaceComponentSpec } from "./surfaces/components.ts";
 import type { SurfacesRelayApi } from "./surfaces/relay.ts";
@@ -818,6 +819,16 @@ export interface WorkspaceProvider {
      * @experimental @since 0.34.0
      */
     maySteer?(cwd: string, user: { id: string; role: string }): boolean;
+    /**
+     * Optional on-demand read-only workspace access for Files, Changes, current branch, and `@` suggestions.
+     * Must return promptly without performing network I/O; return `undefined` when unavailable.
+     *
+     * Confinement is fail-closed owner-only by default: pathname-based checks provide best-effort
+     * filtering rather than a descriptor-anchored security sandbox, so core restricts remote
+     * `WorkspaceAccess` to the live account owner before invoking this hook or doing network I/O.
+     * @experimental @since 0.34.0
+     */
+    workspaceAccess?(cwd: string): WorkspaceAccess | undefined;
     /**
      * Optional cleanup called once during server shutdown, after the harness closes, so in-flight remote tool calls
      * resume as interrupted after a restart instead of failing with a closed connection. Bounded to 5 s.

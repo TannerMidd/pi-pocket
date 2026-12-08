@@ -3,7 +3,7 @@
 // remote peer origin directly from the browser (all traffic goes through A's `/api/peers/*` routes).
 import { api } from "./api-client.js";
 import { onPageVisibility, pageVisible } from "./host.js";
-import { store, uid } from "./store-state.js";
+import { clearWorkspaceReadCaches, store, uid } from "./store-state.js";
 
 /** Shell-equivalent trust warning required on both B offer and A connect pairing forms (§A, §G). */
 export const PEER_SHELL_WARNING =
@@ -535,11 +535,14 @@ export function openPeerSession(linkId, sessionId) {
         return;
     }
 
+    clearWorkspaceReadCaches();
     store.set({
         peerSession: { linkId, sessionId: Number(sessionId) },
         board: false,
         page: null,
         family: null,
+        filesOpen: false,
+        filesTarget: null,
         drawer: false,
         sheet: null,
     });
@@ -548,6 +551,7 @@ export function openPeerSession(linkId, sessionId) {
 /** Leave the relayed peer session view back to the underlying local session or home screen. */
 export function closePeerSession() {
     if (store.state.peerSession !== null) {
+        clearWorkspaceReadCaches();
         store.set({ peerSession: null });
     }
 }
