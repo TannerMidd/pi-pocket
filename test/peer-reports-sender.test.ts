@@ -1293,6 +1293,237 @@ describe("PeerReportSender", () => {
         }
     });
 
+    test("never acknowledges configureSend(false) until durable on disk, stays fail-closed in-process, and never sends after restart", async () => {
+        const fx = createPairedFixture();
+        const peerDir = join(fx.dirB, PEER_STORAGE_DIR);
+        const configPath = join(peerDir, PEER_REPORTS_CONFIG_FILE);
+        let releaseInFlight: (() => void) | undefined;
+
+        try {
+            const sender = fx.createSender();
+
+            await sender.configureSend({
+                linkId: fx.linkId,
+                enabled: true,
+                endpoint: "https://home-a.tailnet.ts.net",
+            });
+
+            let abortedCount = 0;
+            let inFlightReady: (() => void) | undefined;
+            const inFlightStarted = new Promise<void>((resolve) => {
+                inFlightReady = resolve;
+            });
+
+            fx.setTransportHandler(async (request, payload, defaultReply) => {
+                if (payload.kind !== "status") {
+                    return defaultReply();
+                }
+
+                inFlightReady?.();
+
+                return await new Promise<PeerTransportResponse>((resolve, reject) => {
+                    const onAbort = (): void => {
+                        abortedCount += 1;
+                        reject(new PeerProtocolError("TRANSPORT_ABORTED", 503, "Aborted."));
+                    };
+
+                    releaseInFlight = () => {
+                        resolve(defaultReply());
+                    };
+
+                    if (request.signal?.aborted) {
+                        onAbort();
+
+                        return;
+                    }
+
+                    request.signal?.addEventListener("abort", onAbort, { once: true });
+                });
+            });
+
+            fx.source.emit({
+                sessionId: 60,
+                linkId: fx.linkId,
+                status: "working",
+                occurredAt: fx.clock.now(),
+            });
+            await inFlightStarted;
+
+            // Make peer storage directory unwritable so atomic persistence fails.
+            chmodSync(peerDir, 0o500);
+
+            await assert.rejects(
+                () => sender.configureSend({ linkId: fx.linkId, enabled: false }),
+                (error: unknown) =>
+                    error instanceof PeerProtocolError && error.code === "STORAGE_DAMAGED",
+            );
+            await sender.flushPendingForTests();
+
+            // Fail-closed in-process: in-flight send aborted, view disabled, no new traffic.
+            assert.equal(abortedCount, 1);
+            assert.equal(sender.getSendView(fx.linkId).enabled, false);
+            assert.equal(sender.getSendView(fx.linkId).pendingCount, 0);
+            assert.deepEqual(sender.listSendViews(), {});
+
+            const persistedWhileFailed = JSON.parse(readFileSync(configPath, "utf8")) as {
+                send: Record<string, unknown>;
+            };
+
+            assert.equal(Object.hasOwn(persistedWhileFailed.send, fx.linkId), true);
+
+            const callsAfterFailedDisable = fx.wireCalls.length;
+
+            fx.source.emit({
+                sessionId: 61,
+                linkId: fx.linkId,
+                status: "done",
+                outcome: "done",
+                occurredAt: fx.clock.now() + 1,
+            });
+            await sender.flushPendingForTests();
+            assert.equal(fx.wireCalls.length, callsAfterFailedDisable);
+
+            // Retrying disable while storage is still unwritable must still reject.
+            await assert.rejects(
+                () => sender.configureSend({ linkId: fx.linkId, enabled: false }),
+                (error: unknown) =>
+                    error instanceof PeerProtocolError && error.code === "STORAGE_DAMAGED",
+            );
+
+            // Restore storage writability; retry now persists disable durably.
+            chmodSync(peerDir, 0o700);
+
+            const disabled = await sender.configureSend({ linkId: fx.linkId, enabled: false });
+
+            assert.equal(disabled.enabled, false);
+
+            const persistedAfterRecovery = JSON.parse(readFileSync(configPath, "utf8")) as {
+                send: Record<string, unknown>;
+            };
+
+            assert.deepEqual(persistedAfterRecovery.send, {});
+
+            // Restarting on the same dataDir remains disabled and never sends.
+            sender.dispose();
+            fx.setTransportHandler((_req, _payload, defaultReply) => defaultReply());
+
+            const callsBeforeRestart = fx.wireCalls.length;
+            const restarted = fx.createSender();
+
+            assert.equal(restarted.getSendView(fx.linkId).enabled, false);
+            assert.deepEqual(restarted.listSendViews(), {});
+
+            fx.source.emit({
+                sessionId: 62,
+                linkId: fx.linkId,
+                status: "done",
+                outcome: "done",
+                occurredAt: fx.clock.now() + 2,
+            });
+            await restarted.flushPendingForTests();
+            assert.equal(fx.wireCalls.length, callsBeforeRestart);
+        } finally {
+            releaseInFlight?.();
+
+            if (existsSync(peerDir)) {
+                chmodSync(peerDir, 0o700);
+            }
+
+            fx.dispose();
+        }
+    });
+
+    test("tracks undurable disable from link.narrowed lifecycle failure until persisted on retry and never sends after restart", async () => {
+        const fx = createPairedFixture({ ceiling: ceilingFromPreset("orchestrate") });
+        const configPath = join(fx.dirB, PEER_STORAGE_DIR, PEER_REPORTS_CONFIG_FILE);
+
+        try {
+            const sender = fx.createSender();
+
+            await sender.configureSend({
+                linkId: fx.linkId,
+                enabled: true,
+                endpoint: "https://home-a.tailnet.ts.net",
+            });
+
+            // Make reports-config.json fail atomicWritePrivateFile (insecure mode) while links.json stays writable.
+            chmodSync(configPath, 0o644);
+
+            const current = fx.serviceB.getIncomingLink(fx.linkId)!;
+
+            fx.serviceB.narrowIncomingLink(fx.linkId, {
+                ...current.ceiling,
+                scopes: ["list"],
+            });
+            await sender.flushPendingForTests();
+
+            // In-process stays fail-closed even though persisting reports-config.json failed.
+            assert.equal(sender.getSendView(fx.linkId).enabled, false);
+
+            const persistedWhileFailed = JSON.parse(readFileSync(configPath, "utf8")) as {
+                send: Record<string, unknown>;
+            };
+
+            assert.equal(Object.hasOwn(persistedWhileFailed.send, fx.linkId), true);
+
+            const callsAfterNarrow = fx.wireCalls.length;
+
+            fx.source.emit({
+                sessionId: 70,
+                linkId: fx.linkId,
+                status: "done",
+                outcome: "done",
+                occurredAt: fx.clock.now() + 1,
+            });
+            await sender.flushPendingForTests();
+            assert.equal(fx.wireCalls.length, callsAfterNarrow);
+
+            // Explicit configureSend(false) must not falsely succeed while disk still has the link enabled.
+            await assert.rejects(
+                () => sender.configureSend({ linkId: fx.linkId, enabled: false }),
+                (error: unknown) =>
+                    error instanceof PeerProtocolError && error.code === "STORAGE_DAMAGED",
+            );
+
+            // Recover reports-config.json permissions; retry now persists disable durably.
+            chmodSync(configPath, 0o600);
+
+            const disabled = await sender.configureSend({ linkId: fx.linkId, enabled: false });
+
+            assert.equal(disabled.enabled, false);
+
+            const persistedAfterRecovery = JSON.parse(readFileSync(configPath, "utf8")) as {
+                send: Record<string, unknown>;
+            };
+
+            assert.deepEqual(persistedAfterRecovery.send, {});
+
+            // Restarting on the same dataDir remains disabled and never sends.
+            sender.dispose();
+
+            const callsBeforeRestart = fx.wireCalls.length;
+            const restarted = fx.createSender();
+
+            assert.equal(restarted.getSendView(fx.linkId).enabled, false);
+
+            fx.source.emit({
+                sessionId: 71,
+                linkId: fx.linkId,
+                status: "done",
+                outcome: "done",
+                occurredAt: fx.clock.now() + 2,
+            });
+            await restarted.flushPendingForTests();
+            assert.equal(fx.wireCalls.length, callsBeforeRestart);
+        } finally {
+            if (existsSync(configPath)) {
+                chmodSync(configPath, 0o600);
+            }
+
+            fx.dispose();
+        }
+    });
+
     test("re-verifies pinned receiver before first status after restart and continues monotonic seq without reusing reportIds", async () => {
         const fx = createPairedFixture();
 

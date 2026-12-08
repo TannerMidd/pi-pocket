@@ -794,6 +794,7 @@ export class PeerReportSender {
     readonly #activePumps = new Map<string, Promise<void>>();
     readonly #pendingVerifyAborts = new Map<string, Set<AbortController>>();
     readonly #configGenerations = new Map<string, number>();
+    readonly #pendingDurableDisables = new Set<string>();
     readonly #sourceUnsub: () => void;
     #loaded = false;
     #loadedPeerId: PeerId | null = null;
@@ -884,7 +885,13 @@ export class PeerReportSender {
             this.#verifiedEndpoints.delete(linkId);
             this.#runtime.delete(linkId);
 
-            if (this.#configs.delete(linkId)) {
+            const deleted = this.#configs.delete(linkId);
+
+            if (deleted) {
+                this.#pendingDurableDisables.add(linkId);
+            }
+
+            if (deleted || this.#pendingDurableDisables.has(linkId)) {
                 this.#persistConfigs(localIdentity.id);
             }
 
@@ -1018,11 +1025,7 @@ export class PeerReportSender {
                 latest.receiverPublicKey === currentLink.publicKey;
             const epoch = preserveStream ? latest.epoch : randomBytes(12).toString("hex");
             const nextSeq = preserveStream ? latest.nextSeq : 1;
-
-            if (latest !== undefined && latest.endpoint !== normalized.url) {
-                this.#abortInFlightPumpOnly(linkId);
-            }
-
+            const endpointChanged = latest !== undefined && latest.endpoint !== normalized.url;
             const nextConfig: StoredSendConfig = Object.freeze({
                 enabled: true,
                 endpoint: normalized.url,
@@ -1070,6 +1073,11 @@ export class PeerReportSender {
                 peerName: currentLink.peerName,
                 reason: "enabled",
             });
+
+            if (endpointChanged) {
+                this.#abortInFlightPumpOnly(linkId);
+                this.#schedulePump(linkId);
+            }
 
             return this.getSendView(linkId);
         } catch (error) {
@@ -1207,7 +1215,16 @@ export class PeerReportSender {
                     }
                 }
 
-                if (this.#configs.delete(linkId) && this.#loadedPeerId !== null) {
+                const deleted = this.#configs.delete(linkId);
+
+                if (deleted) {
+                    this.#pendingDurableDisables.add(linkId);
+                }
+
+                if (
+                    (deleted || this.#pendingDurableDisables.has(linkId)) &&
+                    this.#loadedPeerId !== null
+                ) {
                     try {
                         this.#persistConfigs(this.#loadedPeerId);
                     } catch {
@@ -1250,6 +1267,7 @@ export class PeerReportSender {
         this.#verifiedEndpoints.clear();
         this.#runtime.clear();
         this.#configs.clear();
+        this.#pendingDurableDisables.clear();
     }
 
     #now(): number {
@@ -1281,7 +1299,9 @@ export class PeerReportSender {
             const parsed = parseStoredConfigFile(raw, localPeerId, this.#allowLoopbackHttp);
 
             for (const [linkId, entry] of parsed) {
-                this.#configs.set(linkId, entry);
+                if (!this.#pendingDurableDisables.has(linkId)) {
+                    this.#configs.set(linkId, entry);
+                }
             }
         }
 
@@ -1312,6 +1332,7 @@ export class PeerReportSender {
         }
 
         atomicWritePrivateFile(this.#dataDir, PEER_REPORTS_CONFIG_FILE, bytes, "STORAGE_DAMAGED");
+        this.#pendingDurableDisables.clear();
     }
 
     #getOrCreateRuntime(linkId: string): LinkRuntimeState {

@@ -30,6 +30,7 @@ import {
     signPeerRequest,
 } from "../src/server/peers/index.ts";
 import {
+    MAX_OUTGOING_LINKS,
     MAX_PEER_REPORT_ACK_BYTES,
     MAX_PEER_REPORT_BODY_BYTES,
     MAX_PEER_REPORTS_INBOX_BYTES,
@@ -1606,5 +1607,415 @@ describe("PeerReportsInbox: opt-in, dedup, stale-regression, bounds, retention, 
                 );
             }
         }
+    });
+
+    test("sustained 32-link traffic compacts fairly within 256 KiB hard cap, preserves opt-ins/identities/newest+terminal/dedup, and survives restart", () => {
+        const dataDir = makeTempDir();
+        const clock = fakeClock(1_700_000_000_000);
+        const inbox = new PeerReportsInbox({ dataDir, localPeerId: idA.id, clock });
+        const inboxPath = peerReportsInboxPath(dataDir);
+
+        const peers = Array.from({ length: MAX_OUTGOING_LINKS }, (_, i) => {
+            const hexIndex = i.toString(16).padStart(4, "0");
+
+            return {
+                linkId: `${hexIndex}${"a".repeat(28)}`,
+                identity: generateEphemeralPeerIdentity(),
+                epoch: `${hexIndex}${"e".repeat(20)}`,
+                recentPayloads: [] as PeerReportStatusPayload[],
+                newestSessionId: 0,
+                newestTerminalSessionId: 0,
+            };
+        });
+
+        // Enable all 32 supported outgoing links.
+        for (const peer of peers) {
+            clock.advance(10);
+            inbox.setReceiveEnabled({
+                linkId: peer.linkId,
+                peerId: peer.identity.id,
+                enabled: true,
+            });
+        }
+
+        // Round-robin sustained valid traffic across all 32 links well past the 256 KiB cap:
+        // 32 links * (22 distinct sessions * 2 reports = 44 reports) = 1,408 reports (~500 KiB unconstrained).
+        // For link 0, send a terminal session early followed by 20 newer working sessions to verify
+        // that compaction preserves BOTH newest session AND newest terminal session.
+        let seqCounter = 0;
+
+        for (let round = 1; round <= 22; round += 1) {
+            for (let p = 0; p < peers.length; p += 1) {
+                const peer = peers[p]!;
+
+                seqCounter += 1;
+                clock.advance(100);
+
+                const workingPayload = makeStatusPayload({
+                    linkId: peer.linkId,
+                    senderPeerId: peer.identity.id,
+                    receiverPeerId: idA.id,
+                    epoch: peer.epoch,
+                    seq: seqCounter * 2 - 1,
+                    sessionId: round,
+                    status: "working",
+                    occurredAt: clock.now(),
+                    activeRuns: 1,
+                });
+                const workingRes = inbox.ingestReport({
+                    payload: workingPayload,
+                    expectedPeerId: peer.identity.id,
+                });
+
+                assert.equal(workingRes.ack.disposition, "accepted");
+                assert.deepEqual(workingRes.view, inbox.getLinkView(peer.linkId));
+                peer.recentPayloads.push(workingPayload);
+                peer.newestSessionId = round;
+
+                // Link 0 completes only on round 2 then sends 20 newer working sessions; all other
+                // links complete every round with rotating terminal statuses.
+                const shouldTerminate = p === 0 ? round === 2 : true;
+
+                if (shouldTerminate) {
+                    clock.advance(50);
+
+                    const terminalPayload =
+                        round % 3 === 0
+                            ? makeStatusPayload({
+                                  linkId: peer.linkId,
+                                  senderPeerId: peer.identity.id,
+                                  receiverPeerId: idA.id,
+                                  epoch: peer.epoch,
+                                  seq: seqCounter * 2,
+                                  sessionId: round,
+                                  status: "aborted",
+                                  outcome: "aborted",
+                                  stopBy: "interrupt",
+                                  occurredAt: clock.now(),
+                                  activeRuns: 0,
+                              })
+                            : makeStatusPayload({
+                                  linkId: peer.linkId,
+                                  senderPeerId: peer.identity.id,
+                                  receiverPeerId: idA.id,
+                                  epoch: peer.epoch,
+                                  seq: seqCounter * 2,
+                                  sessionId: round,
+                                  status: "done",
+                                  outcome: "done",
+                                  occurredAt: clock.now(),
+                                  activeRuns: 0,
+                              });
+                    const termRes = inbox.ingestReport({
+                        payload: terminalPayload,
+                        expectedPeerId: peer.identity.id,
+                    });
+
+                    assert.equal(termRes.ack.disposition, "accepted");
+                    assert.deepEqual(termRes.view, inbox.getLinkView(peer.linkId));
+                    peer.recentPayloads.push(terminalPayload);
+                    peer.newestTerminalSessionId = round;
+                }
+            }
+        }
+
+        // Verify persisted file stays strictly within the 256 KiB hard cap while operating near bound.
+        const diskBytes = statSync(inboxPath).size;
+
+        assert.ok(
+            diskBytes <= MAX_PEER_REPORTS_INBOX_BYTES,
+            `Expected persisted inbox (${diskBytes} B) <= ${MAX_PEER_REPORTS_INBOX_BYTES} B`,
+        );
+        assert.ok(
+            diskBytes > 200 * 1024,
+            `Expected sustained 32-link traffic to exercise budget near 256 KiB (got ${diskBytes} B)`,
+        );
+
+        // Verify persisted state matches live views and preserves all 32 opt-ins, pinned identities,
+        // newest session, newest terminal session, and documented retention floors.
+        const rawStored = JSON.parse(readFileSync(inboxPath, "utf8")) as {
+            readonly links: readonly {
+                readonly linkId: string;
+                readonly peerId: string;
+                readonly enabled: boolean;
+                readonly sessions: readonly {
+                    readonly sessionId: number;
+                    readonly status: string;
+                }[];
+                readonly recent: readonly { readonly reportId: string }[];
+                readonly seenIds: readonly { readonly reportId: string }[];
+            }[];
+        };
+
+        assert.equal(rawStored.links.length, MAX_OUTGOING_LINKS);
+
+        const wrongPeer = generateEphemeralPeerIdentity();
+
+        for (const peer of peers) {
+            const view = inbox.getLinkView(peer.linkId);
+
+            assert.equal(view.enabled, true);
+            assert.ok(view.sessions.length >= 16, `Expected >= 16 sessions for ${peer.linkId}`);
+            assert.ok(view.recent.length >= 4, `Expected >= 4 recent entries for ${peer.linkId}`);
+            assert.equal(view.sessions[0]?.sessionId, peer.newestSessionId);
+            assert.ok(
+                view.sessions.some(
+                    (session) =>
+                        session.sessionId === peer.newestTerminalSessionId &&
+                        (session.status === "done" || session.status === "aborted"),
+                ),
+                `Expected newest terminal session ${peer.newestTerminalSessionId} to survive for ${peer.linkId}`,
+            );
+
+            // Pinned peerId verification still succeeds for real peer and fails for wrong peer.
+            const verifyAck = inbox.verifyHandshake({
+                linkId: peer.linkId,
+                senderPeerId: peer.identity.id,
+            });
+
+            assert.equal(verifyAck.disposition, "verified");
+            assert.throws(
+                () =>
+                    inbox.verifyHandshake({
+                        linkId: peer.linkId,
+                        senderPeerId: wrongPeer.id,
+                    }),
+                (err: unknown) =>
+                    err instanceof PeerProtocolError && err.code === "PEER_ID_MISMATCH",
+            );
+
+            const storedLink = rawStored.links.find((entry) => entry.linkId === peer.linkId);
+
+            assert.ok(storedLink !== undefined);
+            assert.equal(storedLink.peerId, peer.identity.id);
+            assert.equal(storedLink.enabled, true);
+            assert.ok(
+                storedLink.seenIds.length >= 32 ||
+                    storedLink.seenIds.length === peer.recentPayloads.length,
+                `Expected >= 32 seenIds for ${peer.linkId}, got ${storedLink.seenIds.length}`,
+            );
+
+            // Recent retry dedup BEFORE restart: replay the last 8 reportIds on every link.
+            const recentWindow = peer.recentPayloads.slice(-8);
+
+            for (const replayPayload of recentWindow) {
+                const dupRes = inbox.ingestReport({
+                    payload: replayPayload,
+                    expectedPeerId: peer.identity.id,
+                });
+
+                assert.equal(dupRes.ack.disposition, "duplicate");
+                assert.equal(dupRes.view.recent.length, view.recent.length);
+            }
+        }
+
+        // Restart persistence: reload a fresh instance from disk and verify full parity + retry dedup.
+        const reloaded = new PeerReportsInbox({ dataDir, localPeerId: idA.id, clock });
+
+        for (const peer of peers) {
+            const expectedView = inbox.getLinkView(peer.linkId);
+            const reloadedView = reloaded.getLinkView(peer.linkId);
+
+            assert.deepEqual(reloadedView, expectedView);
+            assert.equal(
+                reloaded.verifyHandshake({
+                    linkId: peer.linkId,
+                    senderPeerId: peer.identity.id,
+                }).disposition,
+                "verified",
+            );
+
+            // Recent retry dedup AFTER restart: replay the last 8 reportIds (and last 32 on link 1).
+            const windowSize = peer === peers[1] ? 32 : 8;
+            const retryWindow = peer.recentPayloads.slice(-windowSize);
+
+            for (const replayPayload of retryWindow) {
+                const dupAfterRestart = reloaded.ingestReport({
+                    payload: replayPayload,
+                    expectedPeerId: peer.identity.id,
+                });
+
+                assert.equal(dupAfterRestart.ack.disposition, "duplicate");
+                assert.deepEqual(dupAfterRestart.view, reloadedView);
+            }
+        }
+
+        assert.ok(statSync(inboxPath).size <= MAX_PEER_REPORTS_INBOX_BYTES);
+    });
+
+    test("quiet-link expiry prunes expired history across idle links on disk and frees budget for active links", () => {
+        const dataDir = makeTempDir();
+        const clock = fakeClock(1_700_000_000_000);
+        const retentionMs = 60_000;
+        const inbox = new PeerReportsInbox({
+            dataDir,
+            localPeerId: idA.id,
+            clock,
+            retentionMs,
+        });
+        const inboxPath = peerReportsInboxPath(dataDir);
+
+        const quietPeers = Array.from({ length: 30 }, (_, i) => ({
+            linkId: `${i.toString(16).padStart(4, "0")}${"b".repeat(28)}`,
+            identity: generateEphemeralPeerIdentity(),
+            epoch: `${i.toString(16).padStart(4, "0")}${"c".repeat(20)}`,
+        }));
+        const activePeer = {
+            linkId: `${"00ff"}${"d".repeat(28)}`,
+            identity: generateEphemeralPeerIdentity(),
+            epoch: `${"00ff"}${"f".repeat(20)}`,
+        };
+
+        for (const peer of quietPeers) {
+            inbox.setReceiveEnabled({
+                linkId: peer.linkId,
+                peerId: peer.identity.id,
+                enabled: true,
+            });
+        }
+
+        // Fill all 30 quiet links so disk usage sits near the 256 KiB cap.
+        for (let session = 1; session <= 20; session += 1) {
+            for (const peer of quietPeers) {
+                clock.advance(10);
+                inbox.ingestReport({
+                    payload: makeStatusPayload({
+                        linkId: peer.linkId,
+                        senderPeerId: peer.identity.id,
+                        receiverPeerId: idA.id,
+                        epoch: peer.epoch,
+                        seq: session,
+                        sessionId: session,
+                        status: "done",
+                        outcome: "done",
+                        occurredAt: clock.now(),
+                        activeRuns: 0,
+                    }),
+                    expectedPeerId: peer.identity.id,
+                });
+            }
+        }
+
+        const sizeBeforeExpiry = statSync(inboxPath).size;
+
+        assert.ok(sizeBeforeExpiry <= MAX_PEER_REPORTS_INBOX_BYTES);
+        assert.ok(
+            sizeBeforeExpiry > 150 * 1024,
+            `Expected quiet links to consume substantial budget before expiry (got ${sizeBeforeExpiry} B)`,
+        );
+
+        // Enable the 31st link while the 30 quiet links are still live near the cap -> must succeed.
+        clock.advance(10);
+
+        const enabledActive = inbox.setReceiveEnabled({
+            linkId: activePeer.linkId,
+            peerId: activePeer.identity.id,
+            enabled: true,
+        });
+
+        assert.equal(enabledActive.enabled, true);
+        assert.ok(statSync(inboxPath).size <= MAX_PEER_REPORTS_INBOX_BYTES);
+
+        // Advance clock past retentionMs without touching any quiet link, then ingest on activePeer.
+        clock.advance(retentionMs + 1);
+
+        const activePayload = makeStatusPayload({
+            linkId: activePeer.linkId,
+            senderPeerId: activePeer.identity.id,
+            receiverPeerId: idA.id,
+            epoch: activePeer.epoch,
+            seq: 1,
+            sessionId: 1,
+            status: "working",
+            occurredAt: clock.now(),
+            activeRuns: 1,
+        });
+        const activeRes = inbox.ingestReport({
+            payload: activePayload,
+            expectedPeerId: activePeer.identity.id,
+        });
+
+        assert.equal(activeRes.ack.disposition, "accepted");
+
+        // All 30 quiet links' expired sessions/recent/seenIds were pruned on disk, freeing budget,
+        // while preserving every quiet link's opt-in and pinned peerId!
+        const sizeAfterExpiry = statSync(inboxPath).size;
+
+        assert.ok(
+            sizeAfterExpiry < 16 * 1024,
+            `Expected quiet-link expiry to shrink persisted file sharply (got ${sizeAfterExpiry} B)`,
+        );
+
+        const storedAfter = JSON.parse(readFileSync(inboxPath, "utf8")) as {
+            readonly links: readonly {
+                readonly linkId: string;
+                readonly peerId: string;
+                readonly enabled: boolean;
+                readonly sessions: readonly unknown[];
+                readonly recent: readonly unknown[];
+                readonly seenIds: readonly unknown[];
+            }[];
+        };
+
+        assert.equal(storedAfter.links.length, 31);
+
+        for (const quiet of quietPeers) {
+            const record = storedAfter.links.find((entry) => entry.linkId === quiet.linkId);
+
+            assert.ok(record !== undefined);
+            assert.equal(record.enabled, true);
+            assert.equal(record.peerId, quiet.identity.id);
+            assert.equal(record.sessions.length, 0);
+            assert.equal(record.recent.length, 0);
+            assert.equal(record.seenIds.length, 0);
+            assert.equal(
+                inbox.verifyHandshake({ linkId: quiet.linkId, senderPeerId: quiet.identity.id })
+                    .disposition,
+                "verified",
+            );
+        }
+
+        // Active link can now fill its full per-link session cap (64) and recent cap (32) cleanly.
+        for (let s = 2; s <= MAX_REPORT_SESSIONS_PER_LINK; s += 1) {
+            clock.advance(10);
+            inbox.ingestReport({
+                payload: makeStatusPayload({
+                    linkId: activePeer.linkId,
+                    senderPeerId: activePeer.identity.id,
+                    receiverPeerId: idA.id,
+                    epoch: activePeer.epoch,
+                    seq: s,
+                    sessionId: s,
+                    status: "done",
+                    outcome: "done",
+                    occurredAt: clock.now(),
+                    activeRuns: 0,
+                }),
+                expectedPeerId: activePeer.identity.id,
+            });
+        }
+
+        const activeView = inbox.getLinkView(activePeer.linkId);
+
+        assert.equal(activeView.sessions.length, MAX_REPORT_SESSIONS_PER_LINK);
+        assert.equal(activeView.recent.length, MAX_REPORT_RECENT_PER_LINK);
+        assert.ok(statSync(inboxPath).size <= MAX_PEER_REPORTS_INBOX_BYTES);
+
+        // Reload confirms pruned quiet links + full active link state persisted cleanly.
+        const reloaded = new PeerReportsInbox({
+            dataDir,
+            localPeerId: idA.id,
+            clock,
+            retentionMs,
+        });
+
+        assert.deepEqual(reloaded.getLinkView(activePeer.linkId), activeView);
+        assert.equal(
+            reloaded.ingestReport({
+                payload: activePayload,
+                expectedPeerId: activePeer.identity.id,
+            }).ack.disposition,
+            "duplicate",
+        );
     });
 });

@@ -13,6 +13,13 @@
  *   subsequent `verifyHandshake` / `ingestReport` calls to fail closed with `REPORTS_DISABLED`.
  * - Deduplicates persisted `reportId` values across restarts and prevents stale status regressions
  *   per `(linkId, sessionId)` with bounded retention and per-link caps.
+ * - Enforces the hard `MAX_PEER_REPORTS_INBOX_BYTES` (256 KiB) cap across up to
+ *   `MAX_OUTGOING_LINKS` (32) enabled links by pruning expired history across all links (including
+ *   quiet links) on every commit and, when aggregate state still exceeds the cap, running fair
+ *   water-filling compaction (largest-surplus link first, oldest entry first) without quadratic
+ *   reserialization. Opt-ins, pinned `peerId` identities, newest session/terminal evidence, and
+ *   recent retry dedup evidence are preserved within documented floors, and only durably persisted
+ *   state is published or acknowledged.
  */
 import { join } from "node:path";
 import type { PeerRunStopBy } from "../docs.ts";
@@ -157,6 +164,57 @@ interface StoredLinkInboxRecord {
     readonly seenIds: readonly StoredSeenReportId[];
 }
 
+interface CommitProtectedTarget {
+    readonly linkId: string;
+    readonly reportId?: string;
+    readonly sessionId?: number;
+}
+
+interface CompactionPhase {
+    readonly collection: "recent" | "seenIds" | "sessions";
+    readonly minPerLink: number;
+}
+
+interface MutableLinkCompactionState {
+    readonly record: StoredLinkInboxRecord;
+    readonly sessions: PeerReceivedSessionReport[];
+    readonly recent: PeerReceivedReportEntry[];
+    readonly seenIds: readonly StoredSeenReportId[];
+    seenStart: number;
+    modified: boolean;
+}
+
+/**
+ * Fair water-filling compaction phases applied only when post-prune serialized state exceeds
+ * `MAX_PEER_REPORTS_INBOX_BYTES` (256 KiB = 262,144 B).
+ *
+ * Worst-case serialized size at Tier 2 floors across all `MAX_OUTGOING_LINKS` (32) links
+ * (even with `Number.MAX_SAFE_INTEGER` timestamps/seqs and `"aborted"` + `"interrupt"` on every
+ * entry):
+ * - Envelope + 32 empty link records: <= 5,978 B
+ * - 32 * 4 recent entries (<= 221 B each): <= 28,288 B
+ * - 32 * 32 seenIds (<= 87 B each): <= 89,088 B
+ * - 32 * 16 sessions (<= 263 B each): <= 134,656 B
+ * Total <= 258,010 B (~252.0 KiB) < 262,144 B (256 KiB), leaving > 4 KiB headroom.
+ */
+const COMPACTION_PHASES: readonly CompactionPhase[] = [
+    // Tier 1: trim surplus beyond generous per-link targets while keeping active links balanced.
+    { collection: "recent", minPerLink: 8 },
+    { collection: "seenIds", minPerLink: 64 },
+    { collection: "sessions", minPerLink: 32 },
+    // Tier 2: guaranteed 32-link floors (always fits within MAX_PEER_REPORTS_INBOX_BYTES).
+    { collection: "recent", minPerLink: 4 },
+    { collection: "seenIds", minPerLink: 32 },
+    { collection: "sessions", minPerLink: 16 },
+    // Tier 3: defensive fallback preserving newest session/terminal, latest recent, and dedup.
+    { collection: "recent", minPerLink: 1 },
+    { collection: "seenIds", minPerLink: 8 },
+    { collection: "sessions", minPerLink: 2 },
+    { collection: "recent", minPerLink: 0 },
+    { collection: "seenIds", minPerLink: 1 },
+    { collection: "sessions", minPerLink: 1 },
+];
+
 const DISABLED_VIEW: PeerReportReceiveView = Object.freeze({
     enabled: false,
     enabledAt: null,
@@ -182,6 +240,66 @@ function assertPositiveInt(value: unknown, label: string, max = Number.MAX_SAFE_
     }
 
     return safe;
+}
+
+/** Exact UTF-8 JSON byte reduction when removing one element from a serialized JSON array. */
+function arrayRemovalSavedBytes(entry: unknown, remainingAfterRemoval: number): number {
+    return Buffer.byteLength(JSON.stringify(entry), "utf8") + (remainingAfterRemoval > 0 ? 1 : 0);
+}
+
+function findNewestTerminalIndex(sessions: readonly PeerReceivedSessionReport[]): number {
+    for (let i = 0; i < sessions.length; i += 1) {
+        const session = sessions[i];
+
+        if (session !== undefined && isTerminalPeerReportStatus(session.status)) {
+            return i;
+        }
+    }
+
+    return -1;
+}
+
+function pickEvictableSessionIndex(
+    sessions: readonly PeerReceivedSessionReport[],
+    minPerLink: number,
+    protectedSessionId: number | undefined,
+): number {
+    if (sessions.length <= minPerLink) {
+        return -1;
+    }
+
+    const newestTerminalIdx = findNewestTerminalIndex(sessions);
+
+    // Prefer evicting oldest non-protected sessions while preserving index 0 (newest session)
+    // and the newest terminal session (when distinct from index 0).
+    for (let i = sessions.length - 1; i >= 1; i -= 1) {
+        const session = sessions[i];
+
+        if (i === newestTerminalIdx || session === undefined) {
+            continue;
+        }
+
+        if (protectedSessionId !== undefined && session.sessionId === protectedSessionId) {
+            continue;
+        }
+
+        return i;
+    }
+
+    // Fallback only when length === 2 and minPerLink === 1 (index 1 is the sole terminal session).
+    if (sessions.length > 1) {
+        const fallbackIdx = sessions.length - 1;
+        const fallback = sessions[fallbackIdx];
+
+        if (
+            fallback !== undefined &&
+            (protectedSessionId === undefined || fallback.sessionId !== protectedSessionId)
+        ) {
+            return fallbackIdx;
+        }
+    }
+
+    return -1;
 }
 
 function parseStoredOutcomeAndStopBy(
@@ -507,7 +625,7 @@ export class PeerReportsInbox {
             const nextLinks = new Map(this.#links);
 
             nextLinks.delete(input.linkId);
-            this.#commit(nextLinks);
+            this.#commit(nextLinks, now);
 
             return DISABLED_VIEW;
         }
@@ -536,9 +654,10 @@ export class PeerReportsInbox {
         const nextLinks = new Map(this.#links);
 
         nextLinks.set(input.linkId, created);
-        this.#commit(nextLinks);
 
-        return this.#toView(created, now);
+        const committed = this.#commit(nextLinks, now, { linkId: input.linkId });
+
+        return this.#toView(committed.get(input.linkId), now);
     }
 
     /** Completely purge a link's config, visible reports, and seenIds (e.g. on revoke/expiry). */
@@ -549,10 +668,11 @@ export class PeerReportsInbox {
             return false;
         }
 
+        const now = this.#now();
         const nextLinks = new Map(this.#links);
 
         nextLinks.delete(linkId);
-        this.#commit(nextLinks);
+        this.#commit(nextLinks, now);
 
         return true;
     }
@@ -644,11 +764,19 @@ export class PeerReportsInbox {
         const alreadySeen = pruned.seenIds.some((entry) => entry.reportId === validated.reportId);
 
         if (alreadySeen) {
+            let viewRecord: StoredLinkInboxRecord | undefined = pruned;
+
             if (prunedChanged) {
                 const nextLinks = new Map(this.#links);
 
                 nextLinks.set(validated.linkId, pruned);
-                this.#commit(nextLinks);
+
+                const committed = this.#commit(nextLinks, now, {
+                    linkId: validated.linkId,
+                    reportId: validated.reportId,
+                });
+
+                viewRecord = committed.get(validated.linkId);
             }
 
             const ack = validatePeerReportAck({
@@ -663,7 +791,7 @@ export class PeerReportsInbox {
 
             return Object.freeze({
                 ack,
-                view: this.#toView(pruned, now),
+                view: this.#toView(viewRecord, now),
             });
         }
 
@@ -691,7 +819,11 @@ export class PeerReportsInbox {
             const nextLinks = new Map(this.#links);
 
             nextLinks.set(validated.linkId, updated);
-            this.#commit(nextLinks);
+
+            const committed = this.#commit(nextLinks, now, {
+                linkId: validated.linkId,
+                reportId: validated.reportId,
+            });
 
             const ack = validatePeerReportAck({
                 version: 1,
@@ -705,7 +837,7 @@ export class PeerReportsInbox {
 
             return Object.freeze({
                 ack,
-                view: this.#toView(updated, now),
+                view: this.#toView(committed.get(validated.linkId), now),
             });
         }
 
@@ -746,7 +878,12 @@ export class PeerReportsInbox {
         const nextLinks = new Map(this.#links);
 
         nextLinks.set(validated.linkId, updated);
-        this.#commit(nextLinks);
+
+        const committed = this.#commit(nextLinks, now, {
+            linkId: validated.linkId,
+            reportId: validated.reportId,
+            sessionId: validated.sessionId,
+        });
 
         const ack = validatePeerReportAck({
             version: 1,
@@ -760,7 +897,7 @@ export class PeerReportsInbox {
 
         return Object.freeze({
             ack,
-            view: this.#toView(updated, now),
+            view: this.#toView(committed.get(validated.linkId), now),
         });
     }
 
@@ -815,6 +952,8 @@ export class PeerReportsInbox {
             }
         }
 
+        const now = this.#now();
+
         if (toPurge.length > 0) {
             const nextLinks = new Map(this.#links);
 
@@ -822,10 +961,9 @@ export class PeerReportsInbox {
                 nextLinks.delete(linkId);
             }
 
-            this.#commit(nextLinks);
+            this.#commit(nextLinks, now);
         }
 
-        const now = this.#now();
         const views: Record<string, PeerReportReceiveView> = {};
 
         for (const linkId of activeMap.keys()) {
@@ -1001,16 +1139,286 @@ export class PeerReportsInbox {
         }
     }
 
-    /** Persist candidate inbox state durably BEFORE publishing to live in-memory state. */
-    #commit(nextLinks: Map<string, StoredLinkInboxRecord>): void {
-        const payload = Buffer.from(
+    #pruneAllLinks(
+        links: Map<string, StoredLinkInboxRecord>,
+        now: number,
+    ): Map<string, StoredLinkInboxRecord> {
+        const prunedLinks = new Map<string, StoredLinkInboxRecord>();
+
+        for (const [linkId, record] of links) {
+            const { record: pruned } = this.#pruneRecord(record, now);
+
+            prunedLinks.set(linkId, pruned);
+        }
+
+        return prunedLinks;
+    }
+
+    #serializeLinks(links: Map<string, StoredLinkInboxRecord>): Buffer {
+        return Buffer.from(
             `${JSON.stringify({
                 version: 1,
                 localPeerId: this.#localPeerId,
-                links: [...nextLinks.values()],
+                links: [...links.values()],
             })}\n`,
             "utf8",
         );
+    }
+
+    #compactLinksToBudget(
+        links: Map<string, StoredLinkInboxRecord>,
+        initialBytes: number,
+        protectedTarget?: CommitProtectedTarget,
+    ): Map<string, StoredLinkInboxRecord> {
+        const working: MutableLinkCompactionState[] = [];
+
+        for (const record of links.values()) {
+            working.push({
+                record,
+                sessions: [...record.sessions],
+                recent: [...record.recent],
+                seenIds: record.seenIds,
+                seenStart: 0,
+                modified: false,
+            });
+        }
+
+        let estimatedBytes = initialBytes;
+
+        for (const phase of COMPACTION_PHASES) {
+            while (estimatedBytes > MAX_PEER_REPORTS_INBOX_BYTES) {
+                let best:
+                    | {
+                          readonly state: MutableLinkCompactionState;
+                          readonly count: number;
+                          readonly candidateReceivedAt: number;
+                          readonly isProtectedLink: boolean;
+                          readonly evictIdx: number;
+                      }
+                    | undefined;
+
+                for (const state of working) {
+                    const isProtectedLink =
+                        protectedTarget !== undefined &&
+                        state.record.linkId === protectedTarget.linkId;
+                    let count = 0;
+                    let evictIdx = -1;
+                    let candidateReceivedAt = 0;
+
+                    if (phase.collection === "recent") {
+                        count = state.recent.length;
+
+                        if (count <= phase.minPerLink) {
+                            continue;
+                        }
+
+                        const idx = count - 1;
+                        const candidate = state.recent[idx];
+
+                        if (candidate === undefined) {
+                            continue;
+                        }
+
+                        if (
+                            count === 1 &&
+                            isProtectedLink &&
+                            protectedTarget.reportId !== undefined &&
+                            candidate.reportId === protectedTarget.reportId
+                        ) {
+                            continue;
+                        }
+
+                        evictIdx = idx;
+                        candidateReceivedAt = candidate.receivedAt;
+                    } else if (phase.collection === "seenIds") {
+                        count = state.seenIds.length - state.seenStart;
+
+                        if (count <= phase.minPerLink) {
+                            continue;
+                        }
+
+                        const candidate = state.seenIds[state.seenStart];
+
+                        if (candidate === undefined) {
+                            continue;
+                        }
+
+                        if (
+                            isProtectedLink &&
+                            protectedTarget.reportId !== undefined &&
+                            candidate.reportId === protectedTarget.reportId
+                        ) {
+                            continue;
+                        }
+
+                        evictIdx = state.seenStart;
+                        candidateReceivedAt = candidate.receivedAt;
+                    } else {
+                        count = state.sessions.length;
+                        evictIdx = pickEvictableSessionIndex(
+                            state.sessions,
+                            phase.minPerLink,
+                            isProtectedLink ? protectedTarget.sessionId : undefined,
+                        );
+
+                        if (evictIdx < 0) {
+                            continue;
+                        }
+
+                        const candidate = state.sessions[evictIdx];
+
+                        if (candidate === undefined) {
+                            continue;
+                        }
+
+                        candidateReceivedAt = candidate.receivedAt;
+                    }
+
+                    if (
+                        best === undefined ||
+                        count > best.count ||
+                        (count === best.count && candidateReceivedAt < best.candidateReceivedAt) ||
+                        (count === best.count &&
+                            candidateReceivedAt === best.candidateReceivedAt &&
+                            !isProtectedLink &&
+                            best.isProtectedLink)
+                    ) {
+                        best = {
+                            state,
+                            count,
+                            candidateReceivedAt,
+                            isProtectedLink,
+                            evictIdx,
+                        };
+                    }
+                }
+
+                if (best === undefined) {
+                    break;
+                }
+
+                const { state } = best;
+
+                if (phase.collection === "recent") {
+                    const evicted = state.recent.pop();
+
+                    if (evicted !== undefined) {
+                        estimatedBytes -= arrayRemovalSavedBytes(evicted, state.recent.length);
+                        state.modified = true;
+                    }
+                } else if (phase.collection === "seenIds") {
+                    const evicted = state.seenIds[state.seenStart];
+
+                    if (evicted !== undefined) {
+                        state.seenStart += 1;
+
+                        const remaining = state.seenIds.length - state.seenStart;
+
+                        estimatedBytes -= arrayRemovalSavedBytes(evicted, remaining);
+                        state.modified = true;
+                    }
+                } else {
+                    const [evicted] = state.sessions.splice(best.evictIdx, 1);
+
+                    if (evicted !== undefined) {
+                        estimatedBytes -= arrayRemovalSavedBytes(evicted, state.sessions.length);
+                        state.modified = true;
+                    }
+                }
+            }
+
+            if (estimatedBytes <= MAX_PEER_REPORTS_INBOX_BYTES) {
+                break;
+            }
+        }
+
+        const compacted = new Map<string, StoredLinkInboxRecord>();
+
+        for (const state of working) {
+            if (!state.modified) {
+                compacted.set(state.record.linkId, state.record);
+                continue;
+            }
+
+            const nextSeenIds =
+                state.seenStart > 0 ? state.seenIds.slice(state.seenStart) : state.seenIds;
+
+            compacted.set(
+                state.record.linkId,
+                Object.freeze({
+                    ...state.record,
+                    sessions: Object.freeze(state.sessions),
+                    recent: Object.freeze(state.recent),
+                    seenIds: Object.freeze(nextSeenIds),
+                }),
+            );
+        }
+
+        return compacted;
+    }
+
+    #assertProtectedStateRetained(
+        links: Map<string, StoredLinkInboxRecord>,
+        protectedTarget?: CommitProtectedTarget,
+    ): void {
+        if (protectedTarget === undefined) {
+            return;
+        }
+
+        const record = links.get(protectedTarget.linkId);
+
+        if (record === undefined) {
+            throw new PeerProtocolError(
+                "SIZE_LIMIT",
+                503,
+                "Serialized peer reports inbox could not retain link opt-in within size limit.",
+            );
+        }
+
+        if (
+            protectedTarget.reportId !== undefined &&
+            !record.seenIds.some((entry) => entry.reportId === protectedTarget.reportId)
+        ) {
+            throw new PeerProtocolError(
+                "SIZE_LIMIT",
+                503,
+                "Serialized peer reports inbox could not retain dedup evidence within size limit.",
+            );
+        }
+
+        if (
+            protectedTarget.sessionId !== undefined &&
+            !record.sessions.some((session) => session.sessionId === protectedTarget.sessionId)
+        ) {
+            throw new PeerProtocolError(
+                "SIZE_LIMIT",
+                503,
+                "Serialized peer reports inbox could not retain session report within size limit.",
+            );
+        }
+    }
+
+    /**
+     * Prune expired history across all links (including quiet links), compact within
+     * `MAX_PEER_REPORTS_INBOX_BYTES` if needed, and persist durably BEFORE publishing to
+     * live in-memory state.
+     */
+    #commit(
+        nextLinks: Map<string, StoredLinkInboxRecord>,
+        now: number,
+        protectedTarget?: CommitProtectedTarget,
+    ): Map<string, StoredLinkInboxRecord> {
+        let candidateLinks = this.#pruneAllLinks(nextLinks, now);
+        let payload = this.#serializeLinks(candidateLinks);
+
+        if (payload.byteLength > MAX_PEER_REPORTS_INBOX_BYTES) {
+            candidateLinks = this.#compactLinksToBudget(
+                candidateLinks,
+                payload.byteLength,
+                protectedTarget,
+            );
+            payload = this.#serializeLinks(candidateLinks);
+        }
 
         if (payload.byteLength > MAX_PEER_REPORTS_INBOX_BYTES) {
             throw new PeerProtocolError(
@@ -1020,7 +1428,11 @@ export class PeerReportsInbox {
             );
         }
 
+        this.#assertProtectedStateRetained(candidateLinks, protectedTarget);
+
         atomicWritePrivateFile(this.#dataDir, PEER_REPORTS_INBOX_FILE, payload, "STORAGE_DAMAGED");
-        this.#links = nextLinks;
+        this.#links = candidateLinks;
+
+        return candidateLinks;
     }
 }
