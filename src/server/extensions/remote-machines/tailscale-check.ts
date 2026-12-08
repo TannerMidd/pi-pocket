@@ -13,6 +13,9 @@ export const MAX_TAILSCALE_STDERR_SCAN_BYTES = 16 * 1024;
 /** Maximum accepted character length of a Tailscale SSH check URL. */
 export const MAX_TAILSCALE_URL_LENGTH = 512;
 
+/** Maximum characters buffered while resolving a potential Tailscale SSH check URL across chunks. */
+export const MAX_TAILSCALE_STREAM_CARRY = MAX_TAILSCALE_URL_LENGTH * 2;
+
 /** Maximum character length of the sanitized Tailscale check context message. */
 export const MAX_TAILSCALE_CONTEXT_CHARS = 200;
 
@@ -81,6 +84,14 @@ const SCRUB_HTTP_TAILSCALE_AUTH_URL =
 const SCRUB_BARE_TAILSCALE_AUTH_URL =
     /(^|[\s("'`<])login\.tailscale\.com(?::\d+)?\/a\/[^\s"'<>]*/gi;
 const REDACTED_TAILSCALE_URL = "[tailscale-check-url-redacted]";
+
+const URL_TOKEN_DELIM = /[\s"'<>]/;
+const BARE_URL_BOUNDARY = /[\s("'`<]/;
+const TAILSCALE_HOST_AUTH_PREFIX = /tailscale\.com(?::\d+)?\/a\//i;
+const BARE_URL_AFTER_HOST_PREFIX = /^(?::\d*|(?::\d+)?\/a?)$/;
+const BARE_TAILSCALE_HOST = "login.tailscale.com";
+const TAILSCALE_DOMAIN = "tailscale.com";
+const HTTP_SCHEME_PREFIXES = ["http://", "https://"] as const;
 
 /**
  * Truncate `text` to at most `maxBytes` UTF-8 bytes without splitting a multi-byte UTF-8 sequence
@@ -303,6 +314,363 @@ export function scrubTailscaleCheckUrls(text: string): string {
     return text
         .replace(SCRUB_HTTP_TAILSCALE_AUTH_URL, REDACTED_TAILSCALE_URL)
         .replace(SCRUB_BARE_TAILSCALE_AUTH_URL, `$1${REDACTED_TAILSCALE_URL}`);
+}
+
+function scrubWithBoundary(
+    text: string,
+    atBareBoundary: boolean,
+): { readonly out: string; readonly openTail: boolean } {
+    let openTail = false;
+    let out = text.replace(SCRUB_HTTP_TAILSCALE_AUTH_URL, (match, offset: number) => {
+        if (offset + match.length === text.length) {
+            openTail = true;
+        }
+
+        return REDACTED_TAILSCALE_URL;
+    });
+
+    const prefixed = atBareBoundary ? out : `x${out}`;
+    let bareOpenTail = false;
+    const bareReplaced = prefixed.replace(
+        SCRUB_BARE_TAILSCALE_AUTH_URL,
+        (match, lead: string, offset: number) => {
+            if (offset + match.length === prefixed.length) {
+                bareOpenTail = true;
+            }
+
+            return `${lead}${REDACTED_TAILSCALE_URL}`;
+        },
+    );
+
+    out = atBareBoundary ? bareReplaced : bareReplaced.slice(1);
+
+    return { out, openTail: openTail || bareOpenTail };
+}
+
+function findTailscaleHostSuffixStart(text: string): number {
+    if (text.length === 0) {
+        return 0;
+    }
+
+    const lower = text.toLowerCase();
+    const lastDomain = lower.lastIndexOf(TAILSCALE_DOMAIN);
+
+    if (lastDomain !== -1) {
+        const afterDomain = lower.slice(lastDomain + TAILSCALE_DOMAIN.length);
+
+        if (BARE_URL_AFTER_HOST_PREFIX.test(afterDomain)) {
+            return lastDomain;
+        }
+    }
+
+    const maxPrefixLen = Math.min(TAILSCALE_DOMAIN.length - 1, lower.length);
+
+    for (let len = maxPrefixLen; len >= 1; len -= 1) {
+        const suffix = lower.slice(lower.length - len);
+
+        if (TAILSCALE_DOMAIN.startsWith(suffix)) {
+            return lower.length - len;
+        }
+    }
+
+    return text.length;
+}
+
+/**
+ * Bounded streaming scrubber for Tailscale SSH check URLs split across arbitrary chunks.
+ *
+ * Holds back only trailing URL scheme/host candidates up to `maxCarryChars` so normal prompts emit
+ * immediately; once a Tailscale check URL (`.../tailscale.com.../a/...`) is detected (or an
+ * unbounded `tailscale.com` URL candidate overflows the carry cap), switches to O(1) tail-scrubbing
+ * mode until the next URL delimiter (`[\s"'<>]`) or EOF so arbitrarily long URL tails never leak
+ * fragments and never grow memory.
+ */
+export class TailscaleUrlStreamScrubber {
+    readonly #maxCarryChars: number;
+    #carry = "";
+    #atBareBoundary = true;
+    #scrubbingTail = false;
+    #inOverflowHttpUrl = false;
+
+    constructor(maxCarryChars = MAX_TAILSCALE_STREAM_CARRY) {
+        this.#maxCarryChars = Math.max(64, Math.floor(maxCarryChars));
+    }
+
+    push(chunk: string): string {
+        if (chunk.length === 0) {
+            return "";
+        }
+
+        if (this.#scrubbingTail) {
+            let delimIdx = -1;
+
+            for (let i = 0; i < chunk.length; i += 1) {
+                if (URL_TOKEN_DELIM.test(chunk[i]!)) {
+                    delimIdx = i;
+                    break;
+                }
+            }
+
+            if (delimIdx === -1) {
+                return "";
+            }
+
+            this.#scrubbingTail = false;
+            this.#atBareBoundary = false;
+
+            return this.#pushNormal(chunk.slice(delimIdx));
+        }
+
+        if (this.#inOverflowHttpUrl) {
+            return this.#pushOverflowHttpUrl(chunk);
+        }
+
+        return this.#pushNormal(chunk);
+    }
+
+    flush(): string {
+        if (this.#scrubbingTail) {
+            this.#scrubbingTail = false;
+            this.#carry = "";
+            this.#atBareBoundary = true;
+
+            return "";
+        }
+
+        if (this.#inOverflowHttpUrl) {
+            const tail = this.#carry;
+
+            this.#inOverflowHttpUrl = false;
+            this.#carry = "";
+            this.#atBareBoundary = true;
+
+            return tail;
+        }
+
+        const tail = this.#carry;
+        const atBare = this.#atBareBoundary;
+
+        this.#carry = "";
+        this.#atBareBoundary = true;
+
+        if (tail.length === 0) {
+            return "";
+        }
+
+        return scrubWithBoundary(tail, atBare).out;
+    }
+
+    wipe(): void {
+        this.#carry = "";
+        this.#atBareBoundary = true;
+        this.#scrubbingTail = false;
+        this.#inOverflowHttpUrl = false;
+    }
+
+    #pushOverflowHttpUrl(chunk: string): string {
+        const combined = `${this.#carry}${chunk}`;
+
+        this.#carry = "";
+
+        let delimIdx = -1;
+
+        for (let i = 0; i < combined.length; i += 1) {
+            if (URL_TOKEN_DELIM.test(combined[i]!)) {
+                delimIdx = i;
+                break;
+            }
+        }
+
+        const tokenPart = delimIdx === -1 ? combined : combined.slice(0, delimIdx);
+        const match = TAILSCALE_HOST_AUTH_PREFIX.exec(tokenPart);
+
+        if (match !== null) {
+            this.#inOverflowHttpUrl = false;
+            const before = tokenPart.slice(0, match.index);
+
+            if (delimIdx === -1) {
+                this.#scrubbingTail = true;
+                this.#atBareBoundary = false;
+
+                return `${before}${REDACTED_TAILSCALE_URL}`;
+            }
+
+            this.#atBareBoundary = false;
+
+            return `${before}${REDACTED_TAILSCALE_URL}${this.#pushNormal(combined.slice(delimIdx))}`;
+        }
+
+        if (delimIdx !== -1) {
+            this.#inOverflowHttpUrl = false;
+            this.#atBareBoundary = false;
+
+            return `${tokenPart}${this.#pushNormal(combined.slice(delimIdx))}`;
+        }
+
+        const suffixStart = findTailscaleHostSuffixStart(tokenPart);
+        const suffixLen = tokenPart.length - suffixStart;
+
+        if (suffixLen > this.#maxCarryChars) {
+            this.#inOverflowHttpUrl = false;
+            this.#scrubbingTail = true;
+            this.#atBareBoundary = false;
+
+            return `${tokenPart.slice(0, suffixStart)}${REDACTED_TAILSCALE_URL}`;
+        }
+
+        this.#carry = tokenPart.slice(suffixStart);
+
+        return tokenPart.slice(0, suffixStart);
+    }
+
+    #pushNormal(chunk: string): string {
+        const input = `${this.#carry}${chunk}`;
+
+        this.#carry = "";
+
+        if (input.length === 0) {
+            return "";
+        }
+
+        const { out, openTail } = scrubWithBoundary(input, this.#atBareBoundary);
+
+        if (openTail) {
+            this.#scrubbingTail = true;
+            this.#atBareBoundary = false;
+
+            return out;
+        }
+
+        let lastDelim = -1;
+
+        for (let i = out.length - 1; i >= 0; i -= 1) {
+            if (URL_TOKEN_DELIM.test(out[i]!)) {
+                lastDelim = i;
+                break;
+            }
+        }
+
+        const tokenStart = lastDelim + 1;
+
+        if (tokenStart === out.length) {
+            this.#atBareBoundary = BARE_URL_BOUNDARY.test(out[out.length - 1]!);
+
+            return out;
+        }
+
+        const token = out.slice(tokenStart);
+        const lowerToken = token.toLowerCase();
+        const httpIdx = lowerToken.indexOf(HTTP_SCHEME_PREFIXES[0]);
+        const httpsIdx = lowerToken.indexOf(HTTP_SCHEME_PREFIXES[1]);
+        let schemeIdx = -1;
+
+        if (httpIdx !== -1 && httpsIdx !== -1) {
+            schemeIdx = Math.min(httpIdx, httpsIdx);
+        } else if (httpIdx !== -1) {
+            schemeIdx = httpIdx;
+        } else if (httpsIdx !== -1) {
+            schemeIdx = httpsIdx;
+        }
+
+        let httpCandidateStart: number | undefined;
+
+        if (schemeIdx !== -1) {
+            const candidateStart = tokenStart + schemeIdx;
+            const candidateLen = out.length - candidateStart;
+
+            if (candidateLen > this.#maxCarryChars) {
+                if (lowerToken.slice(schemeIdx).includes(TAILSCALE_DOMAIN)) {
+                    this.#scrubbingTail = true;
+                    this.#atBareBoundary = false;
+
+                    return `${out.slice(0, candidateStart)}${REDACTED_TAILSCALE_URL}`;
+                }
+
+                this.#inOverflowHttpUrl = true;
+                this.#atBareBoundary = false;
+                const suffixStart = findTailscaleHostSuffixStart(out.slice(candidateStart));
+                const emitEnd = candidateStart + suffixStart;
+
+                this.#carry = out.slice(emitEnd);
+
+                return out.slice(0, emitEnd);
+            }
+
+            httpCandidateStart = candidateStart;
+        } else {
+            const maxPrefixLen = Math.min(7, lowerToken.length);
+
+            for (let len = maxPrefixLen; len >= 1; len -= 1) {
+                const suffix = lowerToken.slice(lowerToken.length - len);
+
+                if (
+                    HTTP_SCHEME_PREFIXES[0].startsWith(suffix) ||
+                    HTTP_SCHEME_PREFIXES[1].startsWith(suffix)
+                ) {
+                    httpCandidateStart = out.length - len;
+                    break;
+                }
+            }
+        }
+
+        let lastBareBoundary = -1;
+
+        for (let i = out.length - 1; i >= 0; i -= 1) {
+            if (BARE_URL_BOUNDARY.test(out[i]!)) {
+                lastBareBoundary = i;
+                break;
+            }
+        }
+
+        let bareCandidateStart: number | undefined;
+
+        if (lastBareBoundary !== -1 || this.#atBareBoundary) {
+            const bareStart = lastBareBoundary + 1;
+            const bareTail = out.slice(bareStart);
+            const lowerBare = bareTail.toLowerCase();
+
+            if (lowerBare.length > 0) {
+                if (lowerBare.length <= BARE_TAILSCALE_HOST.length) {
+                    if (BARE_TAILSCALE_HOST.startsWith(lowerBare)) {
+                        bareCandidateStart = bareStart;
+                    }
+                } else if (lowerBare.startsWith(BARE_TAILSCALE_HOST)) {
+                    const afterHost = lowerBare.slice(BARE_TAILSCALE_HOST.length);
+
+                    if (BARE_URL_AFTER_HOST_PREFIX.test(afterHost)) {
+                        if (bareTail.length > this.#maxCarryChars) {
+                            this.#scrubbingTail = true;
+                            this.#atBareBoundary = false;
+
+                            return `${out.slice(0, bareStart)}${REDACTED_TAILSCALE_URL}`;
+                        }
+
+                        bareCandidateStart = bareStart;
+                    }
+                }
+            }
+        }
+
+        let cut = out.length;
+
+        if (httpCandidateStart !== undefined && httpCandidateStart < cut) {
+            cut = httpCandidateStart;
+        }
+
+        if (bareCandidateStart !== undefined && bareCandidateStart < cut) {
+            cut = bareCandidateStart;
+        }
+
+        const ready = out.slice(0, cut);
+
+        this.#carry = out.slice(cut);
+
+        if (cut > 0) {
+            this.#atBareBoundary = BARE_URL_BOUNDARY.test(out[cut - 1]!);
+        }
+
+        return ready;
+    }
 }
 
 /**

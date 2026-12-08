@@ -127,6 +127,7 @@ export function createPocketHost(
             app.limits.waits().some((wait) => wait.conversationId === Number(conversationId)),
         classifyRunOutcome: (id, answerId, answer) => app.classifyRunOutcome(id, answerId, answer),
         redactHidden: (text, id) => app.hidden.replace(text, id),
+        redactHiddenSafe: (text, id) => app.hidden.safe(text, id),
         alertOwner: (conversationId, title, body) =>
             app.alerts.ownerAlert(conversationId, title, body),
         heldBack: (conversationId) => app.spend.heldBack(conversationId),

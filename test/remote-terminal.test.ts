@@ -6,6 +6,7 @@ import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { HttpError } from "../src/server/errors.ts";
+import { HiddenValues, MAX_HIDDEN } from "../src/server/hidden.ts";
 import {
     HostKeyChangedError,
     HostKeyUnknownError,
@@ -19,18 +20,24 @@ import {
     createRemoteMachinesRuntime,
     type RemoteMachinesRuntime,
 } from "../src/server/extensions/remote-machines/runtime.ts";
+import { MAX_TAILSCALE_STREAM_CARRY } from "../src/server/extensions/remote-machines/tailscale-check.ts";
 import {
     DEFAULT_TERMINAL_COLS,
     DEFAULT_TERMINAL_MAX_INPUT_BYTES,
     DEFAULT_TERMINAL_ROWS,
     RemoteTerminalManager,
+    type RemoteTerminalRuntime,
     sanitizeTerminalOutput,
     TERMINAL_FIXED_ENV,
     type TerminalOpenRequest,
     type TerminalOpenResult,
     type TerminalSessionAuth,
 } from "../src/server/extensions/remote-machines/terminal.ts";
-import { cleanRemoteText } from "../src/server/extensions/remote-machines/text.ts";
+import {
+    cleanRemoteText,
+    createRedactor,
+    createRedactorSafe,
+} from "../src/server/extensions/remote-machines/text.ts";
 import { type SshdFixture, startSshdOrSkip } from "./ssh-fixture.ts";
 
 delete process.env.SSH_AUTH_SOCK;
@@ -108,7 +115,8 @@ function makeMockRuntime(
         options: RemoteTerminalOpenOptions,
     ) => Promise<RemoteTerminalHandle>,
     redact: (text: string) => string = (text) => text,
-): Pick<RemoteMachinesRuntime, "connections" | "redact" | "cleanText"> {
+    redactSafe?: (text: string) => number,
+): RemoteTerminalRuntime {
     const connections =
         openTerminal === undefined
             ? undefined
@@ -117,8 +125,52 @@ function makeMockRuntime(
     return {
         connections: () => connections,
         redact,
+        ...(redactSafe === undefined ? {} : { redactSafe }),
         cleanText: (text) => cleanRemoteText(text, redact),
     };
+}
+
+function makeHiddenRuntime(
+    openTerminal: (id: string, options: RemoteTerminalOpenOptions) => Promise<RemoteTerminalHandle>,
+    hidden: HiddenValues,
+): RemoteTerminalRuntime {
+    const host = {
+        redactHidden: (text: string, id: Parameters<HiddenValues["replace"]>[1]) =>
+            hidden.replace(text, id),
+        redactHiddenSafe: (text: string, id: Parameters<HiddenValues["safe"]>[1]) =>
+            hidden.safe(text, id),
+    };
+
+    return makeMockRuntime(openTerminal, createRedactor(host), createRedactorSafe(host));
+}
+
+async function drainReadable(
+    manager: RemoteTerminalManager,
+    auth: TerminalSessionAuth,
+    startSeq: number,
+): Promise<{
+    readonly output: string;
+    readonly nextSeq: number;
+    readonly closed: boolean;
+}> {
+    let seq = startSeq;
+    let output = "";
+    let closed = false;
+
+    for (let i = 0; i < 64; i += 1) {
+        const res = await manager.read({ ...auth, afterSeq: seq, waitMs: 0 });
+
+        output += res.output;
+        closed = res.closed;
+
+        if (res.nextSeq === seq) {
+            break;
+        }
+
+        seq = res.nextSeq;
+    }
+
+    return { output, nextSeq: seq, closed };
 }
 
 function openReq(overrides: Partial<TerminalOpenRequest> = {}): TerminalOpenRequest {
@@ -226,6 +278,450 @@ describe("remote terminal sanitizer and manager unit tests", () => {
         assert.ok(!read.output.includes("31m"));
         assert.ok(!read.output.includes("title"));
         manager.terminateAll();
+    });
+
+    test("createRedactorSafe returns undefined when absent and delegates to conversation 0 when present", () => {
+        assert.equal(createRedactorSafe(undefined), undefined);
+        assert.equal(createRedactorSafe({}), undefined);
+
+        const hidden = new HiddenValues();
+
+        hidden.add({ value: "ALPHA_SECRET_99", label: "alpha" });
+
+        let seenId: unknown;
+        const safe = createRedactorSafe({
+            redactHiddenSafe: (text, id) => {
+                seenId = id;
+
+                return hidden.safe(text, id);
+            },
+        });
+
+        assert.equal(typeof safe, "function");
+        assert.equal(safe!("ok ALPHA_SEC"), 3);
+        assert.equal(seenId, 0);
+    });
+
+    test("streaming hidden-value redaction handles short and near-MAX_HIDDEN markers split byte-by-byte without stalling prompts", async () => {
+        const hidden = new HiddenValues();
+        const shortSecret = "TOK_SHORT_9981";
+        const longSecret = `LONG_START_${"k9x2".repeat(1000)}_LONG_END`;
+
+        assert.ok(longSecret.length > 512 && longSecret.length < MAX_HIDDEN);
+        hidden.add({ value: shortSecret, label: "short-tok" });
+        hidden.add({ value: longSecret, label: "long-tok" });
+
+        let ctrl!: FakeTerminalController;
+        const manager = new RemoteTerminalManager(
+            makeHiddenRuntime(async (_id, options) => {
+                ctrl = createFakeTerminal(options.onData);
+
+                return ctrl.handle;
+            }, hidden),
+        );
+
+        try {
+            const opened = await manager.open(openReq());
+
+            assert.equal(opened.ok, true);
+
+            const auth = authOf(opened);
+            let seq = opened.nextSeq;
+
+            // Normal interactive prompt appears immediately without waiting for newline or EOF.
+            ctrl.emit("user@box:~$ ");
+            const promptRead = await manager.read({ ...auth, afterSeq: seq, waitMs: 0 });
+
+            assert.equal(promptRead.output, "user@box:~$ ");
+            seq = promptRead.nextSeq;
+
+            // Short secret emitted 1 byte at a time never leaks partial fragments before completion.
+            const shortBytes = Buffer.from(`before ${shortSecret} after\n`, "utf8");
+            let shortOut = "";
+
+            for (let i = 0; i < shortBytes.length; i += 1) {
+                ctrl.emit(shortBytes.subarray(i, i + 1));
+
+                const step = await manager.read({ ...auth, afterSeq: seq, waitMs: 0 });
+
+                shortOut += step.output;
+                seq = step.nextSeq;
+                assert.ok(!shortOut.includes("TOK_SHORT"));
+                assert.ok(!shortOut.includes(shortSecret));
+            }
+
+            assert.equal(shortOut, "before [short-tok] after\n");
+
+            // Long secret (> 4000 chars, near MAX_HIDDEN) split across small arbitrary chunks.
+            const longBytes = Buffer.from(`L:${longSecret}:R\n`, "utf8");
+            let longOut = "";
+
+            for (let i = 0; i < longBytes.length; i += 37) {
+                ctrl.emit(longBytes.subarray(i, Math.min(i + 37, longBytes.length)));
+
+                const step = await manager.read({ ...auth, afterSeq: seq, waitMs: 0 });
+
+                longOut += step.output;
+                seq = step.nextSeq;
+                assert.ok(!longOut.includes("LONG_START_"));
+                assert.ok(!longOut.includes("k9x2k9x2"));
+                assert.ok(!longOut.includes("_LONG_END"));
+            }
+
+            assert.equal(longOut, "L:[long-tok]:R\n");
+        } finally {
+            manager.terminateAll();
+        }
+    });
+
+    test("streaming hidden-value redaction handles ANSI escapes, stripped controls, UTF-8 splits, and raw-control secrets", async () => {
+        const hidden = new HiddenValues();
+        const plainSecret = "TOP_SECRET_99";
+        const utf8Secret = "sëcr€t_🔑_val";
+        const rawCrLfSecret = "RAW_CR\r\nSECRET_1";
+        const lfSecret = "PTY_LF\nSECRET_2";
+        const rawEscSecret = "ESC_\x1b[31m_SECRET_3";
+
+        hidden.add({ value: plainSecret, label: "plain" });
+        hidden.add({ value: utf8Secret, label: "utf8" });
+        hidden.add({ value: rawCrLfSecret, label: "raw-crlf" });
+        hidden.add({ value: lfSecret, label: "pty-lf" });
+        hidden.add({ value: rawEscSecret, label: "raw-esc" });
+
+        let ctrl!: FakeTerminalController;
+        const manager = new RemoteTerminalManager(
+            makeHiddenRuntime(async (_id, options) => {
+                ctrl = createFakeTerminal(options.onData);
+
+                return ctrl.handle;
+            }, hidden),
+        );
+
+        try {
+            const opened = await manager.open(openReq());
+
+            assert.equal(opened.ok, true);
+
+            const auth = authOf(opened);
+            let seq = opened.nextSeq;
+
+            // Plain secret split by split ANSI escapes + NUL control across chunks.
+            ctrl.emit("a TOP_\x1b[");
+            ctrl.emit("31mSEC\x1b]0;title\x1b");
+            ctrl.emit("\\RET_\x0099 b\n");
+
+            const r1 = await drainReadable(manager, auth, seq);
+
+            seq = r1.nextSeq;
+            assert.equal(r1.output, "a [plain] b\n");
+            assert.ok(!r1.output.includes("TOP_"));
+            assert.ok(!r1.output.includes("SECRET_99"));
+
+            // Multi-byte UTF-8 secret split 1 byte at a time.
+            const utf8Bytes = Buffer.from(`u:${utf8Secret}:v\n`, "utf8");
+            let utf8Out = "";
+
+            for (let i = 0; i < utf8Bytes.length; i += 1) {
+                ctrl.emit(utf8Bytes.subarray(i, i + 1));
+
+                const step = await manager.read({ ...auth, afterSeq: seq, waitMs: 0 });
+
+                utf8Out += step.output;
+                seq = step.nextSeq;
+                assert.ok(!utf8Out.includes("sëcr"));
+                assert.ok(!utf8Out.includes("🔑"));
+            }
+
+            assert.equal(utf8Out, "u:[utf8]:v\n");
+
+            // Secret containing raw CRLF split between \r and \n.
+            ctrl.emit("c RAW_CR\r");
+            ctrl.emit("\nSECRET_1 d\n");
+
+            const r3 = await drainReadable(manager, auth, seq);
+
+            seq = r3.nextSeq;
+            assert.equal(r3.output, "c [raw-crlf] d\n");
+
+            // Secret containing \n emitted over PTY as split \r + \n.
+            ctrl.emit("e PTY_LF\r");
+            ctrl.emit("\nSECRET_2 f\n");
+
+            const r4 = await drainReadable(manager, auth, seq);
+
+            seq = r4.nextSeq;
+            assert.equal(r4.output, "e [pty-lf] f\n");
+
+            // Secret containing an ANSI escape itself, split mid-escape.
+            ctrl.emit("g ESC_\x1b[");
+            ctrl.emit("31m_SECRET_3 h\n");
+
+            const r5 = await drainReadable(manager, auth, seq);
+
+            seq = r5.nextSeq;
+            assert.equal(r5.output, "g [raw-esc] h\n");
+        } finally {
+            manager.terminateAll();
+        }
+    });
+
+    test("streaming redaction spans pre-open onData to steady state, flushes EOF tails, and wipes on destroy", async () => {
+        const hidden = new HiddenValues();
+        const preOpenSecret = "PREOPEN_SPLIT_SECRET_55";
+        const eofOverlapSecret = "ZZZZ";
+
+        hidden.add({ value: preOpenSecret, label: "preopen" });
+        hidden.add({ value: eofOverlapSecret, label: "eof-z" });
+
+        let ctrl!: FakeTerminalController;
+        const manager = new RemoteTerminalManager(
+            makeHiddenRuntime(async (_id, options) => {
+                ctrl = createFakeTerminal(options.onData);
+                // Emit first half of secret and Tailscale check URL BEFORE openTerminal resolves.
+                ctrl.emit("banner PREOPEN_SPLIT_");
+
+                return ctrl.handle;
+            }, hidden),
+        );
+
+        try {
+            const opened = await manager.open(openReq());
+
+            assert.equal(opened.ok, true);
+            assert.equal(opened.output, "banner ");
+            assert.ok(!opened.output.includes("PREOPEN"));
+
+            const auth = authOf(opened);
+            let seq = opened.nextSeq;
+
+            // Complete the pre-open secret in steady state.
+            ctrl.emit("SECRET_55 ok ");
+
+            const r1 = await drainReadable(manager, auth, seq);
+
+            seq = r1.nextSeq;
+            assert.equal(r1.output, "[preopen] ok ");
+
+            // Non-matching prefix sitting in buffered tail flushes cleanly at EOF.
+            ctrl.emit("PREOPEN_");
+
+            const beforeEof = await drainReadable(manager, auth, seq);
+
+            seq = beforeEof.nextSeq;
+            assert.equal(beforeEof.output, "");
+
+            ctrl.exit(0);
+            await delay(10);
+
+            const atEof = await drainReadable(manager, auth, seq);
+
+            assert.equal(atEof.closed, true);
+            assert.equal(atEof.output, "PREOPEN_");
+        } finally {
+            manager.terminateAll();
+        }
+
+        // Verify a complete self-overlapping secret still held in buffered tail is redacted at EOF.
+        let ctrlEof!: FakeTerminalController;
+        const managerEof = new RemoteTerminalManager(
+            makeHiddenRuntime(async (_id, options) => {
+                ctrlEof = createFakeTerminal(options.onData);
+
+                return ctrlEof.handle;
+            }, hidden),
+        );
+
+        try {
+            const openedEof = await managerEof.open(openReq());
+
+            assert.equal(openedEof.ok, true);
+
+            const authEof = authOf(openedEof);
+            let seqEof = openedEof.nextSeq;
+
+            ctrlEof.emit("tail: ZZZ");
+            ctrlEof.emit("Z");
+
+            const heldBeforeEof = await drainReadable(managerEof, authEof, seqEof);
+
+            seqEof = heldBeforeEof.nextSeq;
+            assert.equal(heldBeforeEof.output, "tail: ");
+
+            ctrlEof.exit(0);
+            await delay(10);
+
+            const flushedAtEof = await drainReadable(managerEof, authEof, seqEof);
+
+            assert.equal(flushedAtEof.closed, true);
+            assert.equal(flushedAtEof.output, "[eof-z]");
+            assert.ok(!flushedAtEof.output.includes("ZZZZ"));
+        } finally {
+            managerEof.terminateAll();
+        }
+
+        // Verify self-overlapping adversarial repetition remains bounded and pin-mismatch wipes pending tail.
+        const hidden2 = new HiddenValues();
+
+        hidden2.add({ value: "ABAB", label: "abab" });
+        hidden2.add({ value: "WIPED_SECRET_VALUE", label: "wiped" });
+
+        let ctrl2!: FakeTerminalController;
+        const manager2 = new RemoteTerminalManager(
+            makeHiddenRuntime(async (_id, options) => {
+                ctrl2 = createFakeTerminal(options.onData);
+
+                return ctrl2.handle;
+            }, hidden2),
+        );
+
+        try {
+            const opened2 = await manager2.open(openReq({ pinKey: "pin-a" }));
+
+            assert.equal(opened2.ok, true);
+
+            const auth2 = authOf(opened2, { pinKey: "pin-a" });
+            let seq2 = opened2.nextSeq;
+
+            ctrl2.emit(`${"AB".repeat(MAX_HIDDEN)}!`);
+
+            const runRead = await drainReadable(manager2, auth2, seq2);
+
+            seq2 = runRead.nextSeq;
+            assert.ok(runRead.output.includes("[abab]"));
+            assert.ok(runRead.output.endsWith("!"));
+            assert.ok(!runRead.output.includes("ABAB"));
+
+            // Buffer a pending secret prefix, then trigger pin mismatch -> must wipe without leaking.
+            ctrl2.emit("WIPED_SECRET_");
+
+            const beforeKill = await manager2.read({ ...auth2, afterSeq: seq2, waitMs: 0 });
+
+            assert.equal(beforeKill.output, "");
+            await assert.rejects(
+                () =>
+                    manager2.read({
+                        ...auth2,
+                        pinKey: "pin-b",
+                        afterSeq: seq2,
+                        waitMs: 0,
+                    }),
+                httpStatus(409),
+            );
+            assert.equal(ctrl2.closed, true);
+        } finally {
+            manager2.terminateAll();
+        }
+    });
+
+    test("streaming Tailscale check URL scrubbing spans pre-open, arbitrary splits, long tails fail-closed, and EOF flush", async () => {
+        let ctrl!: FakeTerminalController;
+        const manager = new RemoteTerminalManager(
+            makeMockRuntime(async (_id, options) => {
+                ctrl = createFakeTerminal(options.onData);
+                // Split URL scheme/host across pre-open -> steady state.
+                ctrl.emit("Check: https://login.");
+
+                return ctrl.handle;
+            }),
+        );
+
+        try {
+            const opened = await manager.open(openReq());
+
+            assert.equal(opened.ok, true);
+            assert.equal(opened.output, "Check: ");
+            assert.ok(!opened.output.includes("https://"));
+            assert.ok(!opened.output.includes("login."));
+
+            const auth = authOf(opened);
+            let seq = opened.nextSeq;
+
+            // Complete pre-open URL with ANSI escapes and a huge token tail (> 5000 chars) split across chunks.
+            ctrl.emit("\x1b[31mtailscale.com/a/");
+
+            for (let i = 0; i < 60; i += 1) {
+                ctrl.emit(`tokseg${String(i).padStart(2, "0")}_${"z".repeat(80)}`);
+            }
+
+            ctrl.emit(" done\n");
+
+            const r1 = await drainReadable(manager, auth, seq);
+
+            seq = r1.nextSeq;
+            assert.equal(r1.output, "[tailscale-check-url-redacted] done\n");
+            assert.ok(!r1.output.includes("tokseg"));
+            assert.ok(!r1.output.includes("tailscale.com"));
+
+            // 1-byte split HTTPS URL + bare login.tailscale.com URL + unrelated Tailscale URL preserved.
+            const mixed =
+                "Visit https://login.tailscale.com/a/abc123def456 or (login.tailscale.com:443/a/bare_tok) docs https://tailscale.com/kb/1234 ok\n";
+            let mixedOut = "";
+
+            for (let i = 0; i < mixed.length; i += 1) {
+                ctrl.emit(mixed.slice(i, i + 1));
+
+                const step = await manager.read({ ...auth, afterSeq: seq, waitMs: 0 });
+
+                mixedOut += step.output;
+                seq = step.nextSeq;
+                assert.ok(!mixedOut.includes("abc123def456"));
+                assert.ok(!mixedOut.includes("bare_tok"));
+            }
+
+            assert.equal(
+                mixedOut,
+                "Visit [tailscale-check-url-redacted] or ([tailscale-check-url-redacted] docs https://tailscale.com/kb/1234 ok\n",
+            );
+
+            // Overlong unconfirmed tailscale.com URL exceeding MAX_TAILSCALE_STREAM_CARRY fails closed.
+            const hugePort = "9".repeat(MAX_TAILSCALE_STREAM_CARRY + 200);
+
+            ctrl.emit(`over https://login.tailscale.com:${hugePort}/a/secret_after_overflow end\n`);
+
+            const r3 = await drainReadable(manager, auth, seq);
+
+            seq = r3.nextSeq;
+            assert.equal(r3.output, "over [tailscale-check-url-redacted] end\n");
+            assert.ok(!r3.output.includes("secret_after_overflow"));
+
+            // Overlong non-tailscale URL that later contains tailscale.com/a/ still scrubs fail-closed.
+            const hugePrefix = "a".repeat(MAX_TAILSCALE_STREAM_CARRY + 200);
+
+            ctrl.emit(`https://example.com/${hugePrefix}`);
+            ctrl.emit(".tailscale.com/a/hidden_check_token after\n");
+
+            const r4 = await drainReadable(manager, auth, seq);
+
+            seq = r4.nextSeq;
+            assert.ok(r4.output.includes("[tailscale-check-url-redacted] after\n"));
+            assert.ok(!r4.output.includes("hidden_check_token"));
+
+            // Interactive prompt still emits immediately after URL scrubbing.
+            ctrl.emit("user@box:~$ ");
+
+            const promptRead = await manager.read({ ...auth, afterSeq: seq, waitMs: 0 });
+
+            assert.equal(promptRead.output, "user@box:~$ ");
+            seq = promptRead.nextSeq;
+
+            // Non-matching URL prefix sitting in tail flushes cleanly at EOF.
+            ctrl.emit("see https://login.tail");
+
+            const beforeEof = await manager.read({ ...auth, afterSeq: seq, waitMs: 0 });
+
+            assert.equal(beforeEof.output, "see ");
+            seq = beforeEof.nextSeq;
+
+            ctrl.exit(0);
+            await delay(10);
+
+            const atEof = await drainReadable(manager, auth, seq);
+
+            assert.equal(atEof.closed, true);
+            assert.equal(atEof.output, "https://login.tail");
+        } finally {
+            manager.terminateAll();
+        }
     });
 
     test("non-POSIX platforms and daemon not_supported return unavailable; host-key errors rethrow", async () => {

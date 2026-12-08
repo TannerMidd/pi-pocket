@@ -46,6 +46,7 @@ const terminalViewModuleUrl = new URL(
 ).href;
 
 interface TerminalViewModule {
+    readonly MAX_DRAIN_READS: number;
     readonly validateTerminalSize: (
         colsRaw: unknown,
         rowsRaw: unknown,
@@ -125,6 +126,36 @@ function assertInertTree(nodes: readonly (TreeNode | string)[], context: string)
 
     assert.equal(forbiddenTags.length, 0, `${context}: unexpected <a>/<iframe>/<script>`);
     assert.equal(forbiddenProps.length, 0, `${context}: unexpected href/dangerouslySetInnerHTML`);
+}
+
+function assertNoCapabilityLeaked(
+    nodes: readonly (TreeNode | string)[],
+    capability: string,
+    context: string,
+): void {
+    const text = treeText(nodes);
+
+    assert.equal(
+        text.includes(capability),
+        false,
+        `${context}: capability leaked in rendered text`,
+    );
+
+    for (const node of findNodes(nodes, () => true)) {
+        for (const [key, value] of Object.entries(node.props)) {
+            if (typeof value === "function") {
+                continue;
+            }
+
+            const serialized = typeof value === "string" ? value : JSON.stringify(value ?? "");
+
+            assert.equal(
+                key.includes(capability) || serialized.includes(capability),
+                false,
+                `${context}: capability leaked in prop "${key}" of <${node.type}>`,
+            );
+        }
+    }
 }
 
 function findButton(nodes: readonly (TreeNode | string)[], label: string): TreeNode {
@@ -322,6 +353,10 @@ function mountView(
             currentProps = { ...currentProps, ...nextProps };
             renderNow();
         },
+        setUser(nextUser: { id: string; role: string }) {
+            pocket.user = nextUser;
+            renderNow();
+        },
         unmount() {
             if (!mounted) {
                 return;
@@ -410,6 +445,11 @@ function createMockApi() {
         rows: body.rows,
     });
 
+    let closeImpl: (
+        id: string,
+        body: Record<string, unknown>,
+    ) => Promise<Record<string, unknown>> = async () => ({ ok: true });
+
     const api = {
         openTerminal(id: string, body: Record<string, unknown>, signal?: AbortSignal) {
             openCalls.push({ id, body, signal });
@@ -446,7 +486,7 @@ function createMockApi() {
         closeTerminal(id: string, body: Record<string, unknown>) {
             closeCalls.push({ id, body });
 
-            return Promise.resolve({ ok: true });
+            return closeImpl(id, body);
         },
     };
 
@@ -465,6 +505,9 @@ function createMockApi() {
         },
         setResizeImpl(fn: typeof resizeImpl) {
             resizeImpl = fn;
+        },
+        setCloseImpl(fn: typeof closeImpl) {
+            closeImpl = fn;
         },
     };
 }
@@ -844,7 +887,7 @@ describe("TerminalView unit", () => {
         }
     });
 
-    test("remote exit stops polling, reports Ended status, and disables input while keeping output", async () => {
+    test("remote exit drains empty cursor, stops polling, reports Ended status, and disables input while keeping output", async () => {
         const mock = createMockApi();
         const view = mountView(mod.TerminalView, {
             api: mock.api,
@@ -870,15 +913,722 @@ describe("TerminalView unit", () => {
             });
             await flushMicrotasks();
 
-            assert.equal(mock.readCalls.length, 1, "polling stops immediately after remote exit");
+            assert.equal(
+                mock.readCalls.length,
+                2,
+                "issues immediate drain read after non-empty exit chunk",
+            );
+            assert.deepEqual(mock.readCalls[1]!.body, {
+                sessionId: "sess-1",
+                capability: "cap-1",
+                afterSeq: 1,
+                waitMs: 0,
+            });
+            assert.ok(
+                treeText([findByTestId(view.tree(), "terminal-status")]).includes(
+                    "Draining final output",
+                ),
+            );
+            assert.equal(findById(view.tree(), "rm-terminal-input").props.disabled, true);
+            assert.equal(findButton(view.tree(), "Resize").props.disabled, true);
+
+            mock.readCalls[1]!.deferred.resolve({
+                text: "",
+                nextSeq: 1,
+                closed: true,
+                exitCode: 0,
+            });
+            await flushMicrotasks();
+
+            assert.equal(mock.readCalls.length, 2, "polling stops once drain cursor proves empty");
             assert.ok(
                 treeText([findByTestId(view.tree(), "terminal-status")]).includes("Ended (exit 0)"),
             );
             assert.ok(treeText([findByTestId(view.tree(), "terminal-output")]).includes("goodbye"));
             assert.equal(findById(view.tree(), "rm-terminal-input").props.disabled, true);
             assert.equal(findButton(view.tree(), "Resize").props.disabled, true);
+            assert.equal(mock.closeCalls.length, 0);
         } finally {
             view.unmount();
+        }
+    });
+
+    test("drains multi-page ~40 KiB final output after closed: true from readTerminal and openTerminal", async () => {
+        const page1 = "A".repeat(16_384);
+        const page2 = "B".repeat(16_384);
+        const page3 = "C".repeat(8_192);
+        const expectedTotal = page1 + page2 + page3;
+
+        // Case 1: closed: true arrives on readTerminal with 3 pages (16 + 16 + 8 KiB = 40 KiB).
+        const readMock = createMockApi();
+        const readView = mountView(mod.TerminalView, {
+            api: readMock.api,
+            machine: SAMPLE_MACHINE,
+            contextKey: "ctx-drain-read",
+            canOpen: true,
+            onBack: () => {},
+        });
+
+        try {
+            (
+                findById(readView.tree(), "rm-terminal-confirm").props.onChange as (
+                    e: unknown,
+                ) => void
+            )({ currentTarget: { checked: true } });
+            (findButton(readView.tree(), "Open terminal").props.onClick as () => void)();
+            await flushMicrotasks();
+
+            assert.equal(readMock.readCalls.length, 1);
+            readMock.readCalls[0]!.deferred.resolve({
+                ok: true,
+                output: page1,
+                nextSeq: 16_384,
+                truncated: false,
+                closed: true,
+                exitCode: 0,
+            });
+            await flushMicrotasks();
+
+            assert.equal(readMock.readCalls.length, 2);
+            assert.equal(readMock.readCalls[1]!.body.afterSeq, 16_384);
+            assert.equal(readMock.readCalls[1]!.body.waitMs, 0);
+            assert.equal(findButton(readView.tree(), "Open terminal").props.disabled, true);
+            assert.equal(findById(readView.tree(), "rm-terminal-confirm").props.disabled, true);
+
+            readMock.readCalls[1]!.deferred.resolve({
+                ok: true,
+                output: page2,
+                nextSeq: 32_768,
+                truncated: false,
+                closed: true,
+                exitCode: 0,
+            });
+            await flushMicrotasks();
+
+            assert.equal(readMock.readCalls.length, 3);
+            assert.equal(readMock.readCalls[2]!.body.afterSeq, 32_768);
+            assert.equal(readMock.readCalls[2]!.body.waitMs, 0);
+
+            readMock.readCalls[2]!.deferred.resolve({
+                ok: true,
+                output: page3,
+                nextSeq: 40_960,
+                truncated: false,
+                closed: true,
+                exitCode: 0,
+            });
+            await flushMicrotasks();
+
+            assert.equal(readMock.readCalls.length, 4);
+            assert.equal(readMock.readCalls[3]!.body.afterSeq, 40_960);
+            assert.equal(readMock.readCalls[3]!.body.waitMs, 0);
+
+            readMock.readCalls[3]!.deferred.resolve({
+                ok: true,
+                output: "",
+                nextSeq: 40_960,
+                truncated: false,
+                closed: true,
+                exitCode: 0,
+            });
+            await flushMicrotasks();
+
+            assert.equal(readMock.readCalls.length, 4);
+            assert.equal(
+                treeText([findByTestId(readView.tree(), "terminal-output")]),
+                expectedTotal,
+            );
+            assert.equal(expectedTotal.length, 40_960);
+            assert.ok(
+                treeText([findByTestId(readView.tree(), "terminal-status")]).includes(
+                    "Ended (exit 0)",
+                ),
+            );
+            assert.equal(readMock.closeCalls.length, 0);
+        } finally {
+            readView.unmount();
+        }
+
+        // Case 2: closed: true returned directly from openTerminal with remaining pages buffered.
+        const openMock = createMockApi();
+
+        openMock.setOpenImpl(async () => ({
+            ok: true,
+            sessionId: "sess-fast",
+            capability: "cap-fast",
+            cols: 80,
+            rows: 24,
+            cwd: "/srv/app",
+            output: page1,
+            nextSeq: 16_384,
+            truncated: false,
+            closed: true,
+            exitCode: 0,
+        }));
+
+        const openView = mountView(mod.TerminalView, {
+            api: openMock.api,
+            machine: SAMPLE_MACHINE,
+            contextKey: "ctx-drain-open",
+            canOpen: true,
+            onBack: () => {},
+        });
+
+        try {
+            (
+                findById(openView.tree(), "rm-terminal-confirm").props.onChange as (
+                    e: unknown,
+                ) => void
+            )({ currentTarget: { checked: true } });
+            (findButton(openView.tree(), "Open terminal").props.onClick as () => void)();
+            await flushMicrotasks();
+
+            assert.equal(openMock.readCalls.length, 1);
+            assert.deepEqual(openMock.readCalls[0]!.body, {
+                sessionId: "sess-fast",
+                capability: "cap-fast",
+                afterSeq: 16_384,
+                waitMs: 0,
+            });
+            assert.equal(findById(openView.tree(), "rm-terminal-input").props.disabled, true);
+            assert.ok(
+                treeText([findByTestId(openView.tree(), "terminal-status")]).includes(
+                    "Draining final output",
+                ),
+            );
+
+            openMock.readCalls[0]!.deferred.resolve({
+                ok: true,
+                output: page2,
+                nextSeq: 32_768,
+                truncated: false,
+                closed: true,
+                exitCode: 0,
+            });
+            await flushMicrotasks();
+
+            openMock.readCalls[1]!.deferred.resolve({
+                ok: true,
+                output: page3,
+                nextSeq: 40_960,
+                truncated: false,
+                closed: true,
+                exitCode: 0,
+            });
+            await flushMicrotasks();
+
+            openMock.readCalls[2]!.deferred.resolve({
+                ok: true,
+                output: "",
+                nextSeq: 40_960,
+                truncated: false,
+                closed: true,
+                exitCode: 0,
+            });
+            await flushMicrotasks();
+
+            assert.equal(openMock.readCalls.length, 3);
+            assert.equal(
+                treeText([findByTestId(openView.tree(), "terminal-output")]),
+                expectedTotal,
+            );
+            assert.ok(
+                treeText([findByTestId(openView.tree(), "terminal-status")]).includes(
+                    "Ended (exit 0)",
+                ),
+            );
+        } finally {
+            openView.unmount();
+        }
+    });
+
+    test("drain stops bounded and non-spinning on truncated empty cursor, stagnant seq, and iteration cap", async () => {
+        // Subcase A: truncated empty cursor stops immediately without extra reads.
+        const truncMock = createMockApi();
+        const truncView = mountView(mod.TerminalView, {
+            api: truncMock.api,
+            machine: SAMPLE_MACHINE,
+            contextKey: "ctx-trunc",
+            canOpen: true,
+            onBack: () => {},
+        });
+
+        try {
+            (
+                findById(truncView.tree(), "rm-terminal-confirm").props.onChange as (
+                    e: unknown,
+                ) => void
+            )({ currentTarget: { checked: true } });
+            (findButton(truncView.tree(), "Open terminal").props.onClick as () => void)();
+            await flushMicrotasks();
+
+            truncMock.readCalls[0]!.deferred.resolve({
+                ok: true,
+                output: "",
+                nextSeq: 65_536,
+                truncated: true,
+                closed: true,
+                exitCode: 0,
+            });
+            await flushMicrotasks();
+
+            assert.equal(truncMock.readCalls.length, 1);
+            assert.ok(
+                treeText([findByTestId(truncView.tree(), "terminal-status")]).includes(
+                    "Ended (exit 0)",
+                ),
+            );
+        } finally {
+            truncView.unmount();
+        }
+
+        // Subcase B: non-advancing nextSeq during drain stops immediately.
+        const stuckMock = createMockApi();
+        const stuckView = mountView(mod.TerminalView, {
+            api: stuckMock.api,
+            machine: SAMPLE_MACHINE,
+            contextKey: "ctx-stuck",
+            canOpen: true,
+            onBack: () => {},
+        });
+
+        try {
+            (
+                findById(stuckView.tree(), "rm-terminal-confirm").props.onChange as (
+                    e: unknown,
+                ) => void
+            )({ currentTarget: { checked: true } });
+            (findButton(stuckView.tree(), "Open terminal").props.onClick as () => void)();
+            await flushMicrotasks();
+
+            stuckMock.readCalls[0]!.deferred.resolve({
+                ok: true,
+                output: "part1",
+                nextSeq: 5,
+                truncated: false,
+                closed: true,
+                exitCode: 0,
+            });
+            await flushMicrotasks();
+
+            assert.equal(stuckMock.readCalls.length, 2);
+            stuckMock.readCalls[1]!.deferred.resolve({
+                ok: true,
+                output: "stagnant",
+                nextSeq: 5,
+                truncated: false,
+                closed: true,
+                exitCode: 0,
+            });
+            await flushMicrotasks();
+
+            assert.equal(stuckMock.readCalls.length, 2);
+            assert.ok(
+                treeText([findByTestId(stuckView.tree(), "terminal-status")]).includes(
+                    "Ended (exit 0)",
+                ),
+            );
+        } finally {
+            stuckView.unmount();
+        }
+
+        // Subcase C: misbehaving server advancing forever stops strictly at MAX_DRAIN_READS.
+        const capMock = createMockApi();
+        const capView = mountView(mod.TerminalView, {
+            api: capMock.api,
+            machine: SAMPLE_MACHINE,
+            contextKey: "ctx-cap",
+            canOpen: true,
+            onBack: () => {},
+        });
+
+        try {
+            (
+                findById(capView.tree(), "rm-terminal-confirm").props.onChange as (
+                    e: unknown,
+                ) => void
+            )({ currentTarget: { checked: true } });
+            (findButton(capView.tree(), "Open terminal").props.onClick as () => void)();
+            await flushMicrotasks();
+
+            for (let i = 0; i <= mod.MAX_DRAIN_READS; i += 1) {
+                assert.equal(capMock.readCalls.length, i + 1);
+                capMock.readCalls[i]!.deferred.resolve({
+                    ok: true,
+                    output: "x",
+                    nextSeq: i + 1,
+                    truncated: true,
+                    closed: true,
+                    exitCode: 0,
+                });
+                await flushMicrotasks();
+            }
+
+            assert.equal(capMock.readCalls.length, mod.MAX_DRAIN_READS + 1);
+            assert.ok(
+                treeText([findByTestId(capView.tree(), "terminal-status")]).includes(
+                    "Ended (exit 0)",
+                ),
+            );
+        } finally {
+            capView.unmount();
+        }
+    });
+
+    test("transient read failure closes remote PTY before dropping, separates confirmed vs unconfirmed close, blocks concurrent reopen, avoids duplicate close, and never leaks capability", async () => {
+        // Case 1: Read rejection -> closeTerminal in-flight blocks reopen, then confirms close.
+        const capConfirmed = "secret-cap-confirmed-999";
+        const confirmedMock = createMockApi();
+        const pendingClose = deferred<Record<string, unknown>>();
+
+        confirmedMock.setOpenImpl(async () => ({
+            sessionId: "sess-err-1",
+            capability: capConfirmed,
+            cols: 80,
+            rows: 24,
+            cwd: "/srv/app",
+        }));
+        confirmedMock.setCloseImpl(() => pendingClose.promise);
+
+        const confirmedView = mountView(mod.TerminalView, {
+            api: confirmedMock.api,
+            machine: SAMPLE_MACHINE,
+            contextKey: "ctx-err-1",
+            canOpen: true,
+            onBack: () => {},
+        });
+
+        try {
+            (
+                findById(confirmedView.tree(), "rm-terminal-confirm").props.onChange as (
+                    e: unknown,
+                ) => void
+            )({ currentTarget: { checked: true } });
+            (findButton(confirmedView.tree(), "Open terminal").props.onClick as () => void)();
+            await flushMicrotasks();
+
+            assert.equal(confirmedMock.readCalls.length, 1);
+            confirmedMock.readCalls[0]!.deferred.reject(
+                new Error(`502 Bad Gateway (${capConfirmed})`),
+            );
+            await flushMicrotasks();
+
+            // Best-effort closeTerminal invoked immediately with exact handle before dropping ownership.
+            assert.equal(confirmedMock.closeCalls.length, 1);
+            assert.deepEqual(confirmedMock.closeCalls[0], {
+                id: "lab",
+                body: { sessionId: "sess-err-1", capability: capConfirmed },
+            });
+            assert.ok(
+                treeText([findByTestId(confirmedView.tree(), "terminal-status")]).includes(
+                    "Closing",
+                ),
+            );
+            assert.equal(
+                findById(confirmedView.tree(), "rm-terminal-confirm").props.disabled,
+                true,
+            );
+            assert.equal(findButton(confirmedView.tree(), "Open terminal").props.disabled, true);
+            assert.equal(findById(confirmedView.tree(), "rm-terminal-input").props.disabled, true);
+            assert.equal(findButton(confirmedView.tree(), "Closing…").props.disabled, true);
+
+            // Forced concurrent open click while close is in-flight must not start a reopen.
+            (findButton(confirmedView.tree(), "Open terminal").props.onClick as () => void)();
+            assert.equal(confirmedMock.openCalls.length, 1);
+            assertNoCapabilityLeaked(
+                confirmedView.tree(),
+                capConfirmed,
+                "in-flight read-error close",
+            );
+
+            pendingClose.resolve({ ok: true, closed: true });
+            await flushMicrotasks();
+
+            const confirmedStatus = treeText([
+                findByTestId(confirmedView.tree(), "terminal-status"),
+            ]);
+
+            assert.ok(confirmedStatus.includes("Closed"));
+            assert.equal(confirmedStatus.toLowerCase().includes("unconfirmed"), false);
+            assert.ok(confirmedView.text().includes("502 Bad Gateway ([redacted])"));
+            assertNoCapabilityLeaked(
+                confirmedView.tree(),
+                capConfirmed,
+                "confirmed read-error close",
+            );
+
+            // Subsequent manual Close, context change, and unmount must NOT duplicate closeTerminal.
+            (findButton(confirmedView.tree(), "Close terminal").props.onClick as () => void)();
+            await flushMicrotasks();
+            confirmedView.rerender({ contextKey: "ctx-err-1b" });
+            confirmedView.unmount();
+            assert.equal(confirmedMock.closeCalls.length, 1);
+        } finally {
+            pendingClose.resolve({ ok: true, closed: true });
+            confirmedView.unmount();
+        }
+
+        // Case 2: Read failure (ok: false) + closeTerminal rejection -> clearly unconfirmed state, no false Closed.
+        const capUnconfirmed = "secret-cap-unconfirmed-888";
+        const unconfirmedMock = createMockApi();
+
+        unconfirmedMock.setOpenImpl(async () => ({
+            sessionId: "sess-err-2",
+            capability: capUnconfirmed,
+            cols: 80,
+            rows: 24,
+            cwd: "/srv/app",
+        }));
+        unconfirmedMock.setCloseImpl(async () => {
+            throw new Error(`network down for ${capUnconfirmed}`);
+        });
+
+        const unconfirmedView = mountView(mod.TerminalView, {
+            api: unconfirmedMock.api,
+            machine: SAMPLE_MACHINE,
+            contextKey: "ctx-err-2",
+            canOpen: true,
+            onBack: () => {},
+        });
+
+        try {
+            (
+                findById(unconfirmedView.tree(), "rm-terminal-confirm").props.onChange as (
+                    e: unknown,
+                ) => void
+            )({ currentTarget: { checked: true } });
+            (findButton(unconfirmedView.tree(), "Open terminal").props.onClick as () => void)();
+            await flushMicrotasks();
+
+            unconfirmedMock.readCalls[0]!.deferred.resolve({
+                ok: false,
+                error: `read failure ${capUnconfirmed}`,
+            });
+            await flushMicrotasks();
+
+            assert.equal(unconfirmedMock.closeCalls.length, 1);
+            assert.deepEqual(unconfirmedMock.closeCalls[0], {
+                id: "lab",
+                body: { sessionId: "sess-err-2", capability: capUnconfirmed },
+            });
+
+            const unconfirmedStatus = treeText([
+                findByTestId(unconfirmedView.tree(), "terminal-status"),
+            ]);
+
+            assert.ok(unconfirmedStatus.includes("Polling stopped"));
+            assert.ok(unconfirmedStatus.includes("remote close unconfirmed"));
+            assert.equal(unconfirmedStatus.includes("Closed"), false);
+            assert.ok(unconfirmedView.text().includes("was not confirmed"));
+            assert.equal(
+                findById(unconfirmedView.tree(), "rm-terminal-input").props.disabled,
+                true,
+            );
+            assertNoCapabilityLeaked(
+                unconfirmedView.tree(),
+                capUnconfirmed,
+                "unconfirmed read-error close",
+            );
+
+            // Manual Close, context change, and unmount must NOT duplicate closeTerminal.
+            (findButton(unconfirmedView.tree(), "Close terminal").props.onClick as () => void)();
+            await flushMicrotasks();
+            assert.equal(unconfirmedMock.closeCalls.length, 1);
+            assert.ok(
+                treeText([findByTestId(unconfirmedView.tree(), "terminal-status")]).includes(
+                    "remote close unconfirmed",
+                ),
+            );
+
+            unconfirmedView.rerender({ contextKey: "ctx-err-2b" });
+            unconfirmedView.unmount();
+            assert.equal(unconfirmedMock.closeCalls.length, 1);
+        } finally {
+            unconfirmedView.unmount();
+        }
+
+        // Case 3: Unmount while read-error close is still in-flight -> single close call, 0 updates after unmount.
+        const inflightMock = createMockApi();
+        const inflightClose = deferred<Record<string, unknown>>();
+
+        inflightMock.setCloseImpl(() => inflightClose.promise);
+
+        const inflightView = mountView(mod.TerminalView, {
+            api: inflightMock.api,
+            machine: SAMPLE_MACHINE,
+            contextKey: "ctx-err-3",
+            canOpen: true,
+            onBack: () => {},
+        });
+
+        try {
+            (
+                findById(inflightView.tree(), "rm-terminal-confirm").props.onChange as (
+                    e: unknown,
+                ) => void
+            )({ currentTarget: { checked: true } });
+            (findButton(inflightView.tree(), "Open terminal").props.onClick as () => void)();
+            await flushMicrotasks();
+
+            inflightMock.readCalls[0]!.deferred.reject(new Error("transient read error"));
+            await flushMicrotasks();
+
+            assert.equal(inflightMock.closeCalls.length, 1);
+            inflightView.unmount();
+            assert.equal(inflightMock.closeCalls.length, 1, "unmount reuses in-flight close");
+
+            inflightClose.resolve({ ok: true, closed: true });
+            await flushMicrotasks();
+            assert.equal(inflightView.updatesAfterUnmount(), 0);
+        } finally {
+            inflightClose.resolve({ ok: true, closed: true });
+            inflightView.unmount();
+        }
+    });
+
+    test("context change, guest revocation, and unmount abort exit drain immediately without further reads or rendering", async () => {
+        // Subcase A: contextKey changes mid-drain.
+        const ctxMock = createMockApi();
+        const ctxView = mountView(mod.TerminalView, {
+            api: ctxMock.api,
+            machine: SAMPLE_MACHINE,
+            contextKey: "ctx-drain-a",
+            canOpen: true,
+            onBack: () => {},
+        });
+
+        try {
+            (
+                findById(ctxView.tree(), "rm-terminal-confirm").props.onChange as (
+                    e: unknown,
+                ) => void
+            )({ currentTarget: { checked: true } });
+            (findButton(ctxView.tree(), "Open terminal").props.onClick as () => void)();
+            await flushMicrotasks();
+
+            ctxMock.readCalls[0]!.deferred.resolve({
+                ok: true,
+                output: "page-1\n",
+                nextSeq: 7,
+                closed: true,
+                exitCode: 0,
+            });
+            await flushMicrotasks();
+
+            assert.equal(ctxMock.readCalls.length, 2);
+            const drainSignal = ctxMock.readCalls[1]!.signal!;
+
+            ctxView.rerender({ contextKey: "ctx-drain-b" });
+            await flushMicrotasks();
+
+            assert.equal(drainSignal.aborted, true);
+            assert.equal(
+                ctxMock.readCalls.length,
+                2,
+                "no further drain reads after context change",
+            );
+            assert.equal(ctxMock.closeCalls.length, 1);
+            assert.ok(
+                ctxView
+                    .text()
+                    .includes(
+                        "Machine settings, host-key trust, or access changed. The terminal session was closed.",
+                    ),
+            );
+        } finally {
+            ctxView.unmount();
+        }
+
+        // Subcase B: owner revoked to guest mid-drain (even without contextKey prop changing).
+        const revokeMock = createMockApi();
+        const revokeView = mountView(mod.TerminalView, {
+            api: revokeMock.api,
+            machine: SAMPLE_MACHINE,
+            contextKey: "ctx-static",
+            canOpen: true,
+            onBack: () => {},
+        });
+
+        try {
+            (
+                findById(revokeView.tree(), "rm-terminal-confirm").props.onChange as (
+                    e: unknown,
+                ) => void
+            )({ currentTarget: { checked: true } });
+            (findButton(revokeView.tree(), "Open terminal").props.onClick as () => void)();
+            await flushMicrotasks();
+
+            revokeMock.readCalls[0]!.deferred.resolve({
+                ok: true,
+                output: "page-1\n",
+                nextSeq: 7,
+                closed: true,
+                exitCode: 0,
+            });
+            await flushMicrotasks();
+
+            assert.equal(revokeMock.readCalls.length, 2);
+            const drainSignal = revokeMock.readCalls[1]!.signal!;
+
+            revokeView.setUser({ id: "owner-1", role: "guest" });
+            await flushMicrotasks();
+
+            assert.equal(drainSignal.aborted, true);
+            assert.equal(
+                revokeMock.readCalls.length,
+                2,
+                "no further drain reads after guest revocation",
+            );
+            assert.equal(revokeMock.closeCalls.length, 1);
+            assert.equal(findById(revokeView.tree(), "rm-terminal-confirm").props.disabled, true);
+            assert.equal(findButton(revokeView.tree(), "Open terminal").props.disabled, true);
+
+            revokeView.unmount();
+            assert.equal(revokeMock.closeCalls.length, 1);
+        } finally {
+            revokeView.unmount();
+        }
+
+        // Subcase C: unmount mid-drain.
+        const unmountMock = createMockApi();
+        const unmountView = mountView(mod.TerminalView, {
+            api: unmountMock.api,
+            machine: SAMPLE_MACHINE,
+            contextKey: "ctx-unmount",
+            canOpen: true,
+            onBack: () => {},
+        });
+
+        try {
+            (
+                findById(unmountView.tree(), "rm-terminal-confirm").props.onChange as (
+                    e: unknown,
+                ) => void
+            )({ currentTarget: { checked: true } });
+            (findButton(unmountView.tree(), "Open terminal").props.onClick as () => void)();
+            await flushMicrotasks();
+
+            unmountMock.readCalls[0]!.deferred.resolve({
+                ok: true,
+                output: "page-1\n",
+                nextSeq: 7,
+                closed: true,
+                exitCode: 0,
+            });
+            await flushMicrotasks();
+
+            assert.equal(unmountMock.readCalls.length, 2);
+            const drainSignal = unmountMock.readCalls[1]!.signal!;
+
+            unmountView.unmount();
+            await flushMicrotasks();
+
+            assert.equal(drainSignal.aborted, true);
+            assert.equal(unmountMock.readCalls.length, 2);
+            assert.equal(unmountMock.closeCalls.length, 1);
+            assert.equal(unmountView.updatesAfterUnmount(), 0);
+        } finally {
+            unmountView.unmount();
         }
     });
 });

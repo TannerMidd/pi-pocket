@@ -12,6 +12,8 @@ const DEFAULT_ROWS = "24";
 const POLL_WAIT_MS = 2500;
 const MAX_OUTPUT_CHARS = 65_536;
 
+export const MAX_DRAIN_READS = 32;
+
 const TERMINAL_SCOPE_NOTE =
     "Short-lived human-owner terminal over this machine's pinned SSH connection (pi-env PTY). Inert plain text only — no browser control sequences, links, or HTML, no clipboard or file writes, and nothing is persisted, audited, or sent to models. Workspace writes on this machine are conservatively paused while open.";
 const WINDOWS_UNAVAILABLE_NOTICE =
@@ -119,6 +121,28 @@ function responseFailureText(answer, fallback) {
     return fallback;
 }
 
+function redactCapability(text, capability) {
+    const str = String(text ?? "");
+
+    if (typeof capability !== "string" || capability === "") {
+        return str;
+    }
+
+    return str.split(capability).join("[redacted]");
+}
+
+function isCloseConfirmed(answer) {
+    if (!answer || typeof answer !== "object") {
+        return false;
+    }
+
+    if (answer.ok === false || answer.closed === false) {
+        return false;
+    }
+
+    return answer.ok === true || answer.closed === true;
+}
+
 function extractReadUpdate(answer, prevSeq) {
     let text = "";
 
@@ -173,16 +197,32 @@ function extractReadUpdate(answer, prevSeq) {
     return { text, nextSeq, closed, exitCode, closeReason, cwd };
 }
 
-function formatTerminalStatus(opening, session) {
+function formatTerminalStatus(opening, closing, session) {
     if (opening) {
         return "Opening…";
+    }
+
+    if (closing) {
+        return "Closing…";
     }
 
     if (session === null) {
         return "Closed";
     }
 
+    if (session.draining) {
+        return "Draining final output…";
+    }
+
     if (session.closed) {
+        if (session.closeConfirmed === false) {
+            return "Polling stopped · remote close unconfirmed";
+        }
+
+        if (session.closeConfirmed === true && !session.remoteExited) {
+            return session.closeReason !== "" ? `Closed (${session.closeReason})` : "Closed";
+        }
+
         const details = [];
 
         if (session.exitCode !== null) {
@@ -222,21 +262,74 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
     const openAbortRef = useRef(null);
     const pollAbortRef = useRef(null);
     const liveSessionRef = useRef(null);
+    const sessionHandleRef = useRef(null);
+    const handleCounterRef = useRef(0);
+    const openingRef = useRef(false);
+    const closingRef = useRef(false);
     const afterSeqRef = useRef(0);
     const sessionEpochRef = useRef(0);
     const outputRef = useRef(null);
 
-    const effectiveContextKey =
-        typeof contextKey === "string" ? contextKey : fallbackTerminalContextKey(machine, pocket);
-    const lastContextKeyRef = useRef(effectiveContextKey);
-
     const machineName = String(machine?.name ?? machine?.id ?? "Machine");
     const machineId = String(machine?.id ?? "");
     const isWindows = machine?.platform?.platform === "win32";
-    const isEligible = Boolean(canOpen) && !isWindows;
+    const isOwner = pocket?.user === undefined || pocket?.user?.role === "owner";
+    const isEligible = Boolean(canOpen) && !isWindows && isOwner;
+    const eligibleRef = useRef(isEligible);
+
+    eligibleRef.current = isEligible;
+
+    const effectiveContextKey = JSON.stringify({
+        context:
+            typeof contextKey === "string"
+                ? contextKey
+                : fallbackTerminalContextKey(machine, pocket),
+        eligible: isEligible,
+        userId: pocket?.user?.id ?? null,
+        userRole: pocket?.user?.role ?? null,
+    });
+    const lastContextKeyRef = useRef(effectiveContextKey);
+
     const isLive = session !== null && !session.closed;
-    const activeSessionId = session?.sessionId ?? "";
-    const activeCapability = session?.capability ?? "";
+    const isDraining = session !== null && session.draining === true;
+    const isPolling = isLive || isDraining;
+    const canInteract = isLive && !closing;
+    const activeHandleId = session?.handleId ?? 0;
+
+    function closeHandleOnce(handle) {
+        if (handle === null || handle === undefined) {
+            return Promise.resolve({ confirmed: true, error: "" });
+        }
+
+        if (handle.closePromise !== null) {
+            return handle.closePromise;
+        }
+
+        handle.closePromise = (async () => {
+            try {
+                const answer = await api.closeTerminal(handle.machineId, {
+                    sessionId: handle.sessionId,
+                    capability: handle.capability,
+                });
+
+                if (isCloseConfirmed(answer)) {
+                    return { confirmed: true, error: "" };
+                }
+
+                return {
+                    confirmed: false,
+                    error: responseFailureText(answer, "Remote terminal close was not confirmed."),
+                };
+            } catch (error) {
+                return {
+                    confirmed: false,
+                    error: errorMessage(error),
+                };
+            }
+        })();
+
+        return handle.closePromise;
+    }
 
     function closeLiveSessionBestEffort() {
         const live = liveSessionRef.current;
@@ -246,19 +339,7 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
         }
 
         liveSessionRef.current = null;
-
-        try {
-            const pending = api.closeTerminal(live.machineId, {
-                sessionId: live.sessionId,
-                capability: live.capability,
-            });
-
-            if (pending && typeof pending.catch === "function") {
-                pending.catch(() => {});
-            }
-        } catch {
-            // Best-effort teardown never throws on unmount or context change.
-        }
+        void closeHandleOnce(live);
     }
 
     function closeLateSession(answer) {
@@ -273,18 +354,13 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
             return;
         }
 
-        try {
-            const pending = api.closeTerminal(machineId, {
-                sessionId: answer.sessionId,
-                capability: answer.capability,
-            });
-
-            if (pending && typeof pending.catch === "function") {
-                pending.catch(() => {});
-            }
-        } catch {
-            // Best-effort cleanup of a late open response after cancel or unmount.
-        }
+        void closeHandleOnce({
+            id: 0,
+            machineId,
+            sessionId: answer.sessionId,
+            capability: answer.capability,
+            closePromise: null,
+        });
     }
 
     useUnmountEffect(() => {
@@ -293,10 +369,13 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
         return () => {
             mountedRef.current = false;
             sessionEpochRef.current += 1;
+            openingRef.current = false;
+            closingRef.current = false;
             openAbortRef.current?.abort();
             openAbortRef.current = null;
             pollAbortRef.current?.abort();
             pollAbortRef.current = null;
+            sessionHandleRef.current = null;
             closeLiveSessionBestEffort();
         };
     }, []);
@@ -308,10 +387,13 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
 
         lastContextKeyRef.current = effectiveContextKey;
         sessionEpochRef.current += 1;
+        openingRef.current = false;
+        closingRef.current = false;
         openAbortRef.current?.abort();
         openAbortRef.current = null;
         pollAbortRef.current?.abort();
         pollAbortRef.current = null;
+        sessionHandleRef.current = null;
         closeLiveSessionBestEffort();
         afterSeqRef.current = 0;
 
@@ -328,127 +410,267 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
     }, [effectiveContextKey]);
 
     useEffect(() => {
-        if (!isLive || activeSessionId === "" || activeCapability === "") {
+        const handle = sessionHandleRef.current;
+
+        if (!isPolling || handle === null || handle.id !== activeHandleId) {
             return undefined;
         }
 
         const controller = new AbortController();
         const epoch = sessionEpochRef.current;
+        const handleId = handle.id;
         let cancelled = false;
+        let draining = session?.draining === true;
+        let drainReads = 0;
+        let latestExitCode = session?.exitCode ?? null;
+        let latestCloseReason = session?.closeReason ?? "";
+        let latestCwd = session?.cwd;
 
         pollAbortRef.current = controller;
 
+        function isStale() {
+            return (
+                cancelled ||
+                !mountedRef.current ||
+                controller.signal.aborted ||
+                sessionEpochRef.current !== epoch ||
+                !eligibleRef.current
+            );
+        }
+
+        function finishDrain() {
+            if (liveSessionRef.current === handle) {
+                liveSessionRef.current = null;
+            }
+
+            if (isStale()) {
+                return;
+            }
+
+            setSession((current) =>
+                current !== null && current.handleId === handleId
+                    ? {
+                          ...current,
+                          closed: true,
+                          draining: false,
+                          remoteExited: true,
+                          exitCode: latestExitCode,
+                          closeReason: latestCloseReason,
+                          cwd: latestCwd ?? current.cwd,
+                      }
+                    : current,
+            );
+        }
+
+        async function teardownAfterReadError(rawReason) {
+            const safeReason = redactCapability(rawReason, handle.capability);
+
+            if (draining) {
+                void closeHandleOnce(handle);
+
+                if (liveSessionRef.current === handle) {
+                    liveSessionRef.current = null;
+                }
+
+                if (isStale()) {
+                    return;
+                }
+
+                setErrorText(safeReason);
+                setSession((current) =>
+                    current !== null && current.handleId === handleId
+                        ? {
+                              ...current,
+                              closed: true,
+                              draining: false,
+                              remoteExited: true,
+                              exitCode: latestExitCode,
+                              closeReason: latestCloseReason,
+                              cwd: latestCwd ?? current.cwd,
+                          }
+                        : current,
+                );
+
+                return;
+            }
+
+            // Attempt best-effort remote close with the exact handle BEFORE dropping live ownership.
+            closingRef.current = true;
+            const closePromise = closeHandleOnce(handle);
+
+            setClosing(true);
+
+            const closeResult = await closePromise;
+
+            if (liveSessionRef.current === handle) {
+                liveSessionRef.current = null;
+            }
+
+            if (isStale()) {
+                if (sessionEpochRef.current === epoch) {
+                    closingRef.current = false;
+                }
+
+                return;
+            }
+
+            closingRef.current = false;
+            setClosing(false);
+            setSending(false);
+            setResizing(false);
+
+            if (closeResult.confirmed) {
+                setErrorText(safeReason);
+                setSession((current) =>
+                    current !== null && current.handleId === handleId
+                        ? {
+                              ...current,
+                              closed: true,
+                              draining: false,
+                              remoteExited: false,
+                              closeConfirmed: true,
+                              closeReason: safeReason,
+                          }
+                        : current,
+                );
+
+                return;
+            }
+
+            const safeCloseError = redactCapability(closeResult.error, handle.capability);
+
+            setErrorText(
+                `Terminal read failed (${safeReason}). Polling stopped, but closing the remote terminal was not confirmed (${safeCloseError}).`,
+            );
+            setSession((current) =>
+                current !== null && current.handleId === handleId
+                    ? {
+                          ...current,
+                          closed: true,
+                          draining: false,
+                          remoteExited: false,
+                          closeConfirmed: false,
+                          closeReason: safeReason,
+                      }
+                    : current,
+            );
+        }
+
         async function pollLoop() {
-            while (
-                !cancelled &&
-                mountedRef.current &&
-                !controller.signal.aborted &&
-                sessionEpochRef.current === epoch
-            ) {
+            while (!isStale()) {
+                if (draining) {
+                    if (drainReads >= MAX_DRAIN_READS) {
+                        finishDrain();
+
+                        return;
+                    }
+
+                    drainReads += 1;
+                }
+
+                const prevSeq = afterSeqRef.current;
                 let answer;
 
                 try {
                     answer = await api.readTerminal(
-                        machineId,
+                        handle.machineId,
                         {
-                            sessionId: activeSessionId,
-                            capability: activeCapability,
-                            afterSeq: afterSeqRef.current,
-                            waitMs: POLL_WAIT_MS,
+                            sessionId: handle.sessionId,
+                            capability: handle.capability,
+                            afterSeq: prevSeq,
+                            waitMs: draining ? 0 : POLL_WAIT_MS,
                         },
                         controller.signal,
                     );
                 } catch (error) {
-                    if (
-                        cancelled ||
-                        !mountedRef.current ||
-                        controller.signal.aborted ||
-                        sessionEpochRef.current !== epoch ||
-                        isAbortError(error)
-                    ) {
+                    if (isStale() || isAbortError(error)) {
                         return;
                     }
 
-                    const reason = errorMessage(error);
-
-                    if (liveSessionRef.current?.sessionId === activeSessionId) {
-                        liveSessionRef.current = null;
-                    }
-
-                    setErrorText(reason);
-                    setSession((current) =>
-                        current !== null && current.sessionId === activeSessionId
-                            ? { ...current, closed: true, closeReason: reason }
-                            : current,
-                    );
+                    await teardownAfterReadError(errorMessage(error));
 
                     return;
                 }
 
-                if (
-                    cancelled ||
-                    !mountedRef.current ||
-                    controller.signal.aborted ||
-                    sessionEpochRef.current !== epoch
-                ) {
+                if (isStale()) {
                     return;
                 }
 
                 if (!answer || typeof answer !== "object") {
-                    setErrorText("Unexpected empty response from terminal read.");
+                    await teardownAfterReadError("Unexpected empty response from terminal read.");
 
                     return;
                 }
 
                 if (answer.ok === false) {
-                    const reason = responseFailureText(answer, "Terminal read failed.");
-
-                    if (liveSessionRef.current?.sessionId === activeSessionId) {
-                        liveSessionRef.current = null;
-                    }
-
-                    setErrorText(reason);
-                    setSession((current) =>
-                        current !== null && current.sessionId === activeSessionId
-                            ? { ...current, closed: true, closeReason: reason }
-                            : current,
+                    await teardownAfterReadError(
+                        responseFailureText(answer, "Terminal read failed."),
                     );
 
                     return;
                 }
 
-                const update = extractReadUpdate(answer, afterSeqRef.current);
+                const update = extractReadUpdate(answer, prevSeq);
+                const advanced = update.nextSeq > prevSeq;
 
-                afterSeqRef.current = update.nextSeq;
+                if (advanced) {
+                    afterSeqRef.current = update.nextSeq;
+                }
 
                 if (update.text !== "") {
                     setOutputText((prev) => appendOutput(prev, update.text));
                 }
 
-                if (update.closed) {
-                    if (liveSessionRef.current?.sessionId === activeSessionId) {
-                        liveSessionRef.current = null;
+                if (update.exitCode !== null) {
+                    latestExitCode = update.exitCode;
+                }
+
+                if (update.closeReason !== "") {
+                    latestCloseReason = redactCapability(update.closeReason, handle.capability);
+                }
+
+                if (update.cwd !== undefined) {
+                    latestCwd = update.cwd;
+                }
+
+                if (draining) {
+                    if (update.text === "" || !advanced) {
+                        finishDrain();
+
+                        return;
                     }
 
+                    continue;
+                }
+
+                if (update.closed) {
+                    if (update.text === "" || !advanced) {
+                        finishDrain();
+
+                        return;
+                    }
+
+                    draining = true;
                     setSession((current) =>
-                        current !== null && current.sessionId === activeSessionId
+                        current !== null && current.handleId === handleId
                             ? {
                                   ...current,
                                   closed: true,
-                                  exitCode: update.exitCode,
-                                  closeReason: update.closeReason,
-                                  cwd: update.cwd ?? current.cwd,
+                                  draining: true,
+                                  remoteExited: true,
+                                  exitCode: latestExitCode,
+                                  closeReason: latestCloseReason,
+                                  cwd: latestCwd ?? current.cwd,
                               }
                             : current,
                     );
-
-                    return;
+                    continue;
                 }
 
                 if (update.cwd !== undefined) {
                     setSession((current) =>
                         current !== null &&
-                        current.sessionId === activeSessionId &&
+                        current.handleId === handleId &&
                         current.cwd !== update.cwd
                             ? { ...current, cwd: update.cwd }
                             : current,
@@ -467,7 +689,7 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
                 pollAbortRef.current = null;
             }
         };
-    }, [machineId, activeSessionId, activeCapability, isLive]);
+    }, [machineId, activeHandleId, isPolling]);
 
     useEffect(() => {
         const el = outputRef.current;
@@ -477,8 +699,8 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
         }
     }, [outputText]);
 
-    const confirmDisabled = !isEligible || opening || isLive;
-    const openDisabled = !isEligible || !confirmed || opening || isLive;
+    const confirmDisabled = !isEligible || opening || closing || isPolling;
+    const openDisabled = !isEligible || !confirmed || opening || closing || isPolling;
 
     function handleConfirmChange(event) {
         if (confirmDisabled) {
@@ -494,13 +716,14 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
 
     function handleCancelOpen() {
         sessionEpochRef.current += 1;
+        openingRef.current = false;
         openAbortRef.current?.abort();
         openAbortRef.current = null;
         setOpening(false);
     }
 
     async function handleOpen() {
-        if (openDisabled) {
+        if (openDisabled || openingRef.current || closingRef.current) {
             return;
         }
 
@@ -520,7 +743,10 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
         const epoch = sessionEpochRef.current + 1;
 
         sessionEpochRef.current = epoch;
+        openingRef.current = true;
         openAbortRef.current = controller;
+        sessionHandleRef.current = null;
+        liveSessionRef.current = null;
         afterSeqRef.current = 0;
 
         setConfirmed(false);
@@ -541,7 +767,8 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
             if (
                 !mountedRef.current ||
                 controller.signal.aborted ||
-                sessionEpochRef.current !== epoch
+                sessionEpochRef.current !== epoch ||
+                !eligibleRef.current
             ) {
                 closeLateSession(answer);
 
@@ -556,7 +783,10 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
             }
 
             if (answer.ok === false) {
-                setErrorText(responseFailureText(answer, "Could not open terminal."));
+                const rawError = responseFailureText(answer, "Could not open terminal.");
+                const cap = typeof answer.capability === "string" ? answer.capability : "";
+
+                setErrorText(redactCapability(rawError, cap));
                 setOpening(false);
 
                 return;
@@ -575,26 +805,34 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
             }
 
             const initialUpdate = extractReadUpdate(answer, 0);
-            const openedSession = {
+            const handle = {
+                id: handleCounterRef.current + 1,
+                machineId,
                 sessionId: answer.sessionId,
                 capability: answer.capability,
+                closePromise: null,
+            };
+
+            handleCounterRef.current = handle.id;
+            sessionHandleRef.current = handle;
+            liveSessionRef.current = handle;
+
+            const safeCloseReason = redactCapability(initialUpdate.closeReason, handle.capability);
+            const openedSession = {
+                handleId: handle.id,
+                sessionId: handle.sessionId,
                 cols: typeof answer.cols === "number" ? answer.cols : size.cols,
                 rows: typeof answer.rows === "number" ? answer.rows : size.rows,
                 cwd: typeof answer.cwd === "string" ? answer.cwd : "",
                 closed: initialUpdate.closed,
+                draining: initialUpdate.closed,
+                remoteExited: initialUpdate.closed,
+                closeConfirmed: null,
                 exitCode: initialUpdate.exitCode,
-                closeReason: initialUpdate.closeReason,
+                closeReason: safeCloseReason,
             };
 
-            afterSeqRef.current = initialUpdate.nextSeq;
-
-            if (!openedSession.closed) {
-                liveSessionRef.current = {
-                    machineId,
-                    sessionId: openedSession.sessionId,
-                    capability: openedSession.capability,
-                };
-            }
+            afterSeqRef.current = Math.max(0, initialUpdate.nextSeq);
 
             if (initialUpdate.text !== "") {
                 setOutputText(appendOutput("", initialUpdate.text));
@@ -618,11 +856,23 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
             if (openAbortRef.current === controller) {
                 openAbortRef.current = null;
             }
+
+            if (sessionEpochRef.current === epoch) {
+                openingRef.current = false;
+            }
         }
     }
 
     async function sendRawInput(data) {
-        if (!isLive || sending || session === null) {
+        const handle = sessionHandleRef.current;
+
+        if (
+            !canInteract ||
+            sending ||
+            session === null ||
+            handle === null ||
+            handle.id !== session.handleId
+        ) {
             return;
         }
 
@@ -632,9 +882,9 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
         setErrorText("");
 
         try {
-            const answer = await api.sendTerminalInput(machineId, {
-                sessionId: session.sessionId,
-                capability: session.capability,
+            const answer = await api.sendTerminalInput(handle.machineId, {
+                sessionId: handle.sessionId,
+                capability: handle.capability,
                 data,
             });
 
@@ -643,14 +893,19 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
             }
 
             if (answer && typeof answer === "object" && answer.ok === false) {
-                setErrorText(responseFailureText(answer, "Could not send terminal input."));
+                setErrorText(
+                    redactCapability(
+                        responseFailureText(answer, "Could not send terminal input."),
+                        handle.capability,
+                    ),
+                );
             }
         } catch (error) {
             if (!mountedRef.current || sessionEpochRef.current !== epoch || isAbortError(error)) {
                 return;
             }
 
-            setErrorText(errorMessage(error));
+            setErrorText(redactCapability(errorMessage(error), handle.capability));
         } finally {
             if (mountedRef.current && sessionEpochRef.current === epoch) {
                 setSending(false);
@@ -661,7 +916,7 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
     async function handleSendInput(event) {
         event?.preventDefault?.();
 
-        if (!isLive || sending || inputValue === "" || session === null) {
+        if (!canInteract || sending || inputValue === "" || session === null) {
             return;
         }
 
@@ -676,7 +931,15 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
     }
 
     async function handleResize() {
-        if (!isLive || resizing || session === null) {
+        const handle = sessionHandleRef.current;
+
+        if (
+            !canInteract ||
+            resizing ||
+            session === null ||
+            handle === null ||
+            handle.id !== session.handleId
+        ) {
             return;
         }
 
@@ -695,9 +958,9 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
         setResizing(true);
 
         try {
-            const answer = await api.resizeTerminal(machineId, {
-                sessionId: session.sessionId,
-                capability: session.capability,
+            const answer = await api.resizeTerminal(handle.machineId, {
+                sessionId: handle.sessionId,
+                capability: handle.capability,
                 cols: size.cols,
                 rows: size.rows,
             });
@@ -707,7 +970,12 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
             }
 
             if (answer && typeof answer === "object" && answer.ok === false) {
-                setErrorText(responseFailureText(answer, "Could not resize terminal."));
+                setErrorText(
+                    redactCapability(
+                        responseFailureText(answer, "Could not resize terminal."),
+                        handle.capability,
+                    ),
+                );
 
                 return;
             }
@@ -716,7 +984,7 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
             const nextRows = typeof answer?.rows === "number" ? answer.rows : size.rows;
 
             setSession((current) =>
-                current !== null && current.sessionId === session.sessionId
+                current !== null && current.handleId === handle.id
                     ? { ...current, cols: nextCols, rows: nextRows }
                     : current,
             );
@@ -725,7 +993,7 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
                 return;
             }
 
-            setErrorText(errorMessage(error));
+            setErrorText(redactCapability(errorMessage(error), handle.capability));
         } finally {
             if (mountedRef.current && sessionEpochRef.current === epoch) {
                 setResizing(false);
@@ -734,7 +1002,9 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
     }
 
     async function handleClose() {
-        if (session === null || closing) {
+        const handle = sessionHandleRef.current;
+
+        if (session === null || closing || closingRef.current) {
             return;
         }
 
@@ -744,34 +1014,76 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
         sessionEpochRef.current = epoch;
         pollAbortRef.current?.abort();
         pollAbortRef.current = null;
-        liveSessionRef.current = null;
         afterSeqRef.current = 0;
+
+        if (closingSession.remoteExited && !closingSession.draining) {
+            if (liveSessionRef.current === handle) {
+                liveSessionRef.current = null;
+            }
+
+            sessionHandleRef.current = null;
+            setConfirmed(false);
+            setErrorText("");
+            setSession(null);
+            setSending(false);
+            setResizing(false);
+            setInputValue("");
+
+            return;
+        }
+
+        closingRef.current = true;
+        const closePromise = closeHandleOnce(handle);
 
         setClosing(true);
         setConfirmed(false);
         setErrorText("");
 
-        try {
-            await api.closeTerminal(machineId, {
-                sessionId: closingSession.sessionId,
-                capability: closingSession.capability,
-            });
-        } catch (error) {
-            if (mountedRef.current && sessionEpochRef.current === epoch && !isAbortError(error)) {
-                setErrorText(errorMessage(error));
-            }
-        } finally {
-            if (mountedRef.current && sessionEpochRef.current === epoch) {
-                setSession(null);
-                setClosing(false);
-                setSending(false);
-                setResizing(false);
-                setInputValue("");
-            }
+        const closeResult = await closePromise;
+
+        if (liveSessionRef.current === handle) {
+            liveSessionRef.current = null;
         }
+
+        if (!mountedRef.current || sessionEpochRef.current !== epoch) {
+            if (sessionEpochRef.current === epoch) {
+                closingRef.current = false;
+            }
+
+            return;
+        }
+
+        closingRef.current = false;
+        setClosing(false);
+        setSending(false);
+        setResizing(false);
+        setInputValue("");
+
+        if (closeResult.confirmed || closingSession.remoteExited) {
+            sessionHandleRef.current = null;
+            setSession(null);
+
+            return;
+        }
+
+        const safeCloseError = redactCapability(closeResult.error, handle?.capability ?? "");
+
+        setErrorText(
+            `Terminal polling stopped, but closing the remote terminal was not confirmed (${safeCloseError}).`,
+        );
+        setSession((current) =>
+            current !== null && current.handleId === closingSession.handleId
+                ? {
+                      ...current,
+                      closed: true,
+                      draining: false,
+                      closeConfirmed: false,
+                  }
+                : current,
+        );
     }
 
-    const statusLine = formatTerminalStatus(opening, session);
+    const statusLine = formatTerminalStatus(opening, closing, session);
     const confirmLabel = `I confirm opening a short-lived human terminal on ${machineName}`;
 
     return html`<div class="rm-subview" data-testid="terminal-view">
@@ -791,7 +1103,7 @@ export function TerminalView({ pocket, api, machine, contextKey, canOpen = true,
             html`<div class="rm-warn-box small" role="alert">${WINDOWS_UNAVAILABLE_NOTICE}</div>`
         }
         ${
-            !canOpen &&
+            (!canOpen || !isOwner) &&
             html`<div class="rm-warn-box small" role="alert">${UNAVAILABLE_TERMINAL_WARNING}</div>`
         }
         ${
@@ -876,7 +1188,7 @@ ${outputText}</pre>
                         spellcheck=${false}
                         placeholder="Type a line and press Send"
                         value=${inputValue}
-                        disabled=${!isLive}
+                        disabled=${!canInteract}
                         onInput=${(event) =>
                             setInputValue(
                                 String(event?.currentTarget?.value ?? event?.target?.value ?? ""),
@@ -887,14 +1199,14 @@ ${outputText}</pre>
                     <button
                         type="submit"
                         class="button primary"
-                        disabled=${!isLive || sending || inputValue === ""}
+                        disabled=${!canInteract || sending || inputValue === ""}
                     >
                         ${sending ? "Sending…" : "Send"}
                     </button>
                     <button
                         type="button"
                         class="button"
-                        disabled=${!isLive || sending}
+                        disabled=${!canInteract || sending}
                         onClick=${() => void handleCtrlC()}
                     >
                         Ctrl+C
@@ -945,7 +1257,7 @@ ${outputText}</pre>
                 <button
                     type="button"
                     class="button"
-                    disabled=${!isLive || resizing}
+                    disabled=${!canInteract || resizing}
                     onClick=${() => void handleResize()}
                 >
                     ${resizing ? "Resizing…" : "Resize"}

@@ -94,6 +94,7 @@ type Internal =
     | "alertOwner"
     | "classifyRunOutcome"
     | "redactHidden"
+    | "redactHiddenSafe"
     | "runtimeFacts"
     | "isPeerOriginConversation"
     | "assertPeerOriginModelAllowed"

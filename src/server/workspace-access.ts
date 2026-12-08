@@ -550,6 +550,15 @@ export interface EnvWorkspaceAccessOptions {
     readonly allowWrites?: WorkspaceWriteCapabilities;
     /** Optional audit hook called only when an actual remote write primitive is dispatched. */
     readonly onWriteAudit?: (event: WorkspaceWriteAuditEvent) => void;
+    /**
+     * Optional synchronous per-write reservation gate called on entry to mutating operations
+     * (`gitRevertChange`, `gitSwitchLocalBranch`, `uploadSessionFile`). Returns a release callback
+     * invoked in `finally` after all remote write/cleanup I/O completes, or throws when writes
+     * must be refused (for example, while an SSH terminal is active on the same machine).
+     */
+    readonly acquireWriteGate?: (
+        operation: "git-revert" | "git-switch-branch" | "upload-file",
+    ) => () => void;
     /** Internal-only deterministic server filename generator override for collision tests. */
     readonly uploadNameGenerator?: (originalName: string) => string;
 }
@@ -1695,6 +1704,8 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
         uploadFile: boolean;
     }>;
     readonly #onWriteAudit: ((event: WorkspaceWriteAuditEvent) => void) | undefined;
+    readonly #acquireWriteGate:
+        ((operation: "git-revert" | "git-switch-branch" | "upload-file") => () => void) | undefined;
     readonly #uploadNameGenerator: ((originalName: string) => string) | undefined;
 
     readonly writeCapabilities: WorkspaceWriteCapabilities;
@@ -1712,6 +1723,7 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
             uploadFile: options.allowWrites?.uploadFile === true,
         };
         this.#onWriteAudit = options.onWriteAudit;
+        this.#acquireWriteGate = options.acquireWriteGate;
         this.#uploadNameGenerator = options.uploadNameGenerator;
         this.writeCapabilities = Object.freeze({ ...this.#allowWrites });
     }
@@ -4486,9 +4498,13 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
             HARD_MAX_TIMEOUT_MS,
         );
         const scope = createDeadlineScope(timeoutMs, options?.signal);
+        let releaseWriteGate: (() => void) | undefined;
 
         try {
             const gen = this.#captureGeneration();
+
+            this.#assertReady(gen);
+            releaseWriteGate = this.#acquireWriteGate?.("git-revert");
             const canonicalRoot = await this.#resolveCanonicalRoot(scope);
             const inspected = await this.#inspectRevertTarget(canonicalRoot, expected.path, scope);
 
@@ -4597,6 +4613,7 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
 
             throw new WorkspaceAccessError("unavailable", "Remote file revert failed.");
         } finally {
+            releaseWriteGate?.();
             scope.dispose();
         }
     }
@@ -4823,9 +4840,13 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
             HARD_MAX_TIMEOUT_MS,
         );
         const scope = createDeadlineScope(timeoutMs, options?.signal);
+        let releaseWriteGate: (() => void) | undefined;
 
         try {
             const gen = this.#captureGeneration();
+
+            this.#assertReady(gen);
+            releaseWriteGate = this.#acquireWriteGate?.("git-switch-branch");
             const canonicalRoot = await this.#resolveCanonicalRoot(scope);
             const expected = request.pin;
             const inspected = await this.#inspectBranchSwitchTarget(
@@ -4944,6 +4965,7 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
 
             throw new WorkspaceAccessError("unavailable", "Remote branch switch failed.");
         } finally {
+            releaseWriteGate?.();
             scope.dispose();
         }
     }
@@ -5541,12 +5563,14 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
         let ownedStageFile:
             { readonly path: string; readonly dev: string; readonly ino: string } | undefined;
         let stageWriteStarted = false;
+        let releaseWriteGate: (() => void) | undefined;
 
         try {
             const gen = this.#captureGeneration();
 
             request.beforePublish?.();
             this.#assertReady(gen);
+            releaseWriteGate = this.#acquireWriteGate?.("upload-file");
 
             // Step 1: Read and bound the entire incoming byte stream + compute SHA-256 before any
             // remote I/O, enforcing deadline and cancellation while awaiting every chunk.
@@ -6094,20 +6118,24 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
         } finally {
             scope.dispose();
 
-            if (
-                canonicalRoot !== undefined &&
-                remoteUid !== undefined &&
-                ownedStageDir !== undefined &&
-                stageFilePath !== undefined
-            ) {
-                await this.#cleanupOwnedStaging(
-                    canonicalRoot,
-                    remoteUid,
-                    ownedStageDir,
-                    stageFilePath,
-                    ownedStageFile,
-                    stageWriteStarted,
-                );
+            try {
+                if (
+                    canonicalRoot !== undefined &&
+                    remoteUid !== undefined &&
+                    ownedStageDir !== undefined &&
+                    stageFilePath !== undefined
+                ) {
+                    await this.#cleanupOwnedStaging(
+                        canonicalRoot,
+                        remoteUid,
+                        ownedStageDir,
+                        stageFilePath,
+                        ownedStageFile,
+                        stageWriteStarted,
+                    );
+                }
+            } finally {
+                releaseWriteGate?.();
             }
         }
     }

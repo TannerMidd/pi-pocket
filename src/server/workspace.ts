@@ -1060,6 +1060,12 @@ export class Workspace {
 
         const fence = this.#requireRemoteRead(id, user);
 
+        if (this.#app.workspaceWriteCapabilities(fence.cwd)?.[operation] !== true) {
+            this.#invalidateRemoteCaches(fence.cwd);
+
+            throw new HttpError(409, REMOTE_WORKSPACE_UNAVAILABLE_MESSAGE);
+        }
+
         if (
             fence.access.writeCapabilities?.[operation] !== true ||
             (operation === "revertChange" &&
@@ -1868,9 +1874,21 @@ export class Workspace {
             }
 
             const result = await this.#withRemoteMutationLock(id, fence.cwd, async () => {
+                const assertSwitchCurrent = (): void => {
+                    fence.assertCurrent();
+
+                    if (
+                        this.#app.workspaceWriteCapabilities(fence.cwd)?.switchLocalBranch !== true
+                    ) {
+                        this.#invalidateRemoteCaches(fence.cwd);
+
+                        throw new HttpError(409, REMOTE_WORKSPACE_UNAVAILABLE_MESSAGE);
+                    }
+                };
+
                 // Recheck driver and idle right after acquiring lock.
                 await this.#app.requireDriver(id, fence.liveUser);
-                fence.assertCurrent();
+                assertSwitchCurrent();
                 this.#assertRemoteIdle(id, "switch");
 
                 try {
@@ -1883,7 +1901,7 @@ export class Workspace {
                             targetCommit: confirm.targetCommit,
                         },
                         beforeDispatch: () => {
-                            fence.assertCurrent();
+                            assertSwitchCurrent();
                             this.#assertRemoteIdle(id, "switch");
                         },
                     });
@@ -2342,8 +2360,18 @@ export class Workspace {
             }
 
             const result = await this.#withRemoteMutationLock(id, fence.cwd, async () => {
+                const assertRevertCurrent = (): void => {
+                    fence.assertCurrent();
+
+                    if (this.#app.workspaceWriteCapabilities(fence.cwd)?.revertChange !== true) {
+                        this.#invalidateRemoteCaches(fence.cwd);
+
+                        throw new HttpError(409, REMOTE_WORKSPACE_UNAVAILABLE_MESSAGE);
+                    }
+                };
+
                 await this.#app.requireDriver(id, fence.liveUser);
-                fence.assertCurrent();
+                assertRevertCurrent();
                 this.#assertRemoteIdle(id, "revert");
 
                 try {
@@ -2361,7 +2389,7 @@ export class Workspace {
                             worktreeSha256: pin.worktreeSha256,
                         },
                         beforeDispatch: () => {
-                            fence.assertCurrent();
+                            assertRevertCurrent();
                             this.#assertRemoteIdle(id, "revert");
                         },
                     });

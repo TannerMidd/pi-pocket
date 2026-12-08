@@ -541,9 +541,19 @@ export function registerTerminalRoutes(
         });
 
         let result: TResult;
+        let releaseTerminalOpen: (() => void) | undefined;
 
         try {
             assertAuthorizedAndPinned();
+
+            if (options.checkBusy === true && typeof runtime.tryBeginTerminalOpen === "function") {
+                releaseTerminalOpen = runtime.tryBeginTerminalOpen(id);
+
+                if (releaseTerminalOpen === undefined) {
+                    throw web.error(409, MACHINE_BUSY_ERROR);
+                }
+            }
+
             result = await options.run(
                 {
                     machineId: id,
@@ -589,6 +599,7 @@ export function registerTerminalRoutes(
 
             throw web.error(500, cleaned === "" ? options.fallbackError : cleaned);
         } finally {
+            releaseTerminalOpen?.();
             activeControllers.delete(routeAbort);
             request.signal.removeEventListener("abort", onRequestAbort);
             unsubscribeOwnerAuth();

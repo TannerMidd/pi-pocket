@@ -4,10 +4,12 @@
  * Security invariants:
  * - Never accepts caller-supplied program argv or environment overrides (production uses the
  *   remote login shell with fixed `TERM=dumb`; `fixedArgv` is a constructor-only test hook).
- * - Decodes PTY bytes with a per-session streaming UTF-8 `TextDecoder`, strips all ANSI/VT escape
- *   sequences (carrying incomplete trailing escapes up to 64 chars across chunk boundaries),
- *   normalizes CR to LF, removes unsafe controls/bidi overrides, scrubs Tailscale check URLs, and
- *   redacts hidden owner values before and after escape stripping.
+ * - Decodes PTY bytes with one per-session streaming pipeline shared across pre-open `onData`,
+ *   steady-state output, and final EOF flush: streaming UTF-8 `TextDecoder`, bounded streaming
+ *   hidden-value redaction before and after escape/control normalization (holding back only exact
+ *   hidden-value prefixes up to `MAX_HIDDEN`), streaming ANSI/VT escape carry (up to 64 chars),
+ *   split CR/LF normalization, unsafe control/bidi removal, and bounded fail-closed streaming
+ *   Tailscale check URL scrubbing.
  * - Binds every session to `(machineId, ownerId, pinKey, sessionId, capability)` with constant-time
  *   capability verification; any pin mismatch immediately kills the PTY, wipes buffers, and throws
  *   `HttpError(409)`.
@@ -17,6 +19,7 @@
  */
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { HttpError } from "../../errors.ts";
+import { MAX_HIDDEN } from "../../hidden.ts";
 import {
     HostKeyChangedError,
     HostKeyUnknownError,
@@ -24,7 +27,7 @@ import {
     type RemoteTerminalHandle,
 } from "./connections.ts";
 import type { RemoteMachinesRuntime } from "./runtime.ts";
-import { scrubTailscaleCheckUrls } from "./tailscale-check.ts";
+import { scrubTailscaleCheckUrls, TailscaleUrlStreamScrubber } from "./tailscale-check.ts";
 
 /** Default terminal width in columns. */
 export const DEFAULT_TERMINAL_COLS = 80;
@@ -203,8 +206,20 @@ interface ResolvedTerminalLimits {
     readonly onActiveChanged?: (machineId: string) => void;
 }
 
+/** Runtime subset required by `RemoteTerminalManager`, with optional streaming safe-cut and busy checks. */
+export type RemoteTerminalRuntime = Pick<
+    RemoteMachinesRuntime,
+    "connections" | "redact" | "cleanText"
+> & {
+    readonly redactSafe?: (text: string) => number;
+    readonly hasBusySession?: (machineId: string) => boolean;
+};
+
 /** Maximum trailing characters carried across chunk boundaries to complete a split escape sequence. */
 const MAX_ESCAPE_CARRY_CHARS = 64;
+
+/** Maximum trailing characters held by one streaming hidden-value redactor stage. */
+const MAX_HIDDEN_CARRY_CHARS = MAX_HIDDEN;
 
 /**
  * Matches ANSI/VT escape sequences (complete or unterminated at end of chunk):
@@ -400,6 +415,279 @@ export function sanitizeTerminalOutput(text: string, redact?: (value: string) =>
     }
 
     return out;
+}
+
+function clampSafeCut(cut: number, length: number): number {
+    if (!Number.isFinite(cut) || cut <= 0) {
+        return 0;
+    }
+
+    if (cut >= length) {
+        return length;
+    }
+
+    return Math.floor(cut);
+}
+
+/**
+ * Bounded streaming hidden-value redactor backed by `redact` and optional `redactSafe`
+ * (`HiddenValues.safe`).
+ *
+ * When `redactSafe` is present, holds back only exact prefixes of registered hidden values (up to
+ * `MAX_HIDDEN` characters) so normal prompts emit immediately while hidden values split across
+ * arbitrary chunks never reconstruct. When `redactSafe` is absent (legacy mock runtimes), redacts
+ * each chunk directly without blocking interactive prompts.
+ */
+class StreamingHiddenRedactor {
+    readonly #redact: (text: string) => string;
+    readonly #redactSafe?: (text: string) => number;
+    #pending = "";
+
+    constructor(redact: (text: string) => string, redactSafe?: (text: string) => number) {
+        this.#redact = redact;
+
+        if (redactSafe !== undefined) {
+            this.#redactSafe = redactSafe;
+        }
+    }
+
+    push(chunk: string): string {
+        if (chunk.length === 0) {
+            return "";
+        }
+
+        if (this.#redactSafe === undefined) {
+            return this.#redact(chunk);
+        }
+
+        const combined = `${this.#pending}${chunk}`;
+
+        this.#pending = "";
+
+        const rawCut = clampSafeCut(this.#redactSafe(combined), combined.length);
+
+        if (combined.length - rawCut <= MAX_HIDDEN_CARRY_CHARS) {
+            const ready = combined.slice(0, rawCut);
+
+            this.#pending = combined.slice(rawCut);
+
+            return ready.length > 0 ? this.#redact(ready) : "";
+        }
+
+        // Bounded overflow path (e.g. long self-overlapping runs): redact complete matches first so
+        // `spans` cannot chain past `MAX_HIDDEN_CARRY_CHARS`, then re-check the tail.
+        const redacted = this.#redact(combined);
+        let safeCut = clampSafeCut(this.#redactSafe(redacted), redacted.length);
+
+        if (redacted.length - safeCut > MAX_HIDDEN_CARRY_CHARS) {
+            safeCut = redacted.length - MAX_HIDDEN_CARRY_CHARS;
+
+            if (safeCut > 0 && safeCut < redacted.length) {
+                const prevCode = redacted.charCodeAt(safeCut - 1);
+
+                if (prevCode >= 0xd800 && prevCode <= 0xdbff) {
+                    safeCut += 1;
+                }
+            }
+        }
+
+        const ready = redacted.slice(0, safeCut);
+
+        this.#pending = redacted.slice(safeCut);
+
+        return ready;
+    }
+
+    flush(): string {
+        if (this.#pending.length === 0) {
+            return "";
+        }
+
+        const tail = this.#pending;
+
+        this.#pending = "";
+
+        return this.#redact(tail);
+    }
+
+    wipe(): void {
+        this.#pending = "";
+    }
+}
+
+/**
+ * Per-session streaming PTY sanitizer shared across pre-open `onData`, steady-state output, and
+ * final EOF flush.
+ *
+ * Pipeline order:
+ * 1. Streaming UTF-8 `TextDecoder`
+ * 2. Pre-normalization streaming hidden-value redaction (catches raw secrets containing escapes/CR)
+ * 3. Streaming ANSI/VT escape carry (<= 64 chars) + escape stripping + split CR/LF + control strip
+ * 4. Bounded fail-closed streaming Tailscale check URL scrubbing
+ * 5. Post-normalization streaming hidden-value redaction (catches secrets split by escapes/controls)
+ */
+class TerminalOutputSanitizer {
+    readonly #decoder = new TextDecoder("utf-8", { fatal: false });
+    readonly #rawHidden: StreamingHiddenRedactor;
+    readonly #tailscale = new TailscaleUrlStreamScrubber();
+    readonly #cleanHidden: StreamingHiddenRedactor;
+    #escapeCarry = "";
+    #trailingCr = false;
+    #wiped = false;
+
+    constructor(redact: (text: string) => string, redactSafe?: (text: string) => number) {
+        this.#rawHidden = new StreamingHiddenRedactor(redact, redactSafe);
+        this.#cleanHidden = new StreamingHiddenRedactor(redact, redactSafe);
+    }
+
+    push(bytes: Uint8Array): string {
+        if (this.#wiped || bytes.byteLength === 0) {
+            return "";
+        }
+
+        const decoded = this.#decoder.decode(bytes, { stream: true });
+
+        if (decoded.length === 0) {
+            return "";
+        }
+
+        return this.#pushDecoded(decoded);
+    }
+
+    flush(): string {
+        if (this.#wiped) {
+            return "";
+        }
+
+        const pieces: string[] = [];
+
+        const pushPiece = (chunk: string): void => {
+            if (chunk.length > 0) {
+                pieces.push(chunk);
+            }
+        };
+
+        const decodedTail = this.#decoder.decode();
+
+        if (decodedTail.length > 0) {
+            pushPiece(this.#pushDecoded(decodedTail));
+        }
+
+        const rawTail = this.#rawHidden.flush();
+
+        if (rawTail.length > 0) {
+            pushPiece(this.#pushAfterRawHidden(rawTail));
+        }
+
+        const normalizedTail = this.#flushEscapeNormalizer();
+
+        if (normalizedTail.length > 0) {
+            pushPiece(this.#pushAfterNormalize(normalizedTail));
+        }
+
+        const tailscaleTail = this.#tailscale.flush();
+
+        if (tailscaleTail.length > 0) {
+            pushPiece(this.#cleanHidden.push(tailscaleTail));
+        }
+
+        pushPiece(this.#cleanHidden.flush());
+
+        return pieces.join("");
+    }
+
+    wipe(): void {
+        this.#wiped = true;
+        this.#escapeCarry = "";
+        this.#trailingCr = false;
+        this.#rawHidden.wipe();
+        this.#tailscale.wipe();
+        this.#cleanHidden.wipe();
+
+        try {
+            this.#decoder.decode();
+        } catch {
+            // Ignore decoder reset errors during wipe.
+        }
+    }
+
+    #pushDecoded(decoded: string): string {
+        const afterRawHidden = this.#rawHidden.push(decoded);
+
+        if (afterRawHidden.length === 0) {
+            return "";
+        }
+
+        return this.#pushAfterRawHidden(afterRawHidden);
+    }
+
+    #pushAfterRawHidden(text: string): string {
+        const normalized = this.#pushEscapeNormalizer(text);
+
+        if (normalized.length === 0) {
+            return "";
+        }
+
+        return this.#pushAfterNormalize(normalized);
+    }
+
+    #pushAfterNormalize(text: string): string {
+        const scrubbed = this.#tailscale.push(text);
+
+        if (scrubbed.length === 0) {
+            return "";
+        }
+
+        return this.#cleanHidden.push(scrubbed);
+    }
+
+    #pushEscapeNormalizer(text: string): string {
+        if (text.length === 0) {
+            return "";
+        }
+
+        const combined = `${this.#escapeCarry}${text}`;
+        const { ready, carry } = splitTrailingIncompleteEscape(combined);
+
+        this.#escapeCarry = carry;
+
+        if (ready.length === 0) {
+            return "";
+        }
+
+        return this.#normalizeCompleted(ready, false);
+    }
+
+    #flushEscapeNormalizer(): string {
+        const carry = this.#escapeCarry;
+
+        this.#escapeCarry = "";
+
+        return this.#normalizeCompleted(carry, true);
+    }
+
+    #normalizeCompleted(text: string, flush: boolean): string {
+        let out = text.length === 0 ? "" : text.replace(TERMINAL_ESCAPES, "");
+
+        if (this.#trailingCr) {
+            out = `\r${out}`;
+            this.#trailingCr = false;
+        }
+
+        if (!flush && out.endsWith("\r")) {
+            this.#trailingCr = true;
+            out = out.slice(0, -1);
+        }
+
+        if (out.length === 0) {
+            return "";
+        }
+
+        out = out.replace(/\r\n?/g, "\n");
+        out = out.replace(UNSAFE_TERMINAL_CONTROLS, "");
+
+        return out;
+    }
 }
 
 /**
@@ -623,10 +911,9 @@ interface ActiveTerminalSession {
     readonly cwd: string;
     readonly capabilityBuf: Buffer;
     readonly term: RemoteTerminalHandle;
-    readonly decoder: TextDecoder;
+    readonly sanitizer: TerminalOutputSanitizer;
     readonly buffer: RollingOutputBuffer;
     readonly waiters: Set<() => void>;
-    escapeCarry: string;
     cols: number;
     rows: number;
     ptyActive: boolean;
@@ -645,7 +932,7 @@ interface ActiveTerminalSession {
  * Bounded manager for owner-only remote SSH PTY terminal sessions over `connections.openTerminal`.
  */
 export class RemoteTerminalManager {
-    readonly #runtime: Pick<RemoteMachinesRuntime, "connections" | "redact" | "cleanText">;
+    readonly #runtime: RemoteTerminalRuntime;
     readonly #limits: ResolvedTerminalLimits;
     readonly #sessions = new Map<string, ActiveTerminalSession>();
     readonly #pendingOpens = new Set<PendingOpen>();
@@ -653,10 +940,7 @@ export class RemoteTerminalManager {
     #activeTotal = 0;
     #closed = false;
 
-    constructor(
-        runtime: Pick<RemoteMachinesRuntime, "connections" | "redact" | "cleanText">,
-        limits?: RemoteTerminalLimits,
-    ) {
+    constructor(runtime: RemoteTerminalRuntime, limits?: RemoteTerminalLimits) {
         this.#runtime = runtime;
         this.#limits = resolveLimits(limits);
     }
@@ -783,6 +1067,13 @@ export class RemoteTerminalManager {
             );
         }
 
+        if (this.#runtime.hasBusySession?.(request.machineId) === true) {
+            throw new HttpError(
+                409,
+                "A Pi session or remote command is currently running on this machine. Wait for it or stop it before opening a terminal.",
+            );
+        }
+
         // Reserve slot synchronously before any await so concurrent opens and M5 writes observe it immediately.
         this.#reserveSlot(request.machineId);
 
@@ -798,9 +1089,11 @@ export class RemoteTerminalManager {
         };
 
         const openAbort = new AbortController();
-        const decoder = new TextDecoder("utf-8", { fatal: false });
+        const sanitizer = new TerminalOutputSanitizer(
+            this.#runtime.redact,
+            this.#runtime.redactSafe,
+        );
         const buffer = new RollingOutputBuffer(this.#limits.maxOutputBytes);
-        let escapeCarry = "";
         let session: ActiveTerminalSession | undefined;
         let terminated = false;
         let terminateError: Error | undefined;
@@ -821,14 +1114,9 @@ export class RemoteTerminalManager {
                 return;
             }
 
-            const decoded = `${escapeCarry}${decoder.decode(bytes, { stream: true })}`;
-            const { ready, carry } = splitTrailingIncompleteEscape(decoded);
+            const sanitized = sanitizer.push(bytes);
 
-            escapeCarry = carry;
-
-            if (ready.length > 0) {
-                const sanitized = sanitizeTerminalOutput(ready, this.#runtime.redact);
-
+            if (sanitized.length > 0) {
                 buffer.append(sanitized);
             }
         };
@@ -903,7 +1191,7 @@ export class RemoteTerminalManager {
         } catch (error) {
             cleanupPending();
             buffer.wipe();
-            escapeCarry = "";
+            sanitizer.wipe();
             releaseReservedSlot();
 
             if (terminated) {
@@ -969,7 +1257,7 @@ export class RemoteTerminalManager {
             }
 
             buffer.wipe();
-            escapeCarry = "";
+            sanitizer.wipe();
             releaseReservedSlot();
         };
 
@@ -1020,10 +1308,9 @@ export class RemoteTerminalManager {
             cwd: request.cwd,
             capabilityBuf: Buffer.from(capability, "utf8"),
             term,
-            decoder,
+            sanitizer,
             buffer,
             waiters: new Set(),
-            escapeCarry,
             cols,
             rows,
             ptyActive: true,
@@ -1264,32 +1551,19 @@ export class RemoteTerminalManager {
             return;
         }
 
-        const decoded = `${session.escapeCarry}${session.decoder.decode(bytes, { stream: true })}`;
-        const { ready, carry } = splitTrailingIncompleteEscape(decoded);
+        const sanitized = session.sanitizer.push(bytes);
 
-        session.escapeCarry = carry;
-
-        if (ready.length === 0) {
-            return;
-        }
-
-        const sanitized = sanitizeTerminalOutput(ready, this.#runtime.redact);
-
-        if (session.buffer.append(sanitized)) {
+        if (sanitized.length > 0 && session.buffer.append(sanitized)) {
             this.#wakeWaiters(session);
         }
     }
 
     #flushSessionDecoders(session: ActiveTerminalSession): void {
-        const tail = `${session.escapeCarry}${session.decoder.decode()}`;
+        const sanitized = session.sanitizer.flush();
 
-        session.escapeCarry = "";
-
-        if (tail.length === 0) {
+        if (sanitized.length === 0) {
             return;
         }
-
-        const sanitized = sanitizeTerminalOutput(tail, this.#runtime.redact);
 
         session.buffer.append(sanitized);
     }
@@ -1431,7 +1705,7 @@ export class RemoteTerminalManager {
         session.ptyActive = false;
         this.#clearAllTimers(session);
         session.buffer.wipe();
-        session.escapeCarry = "";
+        session.sanitizer.wipe();
         session.capabilityBuf.fill(0);
         this.#sessions.delete(session.sessionId);
 

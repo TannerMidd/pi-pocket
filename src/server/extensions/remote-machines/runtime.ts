@@ -28,6 +28,7 @@ import type { PocketHost, WebSession, WorkspaceProvider } from "../../host.ts";
 import {
     EnvWorkspaceAccess,
     type WorkspaceAccess,
+    WorkspaceAccessError,
     type WorkspaceWriteCapabilities,
 } from "../../workspace-access.ts";
 import { displayPath, formatAddress, parseAddress } from "./address.ts";
@@ -54,7 +55,7 @@ import type { RemoteTerminalLimits } from "./terminal.ts";
 import { jumpAllowed, routeOf } from "./ssh-config.ts";
 import { detectSshVersion, type SshVersionInfo } from "./ssh-tools.ts";
 import { SerialQueue } from "./store.ts";
-import { cleanRemoteText, createRedactor } from "./text.ts";
+import { cleanRemoteText, createRedactor, createRedactorSafe } from "./text.ts";
 
 /** Characters refused in remote canonical paths: `INVISIBLE_CLASS` (controls, bidi, zero-width, etc.) and Unicode line/paragraph separators. */
 const DISALLOWED_PATH_CHARS = new RegExp(`[${INVISIBLE_CLASS}\\u2028\\u2029<>]`, "u");
@@ -128,6 +129,7 @@ export interface RemoteMachinesRuntime {
     routeOf(id: string): string[];
     cleanText(text: string): string;
     redact(text: string): string;
+    redactSafe?(text: string): number;
     machineLog(id: string): string[];
     rememberUser(actor: AuditActor): void;
     resolveActor(personId: string | undefined): AuditActor | undefined;
@@ -174,11 +176,17 @@ export interface RemoteMachinesRuntime {
     terminateMcp(machineId?: string, serverId?: string, reason?: string): void;
     /** Record whether a conversation is currently running a Pi turn (for conservative busy checks). */
     setConversationBusy(conversationId: number, busy: boolean): void;
-    /** True when any tracked Pi session turn or remote bash execution is currently active on `machineId`. */
+    /** True when any tracked Pi session turn, remote bash execution, or M5 workspace write is currently active on `machineId`. */
     hasBusySession(machineId: string): boolean;
+    /**
+     * Synchronously reserve terminal open admission on `machineId` when no Pi session, bash tool,
+     * or M5 workspace mutation is active. Returns a release callback (invoked after `open()`
+     * settles), or `undefined` when `machineId` is busy or closed.
+     */
+    tryBeginTerminalOpen(machineId: string): (() => void) | undefined;
     /** Register a synchronous check for whether a human terminal is currently open on `machineId`. */
     setTerminalActiveCheck(check: (machineId: string) => boolean): void;
-    /** Bump workspace generation when a human terminal opens or closes so pending M5 writes invalidate. */
+    /** Bump per-machine workspace generation when a human terminal opens or closes so pending M5 writes invalidate. */
     notifyTerminalStateChanged(machineId: string): void;
     sshVersion(): Promise<SshVersionInfo>;
     sync(): void;
@@ -402,6 +410,7 @@ export function createRemoteMachinesRuntime(
             Pick<
                 PocketHost,
                 | "redactHidden"
+                | "redactHiddenSafe"
                 | "notice"
                 | "roleOf"
                 | "cwdOf"
@@ -429,6 +438,7 @@ export function createRemoteMachinesRuntime(
     const knownHostsCache = new KnownHostsCache(knownHostsFile);
     const trustQueue = new SerialQueue(`${registry.file}#trust-commit`);
     const redact = createRedactor(host);
+    const redactSafe = createRedactorSafe(host);
     const cleanText = (text: string): string => cleanRemoteText(text, redact);
 
     let connections: MachineConnections | undefined;
@@ -442,6 +452,9 @@ export function createRemoteMachinesRuntime(
         { machineId: string; archived: boolean; updatedAt: number }
     >();
     const busyConversations = new Set<number>();
+    const activeWorkspaceWrites = new Map<string, number>();
+    const pendingTerminalOpens = new Map<string, number>();
+    const terminalGenerations = new Map<string, number>();
     let terminalActiveCheck: (machineId: string) => boolean = () => false;
     let lastFileStamp: string | undefined;
     let lastKnownHostsStamp: string | undefined;
@@ -693,7 +706,15 @@ export function createRemoteMachinesRuntime(
         }
     };
 
+    const hasActiveTerminal = (machineId: string): boolean => {
+        return (pendingTerminalOpens.get(machineId) ?? 0) > 0 || terminalActiveCheck(machineId);
+    };
+
     const hasBusySession = (machineId: string): boolean => {
+        if ((activeWorkspaceWrites.get(machineId) ?? 0) > 0) {
+            return true;
+        }
+
         if (execTracker.hasActive(machineId)) {
             return true;
         }
@@ -722,8 +743,81 @@ export function createRemoteMachinesRuntime(
     };
 
     const notifyTerminalStateChanged = (machineId: string): void => {
-        stateGeneration += 1;
+        terminalGenerations.set(machineId, (terminalGenerations.get(machineId) ?? 0) + 1);
         bumpMachineGeneration(machineId);
+    };
+
+    const acquireWorkspaceWrite = (machineId: string): (() => void) => {
+        if (closed) {
+            throw new WorkspaceAccessError("unavailable", "Remote workspace is unavailable.");
+        }
+
+        syncIfChanged(true);
+
+        if (availabilityProblem(machineId) !== undefined) {
+            throw new WorkspaceAccessError("unavailable", "Remote workspace is unavailable.");
+        }
+
+        if (hasActiveTerminal(machineId)) {
+            throw new WorkspaceAccessError(
+                "conflict",
+                "A human terminal is currently open on this remote machine. Close it before making remote workspace changes.",
+            );
+        }
+
+        activeWorkspaceWrites.set(machineId, (activeWorkspaceWrites.get(machineId) ?? 0) + 1);
+
+        let released = false;
+
+        return () => {
+            if (released) {
+                return;
+            }
+
+            released = true;
+            const next = (activeWorkspaceWrites.get(machineId) ?? 1) - 1;
+
+            if (next <= 0) {
+                activeWorkspaceWrites.delete(machineId);
+            } else {
+                activeWorkspaceWrites.set(machineId, next);
+            }
+        };
+    };
+
+    const tryBeginTerminalOpen = (machineId: string): (() => void) | undefined => {
+        if (closed || hasBusySession(machineId)) {
+            return undefined;
+        }
+
+        const wasActive = hasActiveTerminal(machineId);
+
+        pendingTerminalOpens.set(machineId, (pendingTerminalOpens.get(machineId) ?? 0) + 1);
+
+        if (!wasActive) {
+            notifyTerminalStateChanged(machineId);
+        }
+
+        let released = false;
+
+        return () => {
+            if (released) {
+                return;
+            }
+
+            released = true;
+            const next = (pendingTerminalOpens.get(machineId) ?? 1) - 1;
+
+            if (next <= 0) {
+                pendingTerminalOpens.delete(machineId);
+            } else {
+                pendingTerminalOpens.set(machineId, next);
+            }
+
+            if (!closed && !hasActiveTerminal(machineId)) {
+                notifyTerminalStateChanged(machineId);
+            }
+        };
     };
 
     const postMachineActivity = async (
@@ -1372,6 +1466,8 @@ export function createRemoteMachinesRuntime(
         unsubscribeFile();
         execTracker.close(flushExecFallbacks);
         connections?.close(undefined, "closed by the app");
+        activeWorkspaceWrites.clear();
+        pendingTerminalOpens.clear();
         machineLogs.clear();
     };
 
@@ -1588,7 +1684,7 @@ export function createRemoteMachinesRuntime(
             const generation = (): number => {
                 syncIfChanged(true);
 
-                return stateGeneration;
+                return stateGeneration + (terminalGenerations.get(parsed.id) ?? 0);
             };
 
             const platform = machine.platform?.platform;
@@ -1642,6 +1738,7 @@ export function createRemoteMachinesRuntime(
                     switchLocalBranch: true,
                     uploadFile: true,
                 },
+                acquireWriteGate: () => acquireWorkspaceWrite(parsed.id),
                 onWriteAudit: (event) => {
                     void audit.record({
                         kind: "exec",
@@ -1690,9 +1787,9 @@ export function createRemoteMachinesRuntime(
                 return undefined;
             }
 
-            // Conservatively withhold M5 remote workspace writes while a human terminal is open on
-            // this machine so a terminal that `cd`s into a shared folder cannot race M5 mutations.
-            if (terminalActiveCheck(parsed.id)) {
+            // Conservatively withhold M5 remote workspace writes while a human terminal is open or
+            // opening on this machine so a terminal that `cd`s into a shared folder cannot race M5 mutations.
+            if (hasActiveTerminal(parsed.id)) {
                 return undefined;
             }
 
@@ -1738,7 +1835,9 @@ export function createRemoteMachinesRuntime(
                 return undefined;
             }
 
-            return `${runtimeNonce}:${parsed.id}:${stateGeneration}`;
+            const termGen = terminalGenerations.get(parsed.id) ?? 0;
+
+            return `${runtimeNonce}:${parsed.id}:${stateGeneration}:${termGen}`;
         },
 
         shutdown(): void {
@@ -1774,6 +1873,7 @@ export function createRemoteMachinesRuntime(
         routeOf: routeOfId,
         cleanText,
         redact,
+        ...(redactSafe === undefined ? {} : { redactSafe }),
         machineLog,
         rememberUser,
         resolveActor,
@@ -1811,6 +1911,7 @@ export function createRemoteMachinesRuntime(
         terminateMcp,
         setConversationBusy,
         hasBusySession,
+        tryBeginTerminalOpen,
         setTerminalActiveCheck,
         notifyTerminalStateChanged,
         sshVersion: () => {
