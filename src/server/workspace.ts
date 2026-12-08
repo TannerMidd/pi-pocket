@@ -42,12 +42,15 @@ import type { ClientEntry } from "./projection.ts";
 import {
     isInsidePosixRoot,
     isPortableSecretPath,
+    REMOTE_UPLOAD_MAX_BYTES,
+    REMOTE_UPLOAD_MAX_CHUNKS,
     type WorkspaceAccess,
     WorkspaceAccessError,
     type WorkspaceGitRevertPin,
     type WorkspaceGitRevertPreflight,
     type WorkspaceGitSwitchBranchPin,
     type WorkspaceGitSwitchBranchPreflight,
+    type WorkspaceRemoteUploadResult,
     type WorkspaceWriteCapabilities,
 } from "./workspace-access.ts";
 
@@ -86,6 +89,7 @@ export type RemoteWorkspaceReadCapabilities = {
 export type RemoteWorkspaceWriteCapabilities = {
     readonly revertChange: boolean;
     readonly switchLocalBranch: boolean;
+    readonly uploadFile: boolean;
     readonly generation: string;
 };
 
@@ -109,7 +113,9 @@ export type RemoteSwitchBranchPreflight = Omit<WorkspaceGitSwitchBranchPreflight
 
 const VALID_REVERT_KINDS = new Set(["modified", "deleted"]);
 const REMOTE_MUTATION_IN_FLIGHT_MESSAGE =
-    "A remote Git change is already in progress here: wait for it to finish first.";
+    "A remote workspace change is already in progress here: wait for it to finish first.";
+/** Maximum concurrent explicit remote file uploads allowed across all sessions at once. */
+const MAX_CONCURRENT_REMOTE_UPLOADS = 2;
 
 function isShortString(value: unknown, maxLength: number): value is string {
     return typeof value === "string" && value.length > 0 && value.length <= maxLength;
@@ -250,7 +256,7 @@ export interface RemoteReadFence {
 
 function mapWorkspaceAccessError(
     error: unknown,
-    operation: "list" | "view" | "changes" | "diff" | "branches" | "revert" | "switch",
+    operation: "list" | "view" | "changes" | "diff" | "branches" | "revert" | "switch" | "upload",
 ): HttpError {
     if (error instanceof HttpError) {
         return error;
@@ -261,24 +267,33 @@ function mapWorkspaceAccessError(
             case "unsupported_platform":
                 return new HttpError(
                     400,
-                    operation === "revert" || operation === "switch"
-                        ? "Remote workspace mutations are not supported for this remote platform."
-                        : "Read-only workspace access is not supported for this remote platform.",
+                    operation === "upload"
+                        ? "Remote file upload is not supported for this remote platform."
+                        : operation === "revert" || operation === "switch"
+                          ? "Remote workspace mutations are not supported for this remote platform."
+                          : "Read-only workspace access is not supported for this remote platform.",
                 );
             case "unsupported_operation":
                 return new HttpError(
                     409,
-                    error.message || "That remote workspace operation is not supported here.",
+                    operation === "upload"
+                        ? "Remote file upload is not supported on this remote workspace."
+                        : error.message || "That remote workspace operation is not supported here.",
                 );
             case "stale":
                 return new HttpError(
                     409,
-                    error.message || "The remote workspace changed. Refresh and confirm again.",
+                    operation === "upload"
+                        ? "The remote workspace changed. Refresh and confirm again."
+                        : error.message ||
+                              "The remote workspace changed. Refresh and confirm again.",
                 );
             case "conflict":
                 return new HttpError(
                     409,
-                    error.message || "That remote Git change was refused due to a conflict.",
+                    operation === "upload"
+                        ? "That remote file upload was refused due to a destination or directory conflict."
+                        : error.message || "That remote Git change was refused due to a conflict.",
                 );
             case "invalid_path":
                 return new HttpError(
@@ -310,13 +325,23 @@ function mapWorkspaceAccessError(
             case "not_repository":
                 return new HttpError(404, "This session's folder is not in a git repository.");
             case "limit_exceeded":
-                return new HttpError(409, "The remote workspace response exceeded safety limits.");
+                return new HttpError(
+                    operation === "upload" ? 413 : 409,
+                    operation === "upload"
+                        ? "File exceeds the 10 MB remote upload limit."
+                        : "The remote workspace response exceeded safety limits.",
+                );
             case "git_unsafe":
                 return new HttpError(409, "Remote Git inspection was refused for safety.");
             case "timeout":
                 return new HttpError(504, "The remote workspace operation timed out.");
             case "aborted":
                 return new HttpError(409, "The remote workspace operation was cancelled.");
+            case "unknown_outcome":
+                return new HttpError(
+                    503,
+                    "Connection dropped while publishing the file. Outcome is unknown: do not retry automatically; refresh Files to check the session upload folder first.",
+                );
             case "unavailable":
                 return new HttpError(503, "The remote workspace is currently unavailable.");
         }
@@ -474,6 +499,7 @@ export class Workspace {
      */
     readonly #remoteMutationsBySession = new Set<ConversationId>();
     readonly #remoteMutationsByCwd = new Set<string>();
+    #remoteUploadsInFlight = 0;
 
     /** Whether a remote Git mutation is currently running on `id` or its remote workspace `cwd`. */
     hasRemoteMutationInFlight(id: ConversationId): boolean {
@@ -812,21 +838,25 @@ export class Workspace {
         );
     }
 
-    /** Refuse remote Git mutations while Pi, compaction, or a `!` shell command is running. */
-    #assertRemoteIdle(id: ConversationId, action: "revert" | "switch"): void {
+    /** Refuse remote workspace mutations while Pi, compaction, or a `!` shell command is running. */
+    #assertRemoteIdle(id: ConversationId, action: "revert" | "switch" | "upload"): void {
         if (this.#app.isBusy(id)) {
             throw new HttpError(
                 409,
                 action === "revert"
                     ? "Pi is working here: wait for it, or stop it, before undoing a file."
-                    : "Pi is working here: wait for it, or stop it, before switching branches.",
+                    : action === "switch"
+                      ? "Pi is working here: wait for it, or stop it, before switching branches."
+                      : "Pi is working here: wait for it, or stop it, before uploading a file to the remote machine.",
             );
         }
 
         if (this.#app.isCompacting(id)) {
             throw new HttpError(
                 409,
-                "This session is compacting: wait for it to finish before making remote Git changes.",
+                action === "upload"
+                    ? "This session is compacting: wait for it to finish before uploading a file to the remote machine."
+                    : "This session is compacting: wait for it to finish before making remote Git changes.",
             );
         }
 
@@ -835,21 +865,23 @@ export class Workspace {
                 409,
                 action === "revert"
                     ? "A shell command is running here: wait for it, or stop it, before undoing a file."
-                    : "A shell command is running here: wait for it, or stop it, before switching branches.",
+                    : action === "switch"
+                      ? "A shell command is running here: wait for it, or stop it, before switching branches."
+                      : "A shell command is running here: wait for it, or stop it, before uploading a file to the remote machine.",
             );
         }
     }
 
     /**
-     * Gate a scoped remote Git write (`revertChange` or `switchLocalBranch`) fail-closed to:
-     * live unscoped owner, non-peer session, trusted opted-in provider/machine, supported POSIX
+     * Gate a scoped remote write (`revertChange`, `switchLocalBranch`, or `uploadFile`) fail-closed
+     * to: live unscoped owner, non-peer session, trusted opted-in provider/machine, supported POSIX
      * workspace, current driver, and idle session.
      */
     async #requireRemoteWrite(
         id: ConversationId,
         user: User,
         operation: keyof WorkspaceWriteCapabilities,
-        action: "revert" | "switch",
+        action: "revert" | "switch" | "upload",
     ): Promise<RemoteReadFence> {
         const { cwd, liveUser } = this.#assertRemoteReadAuthorized(id, user);
 
@@ -871,7 +903,9 @@ export class Workspace {
 
             throw new HttpError(
                 400,
-                "Remote workspace mutations are not supported for this remote platform.",
+                action === "upload"
+                    ? "Remote file upload is not supported for this remote platform."
+                    : "Remote workspace mutations are not supported for this remote platform.",
             );
         }
 
@@ -882,7 +916,9 @@ export class Workspace {
                 400,
                 operation === "revertChange"
                     ? "Remote file revert is not enabled for this workspace provider."
-                    : "Remote branch switching is not enabled for this workspace provider.",
+                    : operation === "switchLocalBranch"
+                      ? "Remote branch switching is not enabled for this workspace provider."
+                      : "Remote file upload is not enabled for this workspace provider.",
             );
         }
 
@@ -898,13 +934,16 @@ export class Workspace {
                     typeof fence.access.gitRevertChange !== "function")) ||
             (operation === "switchLocalBranch" &&
                 (typeof fence.access.gitSwitchBranchPreflight !== "function" ||
-                    typeof fence.access.gitSwitchLocalBranch !== "function"))
+                    typeof fence.access.gitSwitchLocalBranch !== "function")) ||
+            (operation === "uploadFile" && typeof fence.access.uploadSessionFile !== "function")
         ) {
             throw new HttpError(
                 400,
                 operation === "revertChange"
                     ? "Remote file revert is not enabled for this workspace provider."
-                    : "Remote branch switching is not enabled for this workspace provider.",
+                    : operation === "switchLocalBranch"
+                      ? "Remote branch switching is not enabled for this workspace provider."
+                      : "Remote file upload is not enabled for this workspace provider.",
             );
         }
 
@@ -933,12 +972,236 @@ export class Workspace {
 
         const revertChange = caps.revertChange === true;
         const switchLocalBranch = caps.switchLocalBranch === true;
+        const uploadFile = caps.uploadFile === true;
 
-        if (!revertChange && !switchLocalBranch) {
+        if (!revertChange && !switchLocalBranch && !uploadFile) {
             return undefined;
         }
 
-        return { revertChange, switchLocalBranch, generation };
+        return { revertChange, switchLocalBranch, uploadFile, generation };
+    }
+
+    /**
+     * Explicit owner-only file upload into this session's private remote upload folder beneath the
+     * canonical remote cwd (`.pi-pocket-uploads/session-<id>/<serverGeneratedName>`).
+     *
+     * Enforces live unscoped owner, non-peer session, trusted POSIX SSH identity/generation,
+     * current driver, idle session, content-length ceiling, and concurrency/mutation locks BEFORE
+     * reading a single byte from `bytes`, and rechecks live authority/idle/generation again before
+     * publishing on the remote. Never touches `IssuedUploadsDoc`, local upload storage, or model
+     * inputs.
+     */
+    async uploadRemoteFile(
+        id: ConversationId,
+        user: User,
+        request: {
+            readonly confirm: boolean;
+            readonly expectedCwd: string;
+            readonly expectedGeneration: string;
+            readonly originalName: string;
+            readonly contentLength?: number;
+            readonly bytes: AsyncIterable<Uint8Array> | Uint8Array;
+            readonly signal?: AbortSignal;
+            readonly timeoutMs?: number;
+        },
+    ): Promise<WorkspaceRemoteUploadResult> {
+        const cwd = this.#app.cwdOf(id);
+
+        if (this.#app.workspaceScheme(cwd) === undefined) {
+            throw new HttpError(400, "Remote file upload is only available for remote workspaces.");
+        }
+
+        if (request.confirm !== true) {
+            throw new HttpError(400, "Remote file upload requires explicit confirmation.");
+        }
+
+        // Synchronous fail-closed prechecks BEFORE acquiring per-session or global slots, awaiting
+        // driver checks, reading request body bytes, or touching the remote provider.
+        const { cwd: authorizedCwd, liveUser } = this.#assertRemoteReadAuthorized(id, user);
+
+        if (authorizedCwd !== cwd) {
+            this.#invalidateRemoteCaches(cwd);
+
+            throw new HttpError(409, REMOTE_WORKSPACE_UNAVAILABLE_MESSAGE);
+        }
+
+        if (!this.#app.hasWorkspaceAccessProvider(cwd)) {
+            throw new HttpError(
+                400,
+                "Local file and Git operations are not available for remote workspaces.",
+            );
+        }
+
+        if (this.#app.workspaceUnavailable(cwd) !== undefined) {
+            this.#invalidateRemoteCaches(cwd);
+
+            throw new HttpError(409, REMOTE_WORKSPACE_UNAVAILABLE_MESSAGE);
+        }
+
+        if (this.#isKnownUnsupportedRemotePlatform(cwd)) {
+            this.#invalidateRemoteCaches(cwd);
+
+            throw new HttpError(
+                400,
+                "Remote file upload is not supported for this remote platform.",
+            );
+        }
+
+        if (this.#app.workspaceWriteCapabilities(cwd)?.uploadFile !== true) {
+            throw new HttpError(
+                400,
+                "Remote file upload is not enabled for this workspace provider.",
+            );
+        }
+
+        if (!isShortString(request.expectedCwd, 2048) || request.expectedCwd !== cwd) {
+            this.#invalidateRemoteCaches(cwd);
+
+            throw new HttpError(
+                409,
+                "This session moved to a different folder. Refresh and confirm again.",
+            );
+        }
+
+        const initialGeneration = this.#app.workspaceGeneration(cwd);
+
+        if (
+            initialGeneration === undefined ||
+            !isShortString(request.expectedGeneration, 256) ||
+            request.expectedGeneration !== initialGeneration
+        ) {
+            this.#invalidateRemoteCaches(cwd);
+
+            throw new HttpError(
+                409,
+                "The remote machine configuration or trust state changed. Refresh and confirm again.",
+            );
+        }
+
+        if (
+            request.contentLength !== undefined &&
+            Number.isFinite(request.contentLength) &&
+            request.contentLength > REMOTE_UPLOAD_MAX_BYTES
+        ) {
+            throw new HttpError(413, "Files uploaded to a remote session can be up to 10 MB.");
+        }
+
+        this.#assertRemoteIdle(id, "upload");
+
+        // Acquire per-session/cwd exclusion AND global upload concurrency slot synchronously with
+        // ZERO awaits between check and increment, releasing both in `finally` on every exit path.
+        return this.#withRemoteMutationLock(id, cwd, async () => {
+            if (this.#remoteUploadsInFlight >= MAX_CONCURRENT_REMOTE_UPLOADS) {
+                throw new HttpError(
+                    503,
+                    "Too many remote file uploads are in progress. Try again in a moment.",
+                );
+            }
+
+            this.#remoteUploadsInFlight += 1;
+
+            let fence: RemoteReadFence | undefined;
+
+            try {
+                await this.#app.requireDriver(id, liveUser);
+                this.#assertRemoteIdle(id, "upload");
+
+                fence = this.#requireRemoteRead(id, user);
+
+                if (fence.cwd !== request.expectedCwd) {
+                    this.#invalidateRemoteCaches(fence.cwd);
+
+                    throw new HttpError(
+                        409,
+                        "This session moved to a different folder. Refresh and confirm again.",
+                    );
+                }
+
+                if (fence.generation !== request.expectedGeneration) {
+                    this.#invalidateRemoteCaches(fence.cwd);
+
+                    throw new HttpError(
+                        409,
+                        "The remote machine configuration or trust state changed. Refresh and confirm again.",
+                    );
+                }
+
+                if (
+                    this.#app.workspaceWriteCapabilities(fence.cwd)?.uploadFile !== true ||
+                    fence.access.writeCapabilities?.uploadFile !== true ||
+                    typeof fence.access.uploadSessionFile !== "function"
+                ) {
+                    throw new HttpError(
+                        400,
+                        "Remote file upload is not enabled for this workspace provider.",
+                    );
+                }
+
+                const assertUploadCurrent = (): void => {
+                    fence!.assertCurrent();
+
+                    if (this.#app.workspaceWriteCapabilities(fence!.cwd)?.uploadFile !== true) {
+                        this.#invalidateRemoteCaches(fence!.cwd);
+
+                        throw new HttpError(409, REMOTE_WORKSPACE_UNAVAILABLE_MESSAGE);
+                    }
+                };
+
+                const uploadOptions =
+                    request.signal === undefined && request.timeoutMs === undefined
+                        ? undefined
+                        : {
+                              ...(request.signal === undefined ? {} : { signal: request.signal }),
+                              ...(request.timeoutMs === undefined
+                                  ? {}
+                                  : { timeoutMs: request.timeoutMs }),
+                          };
+
+                const result = await fence.access.uploadSessionFile(
+                    {
+                        sessionId: Number(id),
+                        originalName: request.originalName,
+                        bytes: request.bytes,
+                        maxBytes: REMOTE_UPLOAD_MAX_BYTES,
+                        maxChunks: REMOTE_UPLOAD_MAX_CHUNKS,
+                        beforePublish: () => {
+                            assertUploadCurrent();
+                            this.#assertRemoteIdle(id, "upload");
+                        },
+                    },
+                    uploadOptions,
+                );
+
+                // Delivery-time gate: recheck live owner authority, session location, capability,
+                // availability, and generation before returning completed upload metadata.
+                assertUploadCurrent();
+
+                return result;
+            } catch (error) {
+                if (error instanceof HttpError) {
+                    throw error;
+                }
+
+                if (fence !== undefined) {
+                    fence.assertCurrent();
+
+                    if (this.#app.workspaceWriteCapabilities(fence.cwd)?.uploadFile !== true) {
+                        this.#invalidateRemoteCaches(fence.cwd);
+
+                        throw new HttpError(409, REMOTE_WORKSPACE_UNAVAILABLE_MESSAGE);
+                    }
+                }
+
+                throw mapWorkspaceAccessError(error, "upload");
+            } finally {
+                this.#remoteUploadsInFlight -= 1;
+
+                if (fence !== undefined) {
+                    this.#invalidateRemoteCaches(fence.cwd);
+                    this.#forgetChanges(id);
+                }
+            }
+        });
     }
 
     #isKnownUnsupportedRemotePlatform(cwd: string): boolean {

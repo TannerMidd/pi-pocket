@@ -41,7 +41,7 @@
  *   `onOutput` byte/time enforcement that aborts and kills the remote subprocess immediately rather
  *   than tail-truncating after buffering unbounded output.
  */
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { posix } from "node:path";
 import {
     awaitWithContext,
@@ -123,6 +123,24 @@ const MAX_STAT_STDOUT_BYTES = 512;
 const MAX_STAT_STDERR_BYTES = 4096;
 const POSIX_S_IFMT = 0o170000;
 const POSIX_S_IFDIR = 0o040000;
+const POSIX_S_IFREG = 0o100000;
+const POSIX_PERM_MASK = 0o7777;
+
+/** Fixed base directory name beneath canonical remote cwd for explicit owner-only session uploads. */
+export const REMOTE_UPLOAD_BASE_DIR = ".pi-pocket-uploads";
+/** Hard upper bound on a single explicit remote session file upload (10 MiB). */
+export const REMOTE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
+/** Hard upper bound on streamed chunks per explicit remote session file upload. */
+export const REMOTE_UPLOAD_MAX_CHUNKS = 4_096;
+/** Hard upper bound on total wall-clock time for one explicit remote session file upload. */
+export const REMOTE_UPLOAD_TIMEOUT_MS = 60_000;
+const UPLOAD_HASH_CHUNK_BYTES = 256 * 1024;
+const UPLOAD_CLEANUP_TIMEOUT_MS = 5_000;
+const MAX_ID_STDOUT_BYTES = 64;
+const MAX_UPLOAD_STAT_STDOUT_BYTES = 1_024;
+const MAX_UPLOAD_HELPER_OUTPUT_BYTES = 4_096;
+const UPLOAD_LABEL_UNSAFE_CHARS = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
+const SAFE_SERVER_UPLOAD_FILENAME = /^[a-z0-9][A-Za-z0-9._-]{0,119}$/;
 /** Maximum size of a tracked file hashed for exact remote revert identity (2 MiB). */
 const MAX_REVERT_HASH_BYTES = 2 * 1024 * 1024;
 /** Chunk size when hashing a file through `openBinaryReader` (256 KiB). */
@@ -237,6 +255,7 @@ export type WorkspaceAccessErrorCode =
     | "timeout"
     | "aborted"
     | "git_unsafe"
+    | "unknown_outcome"
     | "unavailable";
 
 /** Structured error thrown by `WorkspaceAccess` implementations. */
@@ -350,6 +369,7 @@ export type WorkspaceGitBranches = Branches;
 export interface WorkspaceWriteCapabilities {
     readonly revertChange?: boolean;
     readonly switchLocalBranch?: boolean;
+    readonly uploadFile?: boolean;
 }
 
 /** Pinned remote repository + tracked file identity carried from preflight to revert dispatch. */
@@ -427,9 +447,47 @@ export interface WorkspaceGitSwitchBranchResult {
     readonly head: WorkspaceGitHead;
 }
 
-/** Audit event emitted only when a mutating remote Git operation is dispatched. */
+/** Request passed to `WorkspaceAccess.uploadSessionFile` for explicit owner-only remote uploads. */
+export interface WorkspaceRemoteUploadRequest {
+    /** Positive integer session id scoping the fixed private subfolder beneath canonical remote cwd. */
+    readonly sessionId: number;
+    /** Untrusted client filename; sanitized to display text / optional safe extension only. */
+    readonly originalName: string;
+    /** Bounded raw upload bytes (Uint8Array or async chunk iterable). */
+    readonly bytes: AsyncIterable<Uint8Array> | Uint8Array;
+    /** Optional max byte bound (clamped to `REMOTE_UPLOAD_MAX_BYTES`). */
+    readonly maxBytes?: number;
+    /** Optional max chunk count bound (clamped to `REMOTE_UPLOAD_MAX_CHUNKS`). */
+    readonly maxChunks?: number;
+    /** Synchronous authority/generation/idle recheck run early, after body read, and right before publication. */
+    readonly beforePublish?: () => void;
+}
+
+/** Optional timing and cancellation controls for `WorkspaceAccess.uploadSessionFile`. */
+export interface WorkspaceRemoteUploadOptions {
+    readonly timeoutMs?: number;
+    readonly signal?: AbortSignal;
+}
+
+/** Non-secret metadata returned after verified no-clobber publication of a remote session upload. */
+export interface WorkspaceRemoteUploadResult {
+    /** Session-relative POSIX path beneath canonical remote cwd. */
+    readonly relativePath: string;
+    /** Session-relative private upload folder (`.pi-pocket-uploads/session-<id>`). */
+    readonly folder: string;
+    /** Server-generated unique filename inside the private session folder. */
+    readonly fileName: string;
+    /** Sanitized single-line display label derived from the untrusted client filename. */
+    readonly originalLabel: string;
+    /** Exact byte length received and verified on the published remote file. */
+    readonly size: number;
+    /** Lowercase hex SHA-256 digest computed from received bytes and verified on the remote file. */
+    readonly sha256: string;
+}
+
+/** Audit event emitted only when a mutating remote operation is dispatched. */
 export interface WorkspaceWriteAuditEvent {
-    readonly operation: "git-revert" | "git-switch-branch";
+    readonly operation: "git-revert" | "git-switch-branch" | "upload-file";
     readonly subject: string;
     readonly ok: boolean;
     readonly detail?: string;
@@ -470,6 +528,10 @@ export interface WorkspaceAccess {
         request: WorkspaceGitSwitchBranchRequest,
         options?: WorkspaceGitOptions,
     ): Promise<WorkspaceGitSwitchBranchResult>;
+    uploadSessionFile?(
+        request: WorkspaceRemoteUploadRequest,
+        options?: WorkspaceRemoteUploadOptions,
+    ): Promise<WorkspaceRemoteUploadResult>;
 }
 
 export interface EnvWorkspaceAccessOptions {
@@ -488,6 +550,8 @@ export interface EnvWorkspaceAccessOptions {
     readonly allowWrites?: WorkspaceWriteCapabilities;
     /** Optional audit hook called only when an actual remote write primitive is dispatched. */
     readonly onWriteAudit?: (event: WorkspaceWriteAuditEvent) => void;
+    /** Internal-only deterministic server filename generator override for collision tests. */
+    readonly uploadNameGenerator?: (originalName: string) => string;
 }
 
 /** Runtime shape guard for untrusted provider `workspaceAccess(cwd)` return values. */
@@ -922,6 +986,140 @@ async function runInScope<T>(promise: Promise<T>, scope: DeadlineScope): Promise
     }
 }
 
+async function readBoundedUploadBytes(
+    bytes: AsyncIterable<Uint8Array> | Uint8Array,
+    maxBytes: number,
+    maxChunks: number,
+    scope: DeadlineScope,
+): Promise<{
+    readonly payload: Buffer;
+    readonly totalBytes: number;
+    readonly sha256: string;
+}> {
+    throwIfStopped(scope);
+
+    const hash = createHash("sha256");
+
+    if (bytes instanceof Uint8Array) {
+        if (bytes.byteLength > maxBytes) {
+            throw new WorkspaceAccessError(
+                "limit_exceeded",
+                "File exceeds the 10 MB remote upload limit.",
+            );
+        }
+
+        const part = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+        hash.update(part);
+
+        return {
+            payload: part,
+            totalBytes: part.byteLength,
+            sha256: hash.digest("hex"),
+        };
+    }
+
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    let chunkCount = 0;
+    let finishedNormally = false;
+    let onAbort: (() => void) | undefined;
+    const stopPromise = new Promise<never>((_resolve, reject) => {
+        const fail = () => {
+            reject(
+                scope.isTimedOut()
+                    ? new WorkspaceAccessError("timeout", "Remote workspace operation timed out.")
+                    : new WorkspaceAccessError(
+                          "aborted",
+                          "Remote workspace operation was aborted.",
+                      ),
+            );
+        };
+
+        if (scope.signal.aborted) {
+            fail();
+
+            return;
+        }
+
+        onAbort = fail;
+        scope.signal.addEventListener("abort", fail, { once: true });
+    });
+
+    // Avoid unhandledRejection if the deadline/abort fires after the loop already settled.
+    stopPromise.catch(() => {});
+
+    const iterator = bytes[Symbol.asyncIterator]();
+
+    try {
+        while (true) {
+            throwIfStopped(scope);
+
+            const nextPromise = Promise.resolve().then(() => iterator.next());
+
+            // Avoid unhandledRejection if timeout/abort wins the race before `next()` rejects later.
+            nextPromise.catch(() => {});
+
+            const step = await Promise.race([nextPromise, stopPromise]);
+
+            throwIfStopped(scope);
+
+            if (step.done) {
+                finishedNormally = true;
+                break;
+            }
+
+            chunkCount += 1;
+
+            if (chunkCount > maxChunks) {
+                throw new WorkspaceAccessError(
+                    "limit_exceeded",
+                    "Upload exceeded the maximum chunk count.",
+                );
+            }
+
+            const rawChunk = step.value;
+            const part = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk);
+
+            totalBytes += part.byteLength;
+
+            if (totalBytes > maxBytes) {
+                throw new WorkspaceAccessError(
+                    "limit_exceeded",
+                    "File exceeds the 10 MB remote upload limit.",
+                );
+            }
+
+            if (part.byteLength > 0) {
+                hash.update(part);
+                chunks.push(part);
+            }
+        }
+    } finally {
+        if (onAbort !== undefined) {
+            scope.signal.removeEventListener("abort", onAbort);
+        }
+
+        if (!finishedNormally && typeof iterator.return === "function") {
+            // Trigger immediate best-effort teardown without awaiting indefinitely (a paused async
+            // generator's `return()` only settles once its awaited promise resolves).
+            try {
+                const closing = iterator.return();
+
+                void Promise.resolve(closing).catch(() => {});
+            } catch {
+                // Best-effort teardown only.
+            }
+        }
+    }
+
+    return {
+        payload: chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, totalBytes),
+        totalBytes,
+        sha256: hash.digest("hex"),
+    };
+}
+
 /** Truncate UTF-8 text to at most `maxBytes` bytes without emitting broken trailing surrogates. */
 function truncateUtf8(text: string, maxBytes: number): string {
     if (maxBytes <= 0) {
@@ -1131,6 +1329,281 @@ function physicalStatArgv(
     return undefined;
 }
 
+/** Parsed non-dereferencing (`lstat`) entry metadata from bounded POSIX `stat` output. */
+export interface PhysicalEntryStat {
+    readonly dev: string;
+    readonly ino: string;
+    readonly mode: number;
+    readonly perm: number;
+    readonly uid: number;
+    readonly size: number;
+    readonly nlink: number;
+    readonly isDir: boolean;
+    readonly isFile: boolean;
+}
+
+/**
+ * Parse exact `expectedCount` lines of `<dev>:<ino>:<hexmode>:<uid>:<size>:<nlink>` from a
+ * non-dereferencing POSIX `stat` call. Fails closed (`undefined`) on any malformed or mismatched
+ * line count.
+ */
+export function parsePhysicalEntryStatOutput(
+    stdout: string,
+    expectedCount: number,
+): PhysicalEntryStat[] | undefined {
+    if (expectedCount <= 0 || stdout === "" || stdout.includes("\r") || stdout.includes("\0")) {
+        return undefined;
+    }
+
+    const trimmed = stdout.endsWith("\n") ? stdout.slice(0, -1) : stdout;
+    const lines = trimmed.split("\n");
+
+    if (lines.length !== expectedCount) {
+        return undefined;
+    }
+
+    const entries: PhysicalEntryStat[] = [];
+
+    for (const line of lines) {
+        const match =
+            /^(-?[0-9]{1,20}):([0-9]{1,20}):([0-9a-fA-F]{4,8}):([0-9]{1,12}):([0-9]{1,20}):([0-9]{1,12})$/.exec(
+                line,
+            );
+
+        if (match === null) {
+            return undefined;
+        }
+
+        const dev = match[1]!;
+        const ino = match[2]!;
+        const mode = Number.parseInt(match[3]!, 16);
+        const uid = Number.parseInt(match[4]!, 10);
+        const size = Number.parseInt(match[5]!, 10);
+        const nlink = Number.parseInt(match[6]!, 10);
+
+        if (
+            !Number.isSafeInteger(mode) ||
+            !Number.isSafeInteger(uid) ||
+            uid < 0 ||
+            !Number.isSafeInteger(size) ||
+            size < 0 ||
+            !Number.isSafeInteger(nlink) ||
+            nlink < 0
+        ) {
+            return undefined;
+        }
+
+        const kindBits = mode & POSIX_S_IFMT;
+
+        entries.push({
+            dev,
+            ino,
+            mode,
+            perm: mode & POSIX_PERM_MASK,
+            uid,
+            size,
+            nlink,
+            isDir: kindBits === POSIX_S_IFDIR,
+            isFile: kindBits === POSIX_S_IFREG,
+        });
+    }
+
+    return entries;
+}
+
+/** Fixed non-dereferencing `lstat` argv for one or more POSIX paths (zero shell interpolation). */
+export function physicalEntryStatArgv(
+    platform: string | undefined,
+    paths: readonly string[],
+): readonly string[] | undefined {
+    if (paths.length === 0) {
+        return undefined;
+    }
+
+    const normalized = platform?.trim().toLowerCase();
+
+    if (normalized === "linux" || normalized === "android") {
+        return ["stat", "-c", "%d:%i:%f:%u:%s:%h", "--", ...paths];
+    }
+
+    if (normalized === "darwin") {
+        return ["/usr/bin/stat", "-f", "%d:%i:%Xp:%u:%z:%l", "--", ...paths];
+    }
+
+    return undefined;
+}
+
+/** Fixed argv to query the remote effective POSIX UID. */
+export function posixUidArgv(platform: string | undefined): readonly string[] | undefined {
+    const normalized = platform?.trim().toLowerCase();
+
+    if (normalized === "linux" || normalized === "android") {
+        return ["id", "-u"];
+    }
+
+    if (normalized === "darwin") {
+        return ["/usr/bin/id", "-u"];
+    }
+
+    return undefined;
+}
+
+/** Fixed argv to exclusively create one private `0700` directory (NO `-p`, never follows final symlink). */
+export function posixMkdirPrivateArgv(
+    platform: string | undefined,
+    dirPath: string,
+): readonly string[] | undefined {
+    const normalized = platform?.trim().toLowerCase();
+
+    if (normalized === "linux" || normalized === "android") {
+        return ["mkdir", "-m", "0700", "--", dirPath];
+    }
+
+    if (normalized === "darwin") {
+        return ["/bin/mkdir", "-m", "0700", "--", dirPath];
+    }
+
+    return undefined;
+}
+
+/** Fixed argv to enforce restrictive `0600` mode on a staged regular file. */
+export function posixChmodPrivateFileArgv(
+    platform: string | undefined,
+    filePath: string,
+): readonly string[] | undefined {
+    const normalized = platform?.trim().toLowerCase();
+
+    if (normalized === "linux" || normalized === "android") {
+        return ["chmod", "0600", "--", filePath];
+    }
+
+    if (normalized === "darwin") {
+        return ["/bin/chmod", "0600", "--", filePath];
+    }
+
+    return undefined;
+}
+
+/**
+ * Fixed argv for atomic POSIX no-clobber hard-link publication:
+ * - Linux/Android: `ln -P -T -- <src> <dst>` calls `linkat(..., 0)` and refuses any existing file,
+ *   directory, or symlink (including dangling symlinks and symlinks to directories).
+ * - macOS: `/bin/link <src> <dst>` invokes `link(2)` directly without directory-target expansion.
+ */
+export function noClobberLinkArgv(
+    platform: string | undefined,
+    sourcePath: string,
+    destPath: string,
+): readonly string[] | undefined {
+    const normalized = platform?.trim().toLowerCase();
+
+    if (normalized === "linux" || normalized === "android") {
+        return ["ln", "-P", "-T", "--", sourcePath, destPath];
+    }
+
+    if (normalized === "darwin") {
+        return ["/bin/link", sourcePath, destPath];
+    }
+
+    return undefined;
+}
+
+/** Fixed argv to remove an empty verified staging directory only (`rmdir` never deletes non-empty trees). */
+export function posixRmdirArgv(
+    platform: string | undefined,
+    dirPath: string,
+): readonly string[] | undefined {
+    const normalized = platform?.trim().toLowerCase();
+
+    if (normalized === "linux" || normalized === "android") {
+        return ["rmdir", "--", dirPath];
+    }
+
+    if (normalized === "darwin") {
+        return ["/bin/rmdir", "--", dirPath];
+    }
+
+    return undefined;
+}
+
+/** Fixed session-scoped private relative upload directory beneath canonical remote cwd. */
+export function remoteUploadSessionFolder(sessionId: number): string {
+    if (!Number.isSafeInteger(sessionId) || sessionId <= 0) {
+        throw new WorkspaceAccessError("invalid_path", "Session identifier is invalid.");
+    }
+
+    return `${REMOTE_UPLOAD_BASE_DIR}/session-${sessionId}`;
+}
+
+/**
+ * Convert an untrusted client filename into a sanitized single-line display label only.
+ * Never used as a path segment, command argument, or rule trigger.
+ */
+export function sanitizeUploadLabel(rawName: unknown): string {
+    if (typeof rawName !== "string") {
+        return "upload";
+    }
+
+    const base = rawName.split(/[\\/]/).pop() ?? "";
+    const cleaned = base.replace(UPLOAD_LABEL_UNSAFE_CHARS, "").replace(/\s+/g, " ").trim();
+
+    if (cleaned === "" || cleaned === "." || cleaned === "..") {
+        return "upload";
+    }
+
+    return cleaned.slice(0, 80);
+}
+
+/**
+ * Extract at most one benign ASCII alphanumeric extension (excluding `.env`) from a non-dotfile
+ * untrusted filename; returns `""` for dotfiles, multi-segment tricks, or unsafe extensions.
+ */
+export function safeUploadExtension(rawName: unknown): string {
+    if (typeof rawName !== "string") {
+        return "";
+    }
+
+    const base = (rawName.split(/[\\/]/).pop() ?? "").replace(UPLOAD_LABEL_UNSAFE_CHARS, "").trim();
+
+    if (base === "" || base.startsWith(".")) {
+        return "";
+    }
+
+    const match = /\.([A-Za-z0-9]{1,8})$/.exec(base);
+
+    if (match === null) {
+        return "";
+    }
+
+    const ext = match[1]!.toLowerCase();
+
+    if (ext === "env") {
+        return "";
+    }
+
+    return `.${ext}`;
+}
+
+/**
+ * Generate a strictly server-controlled unique filename inside the session's private upload
+ * folder. Untrusted client filenames never contribute path components, leading dots/dashes, or
+ * arbitrary characters.
+ */
+export function generateRemoteUploadFilename(
+    rawName: unknown,
+    nowMs = Date.now(),
+    randomHex?: string,
+): string {
+    const ts = Math.max(0, Math.floor(nowMs)).toString(36);
+    const token =
+        typeof randomHex === "string" && /^[a-f0-9]{8,32}$/.test(randomHex)
+            ? randomHex
+            : randomBytes(8).toString("hex");
+    const ext = safeUploadExtension(rawName);
+
+    return `upload-${ts}-${token}${ext}`;
+}
+
 function isConflictStatusCode(code: string): boolean {
     return code.includes("U") || code === "AA" || code === "DD";
 }
@@ -1216,8 +1689,13 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
     readonly #checkAvailable: (() => string | undefined) | undefined;
     readonly #generation: (() => number) | undefined;
     readonly #limits: WorkspaceAccessLimits;
-    readonly #allowWrites: Readonly<{ revertChange: boolean; switchLocalBranch: boolean }>;
+    readonly #allowWrites: Readonly<{
+        revertChange: boolean;
+        switchLocalBranch: boolean;
+        uploadFile: boolean;
+    }>;
     readonly #onWriteAudit: ((event: WorkspaceWriteAuditEvent) => void) | undefined;
+    readonly #uploadNameGenerator: ((originalName: string) => string) | undefined;
 
     readonly writeCapabilities: WorkspaceWriteCapabilities;
 
@@ -1231,8 +1709,10 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
         this.#allowWrites = {
             revertChange: options.allowWrites?.revertChange === true,
             switchLocalBranch: options.allowWrites?.switchLocalBranch === true,
+            uploadFile: options.allowWrites?.uploadFile === true,
         };
         this.#onWriteAudit = options.onWriteAudit;
+        this.#uploadNameGenerator = options.uploadNameGenerator;
         this.writeCapabilities = Object.freeze({ ...this.#allowWrites });
     }
 
@@ -4465,6 +4945,1170 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
             throw new WorkspaceAccessError("unavailable", "Remote branch switch failed.");
         } finally {
             scope.dispose();
+        }
+    }
+
+    async #runFixedPosixArgv(
+        cwd: string,
+        argv: readonly string[],
+        options: {
+            readonly maxStdoutBytes: number;
+            readonly maxStderrBytes: number;
+            readonly scope: DeadlineScope;
+        },
+    ): Promise<
+        | {
+              readonly ok: true;
+              readonly exitCode: number;
+              readonly stdout: string;
+              readonly stderr: string;
+          }
+        | {
+              readonly ok: false;
+              readonly reason: "aborted" | "timeout" | "limit_exceeded" | "exec_error";
+          }
+    > {
+        const { maxStdoutBytes, maxStderrBytes, scope } = options;
+
+        if (scope.signal.aborted) {
+            return { ok: false, reason: scope.isTimedOut() ? "timeout" : "aborted" };
+        }
+
+        const remainingMs = scope.remainingMs();
+
+        if (remainingMs <= 0) {
+            return { ok: false, reason: "timeout" };
+        }
+
+        const execController = new AbortController();
+        const onScopeAbort = () => execController.abort();
+
+        scope.signal.addEventListener("abort", onScopeAbort, { once: true });
+
+        const execCtx = withAbortSignal(execController.signal, BACKGROUND_CONTEXT);
+        const stdoutChunks: string[] = [];
+        const stderrChunks: string[] = [];
+        let stdoutBytes = 0;
+        let stderrBytes = 0;
+        let outputExceeded = false;
+
+        try {
+            let result: Awaited<ReturnType<ExecutionEnv["exec"]>>;
+
+            try {
+                result = await awaitWithContext(
+                    this.#env.exec(
+                        argv,
+                        {
+                            cwd,
+                            env: { LC_ALL: "C" },
+                            inheritEnv: true,
+                            timeout: Math.max(0.1, remainingMs / 1000),
+                            onOutput: (text, _ctx, info) => {
+                                if (text === "") {
+                                    return;
+                                }
+
+                                const chunkBytes = Buffer.byteLength(text, "utf8");
+
+                                if (info.stream === "stderr") {
+                                    if (stderrBytes + chunkBytes > maxStderrBytes) {
+                                        outputExceeded = true;
+                                        execController.abort();
+
+                                        throw new OutputLimitSentinel();
+                                    }
+
+                                    stderrChunks.push(text);
+                                    stderrBytes += chunkBytes;
+
+                                    return;
+                                }
+
+                                if (stdoutBytes + chunkBytes > maxStdoutBytes) {
+                                    outputExceeded = true;
+                                    execController.abort();
+
+                                    throw new OutputLimitSentinel();
+                                }
+
+                                stdoutChunks.push(text);
+                                stdoutBytes += chunkBytes;
+                            },
+                        },
+                        execCtx,
+                    ),
+                    execCtx,
+                );
+            } catch {
+                if (outputExceeded) {
+                    return { ok: false, reason: "limit_exceeded" };
+                }
+
+                if (scope.signal.aborted) {
+                    return { ok: false, reason: scope.isTimedOut() ? "timeout" : "aborted" };
+                }
+
+                return { ok: false, reason: "exec_error" };
+            }
+
+            if (outputExceeded) {
+                return { ok: false, reason: "limit_exceeded" };
+            }
+
+            if (!result.ok) {
+                if (result.error.code === "timeout" || scope.isTimedOut()) {
+                    return { ok: false, reason: "timeout" };
+                }
+
+                if (result.error.code === "aborted" || scope.signal.aborted) {
+                    return { ok: false, reason: "aborted" };
+                }
+
+                return { ok: false, reason: "exec_error" };
+            }
+
+            return {
+                ok: true,
+                exitCode: result.value.exitCode,
+                stdout: stdoutChunks.join(""),
+                stderr: stderrChunks.join(""),
+            };
+        } finally {
+            scope.signal.removeEventListener("abort", onScopeAbort);
+        }
+    }
+
+    async #readRemoteUid(cwd: string, scope: DeadlineScope): Promise<number> {
+        const argv = posixUidArgv(this.#platform);
+
+        if (argv === undefined) {
+            throw new WorkspaceAccessError(
+                "unsupported_platform",
+                "Remote file upload is only supported on POSIX remotes.",
+            );
+        }
+
+        const res = await this.#runFixedPosixArgv(cwd, argv, {
+            maxStdoutBytes: MAX_ID_STDOUT_BYTES,
+            maxStderrBytes: MAX_UPLOAD_HELPER_OUTPUT_BYTES,
+            scope,
+        });
+
+        if (!res.ok) {
+            if (res.reason === "timeout") {
+                throw new WorkspaceAccessError("timeout", "Remote upload timed out.");
+            }
+
+            if (res.reason === "aborted") {
+                throw new WorkspaceAccessError("aborted", "Remote upload was cancelled.");
+            }
+
+            throw new WorkspaceAccessError(
+                "unsupported_operation",
+                "Could not verify remote account identity.",
+            );
+        }
+
+        if (res.exitCode !== 0 || res.stderr.trim() !== "") {
+            throw new WorkspaceAccessError(
+                "unsupported_operation",
+                "Could not verify remote account identity.",
+            );
+        }
+
+        const trimmed = res.stdout.trim();
+
+        if (!/^[0-9]{1,12}$/.test(trimmed)) {
+            throw new WorkspaceAccessError(
+                "unsupported_operation",
+                "Could not verify remote account identity.",
+            );
+        }
+
+        const uid = Number.parseInt(trimmed, 10);
+
+        if (!Number.isSafeInteger(uid) || uid < 0) {
+            throw new WorkspaceAccessError(
+                "unsupported_operation",
+                "Could not verify remote account identity.",
+            );
+        }
+
+        return uid;
+    }
+
+    async #statPhysicalEntries(
+        cwd: string,
+        paths: readonly string[],
+        scope: DeadlineScope,
+    ): Promise<PhysicalEntryStat[] | undefined> {
+        const argv = physicalEntryStatArgv(this.#platform, paths);
+
+        if (argv === undefined) {
+            return undefined;
+        }
+
+        const res = await this.#runFixedPosixArgv(cwd, argv, {
+            maxStdoutBytes: MAX_UPLOAD_STAT_STDOUT_BYTES,
+            maxStderrBytes: MAX_UPLOAD_HELPER_OUTPUT_BYTES,
+            scope,
+        });
+
+        if (!res.ok) {
+            if (res.reason === "timeout") {
+                throw new WorkspaceAccessError("timeout", "Remote upload timed out.");
+            }
+
+            if (res.reason === "aborted") {
+                throw new WorkspaceAccessError("aborted", "Remote upload was cancelled.");
+            }
+
+            return undefined;
+        }
+
+        if (res.exitCode !== 0 || res.stderr.trim() !== "") {
+            return undefined;
+        }
+
+        return parsePhysicalEntryStatOutput(res.stdout, paths.length);
+    }
+
+    async #ensurePrivateUploadDir(
+        canonicalRoot: string,
+        parent: { readonly path: string; readonly dev: string; readonly ino: string },
+        dirName: string,
+        remoteUid: number,
+        scope: DeadlineScope,
+    ): Promise<{
+        readonly path: string;
+        readonly dev: string;
+        readonly ino: string;
+        readonly created: boolean;
+    }> {
+        const dirPath = posix.join(parent.path, dirName);
+
+        if (!isInsidePosixRoot(canonicalRoot, dirPath)) {
+            throw new WorkspaceAccessError(
+                "invalid_path",
+                "Upload directory escapes the session workspace.",
+            );
+        }
+
+        const mkdirArgv = posixMkdirPrivateArgv(this.#platform, dirPath);
+
+        if (mkdirArgv === undefined) {
+            throw new WorkspaceAccessError(
+                "unsupported_platform",
+                "Remote file upload is only supported on POSIX remotes.",
+            );
+        }
+
+        const info = await awaitWithContext(this.#env.fileInfo(dirPath, scope.ctx), scope.ctx);
+
+        throwIfStopped(scope);
+
+        let created = false;
+
+        if (!info.ok) {
+            if (info.error.code !== "not_found") {
+                throw mapFileError(info.error, scope.isTimedOut());
+            }
+
+            const made = await this.#runFixedPosixArgv(canonicalRoot, mkdirArgv, {
+                maxStdoutBytes: MAX_UPLOAD_HELPER_OUTPUT_BYTES,
+                maxStderrBytes: MAX_UPLOAD_HELPER_OUTPUT_BYTES,
+                scope,
+            });
+
+            if (!made.ok) {
+                if (made.reason === "timeout") {
+                    throw new WorkspaceAccessError("timeout", "Remote upload timed out.");
+                }
+
+                if (made.reason === "aborted") {
+                    throw new WorkspaceAccessError("aborted", "Remote upload was cancelled.");
+                }
+
+                throw new WorkspaceAccessError(
+                    "unavailable",
+                    "Could not create private remote upload folder.",
+                );
+            }
+
+            // If another process raced to create it, fall through and strictly verify identity/mode.
+            created = made.exitCode === 0;
+        } else if (info.value.kind !== "directory") {
+            throw new WorkspaceAccessError(
+                "conflict",
+                "Private remote upload folder path is occupied by a non-directory entry.",
+            );
+        }
+
+        const stats = await this.#statPhysicalEntries(canonicalRoot, [parent.path, dirPath], scope);
+
+        if (stats === undefined) {
+            throw new WorkspaceAccessError(
+                "conflict",
+                "Could not verify private remote upload folder identity.",
+            );
+        }
+
+        const [parentStat, dirStat] = stats as [PhysicalEntryStat, PhysicalEntryStat];
+
+        if (!parentStat.isDir || parentStat.dev !== parent.dev || parentStat.ino !== parent.ino) {
+            throw new WorkspaceAccessError(
+                "conflict",
+                "Remote parent directory changed during private upload folder verification.",
+            );
+        }
+
+        if (
+            !dirStat.isDir ||
+            dirStat.uid !== remoteUid ||
+            dirStat.perm !== 0o0700 ||
+            (dirStat.dev === parentStat.dev && dirStat.ino === parentStat.ino)
+        ) {
+            throw new WorkspaceAccessError(
+                "conflict",
+                "Remote upload folder does not have verified private 0700 ownership and permissions.",
+            );
+        }
+
+        const canonicalDir = await awaitWithContext(
+            this.#env.canonicalPath(dirPath, scope.ctx),
+            scope.ctx,
+        );
+
+        throwIfStopped(scope);
+
+        if (!canonicalDir.ok || canonicalDir.value !== dirPath) {
+            throw new WorkspaceAccessError(
+                "conflict",
+                "Remote upload folder resolved through an unexpected link.",
+            );
+        }
+
+        if (created) {
+            const flushed = await awaitWithContext(
+                this.#env.flushDir(parent.path, scope.ctx),
+                scope.ctx,
+            );
+
+            throwIfStopped(scope);
+
+            if (!flushed.ok) {
+                if (flushed.error.code === "not_supported") {
+                    throw new WorkspaceAccessError(
+                        "unsupported_operation",
+                        "Remote file upload requires a newer remote helper daemon.",
+                    );
+                }
+
+                throw new WorkspaceAccessError(
+                    "unavailable",
+                    "Could not flush remote upload folder.",
+                );
+            }
+        }
+
+        return { path: dirPath, dev: dirStat.dev, ino: dirStat.ino, created };
+    }
+
+    async #verifyRemoteFileDigest(
+        filePath: string,
+        expectedSize: number,
+        expectedSha256: string,
+        scope: DeadlineScope,
+    ): Promise<void> {
+        const opened = await awaitWithContext(
+            this.#env.openBinaryReader(filePath, { noFollow: true }, scope.ctx),
+            scope.ctx,
+        );
+
+        throwIfStopped(scope);
+
+        if (!opened.ok) {
+            throw mapFileError(opened.error, scope.isTimedOut());
+        }
+
+        const reader = opened.value;
+
+        try {
+            const info = await awaitWithContext(reader.info(scope.ctx), scope.ctx);
+
+            throwIfStopped(scope);
+
+            if (!info.ok || info.value.kind !== "file" || info.value.size !== expectedSize) {
+                throw new WorkspaceAccessError(
+                    "conflict",
+                    "Staged remote upload size did not match received bytes.",
+                );
+            }
+
+            const hash = createHash("sha256");
+            let offset = 0;
+
+            while (offset < expectedSize) {
+                throwIfStopped(scope);
+                const chunkLen = Math.min(UPLOAD_HASH_CHUNK_BYTES, expectedSize - offset);
+                const read = await awaitWithContext(
+                    reader.read(offset, chunkLen, scope.ctx),
+                    scope.ctx,
+                );
+
+                throwIfStopped(scope);
+
+                if (!read.ok) {
+                    throw mapFileError(read.error, scope.isTimedOut());
+                }
+
+                if (read.value.byteLength === 0) {
+                    break;
+                }
+
+                hash.update(read.value);
+                offset += read.value.byteLength;
+            }
+
+            // Confirm EOF (no trailing bytes appended concurrently).
+            const trailing = await awaitWithContext(reader.read(offset, 1, scope.ctx), scope.ctx);
+
+            throwIfStopped(scope);
+
+            if (
+                !trailing.ok ||
+                trailing.value.byteLength !== 0 ||
+                offset !== expectedSize ||
+                hash.digest("hex") !== expectedSha256
+            ) {
+                throw new WorkspaceAccessError(
+                    "conflict",
+                    "Staged remote upload digest verification failed.",
+                );
+            }
+        } finally {
+            await reader.close(BACKGROUND_CONTEXT).catch(() => {});
+        }
+    }
+
+    async #cleanupOwnedStaging(
+        canonicalRoot: string,
+        remoteUid: number,
+        ownedStageDir: { readonly path: string; readonly dev: string; readonly ino: string },
+        stageFilePath: string,
+        ownedStageFile:
+            { readonly path: string; readonly dev: string; readonly ino: string } | undefined,
+        stageWriteStarted: boolean,
+    ): Promise<void> {
+        const cleanupScope = createDeadlineScope(UPLOAD_CLEANUP_TIMEOUT_MS);
+
+        try {
+            if (ownedStageFile !== undefined || stageWriteStarted) {
+                const stats = await this.#statPhysicalEntries(
+                    canonicalRoot,
+                    [ownedStageDir.path, stageFilePath],
+                    cleanupScope,
+                ).catch(() => undefined);
+
+                if (stats !== undefined) {
+                    const [dirStat, fileStat] = stats as [PhysicalEntryStat, PhysicalEntryStat];
+                    const dirMatches =
+                        dirStat.isDir &&
+                        dirStat.uid === remoteUid &&
+                        dirStat.perm === 0o0700 &&
+                        dirStat.dev === ownedStageDir.dev &&
+                        dirStat.ino === ownedStageDir.ino;
+                    const fileMatches =
+                        fileStat.isFile &&
+                        fileStat.uid === remoteUid &&
+                        (ownedStageFile !== undefined
+                            ? fileStat.dev === ownedStageFile.dev &&
+                              fileStat.ino === ownedStageFile.ino
+                            : fileStat.dev === ownedStageDir.dev && fileStat.nlink === 1);
+
+                    if (dirMatches && fileMatches) {
+                        await awaitWithContext(
+                            this.#env.remove(
+                                stageFilePath,
+                                { recursive: false, force: false },
+                                cleanupScope.ctx,
+                            ),
+                            cleanupScope.ctx,
+                        ).catch(() => {});
+                    }
+                }
+            }
+
+            const dirOnly = await this.#statPhysicalEntries(
+                canonicalRoot,
+                [ownedStageDir.path],
+                cleanupScope,
+            ).catch(() => undefined);
+
+            if (dirOnly !== undefined) {
+                const [dirStat] = dirOnly as [PhysicalEntryStat];
+
+                if (
+                    dirStat.isDir &&
+                    dirStat.uid === remoteUid &&
+                    dirStat.perm === 0o0700 &&
+                    dirStat.dev === ownedStageDir.dev &&
+                    dirStat.ino === ownedStageDir.ino
+                ) {
+                    const rmdirArgv = posixRmdirArgv(this.#platform, ownedStageDir.path);
+
+                    if (rmdirArgv !== undefined) {
+                        await this.#runFixedPosixArgv(canonicalRoot, rmdirArgv, {
+                            maxStdoutBytes: MAX_UPLOAD_HELPER_OUTPUT_BYTES,
+                            maxStderrBytes: MAX_UPLOAD_HELPER_OUTPUT_BYTES,
+                            scope: cleanupScope,
+                        }).catch(() => {});
+                    }
+                }
+            }
+        } catch {
+            // Cleanup is best-effort and strictly bounded to verified owned temporary entries.
+        } finally {
+            cleanupScope.dispose();
+        }
+    }
+
+    /**
+     * Explicit owner-only file upload into the session's fixed private folder beneath canonical
+     * remote cwd (`<canonicalRoot>/.pi-pocket-uploads/session-<id>/<serverGeneratedName>`).
+     *
+     * Guarantees and true POSIX limits:
+     * - Enforces bounded size, chunk count, and wall-clock deadline while computing SHA-256.
+     * - Withholds on non-POSIX/unknown platforms and on older `pi-env` daemons lacking `fsyncdir`.
+     * - Creates/verifies `0700` private directories owned by the remote account UID, writes inside
+     *   an exclusively created `0700` staging directory, enforces `0600`, flushes and verifies
+     *   exact byte length + SHA-256 through `openBinaryReader(..., { noFollow: true })`, then
+     *   publishes atomically with no-clobber POSIX hard-link (`ln -P -T --` / `/bin/link`).
+     * - Cleans up only verified `(st_dev, st_ino)` staging data via single-entry `remove` and
+     *   empty-dir `rmdir` (never `rm -rf`, never removes unrelated content).
+     * - True POSIX path/account limits: without descriptor-anchored `openat2`/`linkat` across
+     *   `ExecutionEnv` calls, concurrent processes under the SAME remote OS account (or root)
+     *   could still rename ancestor components or read `0700`/`0600` files owned by that account.
+     */
+    async uploadSessionFile(
+        request: WorkspaceRemoteUploadRequest,
+        options?: WorkspaceRemoteUploadOptions,
+    ): Promise<WorkspaceRemoteUploadResult> {
+        if (!this.#allowWrites.uploadFile) {
+            throw new WorkspaceAccessError(
+                "unsupported_operation",
+                "Remote file upload is not enabled for this workspace.",
+            );
+        }
+
+        const normalizedPlatform = this.#platform?.trim().toLowerCase();
+
+        if (
+            normalizedPlatform === undefined ||
+            !SUPPORTED_POSIX_PLATFORMS.has(normalizedPlatform) ||
+            looksLikeWindowsPath(this.#rootPath)
+        ) {
+            throw new WorkspaceAccessError(
+                "unsupported_platform",
+                "Remote file upload is only supported on POSIX remotes.",
+            );
+        }
+
+        const folder = remoteUploadSessionFolder(request.sessionId);
+        const maxBytes = clampBound(
+            request.maxBytes,
+            REMOTE_UPLOAD_MAX_BYTES,
+            REMOTE_UPLOAD_MAX_BYTES,
+        );
+        const maxChunks = clampBound(
+            request.maxChunks,
+            REMOTE_UPLOAD_MAX_CHUNKS,
+            REMOTE_UPLOAD_MAX_CHUNKS,
+        );
+        const timeoutMs = clampBound(
+            options?.timeoutMs,
+            REMOTE_UPLOAD_TIMEOUT_MS,
+            REMOTE_UPLOAD_TIMEOUT_MS,
+        );
+        const scope = createDeadlineScope(timeoutMs, options?.signal);
+
+        let canonicalRoot: string | undefined;
+        let remoteUid: number | undefined;
+        let ownedStageDir:
+            { readonly path: string; readonly dev: string; readonly ino: string } | undefined;
+        let stageFilePath: string | undefined;
+        let ownedStageFile:
+            { readonly path: string; readonly dev: string; readonly ino: string } | undefined;
+        let stageWriteStarted = false;
+
+        try {
+            const gen = this.#captureGeneration();
+
+            request.beforePublish?.();
+            this.#assertReady(gen);
+
+            // Step 1: Read and bound the entire incoming byte stream + compute SHA-256 before any
+            // remote I/O, enforcing deadline and cancellation while awaiting every chunk.
+            const {
+                payload: payloadBytes,
+                totalBytes,
+                sha256: expectedSha256,
+            } = await readBoundedUploadBytes(request.bytes, maxBytes, maxChunks, scope);
+
+            throwIfStopped(scope);
+            request.beforePublish?.();
+            this.#assertReady(gen);
+
+            const originalLabel = sanitizeUploadLabel(request.originalName);
+
+            // Step 2: Verify canonical root, daemon `fsyncdir` capability, remote account UID, and root stat.
+            canonicalRoot = await this.#resolveCanonicalRoot(scope);
+
+            const rootFlush = await awaitWithContext(
+                this.#env.flushDir(canonicalRoot, scope.ctx),
+                scope.ctx,
+            );
+
+            throwIfStopped(scope);
+
+            if (!rootFlush.ok) {
+                if (rootFlush.error.code === "not_supported") {
+                    throw new WorkspaceAccessError(
+                        "unsupported_operation",
+                        "Remote file upload requires a newer remote helper daemon.",
+                    );
+                }
+
+                throw mapFileError(rootFlush.error, scope.isTimedOut());
+            }
+
+            remoteUid = await this.#readRemoteUid(canonicalRoot, scope);
+
+            const rootStats = await this.#statPhysicalEntries(
+                canonicalRoot,
+                [canonicalRoot],
+                scope,
+            );
+
+            if (rootStats === undefined || !rootStats[0]!.isDir) {
+                throw new WorkspaceAccessError(
+                    "not_directory",
+                    "Remote workspace root is not a verified directory.",
+                );
+            }
+
+            const rootStat = rootStats[0]!;
+
+            // Step 3: Verify or exclusively create private `0700` `.pi-pocket-uploads` and `session-<id>`.
+            const baseDir = await this.#ensurePrivateUploadDir(
+                canonicalRoot,
+                { path: canonicalRoot, dev: rootStat.dev, ino: rootStat.ino },
+                REMOTE_UPLOAD_BASE_DIR,
+                remoteUid,
+                scope,
+            );
+            const sessionDirName = `session-${request.sessionId}`;
+            const sessionDir = await this.#ensurePrivateUploadDir(
+                canonicalRoot,
+                { path: baseDir.path, dev: baseDir.dev, ino: baseDir.ino },
+                sessionDirName,
+                remoteUid,
+                scope,
+            );
+
+            if (sessionDir.dev !== baseDir.dev || sessionDir.ino === baseDir.ino) {
+                throw new WorkspaceAccessError(
+                    "conflict",
+                    "Private remote session upload folder failed filesystem identity checks.",
+                );
+            }
+
+            // Step 4: Create fresh exclusive `0700` staging dir inside the session upload folder.
+            const stageToken = randomBytes(12).toString("hex");
+            const stageDirPath = posix.join(sessionDir.path, `.staging-${stageToken}`);
+            const stageMkdirArgv = posixMkdirPrivateArgv(this.#platform, stageDirPath);
+
+            if (stageMkdirArgv === undefined) {
+                throw new WorkspaceAccessError(
+                    "unsupported_platform",
+                    "Remote file upload is only supported on POSIX remotes.",
+                );
+            }
+
+            const stageMade = await this.#runFixedPosixArgv(canonicalRoot, stageMkdirArgv, {
+                maxStdoutBytes: MAX_UPLOAD_HELPER_OUTPUT_BYTES,
+                maxStderrBytes: MAX_UPLOAD_HELPER_OUTPUT_BYTES,
+                scope,
+            });
+
+            if (!stageMade.ok) {
+                if (stageMade.reason === "timeout") {
+                    throw new WorkspaceAccessError("timeout", "Remote upload timed out.");
+                }
+
+                if (stageMade.reason === "aborted") {
+                    throw new WorkspaceAccessError("aborted", "Remote upload was cancelled.");
+                }
+
+                throw new WorkspaceAccessError(
+                    "unavailable",
+                    "Could not create private remote staging directory.",
+                );
+            }
+
+            if (stageMade.exitCode !== 0) {
+                throw new WorkspaceAccessError(
+                    "conflict",
+                    "Could not create an exclusive remote staging directory.",
+                );
+            }
+
+            const stageDirStats = await this.#statPhysicalEntries(
+                canonicalRoot,
+                [sessionDir.path, stageDirPath],
+                scope,
+            );
+
+            if (stageDirStats === undefined) {
+                throw new WorkspaceAccessError(
+                    "conflict",
+                    "Could not verify private remote staging directory identity.",
+                );
+            }
+
+            const [sessionCheck1, stageDirStat] = stageDirStats as [
+                PhysicalEntryStat,
+                PhysicalEntryStat,
+            ];
+
+            if (
+                !sessionCheck1.isDir ||
+                sessionCheck1.dev !== sessionDir.dev ||
+                sessionCheck1.ino !== sessionDir.ino ||
+                sessionCheck1.uid !== remoteUid ||
+                sessionCheck1.perm !== 0o0700 ||
+                !stageDirStat.isDir ||
+                stageDirStat.dev !== sessionDir.dev ||
+                stageDirStat.ino === sessionDir.ino ||
+                stageDirStat.uid !== remoteUid ||
+                stageDirStat.perm !== 0o0700
+            ) {
+                throw new WorkspaceAccessError(
+                    "conflict",
+                    "Private remote staging directory failed ownership or permission checks.",
+                );
+            }
+
+            const canonicalStageDir = await awaitWithContext(
+                this.#env.canonicalPath(stageDirPath, scope.ctx),
+                scope.ctx,
+            );
+
+            throwIfStopped(scope);
+
+            if (!canonicalStageDir.ok || canonicalStageDir.value !== stageDirPath) {
+                throw new WorkspaceAccessError(
+                    "conflict",
+                    "Private remote staging directory resolved through an unexpected link.",
+                );
+            }
+
+            ownedStageDir = {
+                path: stageDirPath,
+                dev: stageDirStat.dev,
+                ino: stageDirStat.ino,
+            };
+
+            // Step 5: Write payload into staging dir, enforce `0600`, flush, stat, and verify SHA-256.
+            stageFilePath = posix.join(stageDirPath, "payload");
+            stageWriteStarted = true;
+
+            const writeRes = await awaitWithContext(
+                this.#env.writeFile(stageFilePath, payloadBytes, scope.ctx),
+                scope.ctx,
+            );
+
+            throwIfStopped(scope);
+
+            if (!writeRes.ok) {
+                throw mapFileError(writeRes.error, scope.isTimedOut());
+            }
+
+            const chmodArgv = posixChmodPrivateFileArgv(this.#platform, stageFilePath);
+
+            if (chmodArgv === undefined) {
+                throw new WorkspaceAccessError(
+                    "unsupported_platform",
+                    "Remote file upload is only supported on POSIX remotes.",
+                );
+            }
+
+            const chmodRes = await this.#runFixedPosixArgv(canonicalRoot, chmodArgv, {
+                maxStdoutBytes: MAX_UPLOAD_HELPER_OUTPUT_BYTES,
+                maxStderrBytes: MAX_UPLOAD_HELPER_OUTPUT_BYTES,
+                scope,
+            });
+
+            if (!chmodRes.ok) {
+                if (chmodRes.reason === "timeout") {
+                    throw new WorkspaceAccessError("timeout", "Remote upload timed out.");
+                }
+
+                if (chmodRes.reason === "aborted") {
+                    throw new WorkspaceAccessError("aborted", "Remote upload was cancelled.");
+                }
+
+                throw new WorkspaceAccessError(
+                    "unavailable",
+                    "Could not apply restrictive permissions to the staged remote file.",
+                );
+            }
+
+            if (chmodRes.exitCode !== 0) {
+                throw new WorkspaceAccessError(
+                    "conflict",
+                    "Could not apply restrictive 0600 permissions to the staged remote file.",
+                );
+            }
+
+            const flushStage = await awaitWithContext(
+                this.#env.flushFile(stageFilePath, scope.ctx),
+                scope.ctx,
+            );
+
+            throwIfStopped(scope);
+
+            if (!flushStage.ok) {
+                throw mapFileError(flushStage.error, scope.isTimedOut());
+            }
+
+            const stageStats = await this.#statPhysicalEntries(
+                canonicalRoot,
+                [sessionDir.path, stageDirPath, stageFilePath],
+                scope,
+            );
+
+            if (stageStats === undefined) {
+                throw new WorkspaceAccessError(
+                    "conflict",
+                    "Could not verify staged remote file identity.",
+                );
+            }
+
+            const [sessionCheck2, stageDirCheck2, stageFileStat] = stageStats as [
+                PhysicalEntryStat,
+                PhysicalEntryStat,
+                PhysicalEntryStat,
+            ];
+
+            if (
+                !sessionCheck2.isDir ||
+                sessionCheck2.dev !== sessionDir.dev ||
+                sessionCheck2.ino !== sessionDir.ino ||
+                sessionCheck2.uid !== remoteUid ||
+                sessionCheck2.perm !== 0o0700 ||
+                !stageDirCheck2.isDir ||
+                stageDirCheck2.dev !== ownedStageDir.dev ||
+                stageDirCheck2.ino !== ownedStageDir.ino ||
+                stageDirCheck2.uid !== remoteUid ||
+                stageDirCheck2.perm !== 0o0700 ||
+                !stageFileStat.isFile ||
+                stageFileStat.uid !== remoteUid ||
+                stageFileStat.perm !== 0o0600 ||
+                stageFileStat.size !== totalBytes ||
+                stageFileStat.nlink !== 1 ||
+                stageFileStat.dev !== sessionDir.dev
+            ) {
+                throw new WorkspaceAccessError(
+                    "conflict",
+                    "Staged remote file failed ownership, permission, or size verification.",
+                );
+            }
+
+            ownedStageFile = {
+                path: stageFilePath,
+                dev: stageFileStat.dev,
+                ino: stageFileStat.ino,
+            };
+
+            await this.#verifyRemoteFileDigest(stageFilePath, totalBytes, expectedSha256, scope);
+
+            // Step 6: Generate server-controlled destination filename and recheck authority/session before publish.
+            const fileName =
+                this.#uploadNameGenerator !== undefined
+                    ? this.#uploadNameGenerator(request.originalName)
+                    : generateRemoteUploadFilename(request.originalName);
+
+            if (
+                !SAFE_SERVER_UPLOAD_FILENAME.test(fileName) ||
+                fileName.includes("..") ||
+                fileName.includes("/") ||
+                fileName.includes("\\")
+            ) {
+                throw new WorkspaceAccessError(
+                    "invalid_path",
+                    "Generated remote upload filename was invalid.",
+                );
+            }
+
+            const destPath = posix.join(sessionDir.path, fileName);
+            const relativePath = `${folder}/${fileName}`;
+
+            if (!isInsidePosixRoot(canonicalRoot, destPath) || isPortableSecretPath(destPath)) {
+                throw new WorkspaceAccessError(
+                    "invalid_path",
+                    "Generated remote upload target was outside the session upload folder.",
+                );
+            }
+
+            const canonicalSessionBeforePublish = await awaitWithContext(
+                this.#env.canonicalPath(sessionDir.path, scope.ctx),
+                scope.ctx,
+            );
+
+            throwIfStopped(scope);
+
+            if (
+                !canonicalSessionBeforePublish.ok ||
+                canonicalSessionBeforePublish.value !== sessionDir.path
+            ) {
+                throw new WorkspaceAccessError(
+                    "conflict",
+                    "Private remote session upload folder changed before publication.",
+                );
+            }
+
+            const existingDest = await awaitWithContext(
+                this.#env.fileInfo(destPath, scope.ctx),
+                scope.ctx,
+            );
+
+            throwIfStopped(scope);
+
+            if (existingDest.ok) {
+                throw new WorkspaceAccessError(
+                    "conflict",
+                    "A file already exists at that upload target.",
+                );
+            }
+
+            if (existingDest.error.code !== "not_found") {
+                throw mapFileError(existingDest.error, scope.isTimedOut());
+            }
+
+            request.beforePublish?.();
+            this.#assertReady(gen);
+
+            // Step 7: Atomic no-clobber hard-link publication.
+            const linkArgv = noClobberLinkArgv(this.#platform, stageFilePath, destPath);
+
+            if (linkArgv === undefined) {
+                throw new WorkspaceAccessError(
+                    "unsupported_platform",
+                    "Remote file upload is only supported on POSIX remotes.",
+                );
+            }
+
+            const linkRes = await this.#runFixedPosixArgv(canonicalRoot, linkArgv, {
+                maxStdoutBytes: MAX_UPLOAD_HELPER_OUTPUT_BYTES,
+                maxStderrBytes: MAX_UPLOAD_HELPER_OUTPUT_BYTES,
+                scope,
+            });
+
+            if (!linkRes.ok) {
+                this.#onWriteAudit?.({
+                    operation: "upload-file",
+                    subject: relativePath,
+                    ok: false,
+                    detail: `bytes=${totalBytes} outcome=unknown_outcome`,
+                });
+
+                throw new WorkspaceAccessError(
+                    "unknown_outcome",
+                    "Connection dropped while publishing the file. Outcome is unknown: do not retry automatically; refresh Files to check the session upload folder first.",
+                );
+            }
+
+            if (linkRes.exitCode !== 0) {
+                const lowerErr = linkRes.stderr.toLowerCase();
+                const existsAfter = await awaitWithContext(
+                    this.#env.fileInfo(destPath, scope.ctx),
+                    scope.ctx,
+                ).catch(() => undefined);
+
+                if (existsAfter?.ok) {
+                    this.#onWriteAudit?.({
+                        operation: "upload-file",
+                        subject: relativePath,
+                        ok: false,
+                        detail: `bytes=${totalBytes} outcome=conflict`,
+                    });
+
+                    throw new WorkspaceAccessError(
+                        "conflict",
+                        "A file already exists at that upload target.",
+                    );
+                }
+
+                if (
+                    lowerErr.includes("not supported") ||
+                    lowerErr.includes("operation not permitted") ||
+                    lowerErr.includes("cross-device") ||
+                    lowerErr.includes("function not implemented")
+                ) {
+                    this.#onWriteAudit?.({
+                        operation: "upload-file",
+                        subject: relativePath,
+                        ok: false,
+                        detail: `bytes=${totalBytes} outcome=unsupported_operation`,
+                    });
+
+                    throw new WorkspaceAccessError(
+                        "unsupported_operation",
+                        "This remote filesystem does not support atomic no-clobber file publication.",
+                    );
+                }
+
+                this.#onWriteAudit?.({
+                    operation: "upload-file",
+                    subject: relativePath,
+                    ok: false,
+                    detail: `bytes=${totalBytes} outcome=refused`,
+                });
+
+                throw new WorkspaceAccessError(
+                    "conflict",
+                    "Could not publish the uploaded file without overwriting an existing entry.",
+                );
+            }
+
+            // Step 8: Post-link identity verification and directory flush (uncertain failures => unknown_outcome).
+            try {
+                const publishedStats = await this.#statPhysicalEntries(
+                    canonicalRoot,
+                    [sessionDir.path, stageDirPath, stageFilePath, destPath],
+                    scope,
+                );
+
+                if (publishedStats === undefined) {
+                    throw new WorkspaceAccessError(
+                        "unknown_outcome",
+                        "Could not verify published remote file after link. Refresh Files to check the session upload folder first.",
+                    );
+                }
+
+                const [sessionAfter, , , destStat] = publishedStats as [
+                    PhysicalEntryStat,
+                    PhysicalEntryStat,
+                    PhysicalEntryStat,
+                    PhysicalEntryStat,
+                ];
+
+                if (
+                    !sessionAfter.isDir ||
+                    sessionAfter.dev !== sessionDir.dev ||
+                    sessionAfter.ino !== sessionDir.ino ||
+                    sessionAfter.uid !== remoteUid ||
+                    sessionAfter.perm !== 0o0700 ||
+                    !destStat.isFile ||
+                    destStat.uid !== remoteUid ||
+                    destStat.perm !== 0o0600 ||
+                    destStat.dev !== ownedStageFile.dev ||
+                    destStat.ino !== ownedStageFile.ino ||
+                    destStat.size !== totalBytes ||
+                    destStat.nlink !== 2
+                ) {
+                    throw new WorkspaceAccessError(
+                        "unknown_outcome",
+                        "Published remote file identity could not be confirmed. Refresh Files to check the session upload folder first.",
+                    );
+                }
+
+                const flushSession = await awaitWithContext(
+                    this.#env.flushDir(sessionDir.path, scope.ctx),
+                    scope.ctx,
+                );
+
+                throwIfStopped(scope);
+
+                if (!flushSession.ok) {
+                    throw new WorkspaceAccessError(
+                        "unknown_outcome",
+                        "Connection dropped while finishing upload durability. Refresh Files to check the session upload folder first.",
+                    );
+                }
+            } catch (error) {
+                this.#onWriteAudit?.({
+                    operation: "upload-file",
+                    subject: relativePath,
+                    ok: false,
+                    detail: `bytes=${totalBytes} outcome=unknown_outcome`,
+                });
+
+                if (error instanceof WorkspaceAccessError && error.code === "unknown_outcome") {
+                    throw error;
+                }
+
+                throw new WorkspaceAccessError(
+                    "unknown_outcome",
+                    "Connection dropped while verifying the published file. Outcome is unknown: do not retry automatically; refresh Files to check the session upload folder first.",
+                );
+            }
+
+            this.#onWriteAudit?.({
+                operation: "upload-file",
+                subject: relativePath,
+                ok: true,
+                detail: `bytes=${totalBytes} outcome=published`,
+            });
+
+            // Recheck live availability/generation before delivering published metadata.
+            this.#assertReady(gen);
+
+            return {
+                relativePath,
+                folder,
+                fileName,
+                originalLabel,
+                size: totalBytes,
+                sha256: expectedSha256,
+            };
+        } catch (error) {
+            if (error instanceof WorkspaceAccessError) {
+                throw error;
+            }
+
+            if (
+                typeof error === "object" &&
+                error !== null &&
+                "status" in error &&
+                typeof (error as { status: unknown }).status === "number"
+            ) {
+                throw error;
+            }
+
+            throwIfStopped(scope);
+
+            throw new WorkspaceAccessError("unavailable", "Remote file upload failed.");
+        } finally {
+            scope.dispose();
+
+            if (
+                canonicalRoot !== undefined &&
+                remoteUid !== undefined &&
+                ownedStageDir !== undefined &&
+                stageFilePath !== undefined
+            ) {
+                await this.#cleanupOwnedStaging(
+                    canonicalRoot,
+                    remoteUid,
+                    ownedStageDir,
+                    stageFilePath,
+                    ownedStageFile,
+                    stageWriteStarted,
+                );
+            }
         }
     }
 }

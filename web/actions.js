@@ -158,6 +158,13 @@ export const actions = {
     updateSession: (id, patch) => api(`sessions/${id}`, patch),
     upload: (file, id = current()) =>
         api(`c/${id}/upload?name=${encodeURIComponent(file.name)}`, file),
+    /** Explicit owner-only file upload into an idle POSIX remote session's private upload folder. */
+    remoteUpload: (file, { cwd, generation }, { signal, id = current() } = {}) =>
+        api(
+            `c/${id}/remote-upload?confirm=1&cwd=${encodeURIComponent(cwd)}&generation=${encodeURIComponent(generation)}&name=${encodeURIComponent(file.name || "upload")}`,
+            file,
+            signal ? { signal } : {},
+        ),
     fullEntry: (entryId) => api(`c/${current()}/entry/${entryId}`),
     /** Show a path in the server machine's file manager: the owner's only. */
     reveal: (path) => api(`c/${current()}/reveal`, { path }),

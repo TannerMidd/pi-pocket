@@ -3036,12 +3036,13 @@ export class PocketApp {
         const candidate = raw as Record<string, unknown>;
         const revertChange = candidate.revertChange === true;
         const switchLocalBranch = candidate.switchLocalBranch === true;
+        const uploadFile = candidate.uploadFile === true;
 
-        if (!revertChange && !switchLocalBranch) {
+        if (!revertChange && !switchLocalBranch && !uploadFile) {
             return undefined;
         }
 
-        return { revertChange, switchLocalBranch };
+        return { revertChange, switchLocalBranch, uploadFile };
     }
 
     /**

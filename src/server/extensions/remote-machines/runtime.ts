@@ -1115,6 +1115,7 @@ export function createRemoteMachinesRuntime(
                 allowWrites: {
                     revertChange: true,
                     switchLocalBranch: true,
+                    uploadFile: true,
                 },
                 onWriteAudit: (event) => {
                     void audit.record({
@@ -1167,6 +1168,7 @@ export function createRemoteMachinesRuntime(
             return {
                 revertChange: true,
                 switchLocalBranch: true,
+                uploadFile: true,
             };
         },
 

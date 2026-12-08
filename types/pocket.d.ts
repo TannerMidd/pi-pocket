@@ -134,6 +134,7 @@ export interface ToolOptions {
 export interface WorkspaceWriteCapabilities {
     readonly revertChange?: boolean;
     readonly switchLocalBranch?: boolean;
+    readonly uploadFile?: boolean;
 }
 
 /**
@@ -308,6 +309,24 @@ export interface WorkspaceAccess {
         readonly branch: string;
         readonly previousBranch?: string;
         readonly head: { branch: string } | { detached: string };
+    }>;
+    uploadSessionFile?(
+        request: {
+            readonly sessionId: number;
+            readonly originalName: string;
+            readonly bytes: AsyncIterable<Uint8Array> | Uint8Array;
+            readonly maxBytes?: number;
+            readonly maxChunks?: number;
+            readonly beforePublish?: () => void;
+        },
+        options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+    ): Promise<{
+        readonly relativePath: string;
+        readonly folder: string;
+        readonly fileName: string;
+        readonly originalLabel: string;
+        readonly size: number;
+        readonly sha256: string;
     }>;
 }
 

@@ -151,6 +151,22 @@ export const canSwitchLocalBranch = (state = store.state) =>
 /** Whether creating a new branch or tracking a remote branch is available on this room (local only). */
 export const canCreateOrTrackBranch = (state = store.state) => !isRemoteWorkspace(state);
 
+/** Whether explicit owner-only remote file upload into this session's private folder is available. */
+export const canUploadRemoteFile = (state = store.state) =>
+    isRemoteWorkspace(state) &&
+    Boolean(state.view.workspaceRead?.files && state.view.workspaceWrite?.uploadFile);
+
+/** Extract the machine/authority label of a workspace URI (`ssh://dev/srv/app` -> `dev`), or `""`. */
+export function remoteWorkspaceMachine(cwd) {
+    if (!isWorkspaceUri(cwd)) {
+        return "";
+    }
+
+    const match = /^[a-z][a-z0-9+.-]+:\/\/([^/]+)\//i.exec(cwd);
+
+    return match ? match[1] : "";
+}
+
 /** Extract the POSIX path component of a workspace URI (`ssh://id/a/b` -> `/a/b`), or `""`. */
 export function remoteWorkspacePath(cwd) {
     if (!isWorkspaceUri(cwd)) {

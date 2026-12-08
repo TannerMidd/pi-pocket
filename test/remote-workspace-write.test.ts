@@ -274,6 +274,7 @@ test("EnvWorkspaceAccess write capability separation, canonical root, conservati
     assert.deepEqual(readOnlyAccess.writeCapabilities, {
         revertChange: false,
         switchLocalBranch: false,
+        uploadFile: false,
     });
     await assert.rejects(
         () => readOnlyAccess.gitRevertPreflight("sub/app.txt"),
@@ -297,6 +298,7 @@ test("EnvWorkspaceAccess write capability separation, canonical root, conservati
     assert.deepEqual(revertOnly.writeCapabilities, {
         revertChange: true,
         switchLocalBranch: false,
+        uploadFile: false,
     });
     await assert.rejects(
         () => revertOnly.gitSwitchBranchPreflight("feature/alpha"),
@@ -314,6 +316,7 @@ test("EnvWorkspaceAccess write capability separation, canonical root, conservati
     assert.deepEqual(switchOnly.writeCapabilities, {
         revertChange: false,
         switchLocalBranch: true,
+        uploadFile: false,
     });
     await assert.rejects(
         () => switchOnly.gitRevertPreflight("sub/app.txt"),

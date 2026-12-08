@@ -11,16 +11,20 @@ import { FileView } from "./sheets/file.js";
 import {
     actions,
     canSteer,
+    canUploadRemoteFile,
     closePeople,
     isRemoteWorkspace,
+    notify,
     panelsBeside,
     remoteRelativePath,
     remoteWorkspaceGeneration,
+    remoteWorkspaceMachine,
     remoteWorkspacePath,
     store,
 } from "./store.js";
 import {
     dragWidth,
+    formatBytes,
     html,
     Icon,
     Loader,
@@ -34,6 +38,30 @@ import {
 const WIDTH_KEY = "pocket.filesWidth";
 /** Tree and viewer side by side from this width of the tile; one at a time below it. */
 const SIDE_BY_SIDE = 600;
+/** Hard client-side display ceiling matching server's 10 MiB explicit remote upload limit. */
+const MAX_REMOTE_UPLOAD_BYTES = 10 * 1024 * 1024;
+
+function isUnknownUploadOutcome(error) {
+    const status = error?.status;
+
+    return status === undefined || status === 0 || status >= 502;
+}
+
+function sanitizeDisplayFilename(raw) {
+    const base = String(raw ?? "")
+        .split(/[\\/]/)
+        .pop();
+    const cleaned = (base ?? "")
+        .replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    if (cleaned === "" || cleaned === "." || cleaned === "..") {
+        return "upload";
+    }
+
+    return cleaned.slice(0, 80);
+}
 
 /**
  * The tile is for people who can steer in a local workspace, or an eligible live owner in a remote
@@ -364,10 +392,24 @@ function FilesTab({ changes, covering }) {
     const remote = isRemoteWorkspace();
     const treeRoot = remote ? "." : root;
     const scopeKey = folderScopeKey();
+    const uploadAllowed = remote && canUploadRemoteFile();
+    const machine = remote ? remoteWorkspaceMachine(root) : "";
+    const sessionRemotePath = remote ? remoteWorkspacePath(root).replace(/\/+$/, "") : "";
+    const targetFolderRel = `.pi-pocket-uploads/session-${id}`;
+    const targetFolderDisplay =
+        sessionRemotePath !== ""
+            ? `${sessionRemotePath}/${targetFolderRel}/`
+            : `${targetFolderRel}/`;
     const [expanded, setExpanded] = useState(() => (remote ? new Set() : readExpanded(id)));
     const [selected, setSelectedState] = useState(() => (remote ? null : readOpen(id)));
     const [query, setQuery] = useState("");
     const [version, setVersion] = useState(0);
+    const [pendingUpload, setPendingUpload] = useState(null);
+    const [uploadingRemote, setUploadingRemote] = useState(false);
+    const [uploadResult, setUploadResult] = useState(null);
+    const [uploadNotice, setUploadNotice] = useState(null);
+    const uploadInputRef = useRef(null);
+    const uploadAbortRef = useRef(null);
     // Another branch has other files: the tree and the open file are read again when it changes.
     const head = JSON.stringify(view.branch);
     const ref = useRef(null);
@@ -375,6 +417,146 @@ function FilesTab({ changes, covering }) {
     const side = width >= SIDE_BY_SIDE;
     const handled = useRef(filesTarget?.n ?? 0);
     const picks = useRef(0);
+
+    // Abort and clear pending remote upload UI when conversation, folder, generation, account, or capabilities change.
+    useEffect(() => {
+        uploadAbortRef.current?.abort();
+        uploadAbortRef.current = null;
+        setPendingUpload(null);
+        setUploadingRemote(false);
+        setUploadResult(null);
+        setUploadNotice(null);
+    }, [scopeKey, uploadAllowed]);
+
+    useEffect(() => {
+        return () => {
+            uploadAbortRef.current?.abort();
+            uploadAbortRef.current = null;
+        };
+    }, []);
+
+    const refreshTree = () => {
+        folders.clear();
+        setVersion((current) => current + 1);
+        reloadChanges(id);
+    };
+
+    const handlePickRemoteUpload = (event) => {
+        const file = event.currentTarget.files?.[0] ?? null;
+
+        event.currentTarget.value = "";
+
+        if (!file || !uploadAllowed) {
+            return;
+        }
+
+        setUploadResult(null);
+        setUploadNotice(null);
+
+        if (file.size > MAX_REMOTE_UPLOAD_BYTES) {
+            setPendingUpload(null);
+            setUploadNotice({
+                kind: "error",
+                message: `Files uploaded to a remote session can be up to ${formatBytes(MAX_REMOTE_UPLOAD_BYTES)}.`,
+            });
+
+            return;
+        }
+
+        setPendingUpload({
+            file,
+            label: sanitizeDisplayFilename(file.name),
+            size: file.size,
+            cwd: root,
+            generation: remoteWorkspaceGeneration(),
+        });
+    };
+
+    const handleConfirmRemoteUpload = async () => {
+        if (!pendingUpload || uploadingRemote || !uploadAllowed) {
+            return;
+        }
+
+        const currentGeneration = remoteWorkspaceGeneration();
+
+        if (!currentGeneration || pendingUpload.cwd !== root) {
+            setPendingUpload(null);
+            setUploadNotice({
+                kind: "error",
+                message:
+                    "This session or remote machine changed before upload started. Choose the file again.",
+            });
+
+            return;
+        }
+
+        const controller = new AbortController();
+
+        uploadAbortRef.current = controller;
+        setUploadingRemote(true);
+        setUploadNotice(null);
+        setUploadResult(null);
+
+        try {
+            const result = await actions.remoteUpload(
+                pendingUpload.file,
+                { cwd: pendingUpload.cwd, generation: pendingUpload.generation },
+                { signal: controller.signal, id },
+            );
+
+            if (store.state.conversationId !== id) {
+                return;
+            }
+
+            setPendingUpload(null);
+            setUploadResult(result);
+            refreshTree();
+            notify("info", `Uploaded to ${result.relativePath}`);
+        } catch (failure) {
+            if (store.state.conversationId !== id) {
+                return;
+            }
+
+            if (failure?.name === "AbortError") {
+                setUploadNotice({
+                    kind: "cancelled",
+                    message:
+                        "Upload cancelled. Refresh Files to check whether anything appeared in the session upload folder.",
+                });
+
+                return;
+            }
+
+            setPendingUpload(null);
+
+            if (isUnknownUploadOutcome(failure)) {
+                const message = `Connection dropped while uploading to ${machine || "the remote machine"}. Outcome is unknown: do not retry automatically; refresh Files to check ${targetFolderRel}/ first.`;
+
+                setUploadNotice({ kind: "unknown", message });
+                notify("error", message);
+            } else {
+                const message =
+                    failure?.message || "Could not upload that file to the remote machine.";
+
+                setUploadNotice({ kind: "error", message });
+                notify("error", message);
+            }
+        } finally {
+            if (uploadAbortRef.current === controller) {
+                uploadAbortRef.current = null;
+            }
+
+            setUploadingRemote(false);
+        }
+    };
+
+    const handleCancelRemoteUpload = () => {
+        if (uploadingRemote) {
+            uploadAbortRef.current?.abort();
+        } else {
+            setPendingUpload(null);
+        }
+    };
 
     const setSelected = (next) => {
         if (!remote) {
@@ -684,20 +866,146 @@ function FilesTab({ changes, covering }) {
                 >
                     <${Icon} name="collapse" size=${15} />
                 </button>
+                ${
+                    uploadAllowed &&
+                    html`<input
+                            ref=${uploadInputRef}
+                            type="file"
+                            data-part="remote-upload-input"
+                            hidden
+                            onChange=${handlePickRemoteUpload}
+                        />
+                        <button
+                            class="icon-button"
+                            type="button"
+                            data-part="remote-upload-trigger"
+                            title="Upload file to this remote session folder"
+                            aria-label="Upload file to remote"
+                            disabled=${uploadingRemote}
+                            onClick=${() => uploadInputRef.current?.click()}
+                        >
+                            <${Icon} name="upload" size=${15} />
+                        </button>`
+                }
                 <button
                     class="icon-button"
                     type="button"
                     title="Look again"
                     aria-label="Refresh"
-                    onClick=${() => {
-                        folders.clear();
-                        setVersion(version + 1);
-                        reloadChanges(id);
-                    }}
+                    onClick=${refreshTree}
                 >
                     <${Icon} name="reload" size=${15} />
                 </button>
             </div>
+            ${
+                uploadAllowed &&
+                pendingUpload &&
+                html`<div
+                    class="remote-confirm remote-upload-card"
+                    data-part="remote-upload-confirm-card"
+                    role="region"
+                    aria-label="Confirm remote file upload"
+                >
+                    <p class="small">
+                        <strong>Upload to remote machine <code>${machine || "ssh"}</code>?</strong>
+                    </p>
+                    <p class="small">
+                        File: <code>${pendingUpload.label}</code> (${formatBytes(pendingUpload.size)})
+                    </p>
+                    <p class="small muted">
+                        Destination folder: <code>${targetFolderDisplay}</code>
+                    </p>
+                    <p class="small muted">
+                        Saved with a server-generated filename (0700 folder, 0600 file, never overwrites). Not sent to the model automatically and never opened or run.
+                    </p>
+                    ${
+                        view.live.busy &&
+                        html`<p class="err small">
+                            Pi is working here: wait for it, or stop it, before uploading a file to the remote machine.
+                        </p>`
+                    }
+                    <div class="remote-confirm-actions">
+                        <button
+                            type="button"
+                            class="chip"
+                            data-part="remote-upload-confirm"
+                            disabled=${uploadingRemote || view.live.busy}
+                            onClick=${handleConfirmRemoteUpload}
+                        >
+                            ${uploadingRemote ? "Uploading…" : "Upload to remote"}
+                        </button>
+                        <button
+                            type="button"
+                            class="chip"
+                            data-part="remote-upload-cancel"
+                            onClick=${handleCancelRemoteUpload}
+                        >
+                            Cancel
+                        </button>
+                    </div>
+                </div>`
+            }
+            ${
+                uploadAllowed &&
+                uploadResult &&
+                html`<div
+                    class="remote-confirm remote-confirm-notice"
+                    data-part="remote-upload-result"
+                    role="status"
+                >
+                    <p class="small">
+                        Uploaded <code>${uploadResult.originalLabel}</code> (${formatBytes(uploadResult.size)}) to <code>${uploadResult.relativePath}</code>.
+                    </p>
+                    <p class="small muted">
+                        Stored privately on <code>${machine || "ssh"}</code>; not sent to the model, opened, or run.
+                    </p>
+                    <div class="remote-confirm-actions">
+                        <button
+                            type="button"
+                            class="chip"
+                            onClick=${() => setUploadResult(null)}
+                        >
+                            Dismiss
+                        </button>
+                    </div>
+                </div>`
+            }
+            ${
+                uploadAllowed &&
+                uploadNotice &&
+                html`<div
+                    class="remote-confirm remote-confirm-notice"
+                    data-part="remote-upload-notice"
+                    data-kind=${uploadNotice.kind}
+                    role="status"
+                >
+                    <p class="err small">${uploadNotice.message}</p>
+                    <div class="remote-confirm-actions">
+                        ${
+                            (uploadNotice.kind === "unknown" ||
+                                uploadNotice.kind === "cancelled") &&
+                            html`<button
+                                type="button"
+                                class="chip"
+                                data-part="remote-upload-refresh"
+                                onClick=${() => {
+                                    setUploadNotice(null);
+                                    refreshTree();
+                                }}
+                            >
+                                Refresh Files
+                            </button>`
+                        }
+                        <button
+                            type="button"
+                            class="chip"
+                            onClick=${() => setUploadNotice(null)}
+                        >
+                            Dismiss
+                        </button>
+                    </div>
+                </div>`
+            }
             <div class="ft-tree" role="tree" aria-label="Files" onKeyDown=${onTreeKey}>
                 ${
                     query === ""
