@@ -1293,10 +1293,15 @@ describe("PeerReportSender", () => {
         }
     });
 
-    test("never acknowledges configureSend(false) until durable on disk, stays fail-closed in-process, and never sends after restart", async () => {
+    test("never acknowledges configureSend(false) until durable on disk, stays fail-closed in-process, and never sends after restart", async (t) => {
+        if (process.platform === "win32") {
+            t.skip("POSIX private-file mode validation is skipped on win32");
+
+            return;
+        }
+
         const fx = createPairedFixture();
-        const peerDir = join(fx.dirB, PEER_STORAGE_DIR);
-        const configPath = join(peerDir, PEER_REPORTS_CONFIG_FILE);
+        const configPath = join(fx.dirB, PEER_STORAGE_DIR, PEER_REPORTS_CONFIG_FILE);
         let releaseInFlight: (() => void) | undefined;
 
         try {
@@ -1349,8 +1354,8 @@ describe("PeerReportSender", () => {
             });
             await inFlightStarted;
 
-            // Make peer storage directory unwritable so atomic persistence fails.
-            chmodSync(peerDir, 0o500);
+            // Make reports-config.json fail atomicWritePrivateFile's private-mode check (works under UID 0 too).
+            chmodSync(configPath, 0o644);
 
             await assert.rejects(
                 () => sender.configureSend({ linkId: fx.linkId, enabled: false }),
@@ -1383,15 +1388,15 @@ describe("PeerReportSender", () => {
             await sender.flushPendingForTests();
             assert.equal(fx.wireCalls.length, callsAfterFailedDisable);
 
-            // Retrying disable while storage is still unwritable must still reject.
+            // Retrying disable while reports-config.json still has insecure mode must still reject.
             await assert.rejects(
                 () => sender.configureSend({ linkId: fx.linkId, enabled: false }),
                 (error: unknown) =>
                     error instanceof PeerProtocolError && error.code === "STORAGE_DAMAGED",
             );
 
-            // Restore storage writability; retry now persists disable durably.
-            chmodSync(peerDir, 0o700);
+            // Restore private permissions on reports-config.json; retry now persists disable durably.
+            chmodSync(configPath, 0o600);
 
             const disabled = await sender.configureSend({ linkId: fx.linkId, enabled: false });
 
@@ -1425,8 +1430,8 @@ describe("PeerReportSender", () => {
         } finally {
             releaseInFlight?.();
 
-            if (existsSync(peerDir)) {
-                chmodSync(peerDir, 0o700);
+            if (existsSync(configPath)) {
+                chmodSync(configPath, 0o600);
             }
 
             fx.dispose();
