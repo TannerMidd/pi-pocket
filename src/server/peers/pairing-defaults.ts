@@ -36,7 +36,7 @@ export interface DefaultPeerModelPolicy {
 
 export interface DefaultPeerEndpoint {
     readonly url: string;
-    readonly source: "configured";
+    readonly source: "configured" | "discovered";
     readonly accessMode: string | null;
     readonly accessLabel: string | null;
     readonly tlsTerminatingTunnel: string | null;

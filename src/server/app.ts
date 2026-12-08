@@ -122,6 +122,8 @@ import {
     type DefaultPeerFolderResult,
     type DefaultPeerModelPolicy,
     deriveDefaultPeerFolder,
+    ExternalServeDiscoveryCache,
+    type ExternalServeDiscoveryOptions,
     promoteSurvivingInbox,
     pruneInvalidPeerQueues,
     resolveDefaultPeerEndpoint,
@@ -602,6 +604,8 @@ export interface OpenOptions {
     peerWorkerFollowOptions?: PeerWorkerFollowOptions;
     /** Optional A-side pending-call / proxy admission cap overrides for tests. */
     peerAgentSessionsLimits?: PeerAgentSessionsLimits;
+    /** Optional overrides for passive external Tailscale Serve discovery (primarily tests). */
+    peerExternalServeDiscoveryOptions?: ExternalServeDiscoveryOptions;
 }
 
 type GenerationDispatchPermit =
@@ -655,6 +659,7 @@ export class PocketApp {
     #peers: PeerService | undefined;
     #peersStartupError: string | undefined;
     readonly #peerTransport: PeerTransport | undefined;
+    readonly #peerExternalServeDiscovery: ExternalServeDiscoveryCache;
     readonly #peerClientTimeouts:
         | {
               readonly actionTimeoutMs?: number;
@@ -966,6 +971,10 @@ export class PocketApp {
         this.defaultCwd = options.defaultCwd;
         this.supervised = options.supervised;
         this.#peerTransport = options.peerTransport;
+        this.#peerExternalServeDiscovery = new ExternalServeDiscoveryCache({
+            clock: { now: () => this.now() },
+            ...options.peerExternalServeDiscoveryOptions,
+        });
         this.#peerClientTimeouts = options.peerClientTimeouts;
         this.#peerRelayLimits = options.peerRelayLimits;
         this.#rawPeerFolderBindings = options.peerFolderBindings;
@@ -7188,6 +7197,7 @@ export class PocketApp {
      */
     setReach(access: AccessInfo | undefined): void {
         this.access = access;
+        this.#peerExternalServeDiscovery.invalidate();
         let current: string | undefined;
 
         try {
@@ -7585,8 +7595,8 @@ export class PocketApp {
         };
     }
 
-    /** Owner-only safe local pairing defaults for this server (never sent over `/peer/v1/*`). */
-    peerPairingDefaults(): {
+    /** Build owner-only safe local pairing defaults from a resolved endpoint candidate. */
+    #buildPeerPairingDefaults(endpoint: DefaultPeerEndpoint | null): {
         readonly machineName: string;
         readonly endpoint: DefaultPeerEndpoint | null;
         readonly accessMode: string | null;
@@ -7617,7 +7627,7 @@ export class PocketApp {
 
         return {
             machineName,
-            endpoint: resolveDefaultPeerEndpoint(this.access),
+            endpoint,
             accessMode: typeof this.access?.mode === "string" ? this.access.mode : null,
             folder: deriveDefaultPeerFolder({
                 defaultCwd: this.defaultCwd,
@@ -7631,6 +7641,76 @@ export class PocketApp {
                 availableModelIds,
             }),
         };
+    }
+
+    /** Owner-only safe local pairing defaults for this server (never sent over `/peer/v1/*`). */
+    peerPairingDefaults(): {
+        readonly machineName: string;
+        readonly endpoint: DefaultPeerEndpoint | null;
+        readonly accessMode: string | null;
+        readonly folder: DefaultPeerFolderResult;
+        readonly modelPolicy: DefaultPeerModelPolicy;
+    } {
+        const configured = resolveDefaultPeerEndpoint(this.access);
+
+        if (configured !== null) {
+            return this.#buildPeerPairingDefaults(configured);
+        }
+
+        const active = this.peerService();
+        const expectedFingerprint =
+            active !== undefined && !active.storageFaulted
+                ? active.publicIdentity().fingerprint
+                : null;
+        const cached = this.#peerExternalServeDiscovery.peek(expectedFingerprint);
+
+        return this.#buildPeerPairingDefaults(cached);
+    }
+
+    /**
+     * Owner-only safe local pairing defaults, passively discovering and verifying an externally
+     * configured Tailscale Serve HTTPS endpoint when no configured HTTPS reach URL exists and
+     * Peers is owner-enabled.
+     */
+    async resolvePeerPairingDefaults(options: { readonly forceRefresh?: boolean } = {}): Promise<{
+        readonly machineName: string;
+        readonly endpoint: DefaultPeerEndpoint | null;
+        readonly accessMode: string | null;
+        readonly folder: DefaultPeerFolderResult;
+        readonly modelPolicy: DefaultPeerModelPolicy;
+    }> {
+        const configured = resolveDefaultPeerEndpoint(this.access);
+
+        if (configured !== null) {
+            return this.#buildPeerPairingDefaults(configured);
+        }
+
+        const active = this.peerService();
+
+        if (active === undefined || active.storageFaulted) {
+            return this.#buildPeerPairingDefaults(null);
+        }
+
+        const expectedIdentity = active.publicIdentity();
+        const discovered = await this.#peerExternalServeDiscovery.resolve({
+            expectedIdentity,
+            getDescriptorServeCount: () => active.descriptorServeCount,
+            forceRefresh: options.forceRefresh,
+        });
+
+        const configuredNow = resolveDefaultPeerEndpoint(this.access);
+
+        if (configuredNow !== null) {
+            return this.#buildPeerPairingDefaults(configuredNow);
+        }
+
+        const activeNow = this.peerService();
+        const stillMatches =
+            activeNow !== undefined &&
+            !activeNow.storageFaulted &&
+            activeNow.publicIdentity().fingerprint === expectedIdentity.fingerprint;
+
+        return this.#buildPeerPairingDefaults(stillMatches ? discovered : null);
     }
 
     /** Active P1 peer event feed when Peers is enabled, or `undefined` when off. */
@@ -8277,6 +8357,7 @@ export class PocketApp {
         }
 
         this.#peersStartupError = undefined;
+        this.#peerExternalServeDiscovery.invalidate();
         this.#pinPeerFolderBindingsIfPossible();
         void this.#refreshClients((user) => user.role === "owner");
 
@@ -8619,6 +8700,7 @@ export class PocketApp {
             this.#peerRunOutcomes = undefined;
             this.#disposePeerReports();
             this.#peerClient?.clearCaches();
+            this.#peerExternalServeDiscovery.invalidate();
             this.peerAgentRead.clear();
             this.#peers?.disable();
             void this.#refreshClients((user) => user.role === "owner");
@@ -8961,6 +9043,7 @@ export class PocketApp {
             this.#peerRunOutcomes = undefined;
             this.#disposePeerReports();
             this.#peerClient?.clearCaches();
+            this.#peerExternalServeDiscovery.invalidate();
             this.peerAgentRead.clear();
             this.#peers?.dispose();
 

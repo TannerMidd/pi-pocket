@@ -301,7 +301,7 @@ test(
              const createBtn = [...document.querySelectorAll('.peer-subview button')].find((b) => b.textContent.trim() === "Create pairing code");
              return JSON.stringify({
                  summaryText: summary?.textContent || "",
-                 hasRemedy: remedy !== null && (remedy.textContent || "").includes("tailscale-serve"),
+                 hasRemedy: remedy !== null && (remedy.textContent || "").includes("No verified HTTPS address found."),
                  urlValue: urlInput?.value ?? "",
                  advancedOpen: Boolean(adv?.open),
                  hasCleanModelPicker: document.querySelector('[data-peer-clean-model-picker="true"]') !== null,

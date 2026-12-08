@@ -329,7 +329,7 @@ test(
                 await inPage<boolean>(
                     pB,
                     `const t = document.querySelector(".peer-subview")?.textContent ?? "";
-                     return JSON.stringify(t.includes("not a filesystem sandbox") && t.includes("Private HTTPS address needed"));`,
+                     return JSON.stringify(t.includes("not a filesystem sandbox") && t.includes("No verified HTTPS address found."));`,
                 ),
             "B offer form with honest access summary and HTTPS remedy",
             10_000,

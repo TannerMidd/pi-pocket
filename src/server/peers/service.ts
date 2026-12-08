@@ -413,6 +413,7 @@ export class PeerService {
     #idleExpiryTimer: unknown;
     #generation = 0;
     #policyGeneration = 0;
+    #descriptorServeCount = 0;
     #active: ActiveState | null = null;
     #storageFault: string | null = null;
 
@@ -451,6 +452,11 @@ export class PeerService {
     /** Monotonic policy generation incremented on lifecycle transitions AND incoming narrow/revoke/expiry. */
     get policyGeneration(): number {
         return this.#policyGeneration;
+    }
+
+    /** Monotonic count of unauthenticated descriptor responses served by this instance. */
+    get descriptorServeCount(): number {
+        return this.#descriptorServeCount;
     }
 
     /** Per-link monotonic policy generation incremented ONLY on transitions affecting `linkId`. */
@@ -658,7 +664,11 @@ export class PeerService {
 
     /** Build the unauthenticated descriptor; defaults to advertising no capabilities until wired. */
     descriptor(capabilities: readonly string[] = []): PeerDescriptorWire {
-        return buildPeerDescriptor(this.#requireHealthy().identity, capabilities);
+        const result = buildPeerDescriptor(this.#requireHealthy().identity, capabilities);
+
+        this.#descriptorServeCount += 1;
+
+        return result;
     }
 
     /** Register volatile cancellable work not yet bound to an active link (e.g., outbound pair/unlink). */

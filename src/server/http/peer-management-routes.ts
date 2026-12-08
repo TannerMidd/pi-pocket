@@ -240,6 +240,7 @@ export async function peerManagementRoutes(
         // GET /api/peers — state, identity, open offer summaries (no secrets), pending, incoming & outgoing links
         if (section === undefined && method === "GET") {
             const ownerScope = createOwnerRequestScope(route, admittedOwner);
+            const forceRefresh = url.searchParams.get("refresh") === "1";
 
             try {
                 ownerScope.assertLiveOwner();
@@ -255,6 +256,10 @@ export async function peerManagementRoutes(
                 ownerScope.assertLiveOwner();
 
                 const sandboxAvailability = await app.refreshPeerSandboxAvailability();
+
+                ownerScope.assertLiveOwner();
+
+                const pairingDefaults = await app.resolvePeerPairingDefaults({ forceRefresh });
 
                 ownerScope.assertLiveOwner();
 
@@ -275,7 +280,7 @@ export async function peerManagementRoutes(
                             : {},
                     configuredFolders: healthy ? (app.config.peerFolderBindings ?? {}) : {},
                     defaultModels: snapshotDefaultPeerModels(app.config.subagentModels),
-                    pairingDefaults: app.peerPairingDefaults(),
+                    pairingDefaults,
                     worktreeSafety: app.peerWorktreeDestinationSafety(),
                     sandboxAvailability,
                 });

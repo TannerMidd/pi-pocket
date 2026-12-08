@@ -259,7 +259,17 @@ export function peersRelayActive(state = store.state) {
 // ─── Single-origin `/api/peers/*` management & relay calls ───────────────────────
 
 export const peersApi = {
-    overview: (options) => api("peers", undefined, options),
+    overview: (options) => {
+        const refresh = options?.refresh === true;
+        let fetchOptions = options;
+
+        if (options && "refresh" in options) {
+            fetchOptions = { ...options };
+            delete fetchOptions.refresh;
+        }
+
+        return api(refresh ? "peers?refresh=1" : "peers", undefined, fetchOptions);
+    },
     enable: () => api("peers/enable", {}),
     disable: () => api("peers/disable", {}),
     audit: (limit = 100, options) => api(`peers/audit?limit=${limit}`, undefined, options),

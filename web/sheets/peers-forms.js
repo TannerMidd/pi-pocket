@@ -154,6 +154,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
         sandboxAvailability.reason || "Gondolin sandboxes are unavailable on this server.";
 
     const [endpoint, setEndpoint] = useState(autoEndpointUrl);
+    const [endpointEdited, setEndpointEdited] = useState(false);
     const [allowTunnel, setAllowTunnel] = useState(false);
     const [preset, setPreset] = useState(initialPreset.id);
     const [scopes, setScopes] = useState([...initialPreset.scopes]);
@@ -216,6 +217,12 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     const selectedFolderRows = folderRows.filter((row) => row.selected);
     const showCleanModelPicker =
         allowsDrive && policySource === "unset" && !modelsCustomized && allModels.length > 0;
+
+    useEffect(() => {
+        if (!endpointEdited && autoEndpointUrl !== "") {
+            setEndpoint(autoEndpointUrl);
+        }
+    }, [autoEndpointUrl, endpointEdited]);
 
     // While an offer is active on screen, watch for redemption so B's owner can confirm in place.
     useEffect(() => {
@@ -769,13 +776,11 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                 !hasKnownHttpsEndpoint &&
                 html`<div class="peer-warn-box" role="note" data-peer-endpoint-remedy="true">
                     <div class="small">
-                        <strong>Private HTTPS address needed.</strong> Another machine can't reach a
-                        local-only address. Start this Pi Pocket with
-                        ${" "}<code>pi-pocket --access tailscale-serve</code>, or enter its HTTPS
-                        address below.
+                        <strong>No verified HTTPS address found.</strong> Open Pi Pocket at its
+                        private HTTPS URL (such as Tailscale Serve), or paste it below.
                     </div>
                     <label class="peer-field">
-                        <span class="small">This Pi Pocket's HTTPS address</span>
+                        <span class="small">Private HTTPS address</span>
                         <input
                             class="peer-input mono"
                             type="text"
@@ -786,6 +791,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                             placeholder="https://this-machine.tailnet.ts.net"
                             value=${endpoint}
                             onInput=${(event) => {
+                                setEndpointEdited(true);
                                 setEndpoint(event.currentTarget.value);
                                 setAllowTunnel(false);
                             }}
@@ -894,6 +900,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                                 placeholder="https://workstation.tailnet.ts.net"
                                 value=${endpoint}
                                 onInput=${(event) => {
+                                    setEndpointEdited(true);
                                     setEndpoint(event.currentTarget.value);
                                     setAllowTunnel(false);
                                 }}

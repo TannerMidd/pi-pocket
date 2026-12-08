@@ -910,13 +910,13 @@ export function PeersSection({ onSubviewChange }) {
         return () => removeEventListener("keydown", onKey, true);
     }, [subview]);
 
-    async function loadOverview() {
+    async function loadOverview(options = {}) {
         const seq = ++loadSeqRef.current;
 
         setError("");
 
         try {
-            const data = await peersApi.overview();
+            const data = await peersApi.overview(options);
 
             if (seq !== loadSeqRef.current) {
                 return;
@@ -1833,7 +1833,8 @@ export function PeersSection({ onSubviewChange }) {
                                                   type="button"
                                                   class="button small ghost"
                                                   disabled=${busyKey !== null}
-                                                  onClick=${() => void loadOverview()}
+                                                  onClick=${() =>
+                                                      void loadOverview({ refresh: true })}
                                               >
                                                   Refresh
                                               </button>
