@@ -2,9 +2,11 @@
 // - Local Tailscale overlay address filtering, prioritization, deduplication, and caps.
 // - Strict `*.ts.net` MagicDNS hostname validation and normalization.
 // - 3-tier FCrDNS resolution (OS -> system -> Tailscale DNS), IPv4/IPv6, stale PTR rejection, and PTR caps.
-// - Real CA-verified HTTPS reverse-proxy discovery happy path with descriptor-serve-counter instance proof.
-// - Security negatives: other Pocket, replayed/static descriptor, `/api/pocket/info`-only server,
-//   untrusted/wrong-SAN TLS certs, redirects, gzip encoding, forbidden response headers, and oversized bodies.
+// - Real CA-verified HTTPS reverse-proxy discovery happy path with request-and-response-bound
+//   ephemeral self-probe proof (single-use, per-candidate, short-lived, zero unknown-nonce oracle).
+// - Security negatives: other Pocket, static descriptor during concurrent ordinary descriptor
+//   traffic, forged/missing/tampered proof, `/api/pocket/info`-only server, untrusted/wrong-SAN
+//   TLS certs, redirects, gzip encoding, forbidden response headers, and oversized bodies.
 // - Cache TTL, `?refresh=1`, single-flight coalescing, configured reach bypass, `disablePeers()`, and guest 403.
 // - Full 2-Pocket CA-verified HTTPS pairing, owner confirmation, probe, folders, and models relay.
 import { cleanUp, home, root, scriptedModel } from "./helpers.ts";
@@ -31,6 +33,8 @@ import {
     createNodePeerTransport,
     DEFAULT_LOCAL_PEER_CAPABILITIES,
     discoverExternalTailscaleServe,
+    EXTERNAL_SERVE_MAX_PENDING_PROBES,
+    EXTERNAL_SERVE_MAX_PROBE_PROOF_TTL_MS,
     EXTERNAL_SERVE_MAX_PROBES,
     EXTERNAL_SERVE_POSITIVE_CACHE_TTL_MS,
     generateEphemeralPeerIdentity,
@@ -41,11 +45,16 @@ import {
     normalizeTailscaleMagicDnsHostname,
     PAIRING_STRING_PREFIX,
     parsePairingString,
+    PEER_SELF_PROBE_NONCE_HEADER,
+    PEER_SELF_PROBE_PROOF_HEADER,
+    SelfProbeCoordinator,
+    type BeginSelfProbeAttempt,
     type DefaultPeerEndpoint,
     type ExternalServeDiscoveryOptions,
     type PeerTransport,
     type PeerTransportRequest,
     type PeerTransportResponse,
+    type SelfProbeAttemptHandle,
 } from "../src/server/peers/index.ts";
 
 after(() => {
@@ -220,6 +229,8 @@ interface RecordedProxyRequest {
     readonly method: string;
     readonly url: string;
     readonly headers: Readonly<Record<string, string | readonly string[] | undefined>>;
+    responseStatus?: number;
+    responseHeaders?: Readonly<Record<string, string | readonly string[] | undefined>>;
 }
 
 interface HttpsProxyHandle {
@@ -296,11 +307,13 @@ async function startHttpsReverseProxy(options: {
         },
         (req, res) => {
             void (async () => {
-                recorded.push({
+                const entry: RecordedProxyRequest = {
                     method: req.method ?? "GET",
                     url: req.url ?? "/",
                     headers: { ...req.headers },
-                });
+                };
+
+                recorded.push(entry);
 
                 if (options.onRequest !== undefined) {
                     const handled = await options.onRequest(req, res);
@@ -362,6 +375,8 @@ async function startHttpsReverseProxy(options: {
                                         );
                                     }
 
+                                    entry.responseStatus = finalRes.status;
+                                    entry.responseHeaders = { ...outHeaders };
                                     res.writeHead(finalRes.status, outHeaders);
                                 }
 
@@ -703,19 +718,31 @@ describe("3. 3-tier FCrDNS resolution, stale PTR rejection, and PTR bounds", () 
     const hostCert = pki.issueLeafCert("tier-host", host);
 
     async function startDescriptorHttpsServer(identity = generateEphemeralPeerIdentity()) {
-        let descriptorServeCount = 0;
+        const coordinator = new SelfProbeCoordinator();
         let requestCount = 0;
         const server = createHttpsServer({ key: hostCert.key, cert: hostCert.cert }, (req, res) => {
             requestCount += 1;
 
             if (req.method === "GET" && req.url === "/peer/v1/descriptor") {
-                descriptorServeCount += 1;
                 const body = JSON.stringify(
                     buildPeerDescriptor(identity, DEFAULT_LOCAL_PEER_CAPABILITIES),
                 );
+                const rawBody = Buffer.from(body, "utf8");
+                const proof = coordinator.fulfillRequest(
+                    req.headers[PEER_SELF_PROBE_NONCE_HEADER],
+                    rawBody,
+                    identity.id,
+                );
+                const headers: Record<string, string> = {
+                    "content-type": "application/json",
+                };
 
-                res.writeHead(200, { "content-type": "application/json" });
-                res.end(body);
+                if (proof !== null) {
+                    headers[PEER_SELF_PROBE_PROOF_HEADER] = proof;
+                }
+
+                res.writeHead(200, headers);
+                res.end(rawBody);
 
                 return;
             }
@@ -727,13 +754,17 @@ describe("3. 3-tier FCrDNS resolution, stale PTR rejection, and PTR bounds", () 
         await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 
         const port = (server.address() as { port: number }).port;
+        const beginSelfProbeAttempt: BeginSelfProbeAttempt = (input) =>
+            coordinator.beginAttempt(input);
 
         return {
             identity,
             port,
+            coordinator,
+            beginSelfProbeAttempt,
             getRequestCount: () => requestCount,
-            getDescriptorServeCount: () => descriptorServeCount,
             async close(): Promise<void> {
+                coordinator.clear();
                 server.closeAllConnections();
                 await new Promise<void>((resolve) => server.close(() => resolve()));
             },
@@ -749,7 +780,7 @@ describe("3. 3-tier FCrDNS resolution, stale PTR rejection, and PTR bounds", () 
             const found = await discoverExternalTailscaleServe(
                 {
                     expectedIdentity: srv.identity,
-                    getDescriptorServeCount: srv.getDescriptorServeCount,
+                    beginSelfProbeAttempt: srv.beginSelfProbeAttempt,
                 },
                 {
                     networkInterfaces: () => ({ tailscale0: [iface4("100.64.11.1")] }),
@@ -790,6 +821,7 @@ describe("3. 3-tier FCrDNS resolution, stale PTR rejection, and PTR bounds", () 
             assert.equal(tier2Calls, 0);
             assert.equal(tier3Calls, 0);
             assert.equal(srv.getRequestCount(), 1);
+            assert.equal(srv.coordinator.pendingCount, 0);
         } finally {
             await srv.close();
         }
@@ -805,7 +837,7 @@ describe("3. 3-tier FCrDNS resolution, stale PTR rejection, and PTR bounds", () 
             const found = await discoverExternalTailscaleServe(
                 {
                     expectedIdentity: srv.identity,
-                    getDescriptorServeCount: srv.getDescriptorServeCount,
+                    beginSelfProbeAttempt: srv.beginSelfProbeAttempt,
                 },
                 {
                     networkInterfaces: () => ({ tailscale0: [iface4("100.64.11.2")] }),
@@ -840,6 +872,7 @@ describe("3. 3-tier FCrDNS resolution, stale PTR rejection, and PTR bounds", () 
             assert.equal(tier2ReverseCalls, 1);
             assert.equal(tier2ForwardCalls, 1);
             assert.equal(tier3Calls, 0);
+            assert.equal(srv.coordinator.pendingCount, 0);
         } finally {
             await srv.close();
         }
@@ -855,7 +888,7 @@ describe("3. 3-tier FCrDNS resolution, stale PTR rejection, and PTR bounds", () 
             const foundV4 = await discoverExternalTailscaleServe(
                 {
                     expectedIdentity: srv.identity,
-                    getDescriptorServeCount: srv.getDescriptorServeCount,
+                    beginSelfProbeAttempt: srv.beginSelfProbeAttempt,
                 },
                 {
                     networkInterfaces: () => ({ tailscale0: [iface4("100.64.11.3")] }),
@@ -889,6 +922,7 @@ describe("3. 3-tier FCrDNS resolution, stale PTR rejection, and PTR bounds", () 
             assert.equal(foundV4?.url, `https://${host}`);
             assert.equal(v4Tier3Rev, 1);
             assert.equal(v4Tier3Fwd, 1);
+            assert.equal(srv.coordinator.pendingCount, 0);
 
             // IPv6 overlay via Tier 3 (with expanded uppercase forward IPv6 matching compressed local IPv6).
             let v6Tier3Rev = 0;
@@ -896,7 +930,7 @@ describe("3. 3-tier FCrDNS resolution, stale PTR rejection, and PTR bounds", () 
             const foundV6 = await discoverExternalTailscaleServe(
                 {
                     expectedIdentity: srv.identity,
-                    getDescriptorServeCount: srv.getDescriptorServeCount,
+                    beginSelfProbeAttempt: srv.beginSelfProbeAttempt,
                 },
                 {
                     networkInterfaces: () => ({
@@ -935,6 +969,7 @@ describe("3. 3-tier FCrDNS resolution, stale PTR rejection, and PTR bounds", () 
             assert.equal(foundV6?.url, `https://${host}`);
             assert.equal(v6Tier3Rev, 1);
             assert.equal(v6Tier3Fwd, 1);
+            assert.equal(srv.coordinator.pendingCount, 0);
         } finally {
             await srv.close();
         }
@@ -942,13 +977,17 @@ describe("3. 3-tier FCrDNS resolution, stale PTR rejection, and PTR bounds", () 
 
     test("stale PTR (wrong forward IP, empty forward, or forward error) is rejected BEFORE any HTTPS probe", async () => {
         const identity = generateEphemeralPeerIdentity();
+        const coordinator = new SelfProbeCoordinator();
         let probeAttempts = 0;
 
         const runStaleCase = async (
             forwardFn: () => Promise<readonly string[]>,
         ): Promise<DefaultPeerEndpoint | null> =>
             await discoverExternalTailscaleServe(
-                { expectedIdentity: identity },
+                {
+                    expectedIdentity: identity,
+                    beginSelfProbeAttempt: (input) => coordinator.beginAttempt(input),
+                },
                 {
                     networkInterfaces: () => ({ tailscale0: [iface4("100.64.22.1")] }),
                     osLookupService: async () => ({
@@ -977,10 +1016,12 @@ describe("3. 3-tier FCrDNS resolution, stale PTR rejection, and PTR bounds", () 
             null,
         );
         assert.equal(probeAttempts, 0);
+        assert.equal(coordinator.pendingCount, 0);
     });
 
     test("excessive PTR records (50 valid *.ts.net names) are strictly bounded to <= 4 candidates and <= 4 probes", async () => {
         const identity = generateEphemeralPeerIdentity();
+        const coordinator = new SelfProbeCoordinator();
         const fiftyNames = Array.from({ length: 50 }, (_, idx) => `node-${idx}.tail-test.ts.net`);
         let forwardLookups = 0;
         let probeAttempts = 0;
@@ -1000,7 +1041,10 @@ describe("3. 3-tier FCrDNS resolution, stale PTR rejection, and PTR bounds", () 
         try {
             const started = Date.now();
             const found = await discoverExternalTailscaleServe(
-                { expectedIdentity: identity },
+                {
+                    expectedIdentity: identity,
+                    beginSelfProbeAttempt: (input) => coordinator.beginAttempt(input),
+                },
                 {
                     networkInterfaces: () => ({ tailscale0: [iface4("100.64.33.1")] }),
                     osLookupService: async () => {
@@ -1028,16 +1072,55 @@ describe("3. 3-tier FCrDNS resolution, stale PTR rejection, and PTR bounds", () 
             assert.equal(found, null);
             assert.equal(forwardLookups, EXTERNAL_SERVE_MAX_PROBES);
             assert.equal(probeAttempts, EXTERNAL_SERVE_MAX_PROBES);
+            assert.equal(coordinator.pendingCount, 0);
             assert.ok(elapsedMs < 5_000, `expected bounded completion, took ${elapsedMs}ms`);
         } finally {
+            coordinator.clear();
             server.closeAllConnections();
             await new Promise<void>((resolve) => server.close(() => resolve()));
         }
     });
 });
 
-describe("4. Real CA-verified HTTPS external Serve happy path & instance proof", () => {
-    test("GET /api/peers discovers external Serve endpoint over real CA-verified HTTPS with zero credential headers", async () => {
+describe("4. Real CA-verified HTTPS external Serve happy path & ephemeral self-probe proof", () => {
+    function sendRawHttpGet(
+        port: number,
+        path: string,
+        headers: Record<string, string | readonly string[]> = {},
+    ): Promise<{
+        readonly status: number;
+        readonly headers: IncomingHttpHeaders;
+        readonly rawBody: Buffer;
+    }> {
+        return new Promise((resolve, reject) => {
+            const req = httpRequest(
+                {
+                    hostname: "127.0.0.1",
+                    port,
+                    method: "GET",
+                    path,
+                    headers: headers as Record<string, string | string[]>,
+                    agent: false,
+                },
+                (res) => {
+                    void (async () => {
+                        const rawBody = await readIncomingBody(res);
+
+                        resolve({
+                            status: res.statusCode ?? 0,
+                            headers: res.headers,
+                            rawBody,
+                        });
+                    })();
+                },
+            );
+
+            req.on("error", reject);
+            req.end();
+        });
+    }
+
+    test("GET /api/peers discovers external Serve endpoint over real CA-verified HTTPS with ephemeral self-probe proof and zero credential headers", async () => {
         const dirB = mkdtempSync(join(root, "serve-happy-b-"));
         const workB = join(dirB, "Pocket-work");
 
@@ -1072,8 +1155,6 @@ describe("4. Real CA-verified HTTPS external Serve happy path & instance proof",
         proxy.setTargetPort(httpB.port);
 
         try {
-            assert.equal(appB.peerService()!.descriptorServeCount, 0);
-
             const ownerCookie = await loginCookie(httpB.baseUrl, appB.config.ownerToken);
             const res = await fetchApiPeers(httpB.baseUrl, ownerCookie);
 
@@ -1085,24 +1166,432 @@ describe("4. Real CA-verified HTTPS external Serve happy path & instance proof",
                 accessLabel: "Tailscale Serve",
                 tlsTerminatingTunnel: null,
             });
-            assert.equal(appB.peerService()!.descriptorServeCount, 1);
 
-            // Verify probe hit ONLY `/peer/v1/descriptor` with ZERO credential headers.
+            // Verify probe hit ONLY `/peer/v1/descriptor`, sent an ephemeral nonce, received
+            // a valid 64-hex proof header, and sent ZERO credential headers.
             assert.equal(proxy.recorded.length, 1);
+
             const probeReq = proxy.recorded[0]!;
+            const sentNonce = probeReq.headers[PEER_SELF_PROBE_NONCE_HEADER];
+            const receivedProof = probeReq.responseHeaders?.[PEER_SELF_PROBE_PROOF_HEADER];
 
             assert.equal(probeReq.method, "GET");
             assert.equal(probeReq.url, "/peer/v1/descriptor");
+            assert.equal(typeof sentNonce, "string");
+            assert.match(sentNonce as string, /^[0-9a-f]{32}$/);
+            assert.equal(typeof receivedProof, "string");
+            assert.match(receivedProof as string, /^[0-9a-f]{64}$/);
             assert.equal(probeReq.headers.cookie, undefined);
             assert.equal(probeReq.headers.authorization, undefined);
             assert.equal(probeReq.headers["x-owner-token"], undefined);
             assert.equal(probeReq.headers["x-pocket"], undefined);
             assert.equal(probeReq.headers["proxy-authorization"], undefined);
+
+            // Also verify via direct SelfProbeCoordinator happy path that zero pending probes leak
+            // after completion.
+            const coordinator = new SelfProbeCoordinator();
+            const identity = appB.peerService()!.publicIdentity();
+            let observedNonce: string | readonly string[] | undefined;
+            let emittedProof: string | null = null;
+            const directServer = createHttpsServer(
+                { key: leafCert.key, cert: leafCert.cert },
+                (req, res) => {
+                    observedNonce = req.headers[PEER_SELF_PROBE_NONCE_HEADER];
+                    assert.equal(req.headers.cookie, undefined);
+                    assert.equal(req.headers.authorization, undefined);
+                    assert.equal(req.headers["x-owner-token"], undefined);
+                    assert.equal(req.headers["x-pocket"], undefined);
+                    assert.equal(req.headers["proxy-authorization"], undefined);
+
+                    const rawBody = Buffer.from(
+                        JSON.stringify(
+                            appB.peerService()!.descriptor(DEFAULT_LOCAL_PEER_CAPABILITIES),
+                        ),
+                        "utf8",
+                    );
+
+                    emittedProof = coordinator.fulfillRequest(observedNonce, rawBody, identity.id);
+
+                    const headers: Record<string, string> = {
+                        "content-type": "application/json",
+                    };
+
+                    if (emittedProof !== null) {
+                        headers[PEER_SELF_PROBE_PROOF_HEADER] = emittedProof;
+                    }
+
+                    res.writeHead(200, headers);
+                    res.end(rawBody);
+                },
+            );
+
+            await new Promise<void>((resolve) => directServer.listen(0, "127.0.0.1", resolve));
+
+            const directPort = (directServer.address() as { port: number }).port;
+
+            try {
+                const directEndpoint = await discoverExternalTailscaleServe(
+                    {
+                        expectedIdentity: identity,
+                        beginSelfProbeAttempt: (input) => coordinator.beginAttempt(input),
+                    },
+                    makeStandardDiscoveryOptions({
+                        hostname,
+                        proxyPort: directPort,
+                    }),
+                );
+
+                assert.equal(directEndpoint?.url, `https://${hostname}`);
+                assert.equal(typeof observedNonce, "string");
+                assert.match(String(observedNonce), /^[0-9a-f]{32}$/);
+                assert.equal(typeof emittedProof, "string");
+                assert.match(String(emittedProof), /^[0-9a-f]{64}$/);
+                assert.equal(coordinator.pendingCount, 0);
+            } finally {
+                coordinator.clear();
+                directServer.closeAllConnections();
+                await new Promise<void>((resolve) => directServer.close(() => resolve()));
+            }
         } finally {
             await proxy.close();
             await httpB.close();
             await appB.close();
         }
+    });
+
+    test("normal GET /peer/v1/descriptor compatibility, zero unknown-nonce oracle, and single-use HTTP proof replay rejection", async () => {
+        const dirB = mkdtempSync(join(root, "serve-descriptor-compat-"));
+        const model = scriptedModel();
+        const appB = await PocketApp.open({
+            dataDir: dirB,
+            defaultCwd: dirB,
+            supervised: false,
+            log: () => {},
+            configureModels: (models) => models.registerNativeProvider(model.provider),
+            home,
+            peerDisplayName: "macbook-sim",
+        });
+
+        appB.setReach({ mode: "local", label: "This device only" });
+        appB.enablePeers();
+
+        const httpB = await startAppHttpServer(appB);
+        const service = appB.peerService()!;
+        const expectedDescriptor = service.descriptor(DEFAULT_LOCAL_PEER_CAPABILITIES);
+        const expectedPeerId = service.publicIdentity().id;
+
+        try {
+            // (a) Ordinary GET /peer/v1/descriptor with no nonce header returns exact descriptor
+            //     and NO x-peer-self-probe-proof header.
+            const ordinary = await sendRawHttpGet(httpB.port, "/peer/v1/descriptor");
+
+            assert.equal(ordinary.status, 200);
+            assert.equal(ordinary.headers[PEER_SELF_PROBE_PROOF_HEADER], undefined);
+
+            const parsedOrdinary = JSON.parse(ordinary.rawBody.toString("utf8")) as Record<
+                string,
+                unknown
+            >;
+
+            assert.deepEqual(Object.keys(parsedOrdinary).sort(), [
+                "capabilities",
+                "peerId",
+                "protocolVersion",
+                "publicKey",
+            ]);
+            assert.deepEqual(parsedOrdinary, expectedDescriptor);
+
+            // (b) Unknown random 32-hex nonce, malformed nonces, and duplicate nonce headers all
+            //     return normal 200 descriptor with NO proof header (never an echo/signing oracle).
+            const nonMatchingHeaderCases: readonly (string | readonly string[])[] = [
+                "0123456789abcdef0123456789abcdef",
+                "",
+                "not-hex!",
+                "a".repeat(31),
+                "a".repeat(33),
+                "A".repeat(32),
+                ["0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"],
+            ];
+
+            for (const headerValue of nonMatchingHeaderCases) {
+                const res = await sendRawHttpGet(httpB.port, "/peer/v1/descriptor", {
+                    [PEER_SELF_PROBE_NONCE_HEADER]: headerValue,
+                });
+
+                assert.equal(res.status, 200);
+                assert.equal(res.headers[PEER_SELF_PROBE_PROOF_HEADER], undefined);
+                assert.deepEqual(JSON.parse(res.rawBody.toString("utf8")), expectedDescriptor);
+            }
+
+            // (c) Real single-use proof over HTTP: duplicate header even carrying a valid nonce
+            //     does not mint a proof; first single-header request mints a valid response-bound
+            //     proof; replaying the same nonce a second time yields NO proof.
+            const dupAttempt = service.beginSelfProbeAttempt({
+                candidateUrl: "https://macbook-sim.tail-test.ts.net",
+                ttlMs: 1_000,
+            });
+
+            try {
+                const dupValid = await sendRawHttpGet(httpB.port, "/peer/v1/descriptor", {
+                    [PEER_SELF_PROBE_NONCE_HEADER]: [dupAttempt.nonce, dupAttempt.nonce],
+                });
+
+                assert.equal(dupValid.status, 200);
+                assert.equal(dupValid.headers[PEER_SELF_PROBE_PROOF_HEADER], undefined);
+            } finally {
+                dupAttempt.dispose();
+            }
+
+            const attempt = service.beginSelfProbeAttempt({
+                candidateUrl: "https://macbook-sim.tail-test.ts.net",
+                ttlMs: 1_000,
+            });
+
+            try {
+                // First legitimate single-header use mints a valid 64-hex proof.
+                const firstUse = await sendRawHttpGet(httpB.port, "/peer/v1/descriptor", {
+                    [PEER_SELF_PROBE_NONCE_HEADER]: attempt.nonce,
+                });
+                const proof = firstUse.headers[PEER_SELF_PROBE_PROOF_HEADER];
+
+                assert.equal(firstUse.status, 200);
+                assert.equal(typeof proof, "string");
+                assert.match(proof as string, /^[0-9a-f]{64}$/);
+                assert.equal(attempt.verifyResponse(proof, firstUse.rawBody, expectedPeerId), true);
+
+                // Replaying the exact same nonce a second time yields NO proof header.
+                const replayUse = await sendRawHttpGet(httpB.port, "/peer/v1/descriptor", {
+                    [PEER_SELF_PROBE_NONCE_HEADER]: attempt.nonce,
+                });
+
+                assert.equal(replayUse.status, 200);
+                assert.equal(replayUse.headers[PEER_SELF_PROBE_PROOF_HEADER], undefined);
+            } finally {
+                attempt.dispose();
+            }
+        } finally {
+            await httpB.close();
+            await appB.close();
+        }
+    });
+
+    test("SelfProbeCoordinator enforces single-use, per-candidate/body/peerId binding, TTL expiry, clear/dispose, zero unknown-nonce state, and bounded capacity", () => {
+        assert.equal(PEER_SELF_PROBE_NONCE_HEADER, "x-peer-self-probe-nonce");
+        assert.equal(PEER_SELF_PROBE_PROOF_HEADER, "x-peer-self-probe-proof");
+        assert.equal(EXTERNAL_SERVE_MAX_PENDING_PROBES, 8);
+        assert.equal(EXTERNAL_SERVE_MAX_PROBE_PROOF_TTL_MS, 2_000);
+
+        const idA = generateEphemeralPeerIdentity();
+        const idOther = generateEphemeralPeerIdentity();
+        const bodyA = Buffer.from(
+            JSON.stringify(buildPeerDescriptor(idA, DEFAULT_LOCAL_PEER_CAPABILITIES)),
+            "utf8",
+        );
+        const tamperedBodyA = Buffer.from(`${bodyA.toString("utf8")} `, "utf8");
+
+        let fakeNow = 1_700_000_000_000;
+        const coordinator = new SelfProbeCoordinator({
+            clock: { now: () => fakeNow },
+        });
+
+        // 1. Unknown, malformed, missing, and duplicate nonces yield null and create ZERO state.
+        assert.equal(coordinator.pendingCount, 0);
+        assert.equal(coordinator.fulfillRequest(undefined, bodyA, idA.id), null);
+        assert.equal(coordinator.fulfillRequest("", bodyA, idA.id), null);
+        assert.equal(coordinator.fulfillRequest("not-hex", bodyA, idA.id), null);
+        assert.equal(
+            coordinator.fulfillRequest("0123456789abcdef0123456789abcdef", bodyA, idA.id),
+            null,
+        );
+        assert.equal(
+            coordinator.fulfillRequest(
+                ["0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"],
+                bodyA,
+                idA.id,
+            ),
+            null,
+        );
+        assert.equal(coordinator.pendingCount, 0);
+
+        // 2. Single-use fulfillment + per-candidate, body-bytes, and peerId binding.
+        const mintFulfilled = (candidateUrl: string) => {
+            const handle = coordinator.beginAttempt({ candidateUrl, ttlMs: 1_000 });
+            const mintedProof = coordinator.fulfillRequest(handle.nonce, bodyA, idA.id);
+
+            assert.equal(typeof mintedProof, "string");
+            assert.match(mintedProof as string, /^[0-9a-f]{64}$/);
+
+            return { handle, proof: mintedProof as string };
+        };
+
+        const attemptA = coordinator.beginAttempt({
+            candidateUrl: "https://a.tail-test.ts.net",
+            ttlMs: 1_000,
+        });
+        const attemptB = coordinator.beginAttempt({
+            candidateUrl: "https://b.tail-test.ts.net",
+            ttlMs: 1_000,
+        });
+
+        assert.equal(coordinator.pendingCount, 2);
+        assert.match(attemptA.nonce, /^[0-9a-f]{32}$/);
+        assert.match(attemptB.nonce, /^[0-9a-f]{32}$/);
+        assert.notEqual(attemptA.nonce, attemptB.nonce);
+
+        // Duplicate header containing even a valid nonce is rejected without signing.
+        assert.equal(
+            coordinator.fulfillRequest([attemptB.nonce, attemptB.nonce], bodyA, idA.id),
+            null,
+        );
+
+        const proofA = coordinator.fulfillRequest(attemptA.nonce, bodyA, idA.id);
+
+        assert.equal(typeof proofA, "string");
+        assert.match(proofA as string, /^[0-9a-f]{64}$/);
+
+        // Replaying the same valid nonce a second time yields null (strictly single-use).
+        assert.equal(coordinator.fulfillRequest(attemptA.nonce, bodyA, idA.id), null);
+
+        // Proof minted for candidate A is rejected when verified against candidate B, and
+        // succeeds for exact matching candidate A + rawBody + peerId.
+        assert.equal(attemptB.verifyResponse(proofA ?? undefined, bodyA, idA.id), false);
+        assert.equal(attemptA.verifyResponse(proofA ?? undefined, bodyA, idA.id), true);
+
+        // Disposing both attempts immediately drops pendingCount to 0.
+        attemptA.dispose();
+        attemptB.dispose();
+        assert.equal(coordinator.pendingCount, 0);
+        assert.equal(coordinator.fulfillRequest(attemptB.nonce, bodyA, idA.id), null);
+
+        // Tampered response bytes, different peerId, missing/forged/duplicate proof headers all fail.
+        const tamperedCase = mintFulfilled("https://a.tail-test.ts.net");
+
+        assert.equal(
+            tamperedCase.handle.verifyResponse(tamperedCase.proof, tamperedBodyA, idA.id),
+            false,
+        );
+        tamperedCase.handle.dispose();
+
+        const wrongPeerCase = mintFulfilled("https://a.tail-test.ts.net");
+
+        assert.equal(
+            wrongPeerCase.handle.verifyResponse(wrongPeerCase.proof, bodyA, idOther.id),
+            false,
+        );
+        wrongPeerCase.handle.dispose();
+
+        const missingProofCase = mintFulfilled("https://a.tail-test.ts.net");
+
+        assert.equal(missingProofCase.handle.verifyResponse(undefined, bodyA, idA.id), false);
+        missingProofCase.handle.dispose();
+
+        const forgedProofCase = mintFulfilled("https://a.tail-test.ts.net");
+
+        assert.equal(forgedProofCase.handle.verifyResponse("f".repeat(64), bodyA, idA.id), false);
+        forgedProofCase.handle.dispose();
+
+        const dupProofCase = mintFulfilled("https://a.tail-test.ts.net");
+
+        assert.equal(
+            dupProofCase.handle.verifyResponse(
+                [dupProofCase.proof, dupProofCase.proof],
+                bodyA,
+                idA.id,
+            ),
+            false,
+        );
+        dupProofCase.handle.dispose();
+        assert.equal(coordinator.pendingCount, 0);
+
+        // 3. Fake-clock TTL expiry fails both fulfillRequest and verifyResponse (and clamps max TTL).
+        const expiringUnfulfilled = coordinator.beginAttempt({
+            candidateUrl: "https://a.tail-test.ts.net",
+            ttlMs: 500,
+        });
+
+        fakeNow += 501;
+
+        assert.equal(coordinator.fulfillRequest(expiringUnfulfilled.nonce, bodyA, idA.id), null);
+        assert.equal(expiringUnfulfilled.verifyResponse("a".repeat(64), bodyA, idA.id), false);
+        expiringUnfulfilled.dispose();
+
+        const expiringAfterFulfill = coordinator.beginAttempt({
+            candidateUrl: "https://a.tail-test.ts.net",
+            ttlMs: 500,
+        });
+        const proofBeforeExpiry = coordinator.fulfillRequest(
+            expiringAfterFulfill.nonce,
+            bodyA,
+            idA.id,
+        );
+
+        assert.equal(typeof proofBeforeExpiry, "string");
+
+        fakeNow += 501;
+
+        assert.equal(
+            expiringAfterFulfill.verifyResponse(proofBeforeExpiry ?? undefined, bodyA, idA.id),
+            false,
+        );
+        expiringAfterFulfill.dispose();
+
+        const clampedAttempt = coordinator.beginAttempt({
+            candidateUrl: "https://a.tail-test.ts.net",
+            ttlMs: 60_000,
+        });
+
+        fakeNow += EXTERNAL_SERVE_MAX_PROBE_PROOF_TTL_MS + 1;
+
+        assert.equal(coordinator.fulfillRequest(clampedAttempt.nonce, bodyA, idA.id), null);
+        clampedAttempt.dispose();
+        assert.equal(coordinator.pendingCount, 0);
+
+        // 4. clear() immediately invalidates pending and fulfilled attempts and drops pendingCount to 0.
+        const toClearFulfilled = coordinator.beginAttempt({
+            candidateUrl: "https://a.tail-test.ts.net",
+            ttlMs: 1_000,
+        });
+        const toClearPending = coordinator.beginAttempt({
+            candidateUrl: "https://b.tail-test.ts.net",
+            ttlMs: 1_000,
+        });
+        const proofBeforeClear = coordinator.fulfillRequest(toClearFulfilled.nonce, bodyA, idA.id);
+
+        assert.equal(typeof proofBeforeClear, "string");
+        coordinator.clear();
+        assert.equal(coordinator.pendingCount, 0);
+        assert.equal(
+            toClearFulfilled.verifyResponse(proofBeforeClear ?? undefined, bodyA, idA.id),
+            false,
+        );
+        assert.equal(coordinator.fulfillRequest(toClearPending.nonce, bodyA, idA.id), null);
+
+        // 5. Bounded pending capacity: inserting > maxPending (8) never grows pendingCount past 8.
+        const attempts: SelfProbeAttemptHandle[] = [];
+
+        for (let i = 0; i < EXTERNAL_SERVE_MAX_PENDING_PROBES + 7; i += 1) {
+            attempts.push(
+                coordinator.beginAttempt({
+                    candidateUrl: `https://node-${i}.tail-test.ts.net`,
+                    ttlMs: 1_000,
+                }),
+            );
+            assert.ok(coordinator.pendingCount <= EXTERNAL_SERVE_MAX_PENDING_PROBES);
+        }
+
+        assert.equal(coordinator.pendingCount, EXTERNAL_SERVE_MAX_PENDING_PROBES);
+
+        // Oldest attempt was evicted; newest attempt still succeeds cleanly.
+        assert.equal(coordinator.fulfillRequest(attempts[0]!.nonce, bodyA, idA.id), null);
+
+        const newest = attempts[attempts.length - 1]!;
+        const newestProof = coordinator.fulfillRequest(newest.nonce, bodyA, idA.id);
+
+        assert.equal(typeof newestProof, "string");
+        assert.equal(newest.verifyResponse(newestProof ?? undefined, bodyA, idA.id), true);
+
+        coordinator.clear();
+        assert.equal(coordinator.pendingCount, 0);
     });
 });
 
@@ -1110,7 +1599,7 @@ describe("5. Security negatives (all fail closed to endpoint: null)", () => {
     const hostname = "macbook-sim.tail-test.ts.net";
     const validLeafCert = pki.issueLeafCert("sec-neg-valid", hostname);
 
-    test("another Pocket (nodeC) behind valid HTTPS cert is rejected (identity mismatch + B counter unchanged)", async () => {
+    test("another Pocket (nodeC) behind valid HTTPS cert is rejected (identity mismatch + zero unknown-nonce proof)", async () => {
         const dirB = mkdtempSync(join(root, "serve-neg-other-b-"));
         const dirC = mkdtempSync(join(root, "serve-neg-other-c-"));
         const model = scriptedModel();
@@ -1156,8 +1645,12 @@ describe("5. Security negatives (all fail closed to endpoint: null)", () => {
 
             assert.equal(res.status, 200);
             assert.equal(res.body.pairingDefaults?.endpoint, null);
-            assert.equal(appB.peerService()!.descriptorServeCount, 0);
-            assert.equal(appC.peerService()!.descriptorServeCount, 1);
+            assert.equal(proxy.recorded.length, 1);
+            assert.equal(typeof proxy.recorded[0]?.headers[PEER_SELF_PROBE_NONCE_HEADER], "string");
+            assert.equal(
+                proxy.recorded[0]?.responseHeaders?.[PEER_SELF_PROBE_PROOF_HEADER],
+                undefined,
+            );
         } finally {
             await proxy.close();
             await httpB.close();
@@ -1167,18 +1660,46 @@ describe("5. Security negatives (all fail closed to endpoint: null)", () => {
         }
     });
 
-    test("replayed/static descriptor of Pocket B's own public key is rejected because descriptorServeCount did not increment", async () => {
+    test("replayed/static descriptor of Pocket B is rejected even when concurrent ordinary GET /peer/v1/descriptor traffic hits Pocket B during the probe window", async () => {
         const dirB = mkdtempSync(join(root, "serve-neg-replay-b-"));
         const model = scriptedModel();
         let staticDescriptorJson = "";
+        let httpBBaseUrl = "";
         let replayHits = 0;
+        let concurrentOrdinaryHits = 0;
 
         const proxy = await startHttpsReverseProxy({
             cert: validLeafCert,
             initialTargetPort: null,
-            onRequest: (req, res) => {
+            onRequest: async (req, res) => {
                 if (req.method === "GET" && req.url === "/peer/v1/descriptor") {
                     replayHits += 1;
+                    assert.equal(typeof req.headers[PEER_SELF_PROBE_NONCE_HEADER], "string");
+                    assert.match(
+                        req.headers[PEER_SELF_PROBE_NONCE_HEADER] as string,
+                        /^[0-9a-f]{32}$/,
+                    );
+
+                    // Issue real concurrent ordinary GET /peer/v1/descriptor requests directly
+                    // to Pocket B strictly inside the active self-probe window.
+                    const ordinaryResponses = await Promise.all([
+                        fetch(`${httpBBaseUrl}/peer/v1/descriptor`),
+                        fetch(`${httpBBaseUrl}/peer/v1/descriptor`),
+                        fetch(`${httpBBaseUrl}/peer/v1/descriptor`, {
+                            headers: {
+                                [PEER_SELF_PROBE_NONCE_HEADER]: "0123456789abcdef0123456789abcdef",
+                            },
+                        }),
+                    ]);
+
+                    for (const ordinaryRes of ordinaryResponses) {
+                        assert.equal(ordinaryRes.status, 200);
+                        assert.equal(ordinaryRes.headers.get(PEER_SELF_PROBE_PROOF_HEADER), null);
+                        assert.equal(await ordinaryRes.text(), staticDescriptorJson);
+                        concurrentOrdinaryHits += 1;
+                    }
+
+                    // Reply with Pocket B's exact public descriptor JSON but NO proof header.
                     res.writeHead(200, { "content-type": "application/json" });
                     res.end(staticDescriptorJson);
 
@@ -1206,20 +1727,175 @@ describe("5. Security negatives (all fail closed to endpoint: null)", () => {
         appB.setReach({ mode: "local", label: "This device only" });
         appB.enablePeers();
 
+        const httpB = await startAppHttpServer(appB);
+
+        httpBBaseUrl = httpB.baseUrl;
+
         // Snapshot Pocket B's exact genuine public descriptor BEFORE discovery runs.
         const snapshot = appB.peerService()!.descriptor(DEFAULT_LOCAL_PEER_CAPABILITIES);
 
         staticDescriptorJson = JSON.stringify(snapshot);
-        const countBefore = appB.peerService()!.descriptorServeCount;
 
         try {
             const defaults = await appB.resolvePeerPairingDefaults({ forceRefresh: true });
 
             assert.equal(replayHits, 1);
-            assert.equal(appB.peerService()!.descriptorServeCount, countBefore);
+            assert.equal(concurrentOrdinaryHits, 3);
             assert.equal(defaults.endpoint, null);
         } finally {
             await proxy.close();
+            await httpB.close();
+            await appB.close();
+        }
+    });
+
+    test("missing proof header, forged 64-hex proof header, and tampered descriptor body bytes all fail closed with zero leaked pending probes", async () => {
+        const dirB = mkdtempSync(join(root, "serve-neg-proof-b-"));
+        const model = scriptedModel();
+        const appB = await PocketApp.open({
+            dataDir: dirB,
+            defaultCwd: dirB,
+            supervised: false,
+            log: () => {},
+            configureModels: (models) => models.registerNativeProvider(model.provider),
+            home,
+            peerDisplayName: "macbook-sim",
+        });
+
+        appB.setReach({ mode: "local", label: "This device only" });
+        appB.enablePeers();
+
+        const httpB = await startAppHttpServer(appB);
+        const service = appB.peerService()!;
+        const identity = service.publicIdentity();
+
+        const runAgainstProxy = async (
+            proxyPort: number,
+            coordinator?: SelfProbeCoordinator,
+        ): Promise<DefaultPeerEndpoint | null> =>
+            await discoverExternalTailscaleServe(
+                {
+                    expectedIdentity: identity,
+                    beginSelfProbeAttempt:
+                        coordinator !== undefined
+                            ? (input) => coordinator.beginAttempt(input)
+                            : (input) => service.beginSelfProbeAttempt(input),
+                },
+                makeStandardDiscoveryOptions({
+                    hostname,
+                    proxyPort,
+                }),
+            );
+
+        try {
+            // (a) Valid upstream Pocket B response with x-peer-self-probe-proof stripped.
+            const strippedProofProxy = await startHttpsReverseProxy({
+                cert: validLeafCert,
+                initialTargetPort: httpB.port,
+                transformUpstreamResponse: ({ status, headers, body }) => {
+                    const nextHeaders = { ...headers };
+
+                    delete nextHeaders[PEER_SELF_PROBE_PROOF_HEADER];
+
+                    return { status, headers: nextHeaders, body };
+                },
+            });
+
+            try {
+                assert.equal(await runAgainstProxy(strippedProofProxy.port), null);
+                assert.equal(strippedProofProxy.recorded.length, 1);
+            } finally {
+                await strippedProofProxy.close();
+            }
+
+            // (b) Valid upstream Pocket B response with forged/wrong 64-hex proof header.
+            const forgedProofProxy = await startHttpsReverseProxy({
+                cert: validLeafCert,
+                initialTargetPort: httpB.port,
+                transformUpstreamResponse: ({ status, headers, body }) => {
+                    const realProof = headers[PEER_SELF_PROBE_PROOF_HEADER];
+                    const forged =
+                        typeof realProof === "string" && realProof.startsWith("0")
+                            ? `f${realProof.slice(1)}`
+                            : "0".repeat(64);
+
+                    return {
+                        status,
+                        headers: {
+                            ...headers,
+                            [PEER_SELF_PROBE_PROOF_HEADER]: forged,
+                        },
+                        body,
+                    };
+                },
+            });
+
+            try {
+                assert.equal(await runAgainstProxy(forgedProofProxy.port), null);
+                assert.equal(forgedProofProxy.recorded.length, 1);
+            } finally {
+                await forgedProofProxy.close();
+            }
+
+            // (c) Valid upstream Pocket B response with authentic proof header but 1-byte body mutation
+            //     (trailing space still parses as identical JSON, proving byte-level response binding).
+            const tamperedBodyProxy = await startHttpsReverseProxy({
+                cert: validLeafCert,
+                initialTargetPort: httpB.port,
+                transformUpstreamResponse: ({ status, headers, body }) => {
+                    const mutated = Buffer.concat([body, Buffer.from(" ", "utf8")]);
+
+                    return {
+                        status,
+                        headers: {
+                            ...headers,
+                            "content-length": String(mutated.byteLength),
+                        },
+                        body: mutated,
+                    };
+                },
+            });
+
+            try {
+                assert.equal(await runAgainstProxy(tamperedBodyProxy.port), null);
+                assert.equal(tamperedBodyProxy.recorded.length, 1);
+            } finally {
+                await tamperedBodyProxy.close();
+            }
+
+            // (d) Direct coordinator check: missing/forged proof leaves zero leaked pending entries.
+            const coordinator = new SelfProbeCoordinator();
+            const wrongProofServer = createHttpsServer(
+                { key: validLeafCert.key, cert: validLeafCert.cert },
+                (req, res) => {
+                    const body = Buffer.from(
+                        JSON.stringify(service.descriptor(DEFAULT_LOCAL_PEER_CAPABILITIES)),
+                        "utf8",
+                    );
+
+                    assert.equal(typeof req.headers[PEER_SELF_PROBE_NONCE_HEADER], "string");
+                    res.writeHead(200, {
+                        "content-type": "application/json",
+                        [PEER_SELF_PROBE_PROOF_HEADER]: "a".repeat(64),
+                    });
+                    res.end(body);
+                },
+            );
+
+            await new Promise<void>((resolve) => wrongProofServer.listen(0, "127.0.0.1", resolve));
+
+            const wrongProofPort = (wrongProofServer.address() as { port: number }).port;
+
+            try {
+                assert.equal(await runAgainstProxy(wrongProofPort, coordinator), null);
+                assert.equal(coordinator.pendingCount, 0);
+            } finally {
+                coordinator.clear();
+                wrongProofServer.closeAllConnections();
+                await new Promise<void>((resolve) => wrongProofServer.close(() => resolve()));
+            }
+        } finally {
+            await httpB.close();
             await appB.close();
         }
     });
@@ -1300,11 +1976,13 @@ describe("5. Security negatives (all fail closed to endpoint: null)", () => {
         });
 
         try {
+            const service = appB.peerService()!;
+
             // (a) Untrusted self-signed cert for the expected hostname.
             const resUntrusted = await discoverExternalTailscaleServe(
                 {
-                    expectedIdentity: appB.peerService()!.publicIdentity(),
-                    getDescriptorServeCount: () => appB.peerService()!.descriptorServeCount,
+                    expectedIdentity: service.publicIdentity(),
+                    beginSelfProbeAttempt: (input) => service.beginSelfProbeAttempt(input),
                 },
                 makeStandardDiscoveryOptions({
                     hostname,
@@ -1317,8 +1995,8 @@ describe("5. Security negatives (all fail closed to endpoint: null)", () => {
             // (b) CA-signed cert for wrong SAN (`wrong-host.tail-test.ts.net`).
             const resWrongSan = await discoverExternalTailscaleServe(
                 {
-                    expectedIdentity: appB.peerService()!.publicIdentity(),
-                    getDescriptorServeCount: () => appB.peerService()!.descriptorServeCount,
+                    expectedIdentity: service.publicIdentity(),
+                    beginSelfProbeAttempt: (input) => service.beginSelfProbeAttempt(input),
                 },
                 makeStandardDiscoveryOptions({
                     hostname,
@@ -1327,7 +2005,8 @@ describe("5. Security negatives (all fail closed to endpoint: null)", () => {
             );
 
             assert.equal(resWrongSan, null);
-            assert.equal(appB.peerService()!.descriptorServeCount, 0);
+            assert.equal(untrustedProxy.recorded.length, 0);
+            assert.equal(wrongSanProxy.recorded.length, 0);
         } finally {
             await untrustedProxy.close();
             await wrongSanProxy.close();
@@ -1353,11 +2032,12 @@ describe("5. Security negatives (all fail closed to endpoint: null)", () => {
 
         const httpB = await startAppHttpServer(appB);
 
+        const service = appB.peerService()!;
         const runDiscoveryAgainst = async (proxyPort: number) =>
             await discoverExternalTailscaleServe(
                 {
-                    expectedIdentity: appB.peerService()!.publicIdentity(),
-                    getDescriptorServeCount: () => appB.peerService()!.descriptorServeCount,
+                    expectedIdentity: service.publicIdentity(),
+                    beginSelfProbeAttempt: (input) => service.beginSelfProbeAttempt(input),
                 },
                 makeStandardDiscoveryOptions({
                     hostname,

@@ -32,6 +32,7 @@ import {
     type PeerHeaderMap,
     type PeerHttpMethod,
 } from "./endpoint.ts";
+import { type SelfProbeAttemptHandle, SelfProbeCoordinator } from "./external-serve-discovery.ts";
 import {
     createPeerIdentity,
     loadPeerIdentity,
@@ -399,6 +400,7 @@ export class PeerService {
     readonly #fallbackStartupFolderBindings: (() => ReadonlyMap<string, string>) | undefined;
     readonly #inspectWorktreeRepoRoot: ((canonicalDir: string) => boolean) | undefined;
     readonly #onLifecycleEvent: ((event: PeerLifecycleEvent) => void) | undefined;
+    readonly #selfProbes: SelfProbeCoordinator;
     readonly #linkWork = new Map<string, Set<AbortController>>();
     readonly #pendingWork = new Set<AbortController>();
     readonly #linkPolicyGenerations = new Map<string, number>();
@@ -413,7 +415,6 @@ export class PeerService {
     #idleExpiryTimer: unknown;
     #generation = 0;
     #policyGeneration = 0;
-    #descriptorServeCount = 0;
     #active: ActiveState | null = null;
     #storageFault: string | null = null;
 
@@ -433,6 +434,7 @@ export class PeerService {
         this.#fallbackStartupFolderBindings = options.fallbackStartupFolderBindings;
         this.#inspectWorktreeRepoRoot = options.inspectWorktreeRepoRoot;
         this.#onLifecycleEvent = options.onLifecycleEvent;
+        this.#selfProbes = new SelfProbeCoordinator({ clock: this.#clock });
     }
 
     get enabled(): boolean {
@@ -452,11 +454,6 @@ export class PeerService {
     /** Monotonic policy generation incremented on lifecycle transitions AND incoming narrow/revoke/expiry. */
     get policyGeneration(): number {
         return this.#policyGeneration;
-    }
-
-    /** Monotonic count of unauthenticated descriptor responses served by this instance. */
-    get descriptorServeCount(): number {
-        return this.#descriptorServeCount;
     }
 
     /** Per-link monotonic policy generation incremented ONLY on transitions affecting `linkId`. */
@@ -610,6 +607,7 @@ export class PeerService {
     /** Disable Peers: abort active work, wipe volatile pairing secrets, close replay store, clear fault latch. */
     disable(): void {
         this.#clearIdleExpiryTimer();
+        this.#selfProbes.clear();
 
         if (this.#active === null) {
             this.#storageFault = null;
@@ -645,6 +643,7 @@ export class PeerService {
     /** Idempotent process teardown: abort active work, wipe volatile state, close handles; never writes. */
     dispose(): void {
         this.#clearIdleExpiryTimer();
+        this.#selfProbes.clear();
         this.#generation += 1;
         this.#policyGeneration += 1;
         this.#probedEndpoints.clear();
@@ -664,11 +663,27 @@ export class PeerService {
 
     /** Build the unauthenticated descriptor; defaults to advertising no capabilities until wired. */
     descriptor(capabilities: readonly string[] = []): PeerDescriptorWire {
-        const result = buildPeerDescriptor(this.#requireHealthy().identity, capabilities);
+        return buildPeerDescriptor(this.#requireHealthy().identity, capabilities);
+    }
 
-        this.#descriptorServeCount += 1;
+    /** Begin a single-use, bounded ephemeral self-probe attempt for external Serve discovery. */
+    beginSelfProbeAttempt(input: {
+        readonly candidateUrl: string;
+        readonly ttlMs: number;
+    }): SelfProbeAttemptHandle {
+        this.#requireHealthy();
 
-        return result;
+        return this.#selfProbes.beginAttempt(input);
+    }
+
+    /** Fulfill a matching pending self-probe nonce against exact descriptor response bytes. */
+    fulfillSelfProbeRequest(
+        nonceHeader: string | readonly string[] | undefined,
+        rawBody: Uint8Array,
+    ): string | null {
+        const { identity } = this.#requireHealthy();
+
+        return this.#selfProbes.fulfillRequest(nonceHeader, rawBody, identity.id);
     }
 
     /** Register volatile cancellable work not yet bound to an active link (e.g., outbound pair/unlink). */
@@ -2430,6 +2445,7 @@ export class PeerService {
         this.#generation += 1;
         this.#policyGeneration += 1;
         this.#probedEndpoints.clear();
+        this.#selfProbes.clear();
         this.#cancelPendingWork("storage_fault");
         this.#cancelAllLinkWork("storage_fault");
         this.#emitLifecycle({

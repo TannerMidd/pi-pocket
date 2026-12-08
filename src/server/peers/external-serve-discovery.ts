@@ -14,9 +14,10 @@
  *   (`rejectUnauthorized: true`, SNI `servername`, `agent: false`, no redirects, pinned single-IP
  *   lookup, verified `socket.remoteAddress`, zero credentials, and bounded header/body sizes).
  * - Accepts a candidate ONLY after pinning the returned descriptor against this server's own
- *   `PeerPublicIdentity` AND (when provided) observing this instance's own `descriptorServeCount`
- *   increment during the probe.
+ *   `PeerPublicIdentity` AND verifying a single-use, request-and-response-bound ephemeral HMAC
+ *   self-probe proof bound to the exact candidate URL, peer id, and raw descriptor body bytes.
  */
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import {
     lookup as dnsLookup,
     lookupService as dnsLookupService,
@@ -50,6 +51,10 @@ export const EXTERNAL_SERVE_PROBE_TIMEOUT_MS = 1_000;
 export const EXTERNAL_SERVE_TOTAL_BUDGET_MS = 1_800;
 export const EXTERNAL_SERVE_POSITIVE_CACHE_TTL_MS = 30_000;
 export const EXTERNAL_SERVE_NEGATIVE_CACHE_TTL_MS = 10_000;
+export const PEER_SELF_PROBE_NONCE_HEADER = "x-peer-self-probe-nonce";
+export const PEER_SELF_PROBE_PROOF_HEADER = "x-peer-self-probe-proof";
+export const EXTERNAL_SERVE_MAX_PENDING_PROBES = 8;
+export const EXTERNAL_SERVE_MAX_PROBE_PROOF_TTL_MS = 2_000;
 
 const PRIORITY_INTERFACE_RE = /^(tailscale|utun|tun)/i;
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -59,6 +64,9 @@ const MAX_DNS_NAME_LENGTH = 253;
 const MAX_PTR_INSPECT_CAP = 8;
 const DESCRIPTOR_PATH = "/peer/v1/descriptor";
 const PROBE_USER_AGENT = "pi-pocket-peer/1";
+const SELF_PROBE_DOMAIN = "pi-pocket-self-probe-v1";
+const SELF_PROBE_NONCE_RE = /^[0-9a-f]{32}$/;
+const SELF_PROBE_PROOF_RE = /^[0-9a-f]{64}$/;
 
 export interface LocalOverlayAddress {
     readonly address: string;
@@ -116,15 +124,262 @@ export interface ExternalServeDiscoveryOptions {
     readonly negativeCacheTtlMs?: number;
 }
 
+export interface SelfProbeAttemptHandle {
+    readonly nonce: string;
+    verifyResponse(
+        proofHeader: string | readonly string[] | undefined,
+        rawBody: Uint8Array,
+        peerId: string,
+    ): boolean;
+    dispose(): void;
+}
+
+export type BeginSelfProbeAttempt = (input: {
+    readonly candidateUrl: string;
+    readonly ttlMs: number;
+}) => SelfProbeAttemptHandle;
+
 export interface DiscoverExternalTailscaleServeInput {
     readonly expectedIdentity: PeerPublicIdentity;
-    readonly getDescriptorServeCount?: () => number;
+    readonly beginSelfProbeAttempt: BeginSelfProbeAttempt;
 }
 
 export interface ExternalServeCacheResolveInput {
     readonly expectedIdentity: PeerPublicIdentity | null;
-    readonly getDescriptorServeCount?: () => number;
+    readonly beginSelfProbeAttempt: BeginSelfProbeAttempt | null;
     readonly forceRefresh?: boolean;
+}
+
+interface PendingSelfProbeEntry {
+    readonly nonce: string;
+    readonly secret: Buffer;
+    readonly candidateUrl: string;
+    readonly expiresAt: number;
+    readonly generation: number;
+    consumed: boolean;
+    verified: boolean;
+    revoked: boolean;
+}
+
+function computeSelfProbeProofDigest(
+    secret: Buffer,
+    nonce: string,
+    candidateUrl: string,
+    peerId: string,
+    rawBody: Uint8Array,
+): Buffer {
+    const bodyHashHex = createHash("sha256").update(rawBody).digest("hex");
+    const canonical = `${SELF_PROBE_DOMAIN}\0${nonce}\0${candidateUrl}\0${peerId}\0${bodyHashHex}`;
+
+    return createHmac("sha256", secret).update(canonical, "utf8").digest();
+}
+
+/**
+ * Strictly bounded coordinator for single-use, request-and-response-bound ephemeral self-probe
+ * proofs verifying that an external HTTPS endpoint fronts this exact running server instance.
+ */
+export class SelfProbeCoordinator {
+    readonly #clock: Clock;
+    readonly #maxPending: number;
+    readonly #maxTtlMs: number;
+    readonly #pending = new Map<string, PendingSelfProbeEntry>();
+    #generation = 0;
+
+    constructor(
+        options: {
+            readonly clock?: Clock;
+            readonly maxPending?: number;
+            readonly maxTtlMs?: number;
+        } = {},
+    ) {
+        this.#clock = options.clock ?? SYSTEM_CLOCK;
+        this.#maxPending = Math.max(
+            1,
+            normalizeNonNegativeInt(options.maxPending, EXTERNAL_SERVE_MAX_PENDING_PROBES),
+        );
+        this.#maxTtlMs = Math.max(
+            1,
+            normalizeNonNegativeInt(options.maxTtlMs, EXTERNAL_SERVE_MAX_PROBE_PROOF_TTL_MS),
+        );
+    }
+
+    get pendingCount(): number {
+        this.#pruneExpired(this.#clock.now());
+
+        return this.#pending.size;
+    }
+
+    beginAttempt(input: {
+        readonly candidateUrl: string;
+        readonly ttlMs: number;
+    }): SelfProbeAttemptHandle {
+        const now = this.#clock.now();
+
+        this.#pruneExpired(now);
+
+        while (this.#pending.size >= this.#maxPending) {
+            const oldestKey = this.#pending.keys().next().value;
+
+            if (oldestKey === undefined) {
+                break;
+            }
+
+            const oldest = this.#pending.get(oldestKey);
+
+            this.#pending.delete(oldestKey);
+
+            if (oldest !== undefined) {
+                oldest.revoked = true;
+                oldest.secret.fill(0);
+            }
+        }
+
+        const nonce = randomBytes(16).toString("hex");
+        const secret = randomBytes(32);
+        const rawTtl = Number.isNaN(input.ttlMs) ? this.#maxTtlMs : Math.floor(input.ttlMs);
+        const clampedTtl = Math.min(this.#maxTtlMs, Math.max(1, rawTtl));
+        const entry: PendingSelfProbeEntry = {
+            nonce,
+            secret,
+            candidateUrl: input.candidateUrl,
+            expiresAt: now + clampedTtl,
+            generation: this.#generation,
+            consumed: false,
+            verified: false,
+            revoked: false,
+        };
+
+        this.#pending.set(nonce, entry);
+
+        return {
+            nonce,
+            verifyResponse: (
+                proofHeader: string | readonly string[] | undefined,
+                rawBody: Uint8Array,
+                peerId: string,
+            ): boolean => {
+                this.#pending.delete(entry.nonce);
+
+                if (
+                    entry.verified ||
+                    entry.revoked ||
+                    entry.generation !== this.#generation ||
+                    !entry.consumed ||
+                    this.#clock.now() >= entry.expiresAt
+                ) {
+                    entry.revoked = true;
+                    entry.secret.fill(0);
+
+                    return false;
+                }
+
+                entry.verified = true;
+
+                try {
+                    if (typeof proofHeader !== "string" || !SELF_PROBE_PROOF_RE.test(proofHeader)) {
+                        return false;
+                    }
+
+                    const expected = computeSelfProbeProofDigest(
+                        entry.secret,
+                        entry.nonce,
+                        entry.candidateUrl,
+                        peerId,
+                        rawBody,
+                    );
+                    const received = Buffer.from(proofHeader, "hex");
+
+                    if (received.length !== expected.length) {
+                        return false;
+                    }
+
+                    return timingSafeEqual(expected, received);
+                } finally {
+                    entry.secret.fill(0);
+                }
+            },
+            dispose: (): void => {
+                this.#pending.delete(entry.nonce);
+                entry.revoked = true;
+                entry.secret.fill(0);
+            },
+        };
+    }
+
+    fulfillRequest(
+        nonceHeader: string | readonly string[] | undefined,
+        rawBody: Uint8Array,
+        peerId: string,
+    ): string | null {
+        if (this.#pending.size === 0) {
+            return null;
+        }
+
+        if (typeof nonceHeader !== "string") {
+            return null;
+        }
+
+        const nonce = nonceHeader.trim();
+
+        if (!SELF_PROBE_NONCE_RE.test(nonce)) {
+            return null;
+        }
+
+        const now = this.#clock.now();
+
+        this.#pruneExpired(now);
+
+        const entry = this.#pending.get(nonce);
+
+        if (entry === undefined) {
+            return null;
+        }
+
+        this.#pending.delete(nonce);
+
+        if (
+            entry.revoked ||
+            entry.consumed ||
+            entry.generation !== this.#generation ||
+            now >= entry.expiresAt
+        ) {
+            entry.revoked = true;
+            entry.secret.fill(0);
+
+            return null;
+        }
+
+        entry.consumed = true;
+
+        return computeSelfProbeProofDigest(
+            entry.secret,
+            entry.nonce,
+            entry.candidateUrl,
+            peerId,
+            rawBody,
+        ).toString("hex");
+    }
+
+    clear(): void {
+        this.#generation += 1;
+
+        for (const entry of this.#pending.values()) {
+            entry.revoked = true;
+            entry.secret.fill(0);
+        }
+
+        this.#pending.clear();
+    }
+
+    #pruneExpired(now: number): void {
+        for (const [nonce, entry] of this.#pending) {
+            if (entry.expiresAt <= now) {
+                this.#pending.delete(nonce);
+                entry.revoked = true;
+                entry.secret.fill(0);
+            }
+        }
+    }
 }
 
 function normalizeNonNegativeInt(value: number | undefined, fallback: number): number {
@@ -673,11 +928,17 @@ function createSinglePinnedLookup(address: string, family: 4 | 6): LookupFunctio
     }) as LookupFunction;
 }
 
+interface HttpsDescriptorProbeResult {
+    readonly rawBody: Uint8Array;
+    readonly proofHeader: string | string[] | undefined;
+}
+
 async function probeHttpsDescriptor(
     candidate: VerifiedServeCandidate,
+    probeNonce: string,
     timeoutMs: number,
     options: Pick<ExternalServeDiscoveryOptions, "ca" | "connectOverride">,
-): Promise<Uint8Array | null> {
+): Promise<HttpsDescriptorProbeResult | null> {
     if (timeoutMs <= 0) {
         return null;
     }
@@ -723,13 +984,13 @@ async function probeHttpsDescriptor(
     const pinnedLookup = createSinglePinnedLookup(connectAddress, connectFamily);
     const ca = options.ca;
 
-    return await new Promise<Uint8Array | null>((resolve) => {
+    return await new Promise<HttpsDescriptorProbeResult | null>((resolve) => {
         let settled = false;
         let activeResponse: IncomingMessage | undefined;
         let req: ClientRequest | undefined;
         let timer: NodeJS.Timeout | undefined;
 
-        const finish = (value: Uint8Array | null): void => {
+        const finish = (value: HttpsDescriptorProbeResult | null): void => {
             if (settled) {
                 return;
             }
@@ -841,7 +1102,10 @@ async function probeHttpsDescriptor(
 
                 const rawBody = total === 0 ? Buffer.alloc(0) : Buffer.concat(chunks, total);
 
-                finish(rawBody);
+                finish({
+                    rawBody,
+                    proofHeader: res.headers[PEER_SELF_PROBE_PROOF_HEADER],
+                });
             });
 
             res.on("aborted", () => {
@@ -870,6 +1134,7 @@ async function probeHttpsDescriptor(
                     accept: "application/json",
                     "accept-encoding": "identity",
                     "user-agent": PROBE_USER_AGENT,
+                    [PEER_SELF_PROBE_NONCE_HEADER]: probeNonce,
                 },
                 ...(ca === undefined
                     ? {}
@@ -914,8 +1179,8 @@ async function probeHttpsDescriptor(
 
 /**
  * Passively discover an externally configured Tailscale Serve HTTPS endpoint fronting this exact
- * Pi Pocket instance, verified by FCrDNS + strict TLS + descriptor fingerprint pin + optional
- * local descriptor-serve-counter proof. Always fails closed to `null`.
+ * Pi Pocket instance, verified by FCrDNS + strict TLS + descriptor fingerprint pin + single-use
+ * request-and-response-bound ephemeral self-probe proof. Always fails closed to `null`.
  */
 export async function discoverExternalTailscaleServe(
     input: DiscoverExternalTailscaleServeInput,
@@ -1151,15 +1416,25 @@ export async function discoverExternalTailscaleServe(
             break;
         }
 
-        try {
-            const beforeCount = input.getDescriptorServeCount?.();
-            const rawBody = await probeHttpsDescriptor(candidate, thisProbeTimeout, options);
+        let attempt: SelfProbeAttemptHandle | undefined;
 
-            if (rawBody === null) {
+        try {
+            attempt = input.beginSelfProbeAttempt({
+                candidateUrl: candidate.url,
+                ttlMs: thisProbeTimeout,
+            });
+            const probeResult = await probeHttpsDescriptor(
+                candidate,
+                attempt.nonce,
+                thisProbeTimeout,
+                options,
+            );
+
+            if (probeResult === null) {
                 continue;
             }
 
-            const untrusted = parseUntrustedDescriptor(rawBody);
+            const untrusted = parseUntrustedDescriptor(probeResult.rawBody);
             const pinned = pinPeerDescriptor(untrusted, input.expectedIdentity.fingerprint, clock);
 
             if (
@@ -1169,16 +1444,10 @@ export async function discoverExternalTailscaleServe(
                 continue;
             }
 
-            if (input.getDescriptorServeCount !== undefined) {
-                const afterCount = input.getDescriptorServeCount();
-
-                if (
-                    typeof beforeCount !== "number" ||
-                    typeof afterCount !== "number" ||
-                    !(afterCount > beforeCount)
-                ) {
-                    continue;
-                }
+            if (
+                !attempt.verifyResponse(probeResult.proofHeader, probeResult.rawBody, pinned.peerId)
+            ) {
+                continue;
             }
 
             return Object.freeze({
@@ -1190,6 +1459,8 @@ export async function discoverExternalTailscaleServe(
             });
         } catch {
             // Fail closed on any candidate error and try the next candidate.
+        } finally {
+            attempt?.dispose();
         }
     }
 
@@ -1257,11 +1528,12 @@ export class ExternalServeDiscoveryCache {
      * single-flight coalescing.
      */
     async resolve(input: ExternalServeCacheResolveInput): Promise<DefaultPeerEndpoint | null> {
-        if (input.expectedIdentity === null) {
+        if (input.expectedIdentity === null || input.beginSelfProbeAttempt === null) {
             return null;
         }
 
         const expectedIdentity = input.expectedIdentity;
+        const beginSelfProbeAttempt = input.beginSelfProbeAttempt;
         const fingerprint = expectedIdentity.fingerprint;
         const forceRefresh = input.forceRefresh === true;
 
@@ -1303,7 +1575,7 @@ export class ExternalServeDiscoveryCache {
                 result = await discoverExternalTailscaleServe(
                     {
                         expectedIdentity,
-                        getDescriptorServeCount: input.getDescriptorServeCount,
+                        beginSelfProbeAttempt,
                     },
                     this.#options,
                 );

@@ -51,6 +51,8 @@ import {
     MAX_RESPONSE_BYTES,
     parseBoundedJson,
     parsePeerReportPayload,
+    PEER_SELF_PROBE_NONCE_HEADER,
+    PEER_SELF_PROBE_PROOF_HEADER,
     type PeerApprovalDecideRequest,
     type PeerArchiveRequest,
     type PeerAuditOp,
@@ -1162,8 +1164,21 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                         ? app.peerAdvertisedCapabilities()
                         : undefined;
                 const descriptor = service.descriptor(capabilities);
+                const rawBody = Buffer.from(JSON.stringify(descriptor), "utf8");
+                const proof =
+                    typeof service.fulfillSelfProbeRequest === "function"
+                        ? service.fulfillSelfProbeRequest(
+                              request.headers[PEER_SELF_PROBE_NONCE_HEADER],
+                              rawBody,
+                          )
+                        : null;
 
-                return sendPeerJson(response, 200, descriptor);
+                return sendRawJson(
+                    response,
+                    200,
+                    rawBody,
+                    proof !== null ? { [PEER_SELF_PROBE_PROOF_HEADER]: proof } : {},
+                );
             } catch (error) {
                 const status = error instanceof PeerProtocolError ? error.status : 503;
 

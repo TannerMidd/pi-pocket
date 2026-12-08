@@ -7694,7 +7694,7 @@ export class PocketApp {
         const expectedIdentity = active.publicIdentity();
         const discovered = await this.#peerExternalServeDiscovery.resolve({
             expectedIdentity,
-            getDescriptorServeCount: () => active.descriptorServeCount,
+            beginSelfProbeAttempt: (attemptInput) => active.beginSelfProbeAttempt(attemptInput),
             forceRefresh: options.forceRefresh,
         });
 

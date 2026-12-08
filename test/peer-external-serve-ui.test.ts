@@ -4,10 +4,13 @@
 //    https://macbook-sim.tail-test.ts.net automatically -> "HTTPS ready", zero remedy box,
 //    collapsed Advanced, enabled Create pairing code immediately -> real certificate-checked
 //    2-Pocket pairing & relayed session from Pocket A over the external HTTPS front end.
-// 2. Negative fallback UI: re-targeting the valid HTTPS front end to a different Pocket C, and
-//    switching the HTTPS front end to an untrusted cert pointing at Pocket B, both fail closed
-//    to the honest non-admin fallback box ("No verified HTTPS address found.", no --access
-//    tailscale-serve advice, disabled Create button, zero per-keystroke /api/peers probes).
+// 2. Negative fallback UI: re-targeting the valid HTTPS front end to a different Pocket C,
+//    switching the HTTPS front end to an untrusted cert pointing at Pocket B, and serving
+//    Pocket B's exact static descriptor without forwarding the ephemeral probe nonce/proof
+//    (even during concurrent ordinary GET /peer/v1/descriptor traffic) all fail closed to the
+//    honest non-admin fallback box ("No verified HTTPS address found.", no --access
+//    tailscale-serve advice, disabled Create button, zero per-keystroke /api/peers probes),
+//    and then recover cleanly to "HTTPS ready" + zero-paste Create pairing code once routed back.
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -30,9 +33,12 @@ import type { BrowserPage } from "../src/server/browser/page.ts";
 import { createHandler } from "../src/server/http.ts";
 import {
     createNodePeerTransport,
+    DEFAULT_LOCAL_PEER_CAPABILITIES,
     type ExternalServeDiscoveryOptions,
     normalizePeerEndpoint,
     PAIRING_STRING_PREFIX,
+    PEER_SELF_PROBE_NONCE_HEADER,
+    PEER_SELF_PROBE_PROOF_HEADER,
     type PeerTransport,
     type PeerTransportRequest,
     type PeerTransportResponse,
@@ -68,9 +74,14 @@ interface SwitchableHttpsProxy {
     readonly server: HttpsServer;
     readonly port: number;
     setTargetPort(port: number): void;
+    setRequestOverride(
+        handler: ((req: IncomingMessage, res: ServerResponse) => boolean | Promise<boolean>) | null,
+    ): void;
     useValidCert(): void;
     useBadCert(): void;
     requestCount(): number;
+    sawSelfProbeNonce(): boolean;
+    sawSelfProbeProof(): boolean;
 }
 
 interface DisposableNode {
@@ -230,7 +241,61 @@ async function startSwitchableHttpsProxy(
     initialTargetPort: number,
 ): Promise<SwitchableHttpsProxy> {
     let targetPort = initialTargetPort;
+    let requestOverride:
+        ((req: IncomingMessage, res: ServerResponse) => boolean | Promise<boolean>) | null = null;
     let totalRequests = 0;
+    let observedSelfProbeNonce = false;
+    let observedSelfProbeProof = false;
+
+    const forwardToUpstream = (req: IncomingMessage, res: ServerResponse): void => {
+        const currentPort = targetPort;
+        const forwardReqHeaders = copyForwardHeaders(req.headers, `127.0.0.1:${currentPort}`);
+
+        if (forwardReqHeaders[PEER_SELF_PROBE_NONCE_HEADER] !== undefined) {
+            observedSelfProbeNonce = true;
+        }
+
+        const upstream = httpRequest(
+            {
+                hostname: "127.0.0.1",
+                port: currentPort,
+                method: req.method,
+                path: req.url,
+                headers: forwardReqHeaders,
+                agent: false,
+            },
+            (upstreamRes) => {
+                const responseHeaders = copyForwardHeaders(upstreamRes.headers);
+
+                if (responseHeaders[PEER_SELF_PROBE_PROOF_HEADER] !== undefined) {
+                    observedSelfProbeProof = true;
+                }
+
+                res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
+                upstreamRes.pipe(res);
+            },
+        );
+
+        upstream.on("error", () => {
+            if (!res.headersSent) {
+                res.writeHead(502, { "content-type": "text/plain" });
+            }
+
+            res.end("Upstream proxy error");
+        });
+
+        req.on("aborted", () => {
+            upstream.destroy();
+        });
+
+        res.on("close", () => {
+            if (!res.writableEnded) {
+                upstream.destroy();
+            }
+        });
+
+        req.pipe(upstream);
+    };
 
     const server = createHttpsServer(
         {
@@ -240,43 +305,28 @@ async function startSwitchableHttpsProxy(
         (req: IncomingMessage, res: ServerResponse) => {
             totalRequests += 1;
 
-            const currentPort = targetPort;
-            const upstream = httpRequest(
-                {
-                    hostname: "127.0.0.1",
-                    port: currentPort,
-                    method: req.method,
-                    path: req.url,
-                    headers: copyForwardHeaders(req.headers, `127.0.0.1:${currentPort}`),
-                    agent: false,
-                },
-                (upstreamRes) => {
-                    const responseHeaders = copyForwardHeaders(upstreamRes.headers);
+            const override = requestOverride;
 
-                    res.writeHead(upstreamRes.statusCode ?? 502, responseHeaders);
-                    upstreamRes.pipe(res);
-                },
-            );
+            if (override !== null) {
+                void Promise.resolve(override(req, res)).then(
+                    (handled) => {
+                        if (!handled) {
+                            forwardToUpstream(req, res);
+                        }
+                    },
+                    () => {
+                        if (!res.headersSent) {
+                            res.writeHead(500, { "content-type": "text/plain" });
+                        }
 
-            upstream.on("error", () => {
-                if (!res.headersSent) {
-                    res.writeHead(502, { "content-type": "text/plain" });
-                }
+                        res.end("Proxy override error");
+                    },
+                );
 
-                res.end("Upstream proxy error");
-            });
+                return;
+            }
 
-            req.on("aborted", () => {
-                upstream.destroy();
-            });
-
-            res.on("close", () => {
-                if (!res.writableEnded) {
-                    upstream.destroy();
-                }
-            });
-
-            req.pipe(upstream);
+            forwardToUpstream(req, res);
         },
     );
 
@@ -290,6 +340,9 @@ async function startSwitchableHttpsProxy(
         port,
         setTargetPort(nextPort: number): void {
             targetPort = nextPort;
+        },
+        setRequestOverride(handler): void {
+            requestOverride = handler;
         },
         useValidCert(): void {
             server.setSecureContext({
@@ -305,6 +358,12 @@ async function startSwitchableHttpsProxy(
         },
         requestCount(): number {
             return totalRequests;
+        },
+        sawSelfProbeNonce(): boolean {
+            return observedSelfProbeNonce;
+        },
+        sawSelfProbeProof(): boolean {
+            return observedSelfProbeProof;
         },
     };
 }
@@ -913,6 +972,16 @@ test(
             httpsProxy.requestCount() >= 4,
             `external HTTPS proxy should have served discovery + peer wire requests (got ${httpsProxy.requestCount()})`,
         );
+        assert.equal(
+            httpsProxy.sawSelfProbeNonce(),
+            true,
+            "external HTTPS proxy must forward x-peer-self-probe-nonce on discovery probe requests",
+        );
+        assert.equal(
+            httpsProxy.sawSelfProbeProof(),
+            true,
+            "external HTTPS proxy must forward x-peer-self-probe-proof on discovery probe responses",
+        );
         assert.ok(
             aTransport.operations.includes("pair") &&
                 aTransport.operations.includes("probe") &&
@@ -936,7 +1005,7 @@ test(
 );
 
 test(
-    "external Tailscale Serve negative fallback UI at 390x844: different Pocket behind valid HTTPS cert and bad TLS cert both fail closed without per-keystroke probes",
+    "external Tailscale Serve negative fallback UI at 390x844: different Pocket, bad TLS cert, and static descriptor without proof (during concurrent ordinary descriptor traffic) fail closed and recover cleanly",
     { skip: skipReason, timeout: 90_000 },
     async () => {
         const certs = createEphemeralCertBundle("negative", SYNTHETIC_HOST);
@@ -1225,6 +1294,250 @@ test(
             badCertAudit.refreshRequests.length >= 2,
             `expected explicit Refresh calls with refresh=1, got: ${JSON.stringify(badCertAudit.refreshRequests)}`,
         );
-        assert.deepEqual(badCertAudit.errors, [], "zero page errors during negative fallback flow");
+        assert.deepEqual(badCertAudit.errors, [], "zero page errors during bad TLS cert fallback");
+
+        // Case 3: Restore valid CA-signed cert, but serve Pocket B's exact public descriptor JSON
+        // statically WITHOUT forwarding the ephemeral self-probe nonce/proof while concurrent
+        // ordinary GET /peer/v1/descriptor requests hit Pocket B directly -> must STILL fail closed!
+        const staticDescriptorJson = JSON.stringify(
+            nodeB.app.peerService()!.descriptor(DEFAULT_LOCAL_PEER_CAPABILITIES),
+        );
+        let staticReplayHits = 0;
+        let concurrentOrdinaryHits = 0;
+
+        httpsProxy.useValidCert();
+        httpsProxy.setRequestOverride(async (req, res) => {
+            if (req.method === "GET" && req.url === "/peer/v1/descriptor") {
+                staticReplayHits += 1;
+                assert.equal(typeof req.headers[PEER_SELF_PROBE_NONCE_HEADER], "string");
+
+                const ordinaryResponses = await Promise.all([
+                    fetch(`${nodeB.base}/peer/v1/descriptor`),
+                    fetch(`${nodeB.base}/peer/v1/descriptor`, {
+                        headers: {
+                            [PEER_SELF_PROBE_NONCE_HEADER]: "0123456789abcdef0123456789abcdef",
+                        },
+                    }),
+                ]);
+
+                for (const ordinaryRes of ordinaryResponses) {
+                    assert.equal(ordinaryRes.status, 200);
+                    assert.equal(ordinaryRes.headers.get(PEER_SELF_PROBE_PROOF_HEADER), null);
+                    assert.equal(await ordinaryRes.text(), staticDescriptorJson);
+                    concurrentOrdinaryHits += 1;
+                }
+
+                res.writeHead(200, { "content-type": "application/json" });
+                res.end(staticDescriptorJson);
+
+                return true;
+            }
+
+            return false;
+        });
+
+        await clickButtonIn(pageB, ".peer-subview", "Back");
+
+        const beforeRefresh3 = await inPage<number>(
+            pageB,
+            `return JSON.stringify(window.__peerApiCompleted)`,
+        );
+
+        await clickButtonIn(pageB, ".machines-sheet", "Refresh");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageB,
+                    `return JSON.stringify(window.__peerApiCompleted > ${beforeRefresh3})`,
+                ),
+            "B Refresh completed against static descriptor without proof",
+            15_000,
+        );
+
+        await clickButtonIn(pageB, ".machines-sheet", "Let another Pi Pocket connect");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageB,
+                    `return JSON.stringify(document.querySelector('[data-peer-offer-summary="true"]') !== null)`,
+                ),
+            "B offer screen opened against static descriptor without proof",
+            10_000,
+        );
+        await assertNoMobileOverflow(pageB, "B fallback offer screen (static descriptor no proof)");
+
+        const staticNoProofAudit = await inPage<{
+            subviewText: string;
+            remedyText: string;
+            hasRemedy: boolean;
+            createDisabled: boolean;
+        }>(
+            pageB,
+            `const subview = document.querySelector(".peer-subview");
+             const remedy = document.querySelector('[data-peer-endpoint-remedy="true"]');
+             const createBtn = [...document.querySelectorAll('.peer-subview button')].find((b) => b.textContent.trim() === "Create pairing code");
+             return JSON.stringify({
+                 subviewText: subview?.textContent || "",
+                 remedyText: remedy?.textContent || "",
+                 hasRemedy: remedy !== null,
+                 createDisabled: Boolean(createBtn?.disabled),
+             });`,
+        );
+
+        assert.ok(staticReplayHits >= 1, "static descriptor front end must have been probed");
+        assert.ok(
+            concurrentOrdinaryHits >= 2,
+            "concurrent ordinary GET /peer/v1/descriptor requests must have hit Pocket B during probe",
+        );
+        assert.equal(
+            staticNoProofAudit.subviewText.includes("HTTPS ready"),
+            false,
+            "must NOT claim HTTPS ready when descriptor lacks valid self-probe proof",
+        );
+        assert.equal(
+            staticNoProofAudit.subviewText.includes(SYNTHETIC_HTTPS_URL),
+            false,
+            "must NOT show synthetic HTTPS URL without valid self-probe proof",
+        );
+        assert.equal(
+            staticNoProofAudit.hasRemedy,
+            true,
+            "must show concise non-admin fallback box when proof is missing",
+        );
+        assert.ok(
+            staticNoProofAudit.remedyText.includes("No verified HTTPS address found."),
+            "fallback box on missing proof must contain honest copy",
+        );
+        assert.equal(
+            staticNoProofAudit.remedyText.includes("--access tailscale-serve"),
+            false,
+            "fallback box on missing proof must NOT suggest --access tailscale-serve",
+        );
+        assert.equal(
+            staticNoProofAudit.createDisabled,
+            true,
+            "Create pairing code must stay disabled when self-probe proof is missing",
+        );
+
+        // Case 4: Route valid-cert HTTPS front end cleanly back to Pocket B -> Refresh -> recovers
+        // to "HTTPS ready" + zero-paste "Create pairing code" with discovered HTTPS URL!
+        httpsProxy.setRequestOverride(null);
+        httpsProxy.setTargetPort(nodeB.port);
+        httpsProxy.useValidCert();
+
+        await clickButtonIn(pageB, ".peer-subview", "Back");
+
+        const beforeRefresh4 = await inPage<number>(
+            pageB,
+            `return JSON.stringify(window.__peerApiCompleted)`,
+        );
+
+        await clickButtonIn(pageB, ".machines-sheet", "Refresh");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageB,
+                    `return JSON.stringify(window.__peerApiCompleted > ${beforeRefresh4})`,
+                ),
+            "B Refresh completed after routing back to Pocket B",
+            15_000,
+        );
+
+        await clickButtonIn(pageB, ".machines-sheet", "Let another Pi Pocket connect");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageB,
+                    `const summary = document.querySelector('[data-peer-offer-summary="true"]');
+                     return JSON.stringify(Boolean(summary && summary.textContent.includes("HTTPS ready")));`,
+                ),
+            "B offer screen recovered to HTTPS ready",
+            15_000,
+        );
+        await assertNoMobileOverflow(pageB, "B recovered offer screen (HTTPS ready)");
+
+        const recoveredAudit = await inPage<{
+            pillText: string;
+            endpointText: string;
+            hasRemedy: boolean;
+            advancedOpen: boolean;
+            createDisabled: boolean;
+            refreshRequests: string[];
+            errors: string[];
+        }>(
+            pageB,
+            `const summary = document.querySelector('[data-peer-offer-summary="true"]');
+             const pill = summary?.querySelector('.peer-pill.state-ready');
+             const endpointEl = summary?.querySelector('.peer-endpoint');
+             const remedy = document.querySelector('[data-peer-endpoint-remedy="true"]');
+             const adv = document.querySelector('[data-peer-offer-advanced="true"]');
+             const createBtn = [...document.querySelectorAll('.peer-subview button')].find((b) => b.textContent.trim() === "Create pairing code");
+             return JSON.stringify({
+                 pillText: pill?.textContent?.trim() || "",
+                 endpointText: endpointEl?.textContent?.trim() || "",
+                 hasRemedy: remedy !== null,
+                 advancedOpen: Boolean(adv?.open),
+                 createDisabled: Boolean(createBtn?.disabled),
+                 refreshRequests: window.__peerApiRequests.filter((u) => u.includes("refresh=1")),
+                 errors: window.__extNegErrors ?? [],
+             });`,
+        );
+
+        assert.equal(recoveredAudit.pillText, "HTTPS ready", "recovered UI must show HTTPS ready");
+        assert.equal(
+            recoveredAudit.endpointText,
+            SYNTHETIC_HTTPS_URL,
+            "recovered UI must display verified MagicDNS HTTPS URL",
+        );
+        assert.equal(recoveredAudit.hasRemedy, false, "recovered UI must clear fallback box");
+        assert.equal(recoveredAudit.advancedOpen, false, "Advanced options must stay collapsed");
+        assert.equal(
+            recoveredAudit.createDisabled,
+            false,
+            "Create pairing code must be re-enabled immediately without pasting an address",
+        );
+
+        await clickButtonIn(pageB, ".peer-subview", "Create pairing code");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pageB,
+                    `const out = document.querySelector(".peer-pairing-output");
+                     return JSON.stringify(Boolean(out && out.value.startsWith("pocket-pair-v1:")));`,
+                ),
+            "B pairing code created after recovery",
+            10_000,
+        );
+        await assertNoMobileOverflow(pageB, "B recovered pairing code output");
+
+        const recoveredPairingCode = await inPage<string>(
+            pageB,
+            `return JSON.stringify(document.querySelector(".peer-pairing-output").value)`,
+        );
+
+        assert.equal(
+            decodePairingCodeEndpoint(recoveredPairingCode),
+            SYNTHETIC_HTTPS_URL,
+            "recovered zero-paste pairing code must encode the verified external HTTPS URL",
+        );
+        assert.equal(
+            httpsProxy.sawSelfProbeNonce(),
+            true,
+            "recovered probe must have forwarded x-peer-self-probe-nonce",
+        );
+        assert.equal(
+            httpsProxy.sawSelfProbeProof(),
+            true,
+            "recovered probe must have forwarded x-peer-self-probe-proof",
+        );
+        assert.ok(
+            recoveredAudit.refreshRequests.length >= 4,
+            `expected explicit Refresh calls with refresh=1 across all 4 transitions, got: ${JSON.stringify(recoveredAudit.refreshRequests)}`,
+        );
+        assert.deepEqual(
+            recoveredAudit.errors,
+            [],
+            "zero page errors during negative fallback and recovery flow",
+        );
     },
 );
