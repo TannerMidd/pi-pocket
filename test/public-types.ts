@@ -85,6 +85,7 @@ type Internal =
     | "goals"
     | "browsers"
     | "memory"
+    | "delegation"
     | "surfaces"
     | "canSteer"
     | "peerGuard"

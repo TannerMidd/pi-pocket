@@ -12,6 +12,7 @@ import {
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isUserEntryKind } from "../src/server/entry-format.ts";
 import { after, before, test } from "node:test";
 
 let app: App;
@@ -51,7 +52,7 @@ test("a session offers its folder's templates, and sending one sends it filled i
         undefined,
         context,
     );
-    const sent = page.items.find((entry) => entry.kind === "pi.user");
+    const sent = page.items.find((entry) => isUserEntryKind(entry.kind));
 
     assert.match(JSON.stringify(sent?.model), /Fix issue 42\. Keep the change small\./);
 });

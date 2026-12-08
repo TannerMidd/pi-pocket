@@ -103,7 +103,11 @@ function userMarkdown(
     author: string | undefined,
 ): string {
     const [written, files] = splitAttachments(entry.text);
-    const body = written.replace(FROM_PREFIX, "").trim();
+    // Normal user rows were already stripped by `projectUserMessage` using authoritative header bounds;
+    // only presented rows keep any leading legacy `[from: …]` unstripped.
+    const body = (
+        entry.presentation === undefined ? written : written.replace(FROM_PREFIX, "")
+    ).trim();
     const names = (files ?? "")
         .split("\n")
         .map((line) => /\((.*?), /.exec(line)?.[1])

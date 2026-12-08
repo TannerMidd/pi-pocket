@@ -25,6 +25,7 @@ import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { ChatDoc, ScheduleDoc } from "../src/server/docs.ts";
+import { isUserEntryKind } from "../src/server/entry-format.ts";
 import { createHandler } from "../src/server/http.ts";
 import { workspaceBoundary } from "../src/server/paths.ts";
 
@@ -100,7 +101,7 @@ test("maySteer blocks all guest steering actions with 403 while allowing view, c
         // Owner establishes an entry and a running/queued/held state to test every action.
         await say(app, id, "owner hello");
         const page = await (await app.conversation(id)).entries({}, 20, undefined, context);
-        const userEntry = page.items.find((entry) => entry.kind === "pi.user")!;
+        const userEntry = page.items.find((entry) => isUserEntryKind(entry.kind))!;
         const entryId = Number(userEntry.id);
 
         // Room view: owner sees steerBlocked: null; guest and scoped guest see the workspace refusal; viewer sees null (global viewer bar).
@@ -407,7 +408,7 @@ test("deferred schedule created by a guest before maySteer refuses them does not
         const page = await (await second.conversation(id)).entries({}, 20, undefined, context);
         const sent = page.items.filter(
             (entry) =>
-                entry.kind === "pi.user" &&
+                isUserEntryKind(entry.kind) &&
                 JSON.stringify(entry.model).includes("run remote check"),
         );
 
@@ -493,7 +494,7 @@ test("isolated linked sessions respect machine boundary: cross-machine refused, 
     const userCount = async (id: ConversationId) => {
         const page = await (await app.conversation(id)).entries({}, 50, undefined, context);
 
-        return page.items.filter((entry) => entry.kind === "pi.user").length;
+        return page.items.filter((entry) => isUserEntryKind(entry.kind)).length;
     };
 
     try {

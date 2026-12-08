@@ -34,7 +34,7 @@ import {
     SpendDoc,
     TurnsDoc,
 } from "../src/server/docs.ts";
-import { NOTE_ENTRY } from "../src/server/entry-format.ts";
+import { isUserEntryKind, NOTE_ENTRY } from "../src/server/entry-format.ts";
 import { createHandler } from "../src/server/http.ts";
 import { DEFAULT_PEER_INGRESS_LIMITS } from "../src/server/http/peer-routes.ts";
 import {
@@ -512,7 +512,7 @@ async function allUserEntryTexts(app: PocketApp, cid: ConversationId): Promise<s
     const out: string[] = [];
 
     for (const entry of page.items) {
-        if (entry.kind !== "pi.user" && entry.kind !== "pocket.note") {
+        if (!isUserEntryKind(entry.kind) && entry.kind !== "pocket.note") {
             continue;
         }
 
@@ -661,7 +661,8 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
                     on: "Worker Box",
                     folder: "Workspace",
                     title: "Long Worker",
-                    message: "RUN_TOOL_AND_LONG_ANSWER",
+                    request: ["m2"],
+                    notes: "RUN_TOOL_AND_LONG_ANSWER",
                 },
             });
 
@@ -720,7 +721,8 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
                 arguments: {
                     action: "send",
                     to: addr,
-                    message: "TRIGGER_MODEL_FAIL",
+                    request: ["m3"],
+                    notes: "TRIGGER_MODEL_FAIL",
                 },
             });
 
@@ -749,7 +751,8 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
                 arguments: {
                     action: "send",
                     to: addr,
-                    message: "SILENT_TURN",
+                    request: ["m4"],
+                    notes: "SILENT_TURN",
                 },
             });
 
@@ -789,7 +792,8 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
                     on: "Worker Box",
                     folder: "Workspace",
                     title: "PiP Worker",
-                    message: "PIP_TASK_OK",
+                    request: ["m1"],
+                    notes: "PIP_TASK_OK",
                     report: true,
                 },
             });
@@ -811,7 +815,8 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
                 name: "session_send",
                 arguments: {
                     handle: pipAddr,
-                    message: "PIP_QUIET_TURN",
+                    request: ["m2"],
+                    notes: "PIP_QUIET_TURN",
                     report: false,
                 },
             });
@@ -851,7 +856,8 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
                 arguments: {
                     action: "send",
                     to: addr,
-                    message: "SWITCH_OFF_TASK",
+                    request: ["m5"],
+                    notes: "SWITCH_OFF_TASK",
                 },
             });
 
@@ -991,7 +997,8 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
                     on: "Control Box",
                     folder: "Workspace",
                     title: "Shared B Session Worker",
-                    message: "INITIAL_CONTROLLED_TURN",
+                    request: ["m2"],
+                    notes: "INITIAL_CONTROLLED_TURN",
                 },
             });
 
@@ -1097,7 +1104,12 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
 
             const multiSend = await invokeToolTurn(appA, driverA, ownerA, lead, {
                 name: "team",
-                arguments: { action: "send", to: addr, message: "MULTI_ROUND_CONTROLLED" },
+                arguments: {
+                    action: "send",
+                    to: addr,
+                    request: ["m5"],
+                    notes: "MULTI_ROUND_CONTROLLED",
+                },
             });
 
             assert.equal(multiSend.isError, false);
@@ -1393,7 +1405,8 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
                     on: "Durable Box",
                     folder: "Workspace",
                     title: "Offline Completed Worker",
-                    message: "HOLD_UNTIL_A_OFFLINE",
+                    request: ["m2"],
+                    notes: "HOLD_UNTIL_A_OFFLINE",
                 },
             });
 
@@ -1694,7 +1707,8 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
                     on: "Revoke Box",
                     folder: "Workspace",
                     title: "Revoked Worker",
-                    message: "HOLD_ME_FOR_REVOKE",
+                    request: ["m2"],
+                    notes: "HOLD_ME_FOR_REVOKE",
                 },
             });
 
@@ -1763,7 +1777,8 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
                     on: "Revoke Box",
                     folder: "Workspace",
                     title: "Offline Worker",
-                    message: "HOLD_ME_FOR_OFFLINE",
+                    request: ["m3"],
+                    notes: "HOLD_ME_FOR_OFFLINE",
                 },
             });
 
@@ -1975,7 +1990,8 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
                     on: "Budget Box",
                     folder: "Workspace",
                     title: "Budget Worker",
-                    message: "CHEAP_TURN_1",
+                    request: ["m2"],
+                    notes: "CHEAP_TURN_1",
                 },
             });
 
@@ -2028,7 +2044,8 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
                 arguments: {
                     action: "send",
                     to: addr,
-                    message: "EXPENSIVE_MULTI_ROUND",
+                    request: ["m3"],
+                    notes: "EXPENSIVE_MULTI_ROUND",
                 },
             });
 

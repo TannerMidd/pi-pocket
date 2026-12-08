@@ -25,14 +25,17 @@ import {
     LiveDoc,
     type ModelRef,
     type SubmissionId,
+    type SubmissionRecord,
     type Task,
     type TaskId,
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
+import type { DelegationRole, ResolvedMessage } from "./delegation.ts";
+import { type StampPlan, TypedDecisionFallbackError } from "./delegation-service.ts";
 import { PlanDoc, type Schedule, SessionsDoc, SubagentsDoc } from "./docs.ts";
-import { ATTACHMENTS_HEADING, NOTE_ENTRY } from "./entry-format.ts";
+import { ATTACHMENTS_HEADING, type DelegationCardData, NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError, optionalText } from "./errors.ts";
 import {
     type Attachment,
@@ -87,6 +90,50 @@ export interface SubmitRequest {
     about?: { session: number };
 }
 
+/** Verified relay-owner text segments built by `Inbox.deliver` for atomic `[ref: mN]` stamping. */
+export type RelaySubmitAuthority = {
+    readonly connector: string;
+    readonly beforeRef: string;
+    readonly afterRefBeforeBody: string;
+    readonly body: string;
+    readonly afterBody: string;
+    readonly attachmentCount: number;
+    readonly cut?: true;
+    readonly trimmed?: true;
+    readonly normalized?: true;
+};
+
+/** Human-authored standing-instruction prefix for schedule, webhook, and repo-watch ref stamping. */
+export type StandingSubmitAuthority = {
+    readonly channel: "schedule" | "webhook" | "watch";
+    readonly body: string;
+    readonly afterBody: string;
+    readonly authorBy?: string;
+    readonly authorName?: string;
+    readonly authorRole?: DelegationRole;
+};
+
+export type SubmitOptions = {
+    /** Set `false` for non-human server/extension sends that use `via === undefined` (never stamp a ref). */
+    readonly authoritative?: boolean;
+    /** Present only for verified owner relay deliveries from `Inbox.deliver`. */
+    readonly relayAuthority?: RelaySubmitAuthority;
+    /** Present only for human-authored standing instructions (webhooks / non-Pi repo watches). */
+    readonly standingAuthority?: StandingSubmitAuthority;
+    /** Server-authored structured card metadata attached atomically to the admitted entry. */
+    readonly delegationCard?: DelegationCardData;
+    /** Follow-up provenance additions merged atomically into the target conversation's `DelegationDoc`. */
+    readonly inheritedAdditions?: readonly ResolvedMessage[];
+    /** When true, allocates the submission key under the server-reserved `p:` namespace (`requestFor`). */
+    readonly serverRequest?: true;
+    /**
+     * Internal hook invoked inside the admitting `tx` when `draft.requestId` already exists in storage,
+     * allowing atomic plan-decision callers to verify live authorization and distinguish idempotent
+     * retries from fresh duplicate clicks without admitting a second submission.
+     */
+    readonly onExisting?: (tx: Tx, existing: SubmissionRecord) => Promise<void> | void;
+};
+
 /** The extension that makes plan mode block changes; without it, plan mode would do nothing. */
 const PLAN_EXTENSION = "pocket-plan";
 /** What Pi is told when someone approves its plan. */
@@ -123,6 +170,8 @@ export class Commands {
         this.resendTask = resendTask(
             (id, by) => app.steeringUser(id, by) !== undefined,
             (id, resend) => this.#forks.resendGrants(id, resend),
+            (tx, conversation, draft, plan) =>
+                app.delegation.admitInTx(tx, conversation, draft, plan),
         );
         this.interruptTask = interruptTask(
             async (run, context, allowed) => {
@@ -143,6 +192,13 @@ export class Commands {
                 const person = requestPerson(requestId);
 
                 return person?.peer !== true || app.spend.heldBack(id, person.userId) === undefined;
+            },
+            {
+                admitStamped: (tx, conversation, draft, plan) =>
+                    app.delegation.admitInTx(tx, conversation, draft, plan),
+                rebind: (tx, conversation, draft) =>
+                    app.delegation.rebindInTx(tx, conversation, draft),
+                dropEntryRef: (tx, id, entry) => app.delegation.dropEntryRefInTx(tx, id, entry),
             },
         );
         this.followTask = followFailureTask(app);
@@ -214,6 +270,7 @@ export class Commands {
         },
         checkCurrent?: () => void,
         checkPolicy?: (tx: Tx) => Promise<void>,
+        options?: SubmitOptions,
     ): Promise<{ submissionId: SubmissionId; requestId: string }> {
         const app = this.#app;
 
@@ -249,15 +306,23 @@ export class Commands {
         }
 
         const conversation = await app.conversation(id);
+        const relayAuthority = options?.relayAuthority;
         const typed = request.text.trim();
+        const trimmed = typed !== request.text;
         // `/skill:name request` sends the skill with the request; `/name arguments`, Pi's prompt template of that name.
-        const expanded = typed.startsWith("/skill:")
-            ? (expandSkillCommand(typed, app.skillCommands(id)) ?? typed)
-            : typed.startsWith("/")
-              ? (expandPromptTemplate(typed, app.promptTemplates(id)) ?? typed)
-              : typed;
+        // Only direct human typing (`via === undefined`) triggers slash-command expansion.
+        const expanded =
+            via === undefined
+                ? typed.startsWith("/skill:")
+                    ? (expandSkillCommand(typed, app.skillCommands(id)) ?? typed)
+                    : typed.startsWith("/")
+                      ? (expandPromptTemplate(typed, app.promptTemplates(id)) ?? typed)
+                      : typed
+                : typed;
+        const wasExpanded = expanded !== typed;
         // A value an extension hides (`host.hide`), pasted into the message, is never stored nor sent to the model.
         const text = app.hidden.replace(expanded, id);
+        const redacted = text !== expanded;
         const attachments = await checkedUploads(app, id, {
             attachments: request.attachments ?? [],
         });
@@ -265,6 +330,100 @@ export class Commands {
 
         if (text === "" && attachments.length === 0) {
             throw new HttpError(400, "Nothing to send");
+        }
+
+        // Step 2: intercept exact typed `yes`/`approve`/`no`/`cancel` in the app when exactly one
+        // pending delegation plan waits and this person is authorized to decide it. The plan state
+        // transition, idempotency marker, and wake submission commit atomically in one transaction.
+        if (
+            app.delegation !== undefined &&
+            via === undefined &&
+            options?.authoritative !== false &&
+            attachments.length === 0 &&
+            request.about === undefined &&
+            !wasExpanded &&
+            request.mode !== "interrupt"
+        ) {
+            const candidate = await app.delegation.prepareTypedPlanDecision(
+                id,
+                user,
+                typed,
+                request.requestId,
+            );
+
+            if (candidate.kind === "replayed") {
+                return this.submit(
+                    id,
+                    user,
+                    {
+                        text: candidate.wakeText,
+                        requestId: request.requestId,
+                        mode: request.mode ?? "followUp",
+                    },
+                    undefined,
+                    admission,
+                    checkCurrent,
+                    checkPolicy,
+                    { authoritative: false },
+                );
+            }
+
+            if (candidate.kind === "decide") {
+                let decidedNow = false;
+
+                try {
+                    const submitted = await this.submit(
+                        id,
+                        user,
+                        {
+                            text: candidate.wakeText,
+                            requestId: request.requestId,
+                            mode: request.mode ?? "followUp",
+                        },
+                        undefined,
+                        admission,
+                        checkCurrent,
+                        async (tx) => {
+                            await checkPolicy?.(tx);
+                            const applied = await app.delegation.applyTypedPlanDecisionInTx(
+                                tx,
+                                id,
+                                user,
+                                {
+                                    planId: candidate.planId,
+                                    decision: candidate.decision,
+                                    wakeText: candidate.wakeText,
+                                    requestId: request.requestId,
+                                },
+                            );
+
+                            decidedNow = applied.decidedNow;
+                        },
+                        { authoritative: false },
+                    );
+
+                    if (decidedNow) {
+                        const verbPast =
+                            candidate.decision === "approve" ? "approved" : "cancelled";
+
+                        await app.collab.activity(
+                            id,
+                            user,
+                            `${verbPast} delegation plan ${candidate.planId}`,
+                        );
+                    }
+
+                    return submitted;
+                } catch (error) {
+                    if (error instanceof TypedDecisionFallbackError) {
+                        if (error.expired) {
+                            await app.delegation.expirePlans(id);
+                        }
+                    } else {
+                        throw error;
+                    }
+                }
+            }
         }
 
         const agent = await app.agentState(id);
@@ -348,10 +507,9 @@ export class Commands {
         // The heading whole, with files alone too: what reads the message splits it there.
         const written =
             lines.length === 0 ? text : `${text}${ATTACHMENTS_HEADING}${lines.join("\n")}`;
-        const body = this.messageText(
-            user,
-            via === undefined ? written : `[via ${via}] ${written}`,
-        );
+        const fromPrefix = this.#prep.fromPrefix(user);
+        const viaPrefix = via === undefined ? "" : `[via ${via}] `;
+        const body = `${fromPrefix}${viaPrefix}${written}`;
         const about = this.#prep.aboutSession(id, user, request.about);
         const mentionCwd = request.inlineFiles === true ? app.cwdOf(id) : undefined;
         const mentionRemoteCwd =
@@ -401,9 +559,86 @@ export class Commands {
             }
         });
 
+        let stampPlan: StampPlan;
+
+        const standingAuthority = options?.standingAuthority;
+
+        if (relayAuthority !== undefined && via !== undefined && user.role === "owner") {
+            const safeBeforeRef = app.hidden.replace(relayAuthority.beforeRef, id);
+            const safeAfterRefBeforeBody = app.hidden.replace(
+                relayAuthority.afterRefBeforeBody,
+                id,
+            );
+            const safeBody = app.hidden.replace(relayAuthority.body, id);
+            const safeAfterBody = app.hidden.replace(relayAuthority.afterBody, id);
+            const relayRedacted = safeBody !== relayAuthority.body;
+
+            stampPlan = {
+                kind: "relay",
+                by: user.id,
+                name: user.name,
+                connector: relayAuthority.connector,
+                serverFromPrefixLength: fromPrefix.length,
+                beforeRef: `${fromPrefix}${viaPrefix}${safeBeforeRef}`,
+                afterRefBeforeBody: safeAfterRefBeforeBody,
+                body: safeBody,
+                afterBody: safeAfterBody,
+                attachmentCount: relayAuthority.attachmentCount,
+                ...(relayAuthority.cut === true ? { cut: true } : {}),
+                ...(relayRedacted ? { redacted: true } : {}),
+                ...(relayAuthority.trimmed === true ? { trimmed: true } : {}),
+                ...(relayAuthority.normalized === true ? { normalized: true } : {}),
+            };
+        } else if (
+            standingAuthority !== undefined &&
+            via !== undefined &&
+            standingAuthority.body !== "" &&
+            (user.role === "owner" || user.role === "guest")
+        ) {
+            const safeBody = app.hidden.replace(standingAuthority.body, id);
+            const safeAfterBody = app.hidden.replace(standingAuthority.afterBody, id);
+
+            stampPlan = {
+                kind: "standing",
+                channel: standingAuthority.channel,
+                by: standingAuthority.authorBy ?? user.id,
+                name: standingAuthority.authorName ?? user.name,
+                role: standingAuthority.authorRole ?? (user.role as DelegationRole),
+                serverFromPrefixLength: fromPrefix.length,
+                beforeRef: fromPrefix,
+                afterRefBeforeBody: viaPrefix,
+                body: safeBody,
+                afterBody: safeAfterBody,
+                ...(safeBody !== standingAuthority.body ? { redacted: true } : {}),
+            };
+        } else if (
+            via === undefined &&
+            options?.authoritative !== false &&
+            (user.role === "owner" || user.role === "guest")
+        ) {
+            stampPlan = {
+                kind: "web",
+                by: user.id,
+                name: user.name,
+                role: user.role as DelegationRole,
+                serverFromPrefixLength: fromPrefix.length,
+                textLength: text.length,
+                attachmentCount: attachments.length + remoteMentioned.length,
+                ...(wasExpanded ? { expanded: true } : {}),
+                ...(redacted ? { redacted: true } : {}),
+                ...(trimmed ? { trimmed: true } : {}),
+                ...(about !== undefined ? { omittedContext: true } : {}),
+            };
+        } else {
+            stampPlan = {
+                kind: "unstamped",
+                serverFromPrefixLength: fromPrefix.length,
+            };
+        }
+
         const content = parts.length === 1 && parts[0]!.type === "text" ? body : parts;
         const requestId =
-            via === undefined
+            via === undefined && options?.serverRequest !== true
                 ? ownRequest(user.id, clientKey(request.requestId))
                 : requestFor(user.id, clientKey(request.requestId));
         // A failed subagent's failure as the person writes to it: what their message comes to settles it.
@@ -477,7 +712,12 @@ export class Commands {
 
         const admitted = await (
             request.mode === "interrupt" && via === undefined
-                ? this.#queue.interrupt(id, draft, submitContext, modelOnly ? cwd : undefined)
+                ? this.#queue.interrupt(
+                      id,
+                      { ...draft, stampPlan },
+                      submitContext,
+                      modelOnly ? cwd : undefined,
+                  )
                 : this.#submitInput(
                       conversation,
                       draft,
@@ -486,8 +726,12 @@ export class Commands {
                       text,
                       known,
                       submitContext,
+                      stampPlan,
                       effectiveCheckCurrent,
                       submitPolicy,
+                      options?.delegationCard,
+                      options?.inheritedAdditions,
+                      options?.onExisting,
                   )
         ).finally(() => admission?.afterSubmit());
         let submissionId: SubmissionId;
@@ -558,8 +802,12 @@ export class Commands {
         text: string,
         known: boolean,
         submitContext: Context,
+        stampPlan: StampPlan,
         checkCurrent?: () => void,
         checkPolicy?: (tx: Tx) => Promise<void>,
+        delegationCard?: DelegationCardData,
+        inheritedAdditions?: readonly ResolvedMessage[],
+        onExisting?: (tx: Tx, existing: SubmissionRecord) => Promise<void> | void,
     ): Promise<{ submissionId: SubmissionId; known?: boolean }> {
         const app = this.#app;
 
@@ -573,6 +821,16 @@ export class Commands {
         };
 
         check();
+        const delegationHooks =
+            delegationCard === undefined &&
+            inheritedAdditions === undefined &&
+            onExisting === undefined
+                ? undefined
+                : {
+                      ...(delegationCard === undefined ? {} : { delegationCard }),
+                      ...(inheritedAdditions === undefined ? {} : { inheritedAdditions }),
+                      ...(onExisting === undefined ? {} : { onExisting }),
+                  };
         const noted =
             !known && app.pip.ownerOf(conversation.id) === undefined
                 ? await app.turnNotes.submit(
@@ -582,6 +840,8 @@ export class Commands {
                       submitContext,
                       check,
                       checkPolicy,
+                      stampPlan,
+                      delegationHooks,
                   )
                 : undefined;
 
@@ -590,6 +850,33 @@ export class Commands {
         }
 
         return app.harness.commit(async (tx) => {
+            // Never steer a local input into an active peer-paid run at a postTools boundary;
+            // queue it as a followUp so it executes cleanly in its own pure-local turn next.
+            const effectiveDraft =
+                draft.whenBusy === "steer" &&
+                (await isPeerRunInTx(tx, (await tx.doc(LiveDoc, conversation.id)).run))
+                    ? { ...draft, whenBusy: "followUp" as const }
+                    : draft;
+
+            if (app.delegation !== undefined) {
+                const admitted = await app.delegation.admitInTx(
+                    tx,
+                    conversation,
+                    effectiveDraft,
+                    stampPlan,
+                    {
+                        beforeAdmit: async (innerTx) => {
+                            await checkPolicy?.(innerTx);
+                            check();
+                        },
+                        afterAdmit: check,
+                        ...delegationHooks,
+                    },
+                );
+
+                return { submissionId: admitted.submissionId, known: known || admitted.existed };
+            }
+
             const existing = await tx.submissionByRequest(conversation.id, draft.requestId);
 
             if (existing !== undefined) {
@@ -599,13 +886,6 @@ export class Commands {
             await checkPolicy?.(tx);
             check();
 
-            // Never steer a local input into an active peer-paid run at a postTools boundary;
-            // queue it as a followUp so it executes cleanly in its own pure-local turn next.
-            const effectiveDraft =
-                draft.whenBusy === "steer" &&
-                (await isPeerRunInTx(tx, (await tx.doc(LiveDoc, conversation.id)).run))
-                    ? { ...draft, whenBusy: "followUp" as const }
-                    : draft;
             const id = await conversation.admit(tx, effectiveDraft);
 
             check();
@@ -1087,7 +1367,16 @@ export class Commands {
 
         await app.collab.activity(id, user, "approved the plan");
 
-        return this.submit(id, user, { text: PLAN_APPROVED, requestId: randomUUID() });
+        return this.submit(
+            id,
+            user,
+            { text: PLAN_APPROVED, requestId: randomUUID() },
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { authoritative: false },
+        );
     }
 
     /** Plan mode is set for a whole session, not for one of its subagents. */

@@ -30,6 +30,7 @@ import {
     SHELL_ENTRY,
     UPLOAD_INPUT,
 } from "../src/server/entry-format.ts";
+import { isUserEntryKind } from "../src/server/entry-format.ts";
 import { createHandler } from "../src/server/http.ts";
 import {
     PEER_ADVERTISED_CAPABILITIES,
@@ -1547,7 +1548,7 @@ describe("M3 slice 3a fixes (review-7): model grant narrowing, secret redaction,
             await (
                 await app.conversation(peerRootId)
             ).entries({ order: "ascending" }, 20, undefined, context)
-        ).items.filter((e) => e.kind === UserEntry.kind);
+        ).items.filter((e) => isUserEntryKind(e.kind));
         const firstUserEntryId = Number(userEntries[0]!.id);
 
         // Subagent spawn with forbidden model (in server subagentModels, outside link ceiling) is blocked!

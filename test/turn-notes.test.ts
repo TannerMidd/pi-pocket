@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import { type ConversationId, type EntryRecord, LiveDoc } from "@earendil-works/pi-durable";
-import { TURN_NOTE_ENTRY } from "../src/server/entry-format.ts";
+import { isUserEntryKind, TURN_NOTE_ENTRY } from "../src/server/entry-format.ts";
 import { projectEntry } from "../src/server/projection.ts";
 
 const dataDir = join(root, "data");
@@ -104,7 +104,7 @@ test("a note follows the message as its own entry, once, and is not the person's
         const index = all.findIndex((entry) => entry.kind === TURN_NOTE_ENTRY);
 
         assert.equal((await notes(id)).length, 1);
-        assert.equal(all[index - 1]!.kind, "pi.user");
+        assert.equal(isUserEntryKind(all[index - 1]!.kind), true);
         assert.deepEqual(all[index]!.data, {
             source: "x.noter",
             text: "<system-reminder>\nnoted note me\n</system-reminder>",

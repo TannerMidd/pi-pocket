@@ -35,20 +35,29 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
-import { AuthorsDoc, FollowsDoc, PipAskedDoc, SessionsDoc } from "./docs.ts";
+import {
+    bindHandoffWorker,
+    DelegationError,
+    type InheritedProvenance,
+    type ResolvedMessage,
+    toCardRequests,
+} from "./delegation.ts";
+import { AuthorsDoc, DelegationDoc, FollowsDoc, PipAskedDoc, SessionsDoc } from "./docs.ts";
 import { presentationOptions, presentationPip } from "./entry-presentation.ts";
-import { NOTE_ENTRY } from "./entry-format.ts";
+import { type DelegationCardData, NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
 import { clip, defang, folderForModel, quoted } from "./fence.ts";
 import { git } from "./git.ts";
 import { originRepo, parseRepo, requirePush, sameRepo } from "./github.ts";
 import { indexed, modelsNamed, personNamed, sharePhrase, words } from "./model-names.ts";
-import { findModel } from "./models.ts";
+import { findModel, resolveModel } from "./models.ts";
 import { homePath } from "./paths.ts";
 import {
+    assertAgentSourceEligibleBeforeLookup,
     isPeerWorkerAddress,
     type PeerAgentReadListResult,
     type PeerAgentReadSessionResult,
+    resolveOutgoingPeerMachine,
 } from "./peers/agent-read.ts";
 import type {
     PeerAgentArchiveResult,
@@ -58,6 +67,7 @@ import type {
     PeerAgentStopResult,
     PeerOwnedWorkerListItem,
 } from "./peers/agent-sessions.ts";
+import { PeerProtocolError } from "./peers/limits.ts";
 import { type ClientEntry, projectEntry, snippet } from "./projection.ts";
 import type { RepoWatchRequest, RepoWatchView } from "./repo-watches.ts";
 import { clientKey, requestFor } from "./requests.ts";
@@ -86,6 +96,7 @@ export const PIP_EXTENSIONS = [
     "pocket-guard",
     "pocket-codemode",
     "pocket-memory",
+    "pocket-delegation",
 ];
 /**
  * The tools PiP goes without: Pi Durable's coding tools (it reads files, and changes nothing itself). Its `artifact`
@@ -527,6 +538,11 @@ export class Pip {
         key: string,
         steer: boolean,
         checks: () => Promise<void> = async () => {},
+        submitOptions?: {
+            delegationCard?: DelegationCardData;
+            inheritedAdditions?: readonly ResolvedMessage[];
+        },
+        checkPolicy?: (tx: Tx) => Promise<void>,
     ): Promise<string> {
         const app = this.#app;
         const asked = requestKey(key);
@@ -551,6 +567,10 @@ export class Pip {
                 user,
                 { text, requestId: asked, ...(steer ? { mode: "steer" as const } : {}) },
                 PIP_NAME,
+                undefined,
+                undefined,
+                checkPolicy,
+                submitOptions,
             )
         ).requestId;
     }
@@ -1009,7 +1029,12 @@ export class Pip {
             on: string;
             folder?: string;
             title?: string;
-            message: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
+            plan?: string;
+            slot?: string;
+            handoff?: string;
             model?: string;
             thinking?: string;
             worktree?: boolean;
@@ -1017,19 +1042,192 @@ export class Pip {
         },
         key: string,
         signal?: AbortSignal,
-    ): Promise<PeerAgentStartResult> {
+    ): Promise<PeerAgentStartResult & { readonly delegation?: DelegationCardData }> {
+        const app = this.#app;
         const user = this.#person(pipId);
+        const useProvenance =
+            request.plan !== undefined ||
+            request.request !== undefined ||
+            request.notes !== undefined;
 
-        return this.#app.peerAgentSessions.start(
-            pipId,
-            {
-                ...request,
-                surface: "pip",
-                signal,
-                onBeforeFreshCall: () => this.#count(user, "start", STARTS_PER_HOUR),
-            },
-            key,
-        );
+        if (!useProvenance) {
+            return app.peerAgentSessions.start(
+                pipId,
+                {
+                    on: request.on,
+                    ...(request.folder === undefined ? {} : { folder: request.folder }),
+                    ...(request.title === undefined ? {} : { title: request.title }),
+                    message: request.message ?? "",
+                    ...(request.model === undefined ? {} : { model: request.model }),
+                    ...(request.thinking === undefined ? {} : { thinking: request.thinking }),
+                    ...(request.worktree === undefined ? {} : { worktree: request.worktree }),
+                    ...(request.report === undefined ? {} : { report: request.report }),
+                    surface: "pip",
+                    signal,
+                    onBeforeFreshCall: () => this.#count(user, "start", STARTS_PER_HOUR),
+                },
+                key,
+            );
+        }
+
+        await assertAgentSourceEligibleBeforeLookup(app, pipId);
+        const link = resolveOutgoingPeerMachine(app, request.on);
+        const sandboxOnly = link.ceiling.sandboxOnly === true;
+
+        if (sandboxOnly && request.folder !== undefined && request.folder.trim() !== "") {
+            throw new PeerProtocolError(
+                "FOLDER_FORBIDDEN",
+                403,
+                "Sandbox-only peer links do not allow host folder selections.",
+            );
+        }
+
+        const requestedConfig =
+            request.plan === undefined
+                ? undefined
+                : {
+                      on: link.peerName,
+                      peerLinkId: link.linkId,
+                      peerId: link.peerId,
+                      ...(request.folder !== undefined && request.folder.trim() !== ""
+                          ? { folder: request.folder.trim() }
+                          : {}),
+                      ...(request.model !== undefined && request.model.trim() !== ""
+                          ? { model: request.model.trim() }
+                          : {}),
+                      ...(request.thinking !== undefined && request.thinking.trim() !== ""
+                          ? { thinking: request.thinking.trim() }
+                          : {}),
+                      ...(request.worktree === undefined ? {} : { worktree: request.worktree }),
+                  };
+        const rawHandoff =
+            request.plan !== undefined
+                ? await app.delegation.preparePlannedHandoff(pipId, {
+                      callKey: key,
+                      planId: request.plan,
+                      slot: request.slot ?? "",
+                      target: "session",
+                      ...(request.handoff === undefined ? {} : { handoff: request.handoff }),
+                      ...(requestedConfig === undefined ? {} : { requestedConfig }),
+                  })
+                : await app.delegation.prepareHandoff(pipId, {
+                      callKey: key,
+                      request: request.request ?? [],
+                      target: "session",
+                      ownerOnly: true,
+                      ...(request.notes === undefined ? {} : { notes: request.notes }),
+                  });
+        const plannedPlanId = rawHandoff.approvedPlan?.planId;
+        const finalized = app.delegation.finalizeHandoffForDestination(pipId, rawHandoff);
+        const effectiveFolder = sandboxOnly
+            ? undefined
+            : (rawHandoff.approvedSlot?.folder ?? request.folder);
+        const effectiveModel = rawHandoff.approvedSlot?.model ?? request.model;
+        const effectiveThinking = rawHandoff.approvedSlot?.thinking ?? request.thinking;
+        const effectiveWorktree =
+            rawHandoff.approvedSlot === undefined
+                ? request.worktree
+                : rawHandoff.approvedSlot.worktree;
+        const derivedTitle =
+            request.title ??
+            rawHandoff.approvedPlan?.title ??
+            rawHandoff.notes?.split("\n")[0]?.trim() ??
+            rawHandoff.messages[0]?.text.split("\n")[0]?.trim();
+
+        let started: PeerAgentStartResult;
+
+        try {
+            started = await app.peerAgentSessions.start(
+                pipId,
+                {
+                    on: link.peerName,
+                    ...(effectiveFolder === undefined ? {} : { folder: effectiveFolder }),
+                    ...(derivedTitle === undefined || derivedTitle === ""
+                        ? {}
+                        : { title: derivedTitle }),
+                    message: finalized.envelope,
+                    ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
+                    ...(effectiveThinking === undefined ? {} : { thinking: effectiveThinking }),
+                    ...(effectiveWorktree === undefined ? {} : { worktree: effectiveWorktree }),
+                    ...(request.report === undefined ? {} : { report: request.report }),
+                    surface: "pip",
+                    signal,
+                    onBeforeFreshCall: () => this.#count(user, "start", STARTS_PER_HOUR),
+                    ...(plannedPlanId === undefined
+                        ? {}
+                        : {
+                              onBeforeReserveInTx: (tx) =>
+                                  app.delegation.assertPlannedHandoffStillActiveInTx(
+                                      tx,
+                                      pipId,
+                                      key,
+                                      plannedPlanId,
+                                  ),
+                          }),
+                    onCommitInTx: async (tx, proxyAddress) => {
+                        const doc = await tx.doc(DelegationDoc, pipId);
+
+                        bindHandoffWorker(doc, key, proxyAddress);
+                    },
+                },
+                key,
+            );
+        } catch (error) {
+            if (error instanceof DelegationError && error.code === "plan_expired") {
+                await app.delegation.expirePlans(pipId).catch(() => {});
+            }
+
+            if (!(await app.peerAgentSessions.hasPendingCall(pipId, "pip", key))) {
+                await app.delegation
+                    .releaseFailedHandoff(pipId, key, { onlyProvisional: true })
+                    .catch(() => {});
+            }
+
+            throw error;
+        }
+
+        if (started.replayed) {
+            await app.delegation.bindHandoffWorker(pipId, key, started.address);
+        }
+
+        const originDelegation = app.delegation.redactCard(pipId, {
+            kind: "handoff",
+            sender: { kind: "pip", name: PIP_NAME },
+            requests: toCardRequests(finalized.messages),
+            ...(finalized.notes === undefined ? {} : { notes: finalized.notes }),
+            ...(finalized.approvedPlan === undefined
+                ? {}
+                : {
+                      plan: {
+                          id: finalized.approvedPlan.planId,
+                          slot: finalized.approvedPlan.slot,
+                          index: finalized.approvedPlan.index,
+                          approvedBy: finalized.approvedPlan.approvedBy,
+                          ...(finalized.approvedPlan.via === undefined
+                              ? {}
+                              : { via: finalized.approvedPlan.via }),
+                          summary: finalized.approvedPlan.summary,
+                          title: finalized.approvedPlan.title,
+                      },
+                  }),
+            ...(finalized.stageHandoff === undefined
+                ? {}
+                : { stageHandoff: finalized.stageHandoff }),
+            ...(finalized.omittedGuestCount > 0
+                ? { omittedGuestCount: finalized.omittedGuestCount }
+                : {}),
+            ...(finalized.omittedInherited === undefined
+                ? {}
+                : {
+                      omittedInheritedCount: finalized.omittedInherited.messages,
+                      omittedInheritedChars: finalized.omittedInherited.chars,
+                  }),
+            ...(finalized.droppedActiveCount === undefined
+                ? {}
+                : { droppedActiveCount: finalized.droppedActiveCount }),
+        });
+
+        return { ...started, delegation: originDelegation };
     }
 
     /** Send a bounded message to an owned remote worker proxy (honors PiP hourly action cap). */
@@ -1038,29 +1236,98 @@ export class Pip {
         request: {
             on?: string;
             handle: string;
-            message: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
             steer?: boolean;
             report?: boolean;
         },
         key: string,
         signal?: AbortSignal,
-    ): Promise<PeerAgentSendResult> {
+    ): Promise<PeerAgentSendResult & { readonly delegation?: DelegationCardData }> {
+        const app = this.#app;
         const user = this.#person(pipId);
+        const useProvenance = request.request !== undefined || request.notes !== undefined;
 
-        return this.#app.peerAgentSessions.send(
-            pipId,
-            {
-                ...(request.on === undefined ? {} : { on: request.on }),
-                to: request.handle,
-                message: request.message,
-                ...(request.steer === undefined ? {} : { steer: request.steer }),
-                ...(request.report === undefined ? {} : { report: request.report }),
-                surface: "pip",
-                signal,
-                onBeforeFreshCall: () => this.#count(user, "act", ACTIONS_PER_HOUR),
-            },
-            key,
-        );
+        if (!useProvenance) {
+            return app.peerAgentSessions.send(
+                pipId,
+                {
+                    ...(request.on === undefined ? {} : { on: request.on }),
+                    to: request.handle,
+                    message: request.message ?? "",
+                    ...(request.steer === undefined ? {} : { steer: request.steer }),
+                    ...(request.report === undefined ? {} : { report: request.report }),
+                    surface: "pip",
+                    signal,
+                    onBeforeFreshCall: () => this.#count(user, "act", ACTIONS_PER_HOUR),
+                },
+                key,
+            );
+        }
+
+        await app.peerAgentSessions.verifyOwnedProxy(pipId, request.handle, request.on);
+
+        const rawFollowUp = await app.delegation.prepareFollowUp(pipId, {
+            ...(request.request === undefined ? {} : { request: request.request }),
+            ...(request.notes === undefined ? {} : { notes: request.notes }),
+            ownerOnly: true,
+            workerId: request.handle,
+            target: "session",
+            allowUntrackedWorker: true,
+        });
+        const followUp = app.delegation.finalizeFollowUpForDestination(pipId, rawFollowUp);
+
+        let sent: PeerAgentSendResult;
+
+        try {
+            sent = await app.peerAgentSessions.send(
+                pipId,
+                {
+                    ...(request.on === undefined ? {} : { on: request.on }),
+                    to: request.handle,
+                    message: followUp.envelope,
+                    ...(request.steer === undefined ? {} : { steer: request.steer }),
+                    ...(request.report === undefined ? {} : { report: request.report }),
+                    surface: "pip",
+                    signal,
+                    onBeforeFreshCall: () => this.#count(user, "act", ACTIONS_PER_HOUR),
+                },
+                key,
+            );
+        } catch (error) {
+            if (
+                rawFollowUp.wokeWorker === true &&
+                !(await app.peerAgentSessions.hasPendingCall(pipId, "pip", key))
+            ) {
+                await app.delegation
+                    .rollbackFollowUpWake(
+                        pipId,
+                        request.handle,
+                        rawFollowUp.previousHandoff,
+                        rawFollowUp.previousSlotStatus,
+                        rawFollowUp.previousPlanStatus,
+                    )
+                    .catch(() => {});
+            }
+
+            throw error;
+        }
+
+        const originDelegation = app.delegation.redactCard(pipId, {
+            kind: "followUp",
+            sender: { kind: "pip", name: PIP_NAME },
+            requests: toCardRequests(followUp.updates),
+            ...(followUp.notes === undefined ? {} : { notes: followUp.notes }),
+            ...(followUp.omittedGuestCount > 0
+                ? { omittedGuestCount: followUp.omittedGuestCount }
+                : {}),
+            ...(followUp.droppedActiveCount === undefined
+                ? {}
+                : { droppedActiveCount: followUp.droppedActiveCount }),
+        });
+
+        return { ...sent, delegation: originDelegation };
     }
 
     /** Follow an owned remote worker proxy using its single durable follow task. */
@@ -1275,6 +1542,11 @@ export class Pip {
             worktree?: boolean;
             model?: string;
             message?: string;
+            notes?: string;
+            inherited?: InheritedProvenance;
+            approvedByPlan?: boolean;
+            plannedCallKey?: string;
+            expectedPlanId?: string;
         },
         signal?: AbortSignal,
     ): Promise<ConversationId> {
@@ -1284,13 +1556,17 @@ export class Pip {
         const model =
             request.model === undefined
                 ? undefined
-                : await this.#personsModel(pipId, user, request.model);
+                : request.approvedByPlan === true
+                  ? resolveModel(app.models, request.model, app.signInNeeded)
+                  : await this.#personsModel(pipId, user, request.model);
 
-        await this.#requireNoModelChoice(
-            pipId,
-            user,
-            `${request.title ?? ""}\n${request.message ?? ""}`,
-        );
+        if (request.approvedByPlan !== true) {
+            await this.#requireNoModelChoice(
+                pipId,
+                user,
+                `${request.title ?? ""}\n${request.notes ?? request.message ?? ""}`,
+            );
+        }
 
         if (request.folder !== undefined && request.repo !== undefined) {
             throw new Error("Give a folder or a repository, not both.");
@@ -1299,18 +1575,47 @@ export class Pip {
         this.#count(user, "start", STARTS_PER_HOUR);
         const folder =
             request.repo === undefined ? request.folder : await this.checkout(pipId, request.repo);
-        const { id } = await app.commands.createSession(
-            user,
-            {
-                ...(folder === undefined ? {} : { cwd: folder }),
-                ...(request.title === undefined ? {} : { title: request.title }),
-                worktree: request.worktree === true,
-            },
-            { projectDefaults: model === undefined, ...(signal === undefined ? {} : { signal }) },
-        );
+        let id: ConversationId;
+
+        try {
+            ({ id } = await app.commands.createSession(
+                user,
+                {
+                    ...(folder === undefined ? {} : { cwd: folder }),
+                    ...(request.title === undefined ? {} : { title: request.title }),
+                    worktree: request.worktree === true,
+                },
+                {
+                    projectDefaults: model === undefined,
+                    ...(signal === undefined ? {} : { signal }),
+                    ...(request.plannedCallKey === undefined
+                        ? {}
+                        : {
+                              init: async (tx) => {
+                                  await app.delegation.assertPlannedHandoffStillActiveInTx(
+                                      tx,
+                                      pipId,
+                                      request.plannedCallKey!,
+                                      request.expectedPlanId,
+                                  );
+                              },
+                          }),
+                },
+            ));
+        } catch (error) {
+            if (error instanceof DelegationError && error.code === "plan_expired") {
+                await app.delegation.expirePlans(pipId).catch(() => {});
+            }
+
+            throw error;
+        }
 
         if (model !== undefined) {
             await app.commands.configure(id, user, { model });
+        }
+
+        if (request.inherited !== undefined) {
+            await app.delegation.setInherited(id, request.inherited);
         }
 
         // PiP made it, and knows what it is doing: nothing yet.
@@ -1329,21 +1634,72 @@ export class Pip {
         message: string,
         steer: boolean,
         key: string,
-        options: { started?: boolean } = {},
+        options: {
+            started?: boolean;
+            delegationCard?: DelegationCardData;
+            inheritedAdditions?: readonly ResolvedMessage[];
+            notesForModelCheck?: string;
+            handoffGuard?: { callKey: string; planId?: string };
+        } = {},
     ): Promise<{ requestId: string }> {
         const user = this.#person(pipId);
         const id = this.#session(pipId, user, sessionId);
+        const submitOptions =
+            options.delegationCard === undefined && options.inheritedAdditions === undefined
+                ? undefined
+                : {
+                      ...(options.delegationCard === undefined
+                          ? {}
+                          : { delegationCard: options.delegationCard }),
+                      ...(options.inheritedAdditions === undefined
+                          ? {}
+                          : { inheritedAdditions: options.inheritedAdditions }),
+                  };
 
-        return {
-            requestId: await this.#submit(id, user, message, key, steer, async () => {
-                // The first message of a session the same call started (`started`) needs no look, there being nothing to
-                // see, and was checked for model names as the session started.
-                if (options.started !== true) {
-                    this.#requireLooked(pipId, sessionId, "message");
-                    await this.#requireNoModelChoice(pipId, user, message);
-                }
-            }),
-        };
+        const checkPolicy =
+            options.handoffGuard === undefined
+                ? undefined
+                : async (tx: Tx) => {
+                      await this.#app.delegation.assertAndBindHandoffInTx(
+                          tx,
+                          pipId,
+                          options.handoffGuard!.callKey,
+                          String(id),
+                          options.handoffGuard!.planId,
+                      );
+                  };
+
+        try {
+            return {
+                requestId: await this.#submit(
+                    id,
+                    user,
+                    message,
+                    key,
+                    steer,
+                    async () => {
+                        // The first message of a session the same call started (`started`) needs no look, there being nothing to
+                        // see, and was checked for model names as the session started.
+                        if (options.started !== true) {
+                            this.#requireLooked(pipId, sessionId, "message");
+                            await this.#requireNoModelChoice(
+                                pipId,
+                                user,
+                                options.notesForModelCheck ?? message,
+                            );
+                        }
+                    },
+                    submitOptions,
+                    checkPolicy,
+                ),
+            };
+        } catch (error) {
+            if (error instanceof DelegationError && error.code === "plan_expired") {
+                await this.#app.delegation.expirePlans(pipId).catch(() => {});
+            }
+
+            throw error;
+        }
     }
 
     // ─── GitHub ─────────────────────────────────────────────────────────────

@@ -30,7 +30,12 @@ import { type ConversationId, InboxDoc } from "@earendil-works/pi-durable";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { HeldDoc, IssuedUploadsDoc } from "../src/server/docs.ts";
-import { ATTACHMENTS_HEADING } from "../src/server/entry-format.ts";
+import {
+    ATTACHMENTS_HEADING,
+    isUserEntryKind,
+    readInputStamp,
+    stripUserPrefixes,
+} from "../src/server/entry-format.ts";
 import { createHandler } from "../src/server/http.ts";
 import { conversationRoutes } from "../src/server/http/conversation-routes.ts";
 import type { ApiRequest } from "../src/server/http/io.ts";
@@ -228,7 +233,7 @@ test("ssh:// model-only image upload and send (text+image, image-only, HEIC, GIF
         }[];
 
         assert.deepEqual(parts1, [
-            { type: "text", text: "Inspect this screenshot" },
+            { type: "text", text: "[ref: m1] Inspect this screenshot" },
             { type: "image", mimeType: "image/png", data: PNG.toString("base64") },
         ]);
 
@@ -335,7 +340,7 @@ test("ssh:// model-only image upload and send (text+image, image-only, HEIC, GIF
         }[];
 
         assert.equal(parts3.length, 2);
-        assert.deepEqual(parts3[0], { type: "text", text: "Check photo" });
+        assert.deepEqual(parts3[0], { type: "text", text: "[ref: m3] Check photo" });
         assert.equal(parts3[1]!.type, "image");
         assert.equal(parts3[1]!.mimeType, "image/jpeg");
         assert.equal(
@@ -1005,11 +1010,16 @@ test("queued edit, held edit/send, tamper rejection, fork, and resend preserve i
         const textEntry = entries.find(
             (entry) =>
                 entry.kind === "pocket.upload-input" &&
-                userContent(entry.model?.[0]).text === "Original SSH prompt",
+                stripUserPrefixes(userContent(entry.model?.[0]).text, {
+                    stamp: readInputStamp(entry),
+                }) === "Original SSH prompt",
         )!;
         const onlyEntry = entries.find(
             (entry) =>
-                entry.kind === "pocket.upload-input" && userContent(entry.model?.[0]).text === "",
+                entry.kind === "pocket.upload-input" &&
+                stripUserPrefixes(userContent(entry.model?.[0]).text, {
+                    stamp: readInputStamp(entry),
+                }) === "",
         )!;
         const latestAnswer = entries.find((entry) => entry.kind === "pi.assistant")!;
 
@@ -1049,12 +1059,15 @@ test("queued edit, held edit/send, tamper rejection, fork, and resend preserve i
                 const items = (
                     await (await app.conversation(branchId)).entries({}, 32, undefined, context)
                 ).items;
-                const lastUser = items.find(
-                    (entry) => entry.kind === "pi.user" || entry.kind === "pocket.upload-input",
-                );
+                const lastUser = items.find((entry) => isUserEntryKind(entry.kind));
 
                 if (lastUser) {
-                    found = userContent(lastUser.model?.[0]);
+                    const content = userContent(lastUser.model?.[0]);
+
+                    found = {
+                        ...content,
+                        text: stripUserPrefixes(content.text, { stamp: readInputStamp(lastUser) }),
+                    };
 
                     return true;
                 }
@@ -1307,12 +1320,17 @@ test("resending a model-only ssh:// message preserves literal attachment-heading
                 const items = (
                     await (await app.conversation(branchId)).entries({}, 32, undefined, context)
                 ).items;
-                const foundEntry = items.find(
-                    (entry) => entry.kind === "pi.user" || entry.kind === "pocket.upload-input",
-                );
+                const foundEntry = items.find((entry) => isUserEntryKind(entry.kind));
 
                 if (foundEntry) {
-                    found = userContent(foundEntry.model?.[0]);
+                    const content = userContent(foundEntry.model?.[0]);
+
+                    found = {
+                        ...content,
+                        text: stripUserPrefixes(content.text, {
+                            stamp: readInputStamp(foundEntry),
+                        }),
+                    };
 
                     return true;
                 }

@@ -144,7 +144,8 @@ function directiveModel(
                 return custom;
             }
 
-            const match = /CALL:([a-z_]+):([\s\S]+)$/.exec(text);
+            const helperTask = /<helper-task>\n([\s\S]*?)\n<\/helper-task>/.exec(text);
+            const match = /CALL:([a-z_]+):([^\n]+)/.exec(helperTask?.[1] ?? text);
 
             if (match !== null) {
                 const toolName = match[1]!;

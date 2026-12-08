@@ -10,7 +10,7 @@ import { classifyThrough } from "../classify.ts";
 import { ask, browserFor } from "../extension-points.ts";
 import { defang, quoted } from "../fence.ts";
 import type { ApprovalRequest, ModelRequestShaper, PeerGuardContext, PocketHost } from "../host.ts";
-import type { InboxDelivery } from "../inbox.ts";
+import type { InboxDelivery, VerifiedRelayAuthority } from "../inbox.ts";
 import { readJobSupervision } from "../job-supervision.ts";
 import { modelInfo, resolveModel, THINKING_LEVELS } from "../models.ts";
 import { pendingApprovalsFor } from "../pending-approvals.ts";
@@ -141,7 +141,8 @@ export function createPocketHost(
                 target: ConversationId,
                 delivery: InboxDelivery,
                 checkCurrent: () => void,
-            ) => app.inbox.deliver(target, delivery, checkCurrent),
+                authority?: VerifiedRelayAuthority,
+            ) => app.inbox.deliver(target, delivery, checkCurrent, authority),
         }),
         onLimitsChanged: (listener) => app.spend.onLimitsChanged(listener),
         linkedSessions: app.linkedSessions,
@@ -159,6 +160,7 @@ export function createPocketHost(
         watches: app.watches,
         repoWatches: app.repoWatches,
         memory: app.memory,
+        delegation: app.delegation,
         surfaces: Object.freeze({
             prepare: (id: ConversationId, surface: string, where: SurfaceWhere) =>
                 prepareRelay(app, id, surface, where),

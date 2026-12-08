@@ -1487,7 +1487,12 @@ export interface LinkedSessions {
         source: ConversationId,
         request: {
             title?: string;
-            message: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
+            plan?: string;
+            slot?: string;
+            handoff?: string;
             model?: string;
             thinking?: string;
             cwd?: string;
@@ -1500,6 +1505,7 @@ export interface LinkedSessions {
         address: string;
         answers?: boolean;
         worktree?: { path: string; branch: string };
+        delegation?: Record<string, unknown>;
     }>;
     /**
      * Sends `message` to the linked session at the address `to`: at its next pause (since 0.28.0; before, only with
@@ -1512,9 +1518,21 @@ export interface LinkedSessions {
      */
     send(
         source: ConversationId,
-        request: { to: string; message: string; steer?: boolean; interrupt?: boolean },
+        request: {
+            to: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
+            steer?: boolean;
+            interrupt?: boolean;
+        },
         key: string,
-    ): Promise<{ answers?: boolean; busy?: boolean; queued?: number }>;
+    ): Promise<{
+        answers?: boolean;
+        busy?: boolean;
+        queued?: number;
+        delegation?: Record<string, unknown>;
+    }>;
     /**
      * Stops the run of the linked session at the address `to`. Since 0.33.0 only the session that started it may, with
      * no turn, plan mode off, or room under a spend limit needed; the messages that agents queued there are withdrawn

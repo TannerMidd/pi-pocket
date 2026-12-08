@@ -288,6 +288,7 @@ export class ExtensionSessions implements SessionsApi {
                 }
             },
             (tx) => app.requireDriver(id, user, tx),
+            { authoritative: false },
         );
     }
 }

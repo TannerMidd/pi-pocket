@@ -749,11 +749,26 @@ export class RepoWatches {
             }
 
             try {
+                const standingAuthority =
+                    watch.byPi !== true &&
+                    watch.instructions !== "" &&
+                    state.text.startsWith(watch.instructions)
+                        ? {
+                              channel: "watch" as const,
+                              body: watch.instructions,
+                              afterBody: state.text.slice(watch.instructions.length),
+                          }
+                        : undefined;
+
                 await app.commands.submit(
                     target,
                     person,
                     { text: state.text, requestId: key },
                     `${REPO_WATCH_VIA} ${watch.repo}`,
+                    undefined,
+                    undefined,
+                    undefined,
+                    standingAuthority === undefined ? undefined : { standingAuthority },
                 );
             } catch (error) {
                 // A spend limit, someone else's turn, no model: it may pass. The look runs again, and finds the same.

@@ -8,7 +8,7 @@ import { chmod, mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import type { InboxApi } from "../../host.ts";
+import type { InboxApi, PocketHost } from "../../host.ts";
 import type { SurfacesRelayApi } from "../../surfaces/relay.ts";
 import { MAX_REPLY_BYTES } from "./files.ts";
 import { recoverRelay } from "./recovery.ts";
@@ -434,6 +434,8 @@ interface RelayOptions {
     inbox: () => { deliver: NonNullable<InboxApi["deliverCurrent"]> } | undefined;
     /** Cards Pi shows in a chat (`surfaces/relay.ts`): a message that acts on one is answered here and not sent to Pi. */
     surfaces?: () => SurfacesRelayApi | undefined;
+    /** Step 2 delegation plan confirmation over relay (`delegation-service.ts`). */
+    delegation?: () => PocketHost["delegation"] | undefined;
     log: (line: string) => void;
     onStatus: (id: string, status: Status) => void;
     hide: (values: { value: string; label: string }[]) => () => void;
@@ -1185,14 +1187,24 @@ export class Relay {
         };
 
         let payload: string;
+        let payloadMeta: {
+            textOffset: number;
+            textLength: number;
+            cut: boolean;
+            attachmentCount: number;
+            normalized: boolean;
+        };
 
         // An event it cannot render (a connector's odd field) is dropped: tried again, it would hold up the queue.
         try {
-            payload = payloadOf(
+            const rendered = renderPayload(
                 event,
                 reference,
                 typeof this.#kinds.get(config.kind)?.fetch === "function",
             );
+
+            payload = rendered.payload;
+            payloadMeta = rendered;
         } catch (error) {
             this.failed(
                 config.id,
@@ -1211,6 +1223,53 @@ export class Relay {
             );
 
             return "retry";
+        }
+
+        // Step 2: check exact relay approval/cancel replies to a pending (or approved-for-cancel) delegation plan
+        // before surfaces/triage/inbox delivery. Non-matching messages fall through untouched so no content is lost.
+        const delegation = this.#options.delegation?.();
+
+        if (
+            typeof delegation?.decidePlanFromRelay === "function" &&
+            trusted &&
+            account !== undefined &&
+            (event.files?.length ?? 0) === 0
+        ) {
+            try {
+                const planOutcome = await delegation.decidePlanFromRelay(
+                    config.target as unknown as ConversationId,
+                    {
+                        connector: config.id,
+                        routeRevision: config.revision!,
+                        channel: event.channel ?? "",
+                        ...(event.thread === undefined ? {} : { thread: event.thread }),
+                        ...(event.replyTo === undefined ? {} : { replyTo: event.replyTo }),
+                        eventId: `${config.revision}/${event.id}`,
+                        text: event.text,
+                        authorId: account,
+                        authorName: String(event.author.name ?? account),
+                        ownerIds: [account],
+                        trusted: true,
+                        ownerUserId: config.by,
+                    },
+                );
+
+                if (signal.aborted) {
+                    return "done";
+                }
+
+                if (planOutcome.handled) {
+                    await this.#say(config, event, planOutcome.reply);
+
+                    return finish("delivered");
+                }
+            } catch (error) {
+                this.log(
+                    `${config.name}: delegation plan decision failed: ${this.scrub(config, message(error))}`,
+                );
+
+                return "retry";
+            }
         }
 
         // A reply to a card Pi showed here (`3`, `1 2`, `5: text`) is an action on it: the relay answers it itself.
@@ -1336,6 +1395,16 @@ export class Relay {
                     signal.throwIfAborted();
                     this.#signal(config);
                 },
+                trusted
+                    ? {
+                          connector: config.name,
+                          textOffset: payloadMeta.textOffset,
+                          textLength: payloadMeta.textLength,
+                          cut: payloadMeta.cut,
+                          attachmentCount: payloadMeta.attachmentCount,
+                          ...(payloadMeta.normalized ? { normalized: true } : {}),
+                      }
+                    : undefined,
             );
 
             return finish("delivered");
@@ -2084,8 +2153,22 @@ function filesOf(files: unknown): RelayFile[] {
         }));
 }
 
-function payloadOf(event: RelayEvent, reference: string, fetchable: boolean): string {
+function renderPayload(
+    event: RelayEvent,
+    reference: string,
+    fetchable: boolean,
+): {
+    payload: string;
+    textOffset: number;
+    textLength: number;
+    cut: boolean;
+    attachmentCount: number;
+    normalized: boolean;
+} {
     const files = fetchable ? filesOf(event.files) : [];
+    const rawFilesCount = Array.isArray(event.files) ? event.files.length : 0;
+    const rawAttachmentsCount = Array.isArray(event.attachments) ? event.attachments.length : 0;
+    const attachmentCount = Math.max(rawFilesCount, rawAttachmentsCount);
 
     const lines = [
         `event: ${reference}`,
@@ -2117,7 +2200,17 @@ function payloadOf(event: RelayEvent, reference: string, fetchable: boolean): st
                         .join("; ")}`,
                 ]),
     ];
-    const text = String(event.text ?? "").slice(0, 6000);
+    const rawText = String(event.text ?? "");
+    const cut = rawText.length > 6000;
+    const text = rawText.slice(0, 6000);
+    const header = `${lines.join("\n")}\n\n`;
 
-    return `${lines.join("\n")}\n\n${text === "" ? "(no text)" : text}`;
+    return {
+        payload: `${header}${text === "" ? "(no text)" : text}`,
+        textOffset: header.length,
+        textLength: text.length,
+        cut,
+        attachmentCount,
+        normalized: event.normalized === true,
+    };
 }

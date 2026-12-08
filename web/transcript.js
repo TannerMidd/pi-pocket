@@ -21,6 +21,7 @@ import { motionLevel, prefs } from "./theme.js";
 import { itemsOf, rowsBefore, STOPPED } from "./turns.js";
 import { Boot, html, Icon, Spinner } from "./ui.js";
 import { agentsKey, COARSE, Memo, settle } from "./transcript-shared.js";
+import { DelegationPlanCard } from "./delegation-plan-card.js";
 import { ApprovalCard } from "./transcript-approvals.js";
 import {
     ActivityGroup,
@@ -151,7 +152,10 @@ function rowDeps(entry) {
         }
 
         // A linked session's message names its session: it shows again when the session's name or access changes.
-        const address = /^\[via linked session (\S+)\] /.exec(entry.text)?.[1];
+        const address =
+            entry.delegation?.sender?.kind === "linked"
+                ? entry.delegation.sender.address
+                : /^\[via linked session (\S+)\] /.exec(entry.text)?.[1];
 
         if (address !== undefined) {
             const id = view.linkedPeers?.[address];
@@ -406,7 +410,9 @@ function endOf(element, column, glide, base) {
 
 /** What the column holds that is not a row of the session: it comes and goes, so nothing is measured by it. */
 const passing = (element) =>
-    element.matches(".live-line, .live-thought, .approval, .shell-row.pending, .divider");
+    element.matches(
+        ".live-line, .live-thought, .approval, .delegation-plan-card, .shell-row.pending, .divider",
+    );
 
 /**
  * Where the row the reader looks at is, before a draw changes the rows: at the bottom, the last row's lower edge; else
@@ -1133,6 +1139,9 @@ export function Transcript() {
                 conversationId=${conversation.id}
             />
             <${PendingShells} conversationId=${conversation.id} rows=${rows} />
+            ${(view.delegationPlans ?? []).map(
+                (plan) => html`<${DelegationPlanCard} key=${plan.id} plan=${plan} />`,
+            )}
             ${approvals.map(
                 (approval) => html`<${ApprovalCard} key=${approval.id} approval=${approval} />`,
             )}

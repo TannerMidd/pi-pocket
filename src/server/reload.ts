@@ -49,6 +49,7 @@ const ORDER = [
     "diagrams.ts",
     "subagents.ts",
     "agent-teams.ts",
+    "delegation.ts",
     "schedules.ts",
     "background.ts",
     "antigravity.ts",
@@ -84,7 +85,7 @@ export const BUILT_IN_MODULES: ReadonlySet<string> = new Set(
     ORDER.map((file) => file.replace(/\.ts$/, "")),
 );
 /** Modules the app cannot work without: always on. */
-const REQUIRED = new Set(["prompt.ts"]);
+const REQUIRED = new Set(["prompt.ts", "delegation.ts"]);
 /** Fallback for profiles with no saved choice. ConfigStore seeds new-profile defaults; drop-ins stay off. */
 const OFF_BY_DEFAULT = new Set([
     "guard.ts",
@@ -108,6 +109,7 @@ const TITLES: Record<string, string> = {
     "diagrams.ts": "Diagrams",
     "subagents.ts": "Subagents",
     "agent-teams.ts": "Agent Teams",
+    "delegation.ts": "Delegation",
     "schedules.ts": "Scheduled messages",
     "background.ts": "Background tasks",
     "antigravity.ts": "Antigravity",
@@ -157,6 +159,7 @@ export const BUILT_IN_TOOLS: ReadonlySet<string> = new Set([
     "browser",
     "subagent",
     "team",
+    "delegation",
     "schedule",
     "background",
     "antigravity",

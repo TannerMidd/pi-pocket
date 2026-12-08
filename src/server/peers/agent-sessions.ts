@@ -139,6 +139,10 @@ export interface PeerAgentStartRequest {
     readonly signal?: AbortSignal;
     /** Optional hook invoked ONLY for a genuinely fresh non-replay call (e.g. PiP hourly cap). */
     readonly onBeforeFreshCall?: () => void;
+    /** Optional transactional guard invoked inside Commit 1 BEFORE persisting the pending receipt. */
+    readonly onBeforeReserveInTx?: (tx: Tx) => Promise<void>;
+    /** Optional transactional callback invoked inside Commit 2 when persisting the owned proxy. */
+    readonly onCommitInTx?: (tx: Tx, proxyAddress: string) => Promise<void>;
 }
 
 export interface PeerAgentStartResult {
@@ -368,7 +372,7 @@ function validateOptionalThinking(raw: unknown): ModelThinkingLevel | undefined 
     return raw;
 }
 
-function resolveStartFolderLabel(rawFolder: unknown, link: OutgoingLinkView): string {
+export function resolveStartFolderLabel(rawFolder: unknown, link: OutgoingLinkView): string {
     const allowed = link.ceiling.folders;
 
     if (allowed.length === 0) {
@@ -427,7 +431,7 @@ function resolveStartFolderLabel(rawFolder: unknown, link: OutgoingLinkView): st
     return label;
 }
 
-async function resolveStartModelSpec(
+export async function resolveStartModelSpec(
     app: PocketApp,
     sourceConversationId: ConversationId,
     rawModel: unknown,
@@ -843,6 +847,38 @@ export class PeerAgentSessionsService {
         );
     }
 
+    /** Whether a link currently negotiates worktree creation (`allowWorktree` + `peer.worktree.v1`). */
+    canWorktreeLink(linkId: string): boolean {
+        return this.#canWorktreeLink(linkId);
+    }
+
+    /** Whether a conversation currently holds an unresolved pending call receipt for `(surface, callKey)`. */
+    async hasPendingCall(
+        sourceConversationId: ConversationId,
+        surface: PeerAgentReadSurface,
+        callKey: string,
+    ): Promise<boolean> {
+        const callToken = deriveCallToken(sourceConversationId, surface, callKey);
+        const doc = await this.#app.harness.snapshot(
+            PeerWorkerCallsDoc,
+            sourceConversationId,
+            context,
+        );
+
+        return doc?.items[callToken]?.status === "pending";
+    }
+
+    /** Verifies that `to` is an owned remote proxy of `sourceConversationId` (and matches optional `on`). */
+    async verifyOwnedProxy(
+        sourceConversationId: ConversationId,
+        to: string,
+        on?: string,
+    ): Promise<{ readonly proxy: PeerWorkerProxy; readonly link: OutgoingLinkView }> {
+        await assertAgentSourceEligibleBeforeLookup(this.#app, sourceConversationId);
+
+        return this.#requireOwnedProxy(sourceConversationId, to, on);
+    }
+
     /** Whether a link has negotiated `peer.agent.orchestrate.v1` + `peer.events.v1` + `list` scope. */
     #canWorktreeLink(linkId: string): boolean {
         const service = this.#app.peerService();
@@ -1051,6 +1087,15 @@ export class PeerAgentSessionsService {
                         } else if (!hasOtherControlled && relayed.stopped) {
                             current.controlledRunActive = false;
                             current.lastStatus = "stopped";
+                        }
+
+                        if (current.controlledRunActive !== true) {
+                            await this.#app.delegation?.markPeerWorkerSettledInTx(
+                                tx,
+                                sourceConversationId,
+                                proxy.address,
+                                settledStatusForPeerProxy(current),
+                            );
                         }
 
                         current.updatedAt = this.#app.now();
@@ -1551,6 +1596,7 @@ export class PeerAgentSessionsService {
                 );
             }
 
+            await request.onBeforeReserveInTx?.(tx);
             request.onBeforeFreshCall?.();
 
             const now = this.#app.now();
@@ -1729,6 +1775,8 @@ export class PeerAgentSessionsService {
                 callRecord.updatedAt = now;
                 callRecord.result = settledResult;
             }
+
+            await request.onCommitInTx?.(tx, reserved.proxyAddress);
 
             answers =
                 canFollow &&
@@ -3247,6 +3295,18 @@ export class PeerAgentSessionsService {
                 Object.assign(proxy, proxyPatch);
                 updateProxy?.(proxy, callsDoc.items, record);
                 proxy.updatedAt = now;
+
+                if (
+                    proxy.controlledRunActive !== true &&
+                    (proxy.controlledSubmissionIds?.length ?? 0) === 0
+                ) {
+                    await this.#app.delegation?.markPeerWorkerSettledInTx(
+                        tx,
+                        sourceConversationId,
+                        proxyAddress,
+                        settledStatusForPeerProxy(proxy),
+                    );
+                }
             }
         }, context);
     }
@@ -3341,6 +3401,20 @@ export class PeerAgentSessionsService {
     }
 }
 
-function isDefinitePreEffectRejection(error: unknown): boolean {
+export function settledStatusForPeerProxy(
+    proxy: Pick<PeerWorkerProxy, "followTerminalError" | "lastStatus">,
+): "finished" | "failed" | "stopped" {
+    if (proxy.followTerminalError !== undefined || proxy.lastStatus === "failed") {
+        return "failed";
+    }
+
+    if (proxy.lastStatus === "stopped") {
+        return "stopped";
+    }
+
+    return "finished";
+}
+
+export function isDefinitePreEffectRejection(error: unknown): boolean {
     return error instanceof PeerProtocolError && DEFINITE_PRE_EFFECT_ERROR_CODES.has(error.code);
 }

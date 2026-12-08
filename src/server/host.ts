@@ -14,9 +14,11 @@ import type {
 import type { Browsers } from "./browser.ts";
 import type { PeerSandboxProvisioner } from "./extensions/gondolin/peer-sandbox.ts";
 import type { ClassifyRequest } from "./classify.ts";
+import type { Delegation } from "./delegation-service.ts";
 import type { Gallery } from "./gallery.ts";
 import type { Role, User } from "./config.ts";
 import type { Goals } from "./goals.ts";
+import type { VerifiedRelayAuthority } from "./inbox.ts";
 import type { LancetGuard } from "./lancet.ts";
 import type { Memory } from "./memory.ts";
 import type { Pip } from "./pip.ts";
@@ -120,7 +122,12 @@ export interface LinkedSessionsApi {
         source: ConversationId,
         request: {
             title?: string;
-            message: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
+            plan?: string;
+            slot?: string;
+            handoff?: string;
             model?: string;
             thinking?: string;
             cwd?: string;
@@ -133,6 +140,7 @@ export interface LinkedSessionsApi {
         address: string;
         answers?: boolean;
         worktree?: { path: string; branch: string };
+        delegation?: Record<string, unknown>;
     }>;
     /**
      * Send `message` to the linked session at address `to`: at its next pause, or with `steer: false` after its run.
@@ -142,9 +150,21 @@ export interface LinkedSessionsApi {
      */
     send(
         source: ConversationId,
-        request: { to: string; message: string; steer?: boolean; interrupt?: boolean },
+        request: {
+            to: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
+            steer?: boolean;
+            interrupt?: boolean;
+        },
         key: string,
-    ): Promise<{ answers?: boolean; busy?: boolean; queued?: number }>;
+    ): Promise<{
+        answers?: boolean;
+        busy?: boolean;
+        queued?: number;
+        delegation?: Record<string, unknown>;
+    }>;
     /**
      * Stop the run of the linked session at address `to`, as the session that started it (no other may), with an
      * optional `reason`. Messages that agents queued there are withdrawn (`withdrawn` counts them); people's own are
@@ -202,21 +222,33 @@ export interface LinkedSessionsApi {
             on: string;
             folder?: string;
             title?: string;
-            message: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
+            plan?: string;
+            slot?: string;
+            handoff?: string;
             model?: string;
             thinking?: string;
             worktree?: boolean;
         },
         key: string,
         signal?: AbortSignal,
-    ): Promise<PeerAgentStartResult>;
+    ): Promise<PeerAgentStartResult & { readonly delegation?: Record<string, unknown> }>;
     /** Send a bounded message to an owned durable remote worker proxy. */
     sendPeer?(
         source: ConversationId,
-        request: { on?: string; to: string; message: string; steer?: boolean },
+        request: {
+            on?: string;
+            to: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
+            steer?: boolean;
+        },
         key: string,
         signal?: AbortSignal,
-    ): Promise<PeerAgentSendResult>;
+    ): Promise<PeerAgentSendResult & { readonly delegation?: Record<string, unknown> }>;
     /** Stop an owned durable remote worker proxy (controlled-run Stop exception applies in plan mode). */
     stopPeer?(
         source: ConversationId,
@@ -372,6 +404,7 @@ export interface InboxApi {
         target: ConversationId,
         delivery: InboxDelivery,
         checkCurrent: () => void,
+        authority?: VerifiedRelayAuthority,
     ): Promise<{ sent: boolean }>;
 }
 
@@ -1191,6 +1224,38 @@ export interface PocketHost {
     readonly repoWatches: Pick<RepoWatches, "task">;
     /** Lessons Pi keeps across sessions (`memory.ts`): the memory tool saves them, and its section lists them. */
     readonly memory: Pick<Memory, "project" | "applying" | "inForce" | "add" | "change">;
+    /** Authoritative human message refs, delegation provenance, and Step 2 plan confirmation (`delegation-service.ts`). */
+    readonly delegation: Pick<
+        Delegation,
+        | "prepareHandoff"
+        | "preparePlannedHandoff"
+        | "assertPlannedHandoffStillActive"
+        | "expirePlans"
+        | "prepareFollowUp"
+        | "prepareHelper"
+        | "finalizeHandoffForDestination"
+        | "finalizeFollowUpForDestination"
+        | "finalizeHelperForDestination"
+        | "redactCard"
+        | "setInherited"
+        | "appendInherited"
+        | "listRefs"
+        | "proposePlan"
+        | "cancelPlanByAgent"
+        | "bindHandoffWorker"
+        | "releaseFailedHandoff"
+        | "rollbackFollowUpWake"
+        | "markHandoffSettled"
+        | "noteWorkerSettled"
+        | "registerAntigravityOutcome"
+        | "reconcileAntigravityHandoffs"
+        | "preparePlanForRelay"
+        | "confirmPlanRelay"
+        | "decidePlanFromRelay"
+        | "status"
+        | "setConfirmNotes"
+        | "confirmNotesEnabled"
+    >;
     /**
      * Surfaces in a chat (`surfaces/relay.ts`), for the relay: the numbered text of a card and where it went, and a
      * message from a chat read as an action on it. Internal: the relay's module is the one caller. `fromRelay` trusts the

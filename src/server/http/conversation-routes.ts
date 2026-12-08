@@ -863,6 +863,41 @@ export async function conversationRoutes(
         }
     }
 
+    // Step 2 delegation plan confirmation (`POST /api/c/:id/delegation-plans/:planId/decide`): core auth + planHash check.
+    if (
+        third === "delegation-plans" &&
+        fourth !== undefined &&
+        parts[4] === "decide" &&
+        parts.length === 5 &&
+        method === "POST"
+    ) {
+        const body = await readJson<{
+            decision?: unknown;
+            planHash?: unknown;
+            requestId?: unknown;
+        }>(request);
+
+        if (body.decision !== "approve" && body.decision !== "cancel") {
+            throw new HttpError(400, 'decision must be "approve" or "cancel".');
+        }
+
+        if (body.planHash !== undefined && typeof body.planHash !== "string") {
+            throw new HttpError(400, "planHash must be a string.");
+        }
+
+        if (body.requestId !== undefined && typeof body.requestId !== "string") {
+            throw new HttpError(400, "requestId must be a string.");
+        }
+
+        const plan = await app.delegation.decidePlanFromWeb(id, user, fourth, {
+            decision: body.decision,
+            ...(body.planHash === undefined ? {} : { planHash: body.planHash }),
+            ...(body.requestId === undefined ? {} : { requestId: body.requestId }),
+        });
+
+        return json(response, 200, { ok: true, plan });
+    }
+
     // A person's action on a surface Pi showed (`surfaces/act.ts`): core, so that session-invited guests can act too.
     if (
         third === "surfaces" &&

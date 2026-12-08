@@ -15,8 +15,9 @@ import { SessionsDoc } from "../docs.ts";
 import {
     ATTACHMENTS_HEADING,
     CONTEXT_BLOCK,
+    extractUserHeader,
     FILE_BLOCK,
-    FROM_PREFIX,
+    readInputStamp,
     splitAttachments,
 } from "../entry-format.ts";
 import { describe, HttpError } from "../errors.ts";
@@ -51,7 +52,7 @@ export async function editableInput(
     entry: unknown,
 ) {
     const { text: body, images } = userContent({ content });
-    const written = body.replace(FROM_PREFIX, "");
+    const written = extractUserHeader(body, { stamp: readInputStamp(entry) }).text;
     const data = uploadData(entry);
     const refs = uploadRefs(entry);
     const unsafe = () =>
@@ -395,11 +396,16 @@ export class MessagePrep {
         return fence.isCurrent() ? parts : [];
     }
 
+    /** The server-added `[from: Name] ` speaker prefix on multi-user servers, or `""` on single-user servers. */
+    fromPrefix(user: Pick<User, "name">): string {
+        return this.#app.config.users.length > 1
+            ? `[from: ${user.name.replace(/[[\]]/g, "")}] `
+            : "";
+    }
+
     /** A message to Pi as the model gets it: with more than one person on this server, it says who is talking. */
     messageText(user: Pick<User, "name">, text: string): string {
-        return this.#app.config.users.length > 1
-            ? `[from: ${user.name.replace(/[[\]]/g, "")}] ${text}`
-            : text;
+        return `${this.fromPrefix(user)}${text}`;
     }
 
     /**

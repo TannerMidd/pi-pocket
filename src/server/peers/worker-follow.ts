@@ -46,7 +46,7 @@ import { PIP_NAME, REPORT_HEAD } from "../pip.ts";
 import { clientKey, requestFor } from "../requests.ts";
 import { fetchLatestAssistantEntryBounded, MAX_MACHINE_NAME_LENGTH } from "./agent-read.ts";
 import { evaluateAgentPeerSourceAuthority, inspectAncestryPeerOrigin } from "./agent-authority.ts";
-import { reconcilePendingWithdrawnStops } from "./agent-sessions.ts";
+import { reconcilePendingWithdrawnStops, settledStatusForPeerProxy } from "./agent-sessions.ts";
 import { encodeCanonicalFrame } from "./canonical.ts";
 import { isPeerPrincipalId } from "./fence.ts";
 import { type PeerId, peerIdsEqual } from "./identity.ts";
@@ -545,6 +545,18 @@ export function createPeerWorkerFollowTask(
                 if (patch !== undefined) {
                     Object.assign(proxy, patch);
                     proxy.updatedAt = app.now();
+                }
+
+                if (
+                    proxy.controlledRunActive !== true &&
+                    (proxy.controlledSubmissionIds?.length ?? 0) === 0
+                ) {
+                    await app.delegation?.markPeerWorkerSettledInTx(
+                        tx,
+                        runtime.conversationId,
+                        input.proxyAddress,
+                        settledStatusForPeerProxy(proxy),
+                    );
                 }
             }
 
@@ -1242,6 +1254,18 @@ export function createPeerWorkerFollowTask(
 
                 current.updatedAt = now;
 
+                if (
+                    current.controlledSubmissionIds.length === 0 &&
+                    current.controlledRunActive !== true
+                ) {
+                    await app.delegation?.markPeerWorkerSettledInTx(
+                        tx,
+                        sourceId,
+                        input.proxyAddress,
+                        settledStatusForPeerProxy(current),
+                    );
+                }
+
                 if (reports.length === 0 && current.controlledSubmissionIds.length === 0) {
                     delete current.pendingWithdrawnStops;
                     clearFollowTaskIdIfMine(current, Number(runtime.taskId));
@@ -1327,10 +1351,11 @@ export function createPeerWorkerFollowTask(
             kind: report.kind,
         });
 
-        const applyTerminalProxyState = (
+        const applyTerminalProxyState = async (
+            tx: Tx,
             current: PeerWorkerProxy,
             localMachineName: string,
-        ): void => {
+        ): Promise<void> => {
             if (report.kind === "terminal_failure") {
                 const reason = normalizeTerminalFailureReason(report.terminalReason);
 
@@ -1341,6 +1366,12 @@ export function createPeerWorkerFollowTask(
                 current.controlledRunActive = false;
                 current.controlledSubmissionIds = [];
                 current.updatedAt = app.now();
+                await app.delegation?.markPeerWorkerSettledInTx(
+                    tx,
+                    sourceId,
+                    input.proxyAddress,
+                    "failed",
+                );
             }
         };
 
@@ -1359,7 +1390,8 @@ export function createPeerWorkerFollowTask(
                         recordDeliveredKey(current, report.deliveryKey);
                     }
 
-                    applyTerminalProxyState(
+                    await applyTerminalProxyState(
+                        tx,
                         current,
                         localMachineName ??
                             (sanitizePeerOneLine(current.peerName, MAX_MACHINE_NAME_LENGTH) ||
@@ -1481,7 +1513,7 @@ export function createPeerWorkerFollowTask(
 
                 if (mutateOnAlreadyDelivered && proxy !== undefined) {
                     recordDeliveredKey(proxy, report.deliveryKey);
-                    applyTerminalProxyState(proxy, fallbackMachine);
+                    await applyTerminalProxyState(tx, proxy, fallbackMachine);
                 }
 
                 return { status: "already_delivered", localMachineName: fallbackMachine };
@@ -2122,7 +2154,7 @@ export function createPeerWorkerFollowTask(
                     }
 
                     recordDeliveredKey(txAuth.proxy, report.deliveryKey);
-                    applyTerminalProxyState(txAuth.proxy, txAuth.localMachineName);
+                    await applyTerminalProxyState(tx, txAuth.proxy, txAuth.localMachineName);
 
                     // Final synchronous check AFTER `pipConv.admit` before SQLite commits.
                     verifyReportDeliveryAuthoritySync(txAuth.authority, txAuth.pipMode);
@@ -2244,7 +2276,7 @@ export function createPeerWorkerFollowTask(
                     txCommittedAuthority = txAuth.authority;
                     txLocalMachineName = txAuth.localMachineName;
                     recordDeliveredKey(txAuth.proxy, report.deliveryKey);
-                    applyTerminalProxyState(txAuth.proxy, txAuth.localMachineName);
+                    await applyTerminalProxyState(tx, txAuth.proxy, txAuth.localMachineName);
                 },
             );
         } catch (error) {

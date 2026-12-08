@@ -51,6 +51,7 @@ import {
     SpendDoc,
     TurnsDoc,
 } from "../src/server/docs.ts";
+import { isUserEntryKind } from "../src/server/entry-format.ts";
 import createGuard from "../src/server/extensions/guard.ts";
 import type { PocketHost } from "../src/server/host.ts";
 import { peerManagementRoutes } from "../src/server/http/peer-management-routes.ts";
@@ -2705,7 +2706,7 @@ describe("M3 slice 3b.2b: B-observed peer spend, captured Stop, and transactiona
             ))!.entries({}, 50, undefined, context);
 
             assert.equal(
-                entries.items.filter((e) => e.kind === "pi.user").length,
+                entries.items.filter((e) => isUserEntryKind(e.kind)).length,
                 0,
                 "over-cap pending start must never admit user input",
             );

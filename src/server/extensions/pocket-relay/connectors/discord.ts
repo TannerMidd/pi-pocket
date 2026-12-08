@@ -317,11 +317,14 @@ function toEvent(
     const author = message.author ?? { id: "", username: "unknown" };
     const own = me !== undefined && author.id === me;
     const named = me !== undefined && (message.mentions ?? []).some((user) => user.id === me);
-    let content = message.content ?? "";
+    const rawContent = message.content ?? "";
+    let content = rawContent;
 
     if (me !== undefined) {
         content = content.replace(new RegExp(`<@!?${me}>`, "g"), "").trim();
     }
+
+    const normalized = content !== rawContent;
 
     const attachments = (message.attachments ?? []).map(
         (file) =>
@@ -349,6 +352,7 @@ function toEvent(
     return {
         id: message.id,
         text: content,
+        ...(normalized ? { normalized: true } : {}),
         author: {
             id: author.id,
             name: author.global_name ?? author.username ?? author.id,

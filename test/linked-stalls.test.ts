@@ -38,9 +38,18 @@ before(async () => {
             });
         }
 
-        if (role === "user" && text.includes("START_A_TEAM")) {
+        if (role === "user" && text.includes("START_A_TEAM") && !text.includes("<human-request")) {
+            const refs = [...JSON.stringify(request).matchAll(/\[ref: (m\d+)\]/g)];
+            const ref = refs.at(-1)?.[1] ?? "m1";
+
             return fauxAssistantMessage(
-                [fauxToolCall("team", { action: "start", message: "HANG_HERE please." })],
+                [
+                    fauxToolCall("team", {
+                        action: "start",
+                        request: [ref],
+                        notes: "HANG_HERE please.",
+                    }),
+                ],
                 { stopReason: "toolUse" },
             );
         }

@@ -11,9 +11,11 @@ import {
     defineTask,
     type EntryId,
     type InputEntry,
+    type InputSubmissionDraft,
     type Tx,
     type UserInput,
 } from "@earendil-works/pi-durable";
+import type { AdmittableConversation, StampPlan } from "./delegation-service.ts";
 import { HeldDoc, InterruptsDoc, SessionsDoc, type SessionMeta } from "./docs.ts";
 import { CONTEXT_BLOCK, FILE_BLOCK } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
@@ -30,6 +32,7 @@ export type Resend = {
     uploadsApproved?: true;
     contentByRef?: Record<string, UploadContent>;
     images?: { entry: EntryId };
+    stampPlan?: StampPlan;
 };
 
 /** The request id of the message a fork was made to send. */
@@ -123,10 +126,26 @@ export function canRequeue(
     );
 }
 
+export type AdmitStamped = (
+    tx: Tx,
+    conversation: AdmittableConversation,
+    draft: InputSubmissionDraft & { requestId: string },
+    plan: StampPlan,
+) => Promise<unknown>;
+
+export type RebindInput = (
+    tx: Tx,
+    conversation: AdmittableConversation,
+    draft: InputSubmissionDraft & { requestId: string },
+) => Promise<unknown>;
+
+export type DropEntryRef = (tx: Tx, id: ConversationId, entry: unknown) => Promise<void>;
+
 /** Sends a fork's message, with the original's images read from where it was sent first. */
 export const resendTask = (
     canSteer: CanSteer,
     checkedGrants: (id: ConversationId, input: Resend) => Promise<ReadonlySet<string>>,
+    admitStamped?: AdmitStamped,
 ) =>
     defineTask<Resend, { phase: "send" }, null>({
         name: "pocket.resend",
@@ -152,8 +171,14 @@ export const resendTask = (
                             ? (await tx.doc(SessionsDoc)).items[String(runtime.conversationId)]
                             : undefined;
 
-                    if (canSteer(runtime.conversationId, resend.by)) {
-                        await conversation?.admit(tx, resendDraft(resend, images, grants, fork));
+                    if (canSteer(runtime.conversationId, resend.by) && conversation !== undefined) {
+                        const draft = resendDraft(resend, images, grants, fork);
+
+                        if (resend.stampPlan !== undefined && admitStamped !== undefined) {
+                            await admitStamped(tx, conversation, draft, resend.stampPlan);
+                        } else {
+                            await conversation.admit(tx, draft);
+                        }
 
                         if (!canSteer(runtime.conversationId, resend.by)) {
                             throw new Error("The requester can no longer submit this message.");
@@ -184,6 +209,8 @@ export type Interrupt = {
     content: UserInput;
     requestId: string;
     entry?: InputEntry;
+    /** Present for new composer interrupts that have not yet been stamped with `[ref: mN]`. */
+    stampPlan?: StampPlan;
     /** The run going at admission: only that run is stopped, never one that came after. */
     run?: number;
     /** Workspace captured for any model-only image in this handoff. Older tasks may omit it. */
@@ -240,6 +267,11 @@ export const interruptTask = (
     canSteer: CanSteer,
     requireModelImages: (tx: Tx, id: ConversationId, expectedCwd?: string) => Promise<void>,
     canPromotePeer: (id: ConversationId, requestId: string) => boolean = () => true,
+    hooks?: {
+        admitStamped?: AdmitStamped;
+        rebind?: RebindInput;
+        dropEntryRef?: DropEntryRef;
+    },
 ) =>
     defineTask<Interrupt, { phase: "send" }, null>({
         name: "pocket.interrupt",
@@ -247,7 +279,8 @@ export const interruptTask = (
         initial: () => ({ phase: "send" }),
         phases: {
             send: async (task, runtime, context) => {
-                const { content, requestId, entry, run, others, expectedCwd } = task.input;
+                const { content, requestId, entry, stampPlan, run, others, expectedCwd } =
+                    task.input;
                 const id = runtime.conversationId;
                 const allowed = () => canRequeue(id, requestId, canSteer);
                 const refused: Requeue[] = [];
@@ -278,15 +311,29 @@ export const interruptTask = (
                             }
 
                             if (!allowed()) {
+                                await hooks?.dropEntryRef?.(tx, id, entry);
+                                delete interrupts.pending[requestId];
+
                                 return;
                             }
 
-                            await conversation?.admit(tx, {
-                                type: "input",
-                                content,
-                                requestId,
-                                ...(entry === undefined ? {} : { entry }),
-                            });
+                            if (conversation !== undefined) {
+                                const draft = {
+                                    type: "input" as const,
+                                    content,
+                                    requestId,
+                                    ...(entry === undefined ? {} : { entry }),
+                                };
+
+                                if (stampPlan !== undefined && hooks?.admitStamped !== undefined) {
+                                    await hooks.admitStamped(tx, conversation, draft, stampPlan);
+                                } else if (hooks?.rebind !== undefined) {
+                                    await hooks.rebind(tx, conversation, draft);
+                                } else {
+                                    await conversation.admit(tx, draft);
+                                }
+                            }
+
                             delete interrupts.pending[requestId];
                         }, context);
                     } catch (error) {
@@ -313,17 +360,21 @@ export const interruptTask = (
                             ),
                         );
                     }
+                } else if (!sent && !allowed()) {
+                    await runtime.commit(async (tx) => {
+                        await hooks?.dropEntryRef?.(tx, id, entry);
+                    }, context);
                 }
 
                 // In their order, behind the message: a request id already known finds its submission.
                 for (const other of others ?? []) {
                     try {
                         await runtime.commit(async (tx) => {
-                            if (
-                                isModelOnlyUpload(other.entry) &&
+                            const canQueueOther =
                                 canRequeue(id, other.requestId, canSteer) &&
-                                canPromotePeer(id, other.requestId)
-                            ) {
+                                canPromotePeer(id, other.requestId);
+
+                            if (canQueueOther && isModelOnlyUpload(other.entry)) {
                                 if (
                                     (await tx.submissionByRequest(id, other.requestId)) !==
                                     undefined
@@ -334,17 +385,26 @@ export const interruptTask = (
                                 await requireModelImages(tx, id, expectedCwd);
                             }
 
-                            if (
-                                canRequeue(id, other.requestId, canSteer) &&
-                                canPromotePeer(id, other.requestId)
-                            ) {
-                                await conversation?.admit(tx, {
-                                    type: "input",
-                                    content: other.content,
-                                    whenBusy: other.mode,
-                                    requestId: other.requestId,
-                                    ...(other.entry === undefined ? {} : { entry: other.entry }),
-                                });
+                            if (canQueueOther) {
+                                if (conversation !== undefined) {
+                                    const draft = {
+                                        type: "input" as const,
+                                        content: other.content,
+                                        whenBusy: other.mode,
+                                        requestId: other.requestId,
+                                        ...(other.entry === undefined
+                                            ? {}
+                                            : { entry: other.entry }),
+                                    };
+
+                                    if (hooks?.rebind !== undefined) {
+                                        await hooks.rebind(tx, conversation, draft);
+                                    } else {
+                                        await conversation.admit(tx, draft);
+                                    }
+                                }
+                            } else {
+                                await hooks?.dropEntryRef?.(tx, id, other.entry);
                             }
                         }, context);
                     } catch (error) {

@@ -112,6 +112,7 @@ export function mergeView(current, data) {
         turns: data.turns ?? base.turns,
         decisions: data.decisions ?? base.decisions,
         plan: data.plan ?? base.plan,
+        delegationPlans: data.delegationPlans ?? base.delegationPlans,
         schedules: data.schedules ?? base.schedules,
         // What a Stop held out of the queue: it waits until someone sends it.
         held: data.held ?? base.held,

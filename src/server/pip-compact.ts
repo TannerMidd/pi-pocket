@@ -20,6 +20,7 @@ import {
 import {
     type ContextView,
     type ConversationId,
+    type Cursor,
     DEFAULT_COMPACTION_POLICY,
     type HookApi,
     LiveDoc,
@@ -28,7 +29,12 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import { PipCompactionDoc } from "./docs.ts";
-import { CONTEXT_BLOCK } from "./entry-format.ts";
+import {
+    CONTEXT_BLOCK,
+    extractUserHeader,
+    type InputStamp,
+    readInputStamp,
+} from "./entry-format.ts";
 import { describe } from "./errors.ts";
 import { noWait } from "./limit-gate.ts";
 import { clip, defang } from "./fence.ts";
@@ -135,12 +141,20 @@ const textOf = (content: string | readonly { type: string; text?: string }[]): s
  * The conversation as the summary is written from: PiP's person's messages and PiP's replies and calls, with outside
  * text left out. Prompt messages (system) are not part of it.
  */
-export function summarySource(messages: readonly Message[]): string {
+export function summarySource(
+    messages: readonly Message[],
+    stampOf?: (
+        message: Extract<Message, { role: "user" }>,
+        rawText: string,
+    ) => InputStamp | undefined,
+): string {
     const parts: string[] = [];
 
     for (const message of messages) {
         if (message.role === "user") {
-            const text = textOf(message.content);
+            const raw = textOf(message.content);
+            const stamp = stampOf?.(message, raw);
+            const text = stamp === undefined ? raw : extractUserHeader(raw, { stamp }).text;
 
             // PiP's notes from an earlier compaction: whole, and not taken for its person's words.
             parts.push(
@@ -259,6 +273,10 @@ export function tokensSinceCompaction(view: ContextView): number {
     view.entries.forEach((entry, index) => {
         if (entry.id > view.head!.id) {
             for (const message of view.contributions[index] ?? []) {
+                if (message.role === "system") {
+                    continue;
+                }
+
                 tokens += estimateMessageTokens(message);
             }
         }
@@ -332,6 +350,44 @@ export class PipCompaction {
     /** The tokens of context above which PiP compacts itself once idle; 0: never sooner than a session. */
     get compactAt(): number {
         return this.#app.config.pipCompactAt ?? PIP_COMPACT_DEFAULT;
+    }
+
+    /** Loads authoritative `InputStamp` metadata from stored user entries for PiP compaction. */
+    async #userStamps(id: ConversationId, hookContext: Context): Promise<Map<string, InputStamp>> {
+        const stamps = new Map<string, InputStamp>();
+        const conversation = await this.#app.conversation(id);
+        let cursor: Cursor | undefined;
+        let scanned = 0;
+
+        do {
+            const page = await conversation.entries({}, 256, cursor, hookContext);
+
+            for (const entry of page.items) {
+                const stamp = readInputStamp(entry);
+
+                if (stamp === undefined) {
+                    continue;
+                }
+
+                const modelMsg = entry.model?.[0] as
+                    { role?: unknown; content?: unknown; timestamp?: unknown } | undefined;
+
+                if (modelMsg?.role !== "user" || modelMsg.content === undefined) {
+                    continue;
+                }
+
+                const raw = textOf(
+                    modelMsg.content as string | readonly { type: string; text?: string }[],
+                );
+
+                stamps.set(`${String(modelMsg.timestamp ?? "")}\0${raw}`, stamp);
+            }
+
+            scanned += page.items.length;
+            cursor = page.next;
+        } while (cursor !== undefined && scanned < 2000);
+
+        return stamps;
     }
 
     /** Whether `id` is someone's PiP. */
@@ -414,6 +470,7 @@ export class PipCompaction {
                     context,
                 ));
             const focus = compaction.instructions?.trim() || undefined;
+            const stamps = await this.#userStamps(id, hookContext);
             const now = this.#app.now();
             const message = await api.models.completeSimple(
                 model,
@@ -426,7 +483,9 @@ export class PipCompaction {
                                 {
                                     type: "text",
                                     text: summaryPrompt(
-                                        summarySource(compaction.messages),
+                                        summarySource(compaction.messages, (msg, raw) =>
+                                            stamps.get(`${String(msg.timestamp ?? "")}\0${raw}`),
+                                        ),
                                         name,
                                         focus,
                                     ),

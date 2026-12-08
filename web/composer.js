@@ -54,7 +54,6 @@ import { prefs } from "./theme.js";
 import { MicButton, useDictation } from "./voice.js";
 import {
     DriverBar,
-    FROM,
     GoalBar,
     HeldBar,
     ModePick,
@@ -159,7 +158,7 @@ function queuedText(item) {
     const names = queuedReports(item);
 
     if (!names) {
-        return (item.text ?? "").replace(FROM, "");
+        return item.text ?? "";
     }
 
     return `from ${names.join(", ")}, on ${names.length === 1 ? "its" : "their"} way to Pi`;
@@ -883,10 +882,7 @@ export function Composer() {
 
     // Withdraw a queued message; for the user's own text message, offer a one-tap restore into the box.
     const withdrawQueued = async (item) => {
-        const ownText =
-            item.by === me?.id && !queuedReports(item)
-                ? (item.text ?? "").replace(FROM, "").trim()
-                : "";
+        const ownText = item.by === me?.id && !queuedReports(item) ? (item.text ?? "").trim() : "";
         const ok = await attempt(() => actions.withdraw(item.id));
 
         if (ok && ownText !== "") {

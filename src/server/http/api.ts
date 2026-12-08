@@ -802,7 +802,51 @@ export function createApi(options: HttpOptions, auth: Auth) {
             }
         }
 
-        if (first === "sessions" && second !== undefined && method === "POST") {
+        if (
+            first === "sessions" &&
+            second !== undefined &&
+            third === "delegation-plans" &&
+            fourth !== undefined &&
+            parts[4] === "decide" &&
+            parts.length === 5 &&
+            method === "POST"
+        ) {
+            const id = conversationId(second);
+
+            app.requireSee(user, id);
+            const body = await readJson<{
+                decision?: unknown;
+                planHash?: unknown;
+                requestId?: unknown;
+            }>(request);
+
+            if (body.decision !== "approve" && body.decision !== "cancel") {
+                throw new HttpError(400, 'decision must be "approve" or "cancel".');
+            }
+
+            if (body.planHash !== undefined && typeof body.planHash !== "string") {
+                throw new HttpError(400, "planHash must be a string.");
+            }
+
+            if (body.requestId !== undefined && typeof body.requestId !== "string") {
+                throw new HttpError(400, "requestId must be a string.");
+            }
+
+            const plan = await app.delegation.decidePlanFromWeb(id, user, fourth, {
+                decision: body.decision,
+                ...(body.planHash === undefined ? {} : { planHash: body.planHash }),
+                ...(body.requestId === undefined ? {} : { requestId: body.requestId }),
+            });
+
+            return json(response, 200, { ok: true, plan });
+        }
+
+        if (
+            first === "sessions" &&
+            second !== undefined &&
+            third === undefined &&
+            method === "POST"
+        ) {
             const body = await readJson<{ title?: string; archived?: boolean }>(request);
 
             const { repeating } = await app.commands.updateSession(

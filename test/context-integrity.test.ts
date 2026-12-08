@@ -1130,12 +1130,15 @@ test("CE-05 & CE-07 integrated: linked report pins stable report ref, team read 
             const { role, text } = lastText(req as never);
 
             if (role === "user" && text.includes("start verbose worker")) {
+                const ref = /\[ref: (m\d+)\]/.exec(JSON.stringify(req))?.[1] ?? "m1";
+
                 return fauxAssistantMessage(
                     [
                         fauxToolCall("team", {
                             action: "start",
                             title: "Verbose worker",
-                            message: "Produce a long report.",
+                            request: [ref],
+                            notes: "Produce a long report.",
                         }),
                     ],
                     { stopReason: "toolUse" },

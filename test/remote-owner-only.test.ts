@@ -21,6 +21,7 @@ import {
 import { type ConversationId, InboxDoc } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { PocketApp } from "../src/server/app.ts";
+import { isUserEntryKind } from "../src/server/entry-format.ts";
 import { hostKeyAlias } from "../src/server/extensions/remote-machines/connections.ts";
 import { MachineRegistry } from "../src/server/extensions/remote-machines/registry.ts";
 import { createHandler } from "../src/server/http.ts";
@@ -347,7 +348,7 @@ test("SSH sessions enforce owner-only steering, uploads, and remote Files/Change
 
         await say(app, sshId, "owner seed");
         const page = await (await app.conversation(sshId)).entries({}, 20, undefined, context);
-        const entryId = Number(page.items.find((e) => e.kind === "pi.user")!.id);
+        const entryId = Number(page.items.find((e) => isUserEntryKind(e.kind))!.id);
 
         // Read-only visibility preserved: guest, scoped, viewer can view, chat, and react.
         for (const actor of [guest.user, scoped.user, viewer.user]) {
