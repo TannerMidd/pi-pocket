@@ -78,7 +78,6 @@ import {
     createPeerOrigin,
     createPeerPrincipal,
     evaluatePeerIncomingOperationAccess,
-    hasPeerScope,
     isForbiddenPeerWorkspace,
     isPeerPrincipalId,
     isSafePeerWorktreeBranch,
@@ -1448,6 +1447,8 @@ export class PeerMutationAdmission {
             return { kind: "existing_receipt", durableKey, intentHash };
         }
 
+        this.#assertStartExecutionModeSync(principal, request);
+
         if (parsedKey.issuedAtMs > effectiveNowMs + this.#futureSkewMs) {
             fail("CLOCK_SKEW", 401, "Operation key timestamp is too far in the future.");
         }
@@ -1602,6 +1603,8 @@ export class PeerMutationAdmission {
         if (existingReceipt !== undefined) {
             return { kind: "existing_receipt", durableKey, intentHash };
         }
+
+        this.#assertStartExecutionModeSync(principal, request);
 
         if (parsedKey.issuedAtMs > effectiveNowMs + this.#futureSkewMs) {
             fail("CLOCK_SKEW", 401, "Operation key timestamp is too far in the future.");
@@ -3781,8 +3784,17 @@ export class PeerMutationAdmission {
                     const liveLink = activeService.getIncomingLink(linkId);
                     const livePrincipal =
                         liveLink === undefined ? undefined : createPeerPrincipal(liveLink);
+                    const pendingStartRole: PeerCallerRole = receipt.role ?? "person";
 
-                    if (livePrincipal === undefined || !hasPeerScope(livePrincipal, "start")) {
+                    if (
+                        livePrincipal === undefined ||
+                        !evaluatePeerIncomingOperationAccess({
+                            principal: livePrincipal,
+                            role: pendingStartRole,
+                            operation: "start",
+                            subject: target.subject,
+                        }).allowed
+                    ) {
                         await this.#retirePendingStartInTx(tx, linkState, durableKey, receipt);
 
                         return "cancelled";
@@ -3873,6 +3885,14 @@ export class PeerMutationAdmission {
                         false,
                     );
                 } else {
+                    if (principal.ceiling.sandboxOnly === true) {
+                        fail(
+                            "WORKSPACE_FORBIDDEN",
+                            403,
+                            "Sandbox-only peer links do not allow host folder or worktree starts.",
+                        );
+                    }
+
                     const resolvedFolderPath =
                         workItem.worktree === true
                             ? this.#resolveAllowedWorktreeRepoRootSync(
@@ -4017,6 +4037,14 @@ export class PeerMutationAdmission {
                     false,
                 );
             } else {
+                if (finalPrincipal.ceiling.sandboxOnly === true) {
+                    fail(
+                        "WORKSPACE_FORBIDDEN",
+                        403,
+                        "Sandbox-only peer links do not allow host folder or worktree starts.",
+                    );
+                }
+
                 const finalFolder =
                     workItem.worktree === true
                         ? this.#resolveAllowedWorktreeRepoRootSync(

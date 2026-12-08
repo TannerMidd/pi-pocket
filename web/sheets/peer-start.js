@@ -27,6 +27,12 @@ export function PeerStartSheet({ linkId }) {
     const active = peersRelayActive(store.state);
     const group = (store.state.peersData?.groups ?? []).find((each) => each.linkId === linkId);
     const peerName = group?.peerName ?? "Peer machine";
+    const isSandboxOnly =
+        group?.status?.actions?.sandboxOnly === true || group?.ceiling?.sandboxOnly === true;
+    const sandboxReady = group?.status?.actions?.sandboxOnlyReady === true;
+    const sandboxDenialReason =
+        group?.status?.actions?.sandboxDenialReason ||
+        "Sandbox-only execution is unavailable on this peer.";
 
     const [loading, setLoading] = useState(true);
     const [loadError, setLoadError] = useState("");
@@ -53,30 +59,44 @@ export function PeerStartSheet({ linkId }) {
         setLoadError("");
 
         try {
-            const folderRes = await peersApi.folders(linkId, refresh);
-            const modelRes = await peersApi.models(linkId, refresh);
-            const nextFolders = Array.isArray(folderRes?.folders) ? folderRes.folders : [];
-            const nextModels = Array.isArray(modelRes?.models) ? modelRes.models : [];
-            const nextCanWorktree = folderRes?.canWorktree === true;
+            if (isSandboxOnly) {
+                const modelRes = await peersApi.models(linkId, refresh);
+                const nextModels = Array.isArray(modelRes?.models) ? modelRes.models : [];
 
-            setFolders(nextFolders);
-            setModels(nextModels);
-            setCanWorktree(nextCanWorktree);
-            setFolder((prev) => {
-                const chosen = nextFolders.some((item) => item.label === prev)
-                    ? prev
-                    : (nextFolders[0]?.label ?? "");
-                const chosenItem = nextFolders.find((item) => item.label === chosen);
+                setFolders([]);
+                setFolder("");
+                setCanWorktree(false);
+                setWorktree(false);
+                setModels(nextModels);
+                setModel((prev) =>
+                    nextModels.some((item) => item.id === prev) ? prev : (nextModels[0]?.id ?? ""),
+                );
+            } else {
+                const folderRes = await peersApi.folders(linkId, refresh);
+                const modelRes = await peersApi.models(linkId, refresh);
+                const nextFolders = Array.isArray(folderRes?.folders) ? folderRes.folders : [];
+                const nextModels = Array.isArray(modelRes?.models) ? modelRes.models : [];
+                const nextCanWorktree = folderRes?.canWorktree === true;
 
-                if (!nextCanWorktree || chosenItem?.worktree !== true) {
-                    setWorktree(false);
-                }
+                setFolders(nextFolders);
+                setModels(nextModels);
+                setCanWorktree(nextCanWorktree);
+                setFolder((prev) => {
+                    const chosen = nextFolders.some((item) => item.label === prev)
+                        ? prev
+                        : (nextFolders[0]?.label ?? "");
+                    const chosenItem = nextFolders.find((item) => item.label === chosen);
 
-                return chosen;
-            });
-            setModel((prev) =>
-                nextModels.some((item) => item.id === prev) ? prev : (nextModels[0]?.id ?? ""),
-            );
+                    if (!nextCanWorktree || chosenItem?.worktree !== true) {
+                        setWorktree(false);
+                    }
+
+                    return chosen;
+                });
+                setModel((prev) =>
+                    nextModels.some((item) => item.id === prev) ? prev : (nextModels[0]?.id ?? ""),
+                );
+            }
         } catch (err) {
             setLoadError(err instanceof Error ? err.message : String(err));
         } finally {
@@ -86,7 +106,7 @@ export function PeerStartSheet({ linkId }) {
 
     useEffect(() => {
         void loadOptions(false);
-    }, [linkId, active]);
+    }, [linkId, active, isSandboxOnly]);
 
     if (!active) {
         return null;
@@ -133,7 +153,13 @@ export function PeerStartSheet({ linkId }) {
             return;
         }
 
-        if (folder === "") {
+        if (isSandboxOnly && !sandboxReady) {
+            setError(sandboxDenialReason);
+
+            return;
+        }
+
+        if (!isSandboxOnly && folder === "") {
             setError("Choose a folder label shared by this peer.");
 
             return;
@@ -153,28 +179,67 @@ export function PeerStartSheet({ linkId }) {
             return;
         }
 
-        const intent = {
-            operationKey: makeOperationKey(),
-            folder,
-            model,
-            message: text,
-            ...(title.trim() === "" ? {} : { title: title.trim() }),
-            ...(thinking === "" ? {} : { thinking }),
-            worktree: folderSupportsWorktree && worktree,
-        };
+        const intent = isSandboxOnly
+            ? {
+                  operationKey: makeOperationKey(),
+                  sandbox: true,
+                  model,
+                  message: text,
+                  ...(title.trim() === "" ? {} : { title: title.trim() }),
+                  ...(thinking === "" ? {} : { thinking }),
+              }
+            : {
+                  operationKey: makeOperationKey(),
+                  folder,
+                  model,
+                  message: text,
+                  ...(title.trim() === "" ? {} : { title: title.trim() }),
+                  ...(thinking === "" ? {} : { thinking }),
+                  worktree: folderSupportsWorktree && worktree,
+              };
 
         void runStart(intent);
     }
 
     return html`<${Sheet} title=${`New session on ${peerName}`} onClose=${closeSheet}>
         <div class="peer-start-sheet">
-            <p class="muted small">
-                Runs on <strong>${peerName}</strong> using its own model sign-ins and canonical
-                folder labels. Uploads are not available over peer links.
-            </p>
+            ${
+                isSandboxOnly
+                    ? html`<div
+                          class="peer-info-box small"
+                          role="note"
+                          data-peer-start-sandbox-only="true"
+                      >
+                          <strong>Sandbox-only session:</strong> Starts in an empty offline Gondolin
+                          sandbox on <strong>${peerName}</strong>. No host folders or git worktrees
+                          are shared; the sandbox is assigned automatically by ${peerName}. Uploads
+                          are not available over peer links.
+                      </div>`
+                    : html`<p class="muted small">
+                          Runs on <strong>${peerName}</strong> using its own model sign-ins and
+                          canonical folder labels. Uploads are not available over peer links.
+                      </p>`
+            }
+            ${
+                isSandboxOnly &&
+                !sandboxReady &&
+                html`<div
+                    class="error-box small"
+                    role="alert"
+                    data-peer-start-sandbox-unavailable="true"
+                >
+                    ${sandboxDenialReason}
+                </div>`
+            }
             ${
                 loading
-                    ? html`<${Loader} label="Loading peer folders and models" />`
+                    ? html`<${Loader}
+                          label=${
+                              isSandboxOnly
+                                  ? "Loading peer models"
+                                  : "Loading peer folders and models"
+                          }
+                      />`
                     : loadError !== ""
                       ? html`<div class="peer-inline-error">
                             <div class="error-box">${loadError}</div>
@@ -189,10 +254,11 @@ export function PeerStartSheet({ linkId }) {
                       : html`<form class="peer-form" onSubmit=${handleSubmit} novalidate>
                             <div class="peer-form-row-between">
                                 <span class="muted small">
-                                    ${folders.length} shared
-                                    ${folders.length === 1 ? "folder" : "folders"} ·
-                                    ${models.length} allowed
-                                    ${models.length === 1 ? "model" : "models"}
+                                    ${
+                                        isSandboxOnly
+                                            ? `Sandbox only · ${models.length} allowed ${models.length === 1 ? "model" : "models"}`
+                                            : `${folders.length} shared ${folders.length === 1 ? "folder" : "folders"} · ${models.length} allowed ${models.length === 1 ? "model" : "models"}`
+                                    }
                                 </span>
                                 <button
                                     type="button"
@@ -203,48 +269,56 @@ export function PeerStartSheet({ linkId }) {
                                     Refresh
                                 </button>
                             </div>
-                            <label class="peer-field">
-                                <span class="small">Folder label on ${peerName}</span>
-                                ${
-                                    folders.length === 0
-                                        ? html`<div class="error-box">
-                                              No folders are currently authorized for this link on
-                                              ${peerName}.
-                                          </div>`
-                                        : html`<select
-                                              class="peer-input"
-                                              value=${folder}
-                                              disabled=${submitting || pendingIntent !== null}
-                                              onChange=${(event) => {
-                                                  const next = event.currentTarget.value;
-                                                  const nextObj = folders.find(
-                                                      (item) => item.label === next,
-                                                  );
-
-                                                  setFolder(next);
-
-                                                  if (!canWorktree || nextObj?.worktree !== true) {
-                                                      setWorktree(false);
-                                                  }
-                                              }}
-                                          >
-                                              ${folders.map(
-                                                  (item) =>
-                                                      html`<option
-                                                          key=${item.label}
-                                                          value=${item.label}
-                                                      >
-                                                          ${
-                                                              canWorktree && item.worktree === true
-                                                                  ? `${item.label} (git worktree eligible)`
-                                                                  : item.label
-                                                          }
-                                                      </option>`,
-                                              )}
-                                          </select>`
-                                }
-                            </label>
                             ${
+                                !isSandboxOnly &&
+                                html`<label class="peer-field">
+                                    <span class="small">Folder label on ${peerName}</span>
+                                    ${
+                                        folders.length === 0
+                                            ? html`<div class="error-box">
+                                                  No folders are currently authorized for this link
+                                                  on ${peerName}.
+                                              </div>`
+                                            : html`<select
+                                                  class="peer-input"
+                                                  value=${folder}
+                                                  disabled=${submitting || pendingIntent !== null}
+                                                  onChange=${(event) => {
+                                                      const next = event.currentTarget.value;
+                                                      const nextObj = folders.find(
+                                                          (item) => item.label === next,
+                                                      );
+
+                                                      setFolder(next);
+
+                                                      if (
+                                                          !canWorktree ||
+                                                          nextObj?.worktree !== true
+                                                      ) {
+                                                          setWorktree(false);
+                                                      }
+                                                  }}
+                                              >
+                                                  ${folders.map(
+                                                      (item) =>
+                                                          html`<option
+                                                              key=${item.label}
+                                                              value=${item.label}
+                                                          >
+                                                              ${
+                                                                  canWorktree &&
+                                                                  item.worktree === true
+                                                                      ? `${item.label} (git worktree eligible)`
+                                                                      : item.label
+                                                              }
+                                                          </option>`,
+                                                  )}
+                                              </select>`
+                                    }
+                                </label>`
+                            }
+                            ${
+                                !isSandboxOnly &&
                                 canWorktree &&
                                 folders.length > 0 &&
                                 html`<div class="peer-field" data-peer-worktree-control="true">
@@ -377,8 +451,8 @@ export function PeerStartSheet({ linkId }) {
                                     disabled=${
                                         submitting ||
                                         pendingIntent !== null ||
-                                        folders.length === 0 ||
-                                        models.length === 0
+                                        models.length === 0 ||
+                                        (isSandboxOnly ? !sandboxReady : folders.length === 0)
                                     }
                                 >
                                     ${submitting ? "Starting…" : "Start session"}

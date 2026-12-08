@@ -37,6 +37,7 @@ import {
     assertPeerSessionAccess,
     canPeerSeeSession,
     isForbiddenPeerWorkspace,
+    isOwnBoundPeerSandbox,
     isSafePeerWorktreeBranch,
     type PeerFolderDescriptor,
     type PeerPrincipal,
@@ -113,6 +114,8 @@ export interface PeerSessionSummary {
     readonly stopBy?: PeerRunStopBy;
     /** Safe B-controlled `pocket/...` branch name ONLY when `ownOrigin === true` and session has a worktree. */
     readonly worktreeBranch?: string;
+    /** Redacted boolean flag ONLY when `ownOrigin === true` and bound to a B-issued offline Gondolin sandbox. */
+    readonly sandboxed?: true;
 }
 
 export interface PeerSessionsListResponse {
@@ -690,7 +693,9 @@ export function projectPeerSessionsList(
             status === "stopped"
                 ? ((row.stopped as { by?: PeerRunStopBy } | undefined)?.by ?? "unknown")
                 : undefined;
-        const rawWorktreeBranch = ownOrigin ? app.sessionMeta(convId)?.worktree?.branch : undefined;
+        const sandboxed = isOwnBoundPeerSandbox(principal.linkId, subject) ? true : undefined;
+        const rawWorktreeBranch =
+            ownOrigin && sandboxed !== true ? app.sessionMeta(convId)?.worktree?.branch : undefined;
         const worktreeBranch = isSafePeerWorktreeBranch(rawWorktreeBranch)
             ? rawWorktreeBranch
             : undefined;
@@ -712,6 +717,7 @@ export function projectPeerSessionsList(
             ...(spendUsd === undefined ? {} : { spendUsd }),
             ...(stopBy === undefined ? {} : { stopBy }),
             ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
+            ...(sandboxed === true ? { sandboxed: true } : {}),
         });
         const itemBytes = Buffer.byteLength(JSON.stringify(item), "utf8") + 1;
 

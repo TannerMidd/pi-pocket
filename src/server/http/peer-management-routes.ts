@@ -266,6 +266,23 @@ export async function peerManagementRoutes(
                 throw new HttpError(400, "ttlMs must be a number.");
             }
 
+            if (
+                ceiling !== null &&
+                typeof ceiling === "object" &&
+                !Array.isArray(ceiling) &&
+                (ceiling as { sandboxOnly?: unknown }).sandboxOnly === true
+            ) {
+                const availability = await app.refreshPeerSandboxAvailability();
+
+                if (!availability.available) {
+                    throw new PeerProtocolError(
+                        "SANDBOX_UNAVAILABLE",
+                        503,
+                        availability.reason ?? "Gondolin sandboxes are unavailable on this server.",
+                    );
+                }
+            }
+
             const offer = service.createPairingOffer({
                 endpoint: body.endpoint,
                 endpointOptions: {
@@ -360,6 +377,29 @@ export async function peerManagementRoutes(
             const body = await readJson<Record<string, unknown>>(request);
 
             requireOnlyKeys(body, INCOMING_NARROW_KEYS, "Narrow request");
+
+            const currentLink = service.listIncomingLinks().find((link) => link.linkId === linkId);
+            const requestsSandboxOnly =
+                body.ceiling !== null &&
+                typeof body.ceiling === "object" &&
+                !Array.isArray(body.ceiling) &&
+                (body.ceiling as { sandboxOnly?: unknown }).sandboxOnly === true;
+
+            if (
+                currentLink !== undefined &&
+                currentLink.ceiling.sandboxOnly !== true &&
+                requestsSandboxOnly
+            ) {
+                const availability = await app.refreshPeerSandboxAvailability();
+
+                if (!availability.available) {
+                    throw new PeerProtocolError(
+                        "SANDBOX_UNAVAILABLE",
+                        503,
+                        availability.reason ?? "Gondolin sandboxes are unavailable on this server.",
+                    );
+                }
+            }
 
             const result = await app.narrowIncomingPeerLinkDetailed(linkId, body.ceiling);
 

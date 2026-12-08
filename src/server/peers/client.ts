@@ -1242,6 +1242,7 @@ export class PeerClient {
                     });
                 }
 
+                const wasAlreadyProbed = current.endpointProbed === true;
                 const updated = service.recordOutgoingProbeVerified({
                     linkId: link.linkId,
                     expectedServiceGeneration: serviceGeneration,
@@ -1250,6 +1251,21 @@ export class PeerClient {
                 });
 
                 this.#recordHealthy(localPeerId, serviceGeneration, updated);
+
+                const existingPart = this.#getPartition(localPeerId, serviceGeneration, updated);
+
+                if (wasAlreadyProbed || existingPart?.capabilities === undefined) {
+                    await this.#refreshCapabilitiesAfterProbe({
+                        service,
+                        serviceGeneration,
+                        localPeerId,
+                        view: updated,
+                        endpoint,
+                        timeoutMs,
+                        signal: combined.signal,
+                        revalidateLink: revalidateCurrentLink,
+                    });
+                }
 
                 return Object.freeze({
                     ok: true,
@@ -4356,6 +4372,55 @@ export class PeerClient {
         part.capabilities = { list: pinned.capabilities, fetchedAt: this.#clock.now() };
 
         return pinned.capabilities;
+    }
+
+    async #refreshCapabilitiesAfterProbe(input: {
+        readonly service: PeerService;
+        readonly serviceGeneration: number;
+        readonly localPeerId: PeerId;
+        readonly view: OutgoingLinkView;
+        readonly endpoint: ReturnType<typeof normalizePeerEndpoint>;
+        readonly timeoutMs: number;
+        readonly signal: AbortSignal;
+        readonly revalidateLink: () => OutgoingLinkView;
+    }): Promise<void> {
+        try {
+            const descRes = await this.#sendBounded(input.service, {
+                operation: "descriptor",
+                endpoint: input.endpoint,
+                method: "GET",
+                path: "/peer/v1/descriptor",
+                headers: {},
+                rawBody: new Uint8Array(0),
+                maxResponseBytes: MAX_DESCRIPTOR_BYTES,
+                timeoutMs: input.timeoutMs,
+                signal: input.signal,
+            });
+
+            if (descRes.status !== 200) {
+                return;
+            }
+
+            const current = input.revalidateLink();
+            const untrusted = parseUntrustedDescriptor(descRes.rawBody);
+            const pinned = pinPeerDescriptor(untrusted, current.fingerprint, this.#clock);
+
+            if (!peerIdsEqual(pinned.peerId, current.peerId)) {
+                return;
+            }
+
+            const finalView = input.revalidateLink();
+            const part = this.#getOrCreatePartition(
+                input.localPeerId,
+                input.serviceGeneration,
+                finalView,
+            );
+
+            part.capabilities = { list: pinned.capabilities, fetchedAt: this.#clock.now() };
+        } catch {
+            // Best-effort refresh after verified probe: leave existing cache untouched if descriptor
+            // fetch fails (for example on minimal unit-test stubs that mock only /peer/v1/probe).
+        }
     }
 
     #parseReplyOrDefect<T>(

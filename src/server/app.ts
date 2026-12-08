@@ -7727,6 +7727,10 @@ export class PocketApp {
     peerFolderBindingsFor(
         principal: Pick<PeerPrincipal, "ceiling" | "folderBindings">,
     ): ReadonlyMap<string, string> {
+        if (principal.ceiling.sandboxOnly === true) {
+            return new Map();
+        }
+
         if (principal.folderBindings !== undefined) {
             const allowed = new Set(principal.ceiling.folders);
             const map = new Map<string, string>();
@@ -7844,6 +7848,29 @@ export class PocketApp {
 
         if (service === undefined) {
             throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+        }
+
+        const existingLink = service.listIncomingLinks().find((link) => link.linkId === linkId);
+        const requestsSandboxOnly =
+            nextCeiling !== null &&
+            typeof nextCeiling === "object" &&
+            !Array.isArray(nextCeiling) &&
+            (nextCeiling as { sandboxOnly?: unknown }).sandboxOnly === true;
+
+        if (
+            existingLink !== undefined &&
+            existingLink.ceiling.sandboxOnly !== true &&
+            requestsSandboxOnly
+        ) {
+            const availability = await this.refreshPeerSandboxAvailability();
+
+            if (!availability.available) {
+                throw new PeerProtocolError(
+                    "SANDBOX_UNAVAILABLE",
+                    503,
+                    availability.reason ?? "Gondolin sandboxes are unavailable on this server.",
+                );
+            }
         }
 
         let updated: StoredIncomingLink;

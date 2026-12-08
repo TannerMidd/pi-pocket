@@ -44,6 +44,7 @@ import {
     isSandboxOnlyNarrowerOrEqual,
     negotiateSandboxOnlyMode,
     PEER_CAPABILITY_SANDBOX_ONLY_V1,
+    type SandboxOnlyNegotiationResult,
     validateSandboxOnlyCeilingFields,
     validateSandboxOnlyFlag,
     validateSandboxOnlyPreset,
@@ -653,6 +654,7 @@ export interface NegotiatedPeerCapabilities {
     readonly commonCapabilities: readonly string[];
     readonly ignoredRemoteCapabilities: readonly string[];
     readonly agentPolicyApproved: boolean;
+    readonly sandbox: SandboxOnlyNegotiationResult;
     readonly human: NegotiatedPeerHumanCapabilities;
     readonly agent: NegotiatedPeerAgentCapabilities;
 }
@@ -668,12 +670,18 @@ export function negotiatePeerCapabilities(
     const agentPolicyApproved = ceiling.allowAgents === true && input.agentsEnabled === true;
 
     if (input.remoteAdvertised === null) {
+        const sandbox = negotiateSandboxOnlyMode({
+            ceiling,
+            remoteAdvertised: null,
+        });
+
         return Object.freeze({
             capabilitiesKnown: false,
             hasFence: false,
             commonCapabilities: Object.freeze([]),
             ignoredRemoteCapabilities: Object.freeze([]),
             agentPolicyApproved,
+            sandbox,
             human: Object.freeze({
                 canList: false,
                 canRead: false,
@@ -768,6 +776,7 @@ export function negotiatePeerCapabilities(
         commonCapabilities: Object.freeze(common),
         ignoredRemoteCapabilities: Object.freeze(ignored),
         agentPolicyApproved,
+        sandbox: sandboxNegotiation,
         human: Object.freeze({
             canList: hasRead && scopes.has("list"),
             canRead: hasRead && scopes.has("read"),

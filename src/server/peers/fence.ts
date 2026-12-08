@@ -80,6 +80,7 @@ export function isOwnBoundPeerSandbox(
         isLowerHex32(linkId) &&
         subject.peerOrigin !== undefined &&
         subject.peerOrigin.linkId === linkId &&
+        subject.peerOrigin.principalId === `${PEER_PRINCIPAL_PREFIX}${linkId}` &&
         subject.peerSandboxLinkId === linkId
     );
 }
@@ -114,6 +115,7 @@ export type PeerSessionDenialReason =
     | "internal"
     | "pip"
     | "workspace"
+    | "sandbox_required"
     | "foreign_peer_origin"
     | "outside_own_reach";
 
@@ -314,12 +316,14 @@ export function evaluatePeerSessionAccess(
         });
     }
 
-    if (subject.isWorkspace && !isOwnBoundPeerSandbox(principal.linkId, subject)) {
-        if (
-            subject.peerOrigin !== undefined &&
-            subject.peerOrigin.linkId !== principal.linkId &&
-            subject.peerSandboxLinkId !== undefined
-        ) {
+    if (
+        subject.isWorkspace &&
+        !(
+            principal.ceiling.sandboxOnly === true &&
+            isOwnBoundPeerSandbox(principal.linkId, subject)
+        )
+    ) {
+        if (subject.peerOrigin !== undefined && subject.peerOrigin.linkId !== principal.linkId) {
             return Object.freeze({
                 allowed: false,
                 status: 404,
@@ -346,7 +350,28 @@ export function evaluatePeerSessionAccess(
             });
         }
 
+        if (
+            principal.ceiling.sandboxOnly === true &&
+            !isOwnBoundPeerSandbox(principal.linkId, subject)
+        ) {
+            return Object.freeze({
+                allowed: false,
+                status: 403,
+                code: "WORKSPACE_FORBIDDEN",
+                reason: "sandbox_required",
+            });
+        }
+
         return Object.freeze({ allowed: true });
+    }
+
+    if (principal.ceiling.sandboxOnly === true) {
+        return Object.freeze({
+            allowed: false,
+            status: 404,
+            code: "SESSION_NOT_FOUND",
+            reason: "outside_own_reach",
+        });
     }
 
     if (principal.ceiling.reach === "all") {
@@ -359,6 +384,22 @@ export function evaluatePeerSessionAccess(
         code: "SESSION_NOT_FOUND",
         reason: "outside_own_reach",
     });
+}
+
+function denialMessageForSessionReason(reason: PeerSessionDenialReason): string {
+    if (reason === "pip") {
+        return "PiP conversations cannot be accessed through a peer link.";
+    }
+
+    if (reason === "workspace") {
+        return "Remote or sandbox workspace sessions cannot be accessed through a peer link.";
+    }
+
+    if (reason === "sandbox_required") {
+        return "This peer link only allows access to its own sandboxed sessions.";
+    }
+
+    return "Session not found.";
 }
 
 /** True iff `principal` may see/read `subject` under the peer fence. */
@@ -377,14 +418,11 @@ export function assertPeerSessionAccess(
         return;
     }
 
-    const message =
-        decision.reason === "pip"
-            ? "PiP conversations cannot be accessed through a peer link."
-            : decision.reason === "workspace"
-              ? "Remote or sandbox workspace sessions cannot be accessed through a peer link."
-              : "Session not found.";
-
-    throw new PeerProtocolError(decision.code, decision.status, message);
+    throw new PeerProtocolError(
+        decision.code,
+        decision.status,
+        denialMessageForSessionReason(decision.reason),
+    );
 }
 
 function requiredScopeForIntent(operation: Exclude<PeerOperationIntent, "manage">): PeerScope {
@@ -480,12 +518,7 @@ export function evaluatePeerIncomingOperationAccess(
                     status: base.status,
                     code: base.code,
                     reason: base.reason,
-                    message:
-                        base.reason === "pip"
-                            ? "PiP conversations cannot be accessed through a peer link."
-                            : base.reason === "workspace"
-                              ? "Remote or sandbox workspace sessions cannot be accessed through a peer link."
-                              : "Session not found.",
+                    message: denialMessageForSessionReason(base.reason),
                 });
             }
 
@@ -543,12 +576,7 @@ export function evaluatePeerIncomingOperationAccess(
                     status: base.status,
                     code: base.code,
                     reason: base.reason,
-                    message:
-                        base.reason === "pip"
-                            ? "PiP conversations cannot be accessed through a peer link."
-                            : base.reason === "workspace"
-                              ? "Remote or sandbox workspace sessions cannot be accessed through a peer link."
-                              : "Session not found.",
+                    message: denialMessageForSessionReason(base.reason),
                 });
             }
 
@@ -588,12 +616,7 @@ export function evaluatePeerIncomingOperationAccess(
             status: base.status,
             code: base.code,
             reason: base.reason,
-            message:
-                base.reason === "pip"
-                    ? "PiP conversations cannot be accessed through a peer link."
-                    : base.reason === "workspace"
-                      ? "Remote or sandbox workspace sessions cannot be accessed through a peer link."
-                      : "Session not found.",
+            message: denialMessageForSessionReason(base.reason),
         });
     }
 
@@ -1013,6 +1036,10 @@ export function pruneFolderBindingsToCeiling(
     current: Readonly<Record<string, string>> | undefined,
     ceiling: PeerCeiling,
 ): Readonly<Record<string, string>> | undefined {
+    if (ceiling.sandboxOnly === true) {
+        return Object.freeze({});
+    }
+
     if (current === undefined) {
         return undefined;
     }
@@ -1073,7 +1100,7 @@ export function pruneWorktreeRepoRootsToCeiling(
     ceiling: PeerCeiling,
     folderBindings?: Readonly<Record<string, string>>,
 ): Readonly<Record<string, string>> | undefined {
-    if (current === undefined || ceiling.allowWorktree !== true) {
+    if (current === undefined || ceiling.allowWorktree !== true || ceiling.sandboxOnly === true) {
         return undefined;
     }
 
@@ -1107,7 +1134,7 @@ export function resolvePeerAllowedFolders(
     ownerBindings: ReadonlyMap<string, string>,
     eligibleWorktreeLabels?: ReadonlySet<string>,
 ): readonly PeerFolderDescriptor[] {
-    if (ownerBindings.size === 0 || ceiling.folders.length === 0) {
+    if (ceiling.sandboxOnly === true || ownerBindings.size === 0 || ceiling.folders.length === 0) {
         return Object.freeze([]);
     }
 

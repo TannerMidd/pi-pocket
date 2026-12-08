@@ -51,6 +51,7 @@ import { negotiatePeerCapabilities, type PeerCeiling } from "./descriptor.ts";
 import { normalizePeerEndpoint, type PeerHeaderMap } from "./endpoint.ts";
 import { isSafePeerWorktreeBranch, type PeerFolderDescriptor } from "./fence.ts";
 import type { PeerId } from "./identity.ts";
+import type { PeerSandboxNegotiationDenialCode } from "./sandbox-policy.ts";
 import {
     assertAllowedKeys,
     assertSafeNonNegativeInt,
@@ -131,6 +132,7 @@ const SESSION_SUMMARY_KEYS = new Set([
     "spendUsd",
     "stopBy",
     "worktreeBranch",
+    "sandboxed",
 ]);
 const SESSION_STATUSES = new Set<string>(["working", "waiting", "failed", "stopped", "idle"]);
 const STOP_BY_VALUES = new Set<string>([
@@ -271,6 +273,10 @@ export interface PeerEffectiveActions {
     readonly canArchive: boolean;
     readonly canApprove: boolean;
     readonly canWorktree: boolean;
+    readonly sandboxOnly: boolean;
+    readonly sandboxOnlyReady: boolean;
+    readonly sandboxDenialCode: PeerSandboxNegotiationDenialCode | null;
+    readonly sandboxDenialReason: string | null;
 }
 
 /** Narrow typed B-observed per-link spend and limit-usage DTO (never confuses cap with actual spend). */
@@ -686,6 +692,10 @@ export function computePeerEffectiveActions(
         canArchive: negotiated.human.canArchive,
         canApprove: negotiated.human.canApprove,
         canWorktree: negotiated.human.canWorktree,
+        sandboxOnly: negotiated.sandbox.sandboxOnlyRequired,
+        sandboxOnlyReady: negotiated.sandbox.sandboxOnlyReady,
+        sandboxDenialCode: negotiated.sandbox.denialCode,
+        sandboxDenialReason: negotiated.sandbox.denialReason,
     });
 }
 
@@ -1176,6 +1186,18 @@ export function parseVerifiedSessionsListReply(
             }
         }
 
+        let sandboxed: true | undefined;
+
+        if (rawItem.sandboxed !== undefined) {
+            if (rawItem.sandboxed !== true || worktreeBranch !== undefined) {
+                unverified("Peer session sandboxed flag is invalid.");
+            }
+
+            if (ownOrigin) {
+                sandboxed = true;
+            }
+        }
+
         sessions.push(
             Object.freeze({
                 id,
@@ -1195,6 +1217,7 @@ export function parseVerifiedSessionsListReply(
                 ...(spendUsd === undefined ? {} : { spendUsd }),
                 ...(stopBy === undefined ? {} : { stopBy }),
                 ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
+                ...(sandboxed === true ? { sandboxed: true } : {}),
             }),
         );
     }

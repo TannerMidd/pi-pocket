@@ -110,6 +110,12 @@ function PeerSessionRow({ session, showPeerBadge = true }) {
                 <span class="peer-row-top">
                     <span class="session-title peer-row-title">${title}</span>
                     ${
+                        session.sandboxed === true &&
+                        html`<span class="peer-pill state-ready" data-peer-sandboxed="true">
+                            Sandbox
+                        </span>`
+                    }
+                    ${
                         showPeerBadge &&
                         html`<span class="peer-pill kind-peer">${session.peerName}</span>`
                     }
@@ -279,6 +285,13 @@ export function PeerSessionSections({ tab, needle = "", archived = false }) {
         const state = group.status?.state ?? (group.ok ? "ready" : "offline");
         const isCollapsed = collapsed[group.linkId] === true;
         const canStart = group.ok && group.status?.actions?.canStart === true;
+        const isSandboxOnly =
+            group.status?.actions?.sandboxOnly === true || group.ceiling?.sandboxOnly === true;
+        const sandboxUnavailable =
+            isSandboxOnly && group.status?.actions?.sandboxOnlyReady !== true;
+        const sandboxDenialReason =
+            group.status?.actions?.sandboxDenialReason ||
+            "Sandbox-only execution is unavailable on this peer.";
 
         return html`<section
             key=${`peer:${group.linkId}`}
@@ -296,6 +309,15 @@ export function PeerSessionSections({ tab, needle = "", archived = false }) {
                     <span class="group-label">${group.peerName}</span>
                     <span class="peer-pill kind-peer">Peer</span>
                     <span class=${`peer-pill state-${state}`}>${peerStateLabel(state)}</span>
+                    ${
+                        isSandboxOnly &&
+                        html`<span
+                            class=${`peer-pill ${sandboxUnavailable ? "warn" : "state-ready"}`}
+                            data-peer-sandbox-only="true"
+                        >
+                            Sandbox only
+                        </span>`
+                    }
                     ${group.ok && html`<span class="group-count muted small">${items.length}</span>`}
                 </button>
                 <div class="peer-group-actions">
@@ -327,6 +349,15 @@ export function PeerSessionSections({ tab, needle = "", archived = false }) {
             ${
                 !isCollapsed &&
                 html`<div class="peer-group-body">
+                    ${
+                        sandboxUnavailable &&
+                        html`<div
+                            class="peer-error-inline small"
+                            data-peer-sandbox-unavailable="true"
+                        >
+                            ${sandboxDenialReason}
+                        </div>`
+                    }
                     ${
                         !group.ok
                             ? html`<div class="peer-offline-note small muted">
@@ -412,6 +443,12 @@ export function PeerPeekTiles({ compact = false }) {
                 <span class="peek-name">
                     <span class=${`state-mark ${shape}`} aria-hidden="true"></span>
                     <span class="peek-title">${title}</span>
+                    ${
+                        session.sandboxed === true &&
+                        html`<span class="peer-pill state-ready" data-peer-sandboxed="true">
+                            Sandbox
+                        </span>`
+                    }
                 </span>
                 <span class="peek-cwd">
                     <span class="peer-pill kind-peer">${session.peerName}</span>

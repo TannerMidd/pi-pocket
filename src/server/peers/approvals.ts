@@ -298,7 +298,7 @@ interface ValidatedLiveChallenge {
 }
 
 function grantSnapshotOf(principal: PeerPrincipal): string {
-    return `${principal.ceiling.scopes.join(",")}|${principal.ceiling.reach}`;
+    return `${principal.ceiling.scopes.join(",")}|${principal.ceiling.reach}|${principal.ceiling.sandboxOnly === true ? "sandbox" : "normal"}`;
 }
 
 /**

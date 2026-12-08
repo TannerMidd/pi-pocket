@@ -126,6 +126,13 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     const configuredFolders = overview?.configuredFolders ?? {};
     const defaultModels = Array.isArray(overview?.defaultModels) ? overview.defaultModels : [];
     const allModels = modelCatalogList(defaultModels);
+    const sandboxAvailability = overview?.sandboxAvailability ?? {
+        available: false,
+        reason: "Gondolin sandboxes are unavailable on this server.",
+    };
+    const sandboxAvailable = sandboxAvailability.available === true;
+    const sandboxUnavailableReason =
+        sandboxAvailability.reason || "Gondolin sandboxes are unavailable on this server.";
 
     const [endpoint, setEndpoint] = useState(defaultServerOrigin());
     const [allowTunnel, setAllowTunnel] = useState(false);
@@ -133,6 +140,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     const [scopes, setScopes] = useState([...initialPreset.scopes]);
     const [allowApprove, setAllowApprove] = useState(false);
     const [allowWorktree, setAllowWorktree] = useState(false);
+    const [sandboxOnly, setSandboxOnly] = useState(false);
     const [reach, setReach] = useState(initialPreset.reach);
     const [allowAgents, setAllowAgents] = useState(initialPreset.allowAgents === true);
     const [folderRows, setFolderRows] = useState(() =>
@@ -159,6 +167,9 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
 
     const tunnelLabel = detectTunnelLabel(endpoint);
     const allowsDrive = scopes.includes("start") || scopes.includes("message");
+    const sandboxEligible =
+        sandboxAvailable && preset === "orchestrate" && scopes.includes("start") && reach === "own";
+    const effectiveSandboxOnly = sandboxOnly && sandboxEligible;
 
     function selectPreset(id) {
         const chosen = PRESETS.find((item) => item.id === id);
@@ -171,11 +182,16 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
         setScopes([...chosen.scopes]);
         setAllowApprove(false);
         setAllowWorktree(false);
+        setSandboxOnly(false);
         setReach(chosen.reach);
         setAllowAgents(chosen.allowAgents === true);
     }
 
     function toggleScope(scope) {
+        if (scope === "start" && scopes.includes("start")) {
+            setSandboxOnly(false);
+        }
+
         setScopes((prev) =>
             prev.includes(scope) ? prev.filter((item) => item !== scope) : [...prev, scope],
         );
@@ -293,21 +309,37 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
             const reply = await peersApi.createOffer({
                 endpoint: endpoint.trim(),
                 allowTlsTerminatingTunnel: tunnelLabel !== null && allowTunnel,
-                ceiling: {
-                    scopes: effectiveScopes,
-                    reach,
-                    folders: selectedFolderLabels,
-                    models: selectedModels,
-                    maxSpendUsd: parsedSpend,
-                    maxRunningSessions: parsedRunning,
-                    maxStartsPerHour: parsedStarts,
-                    maxMessagesPerHour: parsedMessages,
-                    allowAgents,
-                    ...(allowWorktree && effectiveScopes.includes("start")
-                        ? { allowWorktree: true }
-                        : {}),
-                },
-                ...(selectedFolderLabels.length > 0 ? { folderBindings } : {}),
+                ceiling: effectiveSandboxOnly
+                    ? {
+                          scopes: effectiveScopes,
+                          reach: "own",
+                          folders: [],
+                          models: selectedModels,
+                          maxSpendUsd: parsedSpend,
+                          maxRunningSessions: parsedRunning,
+                          maxStartsPerHour: parsedStarts,
+                          maxMessagesPerHour: parsedMessages,
+                          allowAgents,
+                          allowWorktree: false,
+                          sandboxOnly: true,
+                      }
+                    : {
+                          scopes: effectiveScopes,
+                          reach,
+                          folders: selectedFolderLabels,
+                          models: selectedModels,
+                          maxSpendUsd: parsedSpend,
+                          maxRunningSessions: parsedRunning,
+                          maxStartsPerHour: parsedStarts,
+                          maxMessagesPerHour: parsedMessages,
+                          allowAgents,
+                          ...(allowWorktree && effectiveScopes.includes("start")
+                              ? { allowWorktree: true }
+                              : {}),
+                      },
+                ...(!effectiveSandboxOnly && selectedFolderLabels.length > 0
+                    ? { folderBindings }
+                    : {}),
                 ttlMs: Math.round(parsedTtl * 60_000),
             });
 
@@ -493,14 +525,67 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                     immediately via Narrow permissions.
                 </p>
             </fieldset>
+            <fieldset class="peer-fieldset" data-peer-sandbox-only-control="true">
+                <legend class="small">Sandbox-only isolation (opt-in only)</legend>
+                <label class="peer-check-row">
+                    <input
+                        type="checkbox"
+                        data-peer-offer-sandbox-only="true"
+                        checked=${effectiveSandboxOnly}
+                        disabled=${!sandboxEligible}
+                        onChange=${(event) => {
+                            const checked = event.currentTarget.checked;
+
+                            setSandboxOnly(checked);
+
+                            if (checked) {
+                                setReach("own");
+                                setAllowWorktree(false);
+                            }
+                        }}
+                    />
+                    <span class="small">
+                        Restrict started sessions to empty offline Gondolin sandboxes on this server
+                    </span>
+                </label>
+                ${
+                    !sandboxAvailable
+                        ? html`<p class="error-box small">
+                              Sandbox-only execution is unavailable on this server:
+                              ${" "}${sandboxUnavailableReason}
+                          </p>`
+                        : !sandboxEligible
+                          ? html`<p class="muted small">
+                                Sandbox-only execution requires the <strong>Orchestrate</strong>
+                                ${" "}preset (<code>own</code> session reach and
+                                ${" "}<code>start</code> scope). Select Orchestrate above to opt in.
+                            </p>`
+                          : effectiveSandboxOnly
+                            ? html`<p class="peer-info-box small" role="note">
+                                  No host folders or git worktrees are shared. Each session started
+                                  by this link runs in an empty offline Gondolin sandbox with an
+                                  automatic server-assigned sandbox, and cannot be widened back to
+                                  host folders later.
+                              </p>`
+                            : html`<p class="muted small">
+                                  Off by default. Opt in to confine every session started by this
+                                  link to an empty offline Gondolin sandbox on this server (no host
+                                  folders or git worktrees; automatic server-assigned sandbox).
+                              </p>`
+                }
+            </fieldset>
             <fieldset class="peer-fieldset">
                 <legend class="small">Git worktree starts (opt-in only)</legend>
                 <label class="peer-check-row">
                     <input
                         type="checkbox"
                         data-peer-worktree-opt-in="true"
-                        checked=${allowWorktree && scopes.includes("start")}
-                        disabled=${!scopes.includes("start") || overview?.worktreeSafety?.safe === false}
+                        checked=${!effectiveSandboxOnly && allowWorktree && scopes.includes("start")}
+                        disabled=${
+                            effectiveSandboxOnly ||
+                            !scopes.includes("start") ||
+                            overview?.worktreeSafety?.safe === false
+                        }
                         onChange=${(event) => setAllowWorktree(event.currentTarget.checked)}
                     />
                     <span class="small">
@@ -508,17 +593,22 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                     </span>
                 </label>
                 ${
-                    overview?.worktreeSafety?.safe === false
-                        ? html`<p class="error-box small">
-                              Worktree capability is currently off on this server:
-                              ${" "}${overview.worktreeSafety.reason}
+                    effectiveSandboxOnly
+                        ? html`<p class="muted small">
+                              Disabled in sandbox-only mode (no host folders or git worktrees are
+                              shared).
                           </p>`
-                        : html`<p class="muted small">
-                              Off in every preset by default. Only selected folders that are actual
-                              local git repository roots are eligible (subfolders never expose
-                              parent repositories or siblings). Existing links never gain this; you
-                              can turn it off immediately via Narrow permissions.
-                          </p>`
+                        : overview?.worktreeSafety?.safe === false
+                          ? html`<p class="error-box small">
+                                Worktree capability is currently off on this server:
+                                ${" "}${overview.worktreeSafety.reason}
+                            </p>`
+                          : html`<p class="muted small">
+                                Off in every preset by default. Only selected folders that are
+                                actual local git repository roots are eligible (subfolders never
+                                expose parent repositories or siblings). Existing links never gain
+                                this; you can turn it off immediately via Narrow permissions.
+                            </p>`
                 }
             </fieldset>
             <fieldset class="peer-fieldset">
@@ -527,7 +617,8 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                     <input
                         type="radio"
                         name="peer-reach"
-                        checked=${reach === "all"}
+                        checked=${!effectiveSandboxOnly && reach === "all"}
+                        disabled=${effectiveSandboxOnly}
                         onChange=${() => setReach("all")}
                     />
                     <span class="small">
@@ -539,11 +630,18 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                     <input
                         type="radio"
                         name="peer-reach"
-                        checked=${reach === "own"}
+                        checked=${effectiveSandboxOnly || reach === "own"}
+                        disabled=${effectiveSandboxOnly}
                         onChange=${() => setReach("own")}
                     />
                     <span class="small">Only sessions this peer link starts</span>
                 </label>
+                ${
+                    effectiveSandboxOnly &&
+                    html`<p class="muted small">
+                        Locked to <code>own</code> sessions while sandbox-only isolation is enabled.
+                    </p>`
+                }
             </fieldset>
             <fieldset class="peer-fieldset">
                 <legend class="small">Agent access ceiling</legend>
@@ -571,66 +669,78 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
             </fieldset>
             ${
                 allowsDrive &&
-                html`<fieldset class="peer-fieldset">
-                    <legend class="small">Canonical folder labels (only labels leave B)</legend>
-                    ${
-                        folderRows.length === 0
-                            ? html`<p class="muted small">
-                                  No shared folders selected yet. Add at least one label if this
-                                  peer may start new sessions.
-                              </p>`
-                            : html`<ul class="peer-mini-list">
-                                  ${folderRows.map(
-                                      (
-                                          row,
-                                          index,
-                                      ) => html`<li key=${row.label} class="peer-mini-row">
-                                          <label class="peer-check-row">
-                                              <input
-                                                  type="checkbox"
-                                                  checked=${row.selected}
-                                                  onChange=${() =>
-                                                      setFolderRows((prev) =>
-                                                          prev.map((each, i) =>
-                                                              i === index
-                                                                  ? {
-                                                                        ...each,
-                                                                        selected: !each.selected,
-                                                                    }
-                                                                  : each,
-                                                          ),
-                                                      )}
-                                              />
-                                              <span class="small">
-                                                  <strong>${row.label}</strong>
-                                                  <span class="mono muted"> · ${row.path}</span>
-                                              </span>
-                                          </label>
-                                      </li>`,
-                                  )}
-                              </ul>`
-                    }
-                    <div class="peer-inline-add">
-                        <input
-                            class="peer-input"
-                            type="text"
-                            maxlength="60"
-                            placeholder="Label (e.g. App)"
-                            value=${newFolderLabel}
-                            onInput=${(event) => setNewFolderLabel(event.currentTarget.value)}
-                        />
-                        <input
-                            class="peer-input mono"
-                            type="text"
-                            placeholder="/absolute/local/path"
-                            value=${newFolderPath}
-                            onInput=${(event) => setNewFolderPath(event.currentTarget.value)}
-                        />
-                        <button type="button" class="button" onClick=${addInlineFolder}>
-                            Add folder
-                        </button>
-                    </div>
-                </fieldset>`
+                (effectiveSandboxOnly
+                    ? html`<fieldset class="peer-fieldset">
+                          <legend class="small">Sandbox-only execution (no host folders)</legend>
+                          <div class="peer-info-box small" role="note">
+                              No host folders or git worktrees are shared on a sandbox-only grant.
+                              Each started session runs in an empty offline Gondolin sandbox on this
+                              server with an automatic server-assigned sandbox.
+                          </div>
+                      </fieldset>`
+                    : html`<fieldset class="peer-fieldset">
+                          <legend class="small">Canonical folder labels (only labels leave B)</legend>
+                          ${
+                              folderRows.length === 0
+                                  ? html`<p class="muted small">
+                                        No shared folders selected yet. Add at least one label if
+                                        this peer may start new sessions.
+                                    </p>`
+                                  : html`<ul class="peer-mini-list">
+                                        ${folderRows.map(
+                                            (
+                                                row,
+                                                index,
+                                            ) => html`<li key=${row.label} class="peer-mini-row">
+                                                <label class="peer-check-row">
+                                                    <input
+                                                        type="checkbox"
+                                                        checked=${row.selected}
+                                                        onChange=${() =>
+                                                            setFolderRows((prev) =>
+                                                                prev.map((each, i) =>
+                                                                    i === index
+                                                                        ? {
+                                                                              ...each,
+                                                                              selected:
+                                                                                  !each.selected,
+                                                                          }
+                                                                        : each,
+                                                                ),
+                                                            )}
+                                                    />
+                                                    <span class="small">
+                                                        <strong>${row.label}</strong>
+                                                        <span class="mono muted">
+                                                            ${" "}· ${row.path}
+                                                        </span>
+                                                    </span>
+                                                </label>
+                                            </li>`,
+                                        )}
+                                    </ul>`
+                          }
+                          <div class="peer-inline-add">
+                              <input
+                                  class="peer-input"
+                                  type="text"
+                                  maxlength="60"
+                                  placeholder="Label (e.g. App)"
+                                  value=${newFolderLabel}
+                                  onInput=${(event) => setNewFolderLabel(event.currentTarget.value)}
+                              />
+                              <input
+                                  class="peer-input mono"
+                                  type="text"
+                                  placeholder="/absolute/local/path"
+                                  value=${newFolderPath}
+                                  onInput=${(event) => setNewFolderPath(event.currentTarget.value)}
+                              />
+                              <button type="button" class="button" onClick=${addInlineFolder}>
+                                  Add folder
+                              </button>
+                          </div>
+                      </fieldset>`)
             }
             <fieldset class="peer-fieldset">
                 <legend class="small">Allowed models (${selectedModels.length} selected)</legend>
@@ -849,7 +959,7 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
                                 ? "allowed (on)"
                                 : "allowed by peer (off here)"
                             : "off (people only)"
-                    }
+                    }${link.ceiling?.sandboxOnly === true ? " · Sandbox only" : ""}
                 </div>
             </div>
             ${probeMessage !== "" && html`<div class="peer-info-box">${probeMessage}</div>`}
@@ -1065,8 +1175,17 @@ export function PeerFoldersView({ overview, onBack, onChanged }) {
 
 // ─── 4. Server B: Narrow an incoming link's ceiling ─────────────────────────────
 
-export function PeerNarrowView({ link, onBack, onChanged }) {
+export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged }) {
     const c = link.ceiling;
+    const alreadySandboxOnly = c.sandboxOnly === true;
+    const resolvedSandboxAvailability = sandboxAvailability ?? {
+        available: false,
+        reason: "Gondolin sandboxes are unavailable on this server.",
+    };
+    const sandboxAvailable = resolvedSandboxAvailability.available === true;
+    const sandboxUnavailableReason =
+        resolvedSandboxAvailability.reason || "Gondolin sandboxes are unavailable on this server.";
+
     const [scopes, setScopes] = useState([...c.scopes]);
     const [reach, setReach] = useState(c.reach);
     const [folders, setFolders] = useState([...c.folders]);
@@ -1079,8 +1198,19 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
     const [maxMessages, setMaxMessages] = useState(String(c.maxMessagesPerHour));
     const [allowAgents, setAllowAgents] = useState(c.allowAgents === true);
     const [allowWorktree, setAllowWorktree] = useState(c.allowWorktree === true);
+    const [sandboxOnly, setSandboxOnly] = useState(alreadySandboxOnly);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState("");
+
+    const canNarrowToSandbox = !alreadySandboxOnly && sandboxAvailable && scopes.includes("start");
+    const effectiveSandboxOnly = alreadySandboxOnly || (sandboxOnly && canNarrowToSandbox);
+    const effectiveReach = effectiveSandboxOnly ? "own" : reach;
+    const effectiveFolders = effectiveSandboxOnly ? [] : folders;
+    const effectiveAllowWorktree =
+        !effectiveSandboxOnly &&
+        c.allowWorktree === true &&
+        allowWorktree &&
+        scopes.includes("start");
 
     async function handleSave(event) {
         event.preventDefault();
@@ -1107,21 +1237,35 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
         setSaving(true);
         setError("");
 
+        const nextCeiling = effectiveSandboxOnly
+            ? {
+                  scopes,
+                  reach: "own",
+                  folders: [],
+                  models,
+                  maxSpendUsd: nextSpend,
+                  maxRunningSessions: Number(maxRunning),
+                  maxStartsPerHour: Number(maxStarts),
+                  maxMessagesPerHour: Number(maxMessages),
+                  allowAgents: c.allowAgents === true && allowAgents,
+                  allowWorktree: false,
+                  sandboxOnly: true,
+              }
+            : {
+                  scopes,
+                  reach: effectiveReach,
+                  folders: effectiveFolders,
+                  models,
+                  maxSpendUsd: nextSpend,
+                  maxRunningSessions: Number(maxRunning),
+                  maxStartsPerHour: Number(maxStarts),
+                  maxMessagesPerHour: Number(maxMessages),
+                  allowAgents: c.allowAgents === true && allowAgents,
+                  ...(effectiveAllowWorktree ? { allowWorktree: true } : {}),
+              };
+
         try {
-            const res = await peersApi.narrowIncoming(link.linkId, {
-                scopes,
-                reach,
-                folders,
-                models,
-                maxSpendUsd: nextSpend,
-                maxRunningSessions: Number(maxRunning),
-                maxStartsPerHour: Number(maxStarts),
-                maxMessagesPerHour: Number(maxMessages),
-                allowAgents: c.allowAgents === true && allowAgents,
-                ...(c.allowWorktree === true && allowWorktree && scopes.includes("start")
-                    ? { allowWorktree: true }
-                    : {}),
-            });
+            const res = await peersApi.narrowIncoming(link.linkId, nextCeiling);
 
             notify(
                 res?.cleanupComplete === false ? "warning" : "info",
@@ -1154,12 +1298,21 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                                 type="checkbox"
                                 data-narrow-scope=${scope}
                                 checked=${scopes.includes(scope)}
-                                onChange=${() =>
+                                onChange=${() => {
+                                    if (
+                                        !alreadySandboxOnly &&
+                                        scope === "start" &&
+                                        scopes.includes("start")
+                                    ) {
+                                        setSandboxOnly(false);
+                                    }
+
                                     setScopes((prev) =>
                                         prev.includes(scope)
                                             ? prev.filter((item) => item !== scope)
                                             : [...prev, scope],
-                                    )}
+                                    );
+                                }}
                             />
                             <span class="small">
                                 ${
@@ -1179,15 +1332,79 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                     </p>`
                 }
             </fieldset>
+            ${
+                alreadySandboxOnly
+                    ? html`<fieldset class="peer-fieldset" data-peer-narrow-sandbox-locked="true">
+                          <legend class="small">Sandbox-only isolation (locked)</legend>
+                          <p class="peer-info-box small" role="note">
+                              Sandbox-only isolation is active on this link: started sessions run in
+                              empty offline Gondolin sandboxes with no host folders or git
+                              worktrees. It cannot be widened back to host folders — to widen
+                              permissions, revoke this link and pair again.
+                          </p>
+                      </fieldset>`
+                    : html`<fieldset class="peer-fieldset" data-peer-narrow-sandbox-control="true">
+                          <legend class="small">Sandbox-only isolation (monotonic narrowing)</legend>
+                          <label class="peer-check-row">
+                              <input
+                                  type="checkbox"
+                                  data-peer-narrow-sandbox-only="true"
+                                  checked=${sandboxOnly && canNarrowToSandbox}
+                                  disabled=${!canNarrowToSandbox}
+                                  onChange=${(event) => {
+                                      const checked = event.currentTarget.checked;
+
+                                      setSandboxOnly(checked);
+
+                                      if (checked) {
+                                          setReach("own");
+                                          setAllowWorktree(false);
+                                      }
+                                  }}
+                              />
+                              <span class="small">
+                                  Narrow to sandbox-only (empty offline Gondolin sandboxes, no host
+                                  folders)
+                              </span>
+                          </label>
+                          ${
+                              !sandboxAvailable
+                                  ? html`<p class="error-box small">
+                                        Sandbox-only execution is unavailable on this server:
+                                        ${" "}${sandboxUnavailableReason}
+                                    </p>`
+                                  : !scopes.includes("start")
+                                    ? html`<p class="muted small">
+                                          Narrowing to sandbox-only requires keeping the
+                                          ${" "}<code>start</code> scope enabled.
+                                      </p>`
+                                    : effectiveSandboxOnly
+                                      ? html`<p class="peer-warn-box small" role="note">
+                                            Narrowing to sandbox-only removes host folder and git
+                                            worktree access, locks reach to <code>own</code>, blocks
+                                            earlier non-sandbox sessions on this link, and cannot be
+                                            undone without revoking and re-pairing.
+                                        </p>`
+                                      : html`<p class="muted small">
+                                            Opt in to remove host folder access, block earlier
+                                            non-sandbox sessions on this link, and confine future
+                                            starts to empty offline Gondolin sandboxes on this
+                                            server. Cannot be undone without re-pairing.
+                                        </p>`
+                          }
+                      </fieldset>`
+            }
             <fieldset class="peer-fieldset">
                 <legend class="small">Reach</legend>
                 ${
                     c.reach === "all" &&
+                    !alreadySandboxOnly &&
                     html`<label class="peer-check-row">
                         <input
                             type="radio"
                             name="narrow-reach"
-                            checked=${reach === "all"}
+                            checked=${effectiveReach === "all"}
+                            disabled=${effectiveSandboxOnly}
                             onChange=${() => setReach("all")}
                         />
                         <span class="small">All ordinary sessions</span>
@@ -1197,7 +1414,8 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                     <input
                         type="radio"
                         name="narrow-reach"
-                        checked=${reach === "own"}
+                        checked=${effectiveReach === "own"}
+                        disabled=${effectiveSandboxOnly}
                         onChange=${() => setReach("own")}
                     />
                     <span class="small">Own sessions only</span>
@@ -1206,28 +1424,36 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
             <fieldset class="peer-fieldset">
                 <legend class="small">Git worktree starts</legend>
                 ${
-                    c.allowWorktree === true
-                        ? html`<label class="peer-check-row">
-                                  <input
-                                      type="checkbox"
-                                      data-narrow-worktree="true"
-                                      checked=${allowWorktree && scopes.includes("start")}
-                                      disabled=${!scopes.includes("start")}
-                                      onChange=${(event) =>
-                                          setAllowWorktree(event.currentTarget.checked)}
-                                  />
-                                  <span class="small">
-                                      Allow git worktree starts in pinned git repository roots
-                                  </span>
-                              </label>
-                              <p class="muted small">
-                                  Unchecking immediately disables worktree starts on this link and
-                                  cannot be re-enabled without a new pairing.
-                              </p>`
-                        : html`<p class="muted small">
-                              Git worktree starts are off on this link (cannot be added without a
-                              new pairing).
+                    alreadySandboxOnly
+                        ? html`<p class="muted small">
+                              Git worktree starts are disabled while sandbox-only isolation is
+                              active.
                           </p>`
+                        : c.allowWorktree === true
+                          ? html`<label class="peer-check-row">
+                                    <input
+                                        type="checkbox"
+                                        data-narrow-worktree="true"
+                                        checked=${effectiveAllowWorktree}
+                                        disabled=${effectiveSandboxOnly || !scopes.includes("start")}
+                                        onChange=${(event) =>
+                                            setAllowWorktree(event.currentTarget.checked)}
+                                    />
+                                    <span class="small">
+                                        Allow git worktree starts in pinned git repository roots
+                                    </span>
+                                </label>
+                                <p class="muted small">
+                                    ${
+                                        effectiveSandboxOnly
+                                            ? "Disabled when narrowing to sandbox-only."
+                                            : "Unchecking immediately disables worktree starts on this link and cannot be re-enabled without a new pairing."
+                                    }
+                                </p>`
+                          : html`<p class="muted small">
+                                Git worktree starts are off on this link (cannot be added without a
+                                new pairing).
+                            </p>`
                 }
             </fieldset>
             <fieldset class="peer-fieldset">
@@ -1260,6 +1486,7 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                 }
             </fieldset>
             ${
+                !alreadySandboxOnly &&
                 c.folders.length > 0 &&
                 html`<fieldset class="peer-fieldset">
                     <legend class="small">Allowed folder labels</legend>
@@ -1268,7 +1495,8 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                             (label) => html`<label key=${label} class="peer-check-row">
                                 <input
                                     type="checkbox"
-                                    checked=${folders.includes(label)}
+                                    checked=${!effectiveSandboxOnly && folders.includes(label)}
+                                    disabled=${effectiveSandboxOnly}
                                     onChange=${() =>
                                         setFolders((prev) =>
                                             prev.includes(label)
@@ -1280,6 +1508,12 @@ export function PeerNarrowView({ link, onBack, onChanged }) {
                             </label>`,
                         )}
                     </div>
+                    ${
+                        effectiveSandboxOnly &&
+                        html`<p class="muted small">
+                            All host folder access is removed when narrowing to sandbox-only.
+                        </p>`
+                    }
                 </fieldset>`
             }
             ${

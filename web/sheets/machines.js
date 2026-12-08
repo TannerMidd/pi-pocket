@@ -33,8 +33,9 @@ function scopeSummary(ceiling) {
     const scopes = Array.isArray(ceiling.scopes) ? ceiling.scopes : [];
     const reach = ceiling.reach === "all" ? "all ordinary sessions" : "own sessions only";
     const agents = ceiling.allowAgents === true ? "agents allowed" : "people only";
+    const mode = ceiling.sandboxOnly === true ? " · sandbox only" : "";
 
-    return `${scopes.join(", ") || "none"} · ${reach} · ${agents}`;
+    return `${scopes.join(", ") || "none"} · ${reach} · ${agents}${mode}`;
 }
 
 function describeAgentScopes(ceiling) {
@@ -96,6 +97,11 @@ function OutgoingPeerCard({
     const canStart = state === "ready" && status?.actions?.canStart === true;
     const ceiling = link.ceiling;
     const spend = observedSpend ?? status?.observedSpend ?? null;
+    const isSandboxOnly = status?.actions?.sandboxOnly === true || ceiling?.sandboxOnly === true;
+    const sandboxReady = status?.actions?.sandboxOnlyReady === true;
+    const sandboxDenialReason =
+        status?.actions?.sandboxDenialReason ||
+        "Sandbox-only execution is unavailable on this peer.";
 
     return html`<li class="peer-card setting" data-peer-link=${link.linkId}>
         <div class="peer-card-head">
@@ -103,6 +109,15 @@ function OutgoingPeerCard({
                 <span class="peer-name">${link.peerName}</span>
                 <span class="peer-pill kind-peer">Paired peer</span>
                 <span class=${`peer-pill state-${state}`}>${stateText}</span>
+                ${
+                    isSandboxOnly &&
+                    html`<span
+                        class=${`peer-pill ${sandboxReady ? "state-ready" : "warn"}`}
+                        data-peer-sandbox-only="true"
+                    >
+                        Sandbox only
+                    </span>`
+                }
                 ${
                     link.tlsTerminatingTunnel &&
                     html`<span class="peer-pill warn" title=${status?.tunnelWarning ?? ""}>
@@ -117,6 +132,20 @@ function OutgoingPeerCard({
                 <span class="muted">Permissions: </span>
                 <span>${scopeSummary(ceiling)}</span>
             </div>
+            ${
+                isSandboxOnly &&
+                (sandboxReady
+                    ? html`<div>
+                          <span class="muted">Execution mode: </span>
+                          <span>
+                              Ready in an empty offline sandbox on ${link.peerName} (no host folders
+                              or git worktrees)
+                          </span>
+                      </div>`
+                    : html`<div class="peer-error-inline small" data-peer-sandbox-unavailable="true">
+                          Sandbox-only unavailable: ${sandboxDenialReason}
+                      </div>`)
+            }
             <div>
                 <span class="muted">Remote approvals: </span>
                 <span>
@@ -131,11 +160,13 @@ function OutgoingPeerCard({
                 <span class="muted">Git worktrees: </span>
                 <span>
                     ${
-                        ceiling.allowWorktree === true
-                            ? status?.actions?.canWorktree === true
-                                ? "Allowed for pinned git repository roots"
-                                : "Granted by ceiling (capability unavailable or not probed)"
-                            : "Off"
+                        isSandboxOnly
+                            ? "Disabled (sandbox-only)"
+                            : ceiling.allowWorktree === true
+                              ? status?.actions?.canWorktree === true
+                                  ? "Allowed for pinned git repository roots"
+                                  : "Granted by ceiling (capability unavailable or not probed)"
+                              : "Off"
                     }
                 </span>
             </div>
@@ -240,7 +271,13 @@ function OutgoingPeerCard({
                 <div>
                     <span class="muted">Folder labels: </span>
                     <span>
-                        ${ceiling.folders.length > 0 ? ceiling.folders.join(", ") : "none"}
+                        ${
+                            isSandboxOnly
+                                ? "None (sandbox-only)"
+                                : ceiling.folders.length > 0
+                                  ? ceiling.folders.join(", ")
+                                  : "none"
+                        }
                     </span>
                 </div>
                 <div>
@@ -335,6 +372,7 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
 
     const isBusy = busyKey !== null;
     const ceiling = link.ceiling;
+    const isSandboxOnly = ceiling?.sandboxOnly === true;
     const spend = link.observedSpend ?? null;
     const folderBindings = link.folderBindings ?? {};
     const worktreeRoots = link.worktreeRepoRoots ?? {};
@@ -344,6 +382,12 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
             <div class="peer-card-title">
                 <span class="peer-name">${link.peerName}</span>
                 <span class="peer-pill kind-incoming">Incoming peer</span>
+                ${
+                    isSandboxOnly &&
+                    html`<span class="peer-pill state-ready" data-peer-sandbox-only="true">
+                        Sandbox only
+                    </span>`
+                }
             </div>
             <div class="mono muted small peer-fp-inline">${link.fingerprint}</div>
         </div>
@@ -352,6 +396,16 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
                 <span class="muted">Permissions: </span>
                 <span>${scopeSummary(ceiling)}</span>
             </div>
+            ${
+                isSandboxOnly &&
+                html`<div>
+                    <span class="muted">Execution mode: </span>
+                    <span>
+                        Empty offline Gondolin sandbox (no host folders or git worktrees; automatic
+                        server-assigned sandbox)
+                    </span>
+                </div>`
+            }
             <div>
                 <span class="muted">Remote approvals: </span>
                 <span>
@@ -366,9 +420,11 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
                 <span class="muted">Git worktrees: </span>
                 <span>
                     ${
-                        ceiling.allowWorktree === true
-                            ? `Allowed for pinned git repository roots (${Object.keys(worktreeRoots).length} pinned; use Narrow permissions to turn off)`
-                            : "Off"
+                        isSandboxOnly
+                            ? "Disabled (sandbox-only)"
+                            : ceiling.allowWorktree === true
+                              ? `Allowed for pinned git repository roots (${Object.keys(worktreeRoots).length} pinned; use Narrow permissions to turn off)`
+                              : "Off"
                     }
                 </span>
             </div>
@@ -414,19 +470,21 @@ function IncomingPeerCard({ link, onNarrow, onRevoke, busyKey }) {
                     <span class="muted">Folder labels: </span>
                     <span>
                         ${
-                            ceiling.folders.length > 0
-                                ? ceiling.folders
-                                      .map((label) => {
-                                          const base = folderBindings[label]
-                                              ? `${label} (${folderBindings[label]})`
-                                              : label;
+                            isSandboxOnly
+                                ? "None (sandbox-only)"
+                                : ceiling.folders.length > 0
+                                  ? ceiling.folders
+                                        .map((label) => {
+                                            const base = folderBindings[label]
+                                                ? `${label} (${folderBindings[label]})`
+                                                : label;
 
-                                          return worktreeRoots[label]
-                                              ? `${base} [worktree root]`
-                                              : base;
-                                      })
-                                      .join(", ")
-                                : "none"
+                                            return worktreeRoots[label]
+                                                ? `${base} [worktree root]`
+                                                : base;
+                                        })
+                                        .join(", ")
+                                  : "none"
                         }
                     </span>
                 </div>
@@ -507,6 +565,12 @@ function PendingConfirmationCard({ item, onConfirm, onReject, busyKey }) {
             <div class="peer-card-title">
                 <span class="peer-name">${item.callerName}</span>
                 <span class="peer-pill warn">Needs your confirmation</span>
+                ${
+                    item.ceiling?.sandboxOnly === true &&
+                    html`<span class="peer-pill state-ready" data-peer-sandbox-only="true">
+                        Sandbox only
+                    </span>`
+                }
             </div>
             <div class="small muted">
                 Compare this fingerprint with the connecting Pi Pocket before confirming. Expires
@@ -887,6 +951,7 @@ export function PeersSection({ onSubviewChange }) {
         return html`<section class="peers-section">
             <${PeerNarrowView}
                 link=${subview.link}
+                sandboxAvailability=${overview?.sandboxAvailability ?? null}
                 onBack=${closeSubview}
                 onChanged=${() => void loadOverview()}
             />
@@ -920,6 +985,10 @@ export function PeersSection({ onSubviewChange }) {
     const pending = overview?.pendingConfirmations ?? [];
     const offers = overview?.offers ?? [];
     const folderCount = Object.keys(overview?.configuredFolders ?? {}).length;
+    const sandboxAvailable = overview?.sandboxAvailability?.available === true;
+    const sandboxReason =
+        overview?.sandboxAvailability?.reason ||
+        "Gondolin sandboxes are unavailable on this server.";
 
     return html`<section class="peers-section" data-part="peers-section">
         <div class="peer-section-head">
@@ -1053,6 +1122,26 @@ export function PeersSection({ onSubviewChange }) {
                                       >
                                           Refresh
                                       </button>
+                                  </div>
+                                  <div
+                                      class=${`${sandboxAvailable ? "peer-info-box" : "peer-warn-box"} small`}
+                                      role="note"
+                                      data-peer-sandbox-availability=${
+                                          sandboxAvailable ? "available" : "unavailable"
+                                      }
+                                  >
+                                      <strong>
+                                          ${
+                                              sandboxAvailable
+                                                  ? "Peer sandbox-only mode available:"
+                                                  : "Peer sandbox-only mode unavailable:"
+                                          }
+                                      </strong>
+                                      ${" "}${
+                                          sandboxAvailable
+                                              ? "This server can run sandbox-only peer grants in empty offline Gondolin sandboxes (opt-in on Orchestrate offers or when narrowing)."
+                                              : sandboxReason
+                                      }
                                   </div>
                                   ${
                                       overview.worktreeSafety?.safe === false &&

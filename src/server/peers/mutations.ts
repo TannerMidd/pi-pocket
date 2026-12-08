@@ -294,7 +294,7 @@ export class PeerMutationDelivery {
         return this.#admission;
     }
 
-    /** Refuse any workspace session except an exact verified own-link Gondolin peer sandbox. */
+    /** Refuse any workspace/non-sandbox mismatch against the live link's `sandboxOnly` mode. */
     #assertTargetWorkspaceAllowed(
         sessionId: number,
         cid: ConversationId,
@@ -303,7 +303,7 @@ export class PeerMutationDelivery {
             readonly peerOrigin?: import("../docs.ts").PeerOrigin;
             readonly peerSandbox?: import("../docs.ts").PeerSandboxBinding;
         },
-        linkId: string,
+        principal: PeerPrincipal,
     ): void {
         const currentCwd = this.#app.cwdOf(cid);
         const isWorkspace =
@@ -311,7 +311,23 @@ export class PeerMutationDelivery {
             this.#app.workspaceScheme(meta.cwd) !== undefined;
 
         if (!isWorkspace) {
+            if (principal.ceiling.sandboxOnly === true) {
+                throw new PeerProtocolError(
+                    "WORKSPACE_FORBIDDEN",
+                    403,
+                    "This peer link only allows access to its own sandboxed sessions.",
+                );
+            }
+
             return;
+        }
+
+        if (principal.ceiling.sandboxOnly !== true) {
+            throw new PeerProtocolError(
+                "WORKSPACE_FORBIDDEN",
+                403,
+                "Remote or sandbox workspace sessions cannot be accessed through a peer link.",
+            );
         }
 
         const verifiedLinkId = this.#app.verifyPeerSandboxSessionBinding(sessionId, meta, {
@@ -319,7 +335,7 @@ export class PeerMutationDelivery {
             agentCwd: currentCwd,
         });
 
-        if (verifiedLinkId !== linkId) {
+        if (verifiedLinkId !== principal.linkId) {
             throw new PeerProtocolError(
                 "WORKSPACE_FORBIDDEN",
                 403,
@@ -797,6 +813,18 @@ export class PeerMutationDelivery {
                 }
 
                 const isSandbox = request.payload.sandbox === true;
+                const requiresSandbox = ctx.principal.ceiling.sandboxOnly === true;
+
+                if (isSandbox !== requiresSandbox) {
+                    throw new PeerProtocolError(
+                        "WORKSPACE_FORBIDDEN",
+                        403,
+                        requiresSandbox
+                            ? "Sandbox-only peer links do not allow host folder or worktree starts."
+                            : "Sandbox execution is only permitted on sandbox-only peer links.",
+                    );
+                }
+
                 let sessionCwd: string;
                 let worktreeRecord: Worktree | undefined;
                 let sandboxBinding: ReturnType<typeof createPeerSandboxBinding> | undefined;
@@ -1174,7 +1202,7 @@ export class PeerMutationDelivery {
                 throw new PeerProtocolError("SESSION_NOT_FOUND", 404, "Session not found.");
             }
 
-            this.#assertTargetWorkspaceAllowed(request.sessionId, cid, meta, ctx.principal.linkId);
+            this.#assertTargetWorkspaceAllowed(request.sessionId, cid, meta, ctx.principal);
 
             const requestId = peerRequest(
                 ctx.principal.linkId,
@@ -1306,12 +1334,7 @@ export class PeerMutationDelivery {
                     throw new PeerProtocolError("SESSION_NOT_FOUND", 404, "Session not found.");
                 }
 
-                this.#assertTargetWorkspaceAllowed(
-                    request.sessionId,
-                    cid,
-                    meta,
-                    ctx.principal.linkId,
-                );
+                this.#assertTargetWorkspaceAllowed(request.sessionId, cid, meta, ctx.principal);
 
                 // Every table read comes before the commit's first table write.
                 const live = await tx.doc(LiveDoc, cid);
@@ -1544,7 +1567,7 @@ export class PeerMutationDelivery {
                 throw new PeerProtocolError("SESSION_NOT_FOUND", 404, "Session not found.");
             }
 
-            this.#assertTargetWorkspaceAllowed(request.sessionId, cid, meta, ctx.principal.linkId);
+            this.#assertTargetWorkspaceAllowed(request.sessionId, cid, meta, ctx.principal);
 
             meta.archived = request.payload.archived;
 
