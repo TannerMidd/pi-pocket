@@ -40,6 +40,7 @@ import {
     PEER_CAPABILITY_EVENTS_V1,
     PEER_CAPABILITY_FENCE_V1,
     PEER_CAPABILITY_READ_V1,
+    PEER_CAPABILITY_SANDBOX_ONLY_V1,
     PEER_CAPABILITY_SESSIONS_V1,
     PEER_CAPABILITY_SPEND_V1,
     PEER_CAPABILITY_WORKTREE_V1,
@@ -400,6 +401,7 @@ export interface RelayedPeerStartResponse {
     readonly sessionId: number;
     readonly submissionId?: string;
     readonly worktreeBranch?: string;
+    readonly sandboxed?: true;
     readonly status: PeerMutationOutcomeStatus;
     readonly operationKey: string;
     readonly openOnMachine: PeerOpenOnMachine;
@@ -2390,10 +2392,11 @@ export class PeerClient {
     ): Promise<RelayedPeerStartResponse> {
         const validated = validateRelayStartInput(rawInput);
         const intentHash = hashPeerMutationIntent(validated);
+        const isSandbox = validated.payload.sandbox === true;
         const wireBody = Buffer.from(
             JSON.stringify({
                 operationKey: validated.operationKey,
-                folder: validated.payload.folder,
+                ...(isSandbox ? { sandbox: true } : { folder: validated.payload.folder }),
                 model: validated.payload.model,
                 message: validated.payload.message,
                 ...(validated.payload.title === undefined
@@ -2402,7 +2405,7 @@ export class PeerClient {
                 ...(validated.payload.thinking === undefined
                     ? {}
                     : { thinking: validated.payload.thinking }),
-                worktree: validated.payload.worktree,
+                ...(isSandbox ? {} : { worktree: validated.payload.worktree }),
             }),
             "utf8",
         );
@@ -2415,9 +2418,11 @@ export class PeerClient {
             query: "",
             rawBody: wireBody,
             requiredScope: "start",
-            requiredCapabilities: validated.payload.worktree
-                ? [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_WORKTREE_V1]
-                : [PEER_CAPABILITY_SESSIONS_V1],
+            requiredCapabilities: isSandbox
+                ? [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_SANDBOX_ONLY_V1]
+                : validated.payload.worktree
+                  ? [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_WORKTREE_V1]
+                  : [PEER_CAPABILITY_SESSIONS_V1],
             maxResponseBytes: Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
             timeoutMs: options.timeoutMs ?? this.#actionTimeoutMs,
             signal: options.signal,
@@ -2426,20 +2431,38 @@ export class PeerClient {
             acceptStatuses: new Set([200, 201]),
             mutationDedup: { operationKey: validated.operationKey, intentHash },
             preCheckLink: (view) => {
-                if (validated.payload.worktree && view.ceiling.allowWorktree !== true) {
-                    throw new PeerProtocolError(
-                        "SCOPE_FORBIDDEN",
-                        403,
-                        "This peer link does not grant git worktree starts.",
-                    );
-                }
+                if (view.ceiling.sandboxOnly === true) {
+                    if (!isSandbox) {
+                        throw new PeerProtocolError(
+                            "CAPABILITY_REQUIRED",
+                            403,
+                            "Sandbox-only peer links require sandbox: true on start requests.",
+                        );
+                    }
+                } else {
+                    if (isSandbox) {
+                        throw new PeerProtocolError(
+                            "WORKSPACE_FORBIDDEN",
+                            403,
+                            "Sandbox execution is only permitted on sandbox-only peer links.",
+                        );
+                    }
 
-                if (!view.ceiling.folders.includes(validated.payload.folder)) {
-                    throw new PeerProtocolError(
-                        "FOLDER_FORBIDDEN",
-                        403,
-                        "That folder label is not allowed by this peer link ceiling.",
-                    );
+                    if (validated.payload.worktree && view.ceiling.allowWorktree !== true) {
+                        throw new PeerProtocolError(
+                            "SCOPE_FORBIDDEN",
+                            403,
+                            "This peer link does not grant git worktree starts.",
+                        );
+                    }
+
+                    if (!view.ceiling.folders.includes(validated.payload.folder!)) {
+                        throw new PeerProtocolError(
+                            "FOLDER_FORBIDDEN",
+                            403,
+                            "That folder label is not allowed by this peer link ceiling.",
+                        );
+                    }
                 }
 
                 if (!view.ceiling.models.includes(validated.payload.model)) {
@@ -2475,6 +2498,7 @@ export class PeerClient {
             ...(parsed.worktreeBranch === undefined
                 ? {}
                 : { worktreeBranch: parsed.worktreeBranch }),
+            ...(parsed.sandboxed === true ? { sandboxed: true } : {}),
             status: parsed.status,
             operationKey: validated.operationKey,
             openOnMachine: buildPeerOpenOnMachine(
@@ -3213,10 +3237,11 @@ export class PeerClient {
     ): Promise<RelayedPeerStartResponse> {
         const validated = validateRelayStartInput(rawInput);
         const intentHash = hashPeerMutationIntent(validated, "agent");
+        const isSandbox = validated.payload.sandbox === true;
         const wireBody = Buffer.from(
             JSON.stringify({
                 operationKey: validated.operationKey,
-                folder: validated.payload.folder,
+                ...(isSandbox ? { sandbox: true } : { folder: validated.payload.folder }),
                 model: validated.payload.model,
                 message: validated.payload.message,
                 ...(validated.payload.title === undefined
@@ -3225,7 +3250,7 @@ export class PeerClient {
                 ...(validated.payload.thinking === undefined
                     ? {}
                     : { thinking: validated.payload.thinking }),
-                worktree: validated.payload.worktree,
+                ...(isSandbox ? {} : { worktree: validated.payload.worktree }),
             }),
             "utf8",
         );
@@ -3239,13 +3264,19 @@ export class PeerClient {
             query: "",
             rawBody: wireBody,
             requiredScope: "start",
-            requiredCapabilities: validated.payload.worktree
+            requiredCapabilities: isSandbox
                 ? [
                       PEER_CAPABILITY_SESSIONS_V1,
                       PEER_CAPABILITY_AGENT_SESSIONS_V1,
-                      PEER_CAPABILITY_WORKTREE_V1,
+                      PEER_CAPABILITY_SANDBOX_ONLY_V1,
                   ]
-                : [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_AGENT_SESSIONS_V1],
+                : validated.payload.worktree
+                  ? [
+                        PEER_CAPABILITY_SESSIONS_V1,
+                        PEER_CAPABILITY_AGENT_SESSIONS_V1,
+                        PEER_CAPABILITY_WORKTREE_V1,
+                    ]
+                  : [PEER_CAPABILITY_SESSIONS_V1, PEER_CAPABILITY_AGENT_SESSIONS_V1],
             maxResponseBytes: Math.min(MAX_PEER_MUTATION_RESPONSE_BYTES, this.#maxResponseBytes),
             timeoutMs: options.timeoutMs ?? this.#actionTimeoutMs,
             signal: options.signal,
@@ -3270,20 +3301,38 @@ export class PeerClient {
                     );
                 }
 
-                if (validated.payload.worktree && view.ceiling.allowWorktree !== true) {
-                    throw new PeerProtocolError(
-                        "SCOPE_FORBIDDEN",
-                        403,
-                        "This peer link does not grant git worktree starts.",
-                    );
-                }
+                if (view.ceiling.sandboxOnly === true) {
+                    if (!isSandbox) {
+                        throw new PeerProtocolError(
+                            "CAPABILITY_REQUIRED",
+                            403,
+                            "Sandbox-only peer links require sandbox: true on start requests.",
+                        );
+                    }
+                } else {
+                    if (isSandbox) {
+                        throw new PeerProtocolError(
+                            "WORKSPACE_FORBIDDEN",
+                            403,
+                            "Sandbox execution is only permitted on sandbox-only peer links.",
+                        );
+                    }
 
-                if (!view.ceiling.folders.includes(validated.payload.folder)) {
-                    throw new PeerProtocolError(
-                        "FOLDER_FORBIDDEN",
-                        403,
-                        "That folder label is not allowed by this peer link ceiling.",
-                    );
+                    if (validated.payload.worktree && view.ceiling.allowWorktree !== true) {
+                        throw new PeerProtocolError(
+                            "SCOPE_FORBIDDEN",
+                            403,
+                            "This peer link does not grant git worktree starts.",
+                        );
+                    }
+
+                    if (!view.ceiling.folders.includes(validated.payload.folder!)) {
+                        throw new PeerProtocolError(
+                            "FOLDER_FORBIDDEN",
+                            403,
+                            "That folder label is not allowed by this peer link ceiling.",
+                        );
+                    }
                 }
 
                 if (!view.ceiling.models.includes(validated.payload.model)) {
@@ -3319,6 +3368,7 @@ export class PeerClient {
             ...(parsed.worktreeBranch === undefined
                 ? {}
                 : { worktreeBranch: parsed.worktreeBranch }),
+            ...(parsed.sandboxed === true ? { sandboxed: true } : {}),
             status: parsed.status,
             operationKey: validated.operationKey,
             openOnMachine: buildPeerOpenOnMachine(

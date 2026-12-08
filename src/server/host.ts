@@ -12,6 +12,7 @@ import type {
     Tx,
 } from "@earendil-works/pi-durable";
 import type { Browsers } from "./browser.ts";
+import type { PeerSandboxProvisioner } from "./extensions/gondolin/peer-sandbox.ts";
 import type { ClassifyRequest } from "./classify.ts";
 import type { Gallery } from "./gallery.ts";
 import type { Role, User } from "./config.ts";
@@ -993,6 +994,8 @@ export interface PocketHost {
     workspacePolicyChanged?(boundary: string): Promise<void>;
     /** Internal: narrow `pocket-guard` predicate & ask registration for active peer turns; never widens `canSteer`. */
     readonly peerGuard?: PeerGuardHostApi;
+    /** Internal: narrow trusted Gondolin sandbox provisioner registered for B-selected sandbox-only peer links. */
+    registerPeerSandboxProvisioner?(provisioner: PeerSandboxProvisioner): () => void;
     /**
      * Listen to what happens in the app: sessions made, renamed, and archived, messages people send to Pi, and
      * runs that start and end. Returns how to stop; pass that to `web.onDispose`. PiP's conversations send none.

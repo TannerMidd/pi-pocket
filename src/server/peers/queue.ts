@@ -40,6 +40,7 @@ import {
     DeletedDoc,
     PeerQueueDoc,
     type PeerQueuedItem,
+    type PeerSandboxBinding,
     SessionsDoc,
     SpendDoc,
     TurnsDoc,
@@ -463,7 +464,12 @@ export interface PeerQueueAuthState {
     readonly sessions: Readonly<
         Record<
             string,
-            { cwd?: string; pip?: string; peerOrigin?: { linkId: string; principalId: string } }
+            {
+                cwd?: string;
+                pip?: string;
+                peerOrigin?: { linkId: string; principalId: string };
+                peerSandbox?: PeerSandboxBinding;
+            }
         >
     >;
     readonly deleted: Readonly<Record<string, { conversations: readonly number[] }>>;
@@ -521,11 +527,22 @@ export function isPeerQueuedItemAuthorizedInTx(
 
     const metaCwd = typeof meta.cwd === "string" ? meta.cwd.trim() : "";
     const agentCwd = typeof state.agent.cwd === "string" ? state.agent.cwd.trim() : "";
-
-    if (
+    const isWorkspace =
         (metaCwd !== "" && app.workspaceScheme(metaCwd) !== undefined) ||
-        (agentCwd !== "" && app.workspaceScheme(agentCwd) !== undefined)
-    ) {
+        (agentCwd !== "" && app.workspaceScheme(agentCwd) !== undefined);
+    const peerSandboxLinkId = isWorkspace
+        ? app.verifyPeerSandboxSessionBinding(
+              sessionId,
+              {
+                  cwd: metaCwd,
+                  peerOrigin: meta.peerOrigin,
+                  peerSandbox: meta.peerSandbox,
+              },
+              { metaCwd, agentCwd },
+          )
+        : undefined;
+
+    if (isWorkspace && peerSandboxLinkId !== principal.linkId) {
         return false;
     }
 
@@ -535,8 +552,9 @@ export function isPeerQueuedItemAuthorizedInTx(
         removed: false,
         isSubagentOrInternal: false,
         isPip: false,
-        isWorkspace: false,
+        isWorkspace,
         peerOrigin: meta.peerOrigin,
+        ...(peerSandboxLinkId === undefined ? {} : { peerSandboxLinkId }),
     };
 
     if (

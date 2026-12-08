@@ -239,7 +239,8 @@ export type PeerProtocolErrorCode =
     | "SPEND_LIMIT_EXCEEDED"
     | "OPERATION_PENDING"
     | "APPROVAL_STALE"
-    | "APPROVAL_LOCAL_ONLY";
+    | "APPROVAL_LOCAL_ONLY"
+    | "SANDBOX_UNAVAILABLE";
 
 export type PeerHttpStatus = 400 | 401 | 403 | 404 | 409 | 413 | 429 | 502 | 503 | 504;
 

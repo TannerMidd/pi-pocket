@@ -10,7 +10,13 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { localDaemon } from "@earendil-works/pi-env";
-import { hostKeyAlias } from "../src/server/extensions/remote-machines/connections.ts";
+import {
+    hostKeyAlias,
+    type MachineConnectionsDeps,
+} from "../src/server/extensions/remote-machines/connections.ts";
+import { registerMachineRoutes } from "../src/server/extensions/remote-machines/routes.ts";
+import type { RemoteMachinesRuntime } from "../src/server/extensions/remote-machines/runtime.ts";
+import type { ExtensionWeb, WebHandler } from "../src/server/host.ts";
 import {
     hasHostKeyErrorMarker,
     MAX_TAILSCALE_CONTEXT_CHARS,
@@ -204,7 +210,10 @@ if (config.mode === "pass") {
 async function openSeamApp(
     name: string,
     sshPath: string,
-    options?: { readonly model?: ReturnType<typeof scriptedModel> },
+    options?: {
+        readonly model?: ReturnType<typeof scriptedModel>;
+        readonly connectionDeps?: Partial<MachineConnectionsDeps>;
+    },
 ) {
     const dir = join(root, `ts-seam-${name}`);
     const seamApp = await openApp(options?.model ?? scriptedModel(), dir);
@@ -215,6 +224,9 @@ async function openSeamApp(
         ssh: sshPath,
         client: false,
         extensionName: `ts-seam-${name.replace(/[^a-zA-Z0-9-]/g, "-")}`,
+        ...(options?.connectionDeps === undefined
+            ? {}
+            : { connectionDeps: options.connectionDeps }),
     };
 
     const modUrl = pathToFileURL(
@@ -249,7 +261,12 @@ export default function (host, web) {
 
     async function call(
         path: string,
-        reqOpts: { method?: string; body?: unknown; token?: string } = {},
+        reqOpts: {
+            method?: string;
+            body?: unknown;
+            token?: string;
+            signal?: AbortSignal;
+        } = {},
     ) {
         const method = reqOpts.method ?? (reqOpts.body === undefined ? "GET" : "POST");
         const response = await fetch(`${base}/api/x/ts-seam/${path}`, {
@@ -260,6 +277,7 @@ export default function (host, web) {
                 ...(reqOpts.body === undefined ? {} : { "content-type": "application/json" }),
             },
             ...(reqOpts.body === undefined ? {} : { body: JSON.stringify(reqOpts.body) }),
+            ...(reqOpts.signal === undefined ? {} : { signal: reqOpts.signal }),
         });
         const text = await response.text();
         let data: unknown = text;
@@ -273,12 +291,14 @@ export default function (host, web) {
         return { status: response.status, text, data };
     }
 
-    function acceptStubHostKey(machineId: string): void {
+    function acceptStubHostKey(machineId: string, { append = false } = {}): void {
         const knownHostsFile = join(remoteDir, "known_hosts");
         const alias = hostKeyAlias(machineId);
+        const existing =
+            append && existsSync(knownHostsFile) ? readFileSync(knownHostsFile, "utf8") : "";
 
         mkdirSync(remoteDir, { recursive: true, mode: 0o700 });
-        writeFileSync(knownHostsFile, `${alias} ${dummyPubKeyLine}\n`, { mode: 0o600 });
+        writeFileSync(knownHostsFile, `${existing}${alias} ${dummyPubKeyLine}\n`, { mode: 0o600 });
         chmodSync(knownHostsFile, 0o600);
     }
 
@@ -1102,6 +1122,365 @@ test(
             assert.equal(listRes.text.includes(sentinel), false);
         } finally {
             await seam.close();
+        }
+    },
+);
+
+// ---------------------------------------------------------------------------
+// Delivery boundary tests: paused TailscaleCheckRequiredError under races
+// ---------------------------------------------------------------------------
+
+function makeDeferred<T = void>() {
+    let resolve!: (value: T) => void;
+    let reject!: (reason?: unknown) => void;
+    const promise = new Promise<T>((res, rej) => {
+        resolve = res;
+        reject = rej;
+    });
+
+    return { promise, resolve, reject };
+}
+
+test(
+    "integration: delivery boundary refuses superseded Tailscale authUrl on disable, edit, delete, replace, jump-hop forget, and owner token rotation",
+    { timeout: 30_000 },
+    async () => {
+        interface RaceCase {
+            readonly name: string;
+            readonly targetId: string;
+            readonly expectedStatus: 401 | 409;
+            readonly setup?: (seam: Awaited<ReturnType<typeof openSeamApp>>) => Promise<void>;
+            readonly mutateWhileInFlight: (
+                seam: Awaited<ReturnType<typeof openSeamApp>>,
+            ) => Promise<void>;
+        }
+
+        const cases: readonly RaceCase[] = [
+            {
+                name: "disabled",
+                targetId: "tsbox",
+                expectedStatus: 409,
+                mutateWhileInFlight: async (seam) => {
+                    const res = await seam.call("machines/tsbox/enabled", {
+                        method: "POST",
+                        body: { on: false },
+                    });
+
+                    assert.equal(res.status, 200);
+                },
+            },
+            {
+                name: "edited-host",
+                targetId: "tsbox",
+                expectedStatus: 409,
+                mutateWhileInFlight: async (seam) => {
+                    const res = await seam.call("machines/tsbox", {
+                        method: "PUT",
+                        body: { host: "127.0.0.2" },
+                    });
+
+                    assert.equal(res.status, 200);
+                },
+            },
+            {
+                name: "deleted",
+                targetId: "tsbox",
+                expectedStatus: 409,
+                mutateWhileInFlight: async (seam) => {
+                    const res = await seam.call("machines/tsbox", {
+                        method: "DELETE",
+                    });
+
+                    assert.equal(res.status, 200);
+                },
+            },
+            {
+                name: "replaced",
+                targetId: "tsbox",
+                expectedStatus: 409,
+                mutateWhileInFlight: async (seam) => {
+                    const removed = await seam.call("machines/tsbox", {
+                        method: "DELETE",
+                    });
+
+                    assert.equal(removed.status, 200);
+
+                    const recreated = await seam.call("machines", {
+                        method: "POST",
+                        body: { id: "tsbox", name: "Replaced Box", host: "127.0.0.1" },
+                    });
+
+                    assert.equal(recreated.status, 200);
+                    seam.acceptStubHostKey("tsbox");
+                },
+            },
+            {
+                name: "jump-hop-forgotten",
+                targetId: "destbox",
+                expectedStatus: 409,
+                setup: async (seam) => {
+                    const jumpAdded = await seam.call("machines", {
+                        method: "POST",
+                        body: { id: "jumpbox", name: "Jump Box", host: "127.0.0.1" },
+                    });
+
+                    assert.equal(jumpAdded.status, 200);
+
+                    const destAdded = await seam.call("machines", {
+                        method: "POST",
+                        body: {
+                            id: "destbox",
+                            name: "Dest Box",
+                            host: "127.0.0.1",
+                            proxyJump: "jumpbox",
+                        },
+                    });
+
+                    assert.equal(destAdded.status, 200);
+                    seam.acceptStubHostKey("jumpbox");
+                    seam.acceptStubHostKey("destbox", { append: true });
+                },
+                mutateWhileInFlight: async (seam) => {
+                    const forgotten = await seam.call("machines/jumpbox/forget", {
+                        method: "POST",
+                        body: {},
+                    });
+
+                    assert.equal(forgotten.status, 200);
+                },
+            },
+            {
+                name: "owner-token-rotated",
+                targetId: "tsbox",
+                expectedStatus: 401,
+                mutateWhileInFlight: async (seam) => {
+                    seam.app.config.rotateOwnerToken();
+                },
+            },
+        ];
+
+        for (const scenario of cases) {
+            const stub = createStubSsh(`race-${scenario.name}`, { mode: "fail-detect" });
+            let gate = makeDeferred<void>();
+            let started = makeDeferred<void>();
+            let detectCalls = 0;
+
+            const seam = await openSeamApp(`race-${scenario.name}`, stub.sshPath, {
+                connectionDeps: {
+                    detectPlatform: async () => {
+                        detectCalls += 1;
+                        started.resolve();
+                        await gate.promise;
+
+                        throw new TailscaleCheckRequiredError({
+                            authUrl: BENIGN_URL,
+                            context: TAILSCALE_CHECK_DEFAULT_CONTEXT,
+                        });
+                    },
+                },
+            });
+
+            try {
+                if (scenario.setup !== undefined) {
+                    await scenario.setup(seam);
+                } else {
+                    const added = await seam.call("machines", {
+                        method: "POST",
+                        body: { id: "tsbox", name: "Tailscale Box", host: "127.0.0.1" },
+                    });
+
+                    assert.equal(added.status, 200);
+                    seam.acceptStubHostKey("tsbox");
+                }
+
+                const testPromise = seam.call(`machines/${scenario.targetId}/test`, {
+                    method: "POST",
+                    body: {},
+                });
+
+                await started.promise;
+                await scenario.mutateWhileInFlight(seam);
+                gate.resolve();
+
+                const res = await testPromise;
+
+                assert.equal(
+                    res.status,
+                    scenario.expectedStatus,
+                    `${scenario.name}: expected HTTP ${scenario.expectedStatus}, got ${res.status} (${res.text})`,
+                );
+                assert.equal(
+                    res.text.includes(BENIGN_URL),
+                    false,
+                    `${scenario.name}: superseded authUrl must never be delivered`,
+                );
+                assert.equal(
+                    res.text.includes(BENIGN_TOKEN),
+                    false,
+                    `${scenario.name}: superseded token must never be delivered`,
+                );
+                assert.equal(
+                    typeof res.data === "object" &&
+                        res.data !== null &&
+                        "tailscaleCheck" in res.data,
+                    false,
+                    `${scenario.name}: response must not carry tailscaleCheck`,
+                );
+
+                // After owner token rotation, a fresh request with the new token still works and caches nothing.
+                if (scenario.name === "owner-token-rotated") {
+                    gate = makeDeferred<void>();
+                    started = makeDeferred<void>();
+                    gate.resolve();
+
+                    const fresh = await seam.call("machines/tsbox/test", {
+                        method: "POST",
+                        body: {},
+                        token: seam.app.config.ownerToken,
+                    });
+
+                    assert.equal(fresh.status, 200);
+                    assert.equal(
+                        (fresh.data as { tailscaleCheck?: { authUrl?: string } }).tailscaleCheck
+                            ?.authUrl,
+                        BENIGN_URL,
+                    );
+                    assert.equal(detectCalls, 2);
+                }
+            } finally {
+                gate.resolve();
+                await seam.close();
+            }
+        }
+    },
+);
+
+test(
+    "unit: POST /machines/:id/test re-checks authority, pinned trust, and request.signal after audit.record before delivering authUrl",
+    { timeout: 30_000 },
+    async () => {
+        const scenarios = [
+            "rotate-during-audit",
+            "trust-changed-during-audit",
+            "abort-during-audit",
+        ] as const;
+
+        for (const mode of scenarios) {
+            const routes = new Map<string, WebHandler>();
+            const web = {
+                route(method: string, path: string, handle: WebHandler) {
+                    routes.set(`${method} ${path}`, handle);
+                },
+                send() {},
+                error(status: number, message: string) {
+                    return Object.assign(new Error(message), { status });
+                },
+            } as unknown as ExtensionWeb;
+
+            let ownerAuthGen = 1;
+            let trustToken: string | undefined = "trust-pin-v1";
+            let auditCalled = false;
+            const auditStarted = makeDeferred<void>();
+            const auditRelease = makeDeferred<void>();
+
+            const machine = {
+                id: "tsbox",
+                name: "Tailscale Box",
+                mode: "managed" as const,
+                host: "127.0.0.1",
+                enabled: true,
+                addedAt: 1_700_000_000_000,
+            };
+            const stubConnections = {
+                hasMachine: () => true,
+                lastHostKeyError: () => undefined,
+                missingAcceptedKeyHop: () => undefined,
+                testConnection: async () => {
+                    throw new TailscaleCheckRequiredError({
+                        authUrl: BENIGN_URL,
+                        context: TAILSCALE_CHECK_DEFAULT_CONTEXT,
+                    });
+                },
+            };
+            const stubRuntime = {
+                sshVersion: async () => ({ state: "ok", version: "OpenSSH_9.6p1" }),
+                ownerAuthGeneration: () => ownerAuthGen,
+                onOwnerAuthChanged: () => () => {},
+                rememberUser: () => {},
+                syncSessions: () => {},
+                registry: {
+                    get: async (id: string) => (id === "tsbox" ? machine : undefined),
+                },
+                connections: () => stubConnections,
+                machinesSnapshot: () => new Map([["tsbox", machine]]),
+                testTrustToken: () => trustToken,
+                audit: {
+                    record: async () => {
+                        auditCalled = true;
+                        auditStarted.resolve();
+                        await auditRelease.promise;
+                    },
+                },
+                cleanText: (text: string) => text,
+            } as unknown as RemoteMachinesRuntime;
+
+            const dispose = registerMachineRoutes(web, stubRuntime);
+            const testHandler = routes.get("POST machines/:id/test");
+
+            assert.ok(testHandler !== undefined, "expected POST machines/:id/test route");
+
+            const abortController = new AbortController();
+
+            try {
+                const pending = Promise.resolve(
+                    testHandler({
+                        method: "POST",
+                        params: { id: "tsbox" },
+                        query: new URLSearchParams(),
+                        body: {},
+                        user: { id: "owner-1", name: "Owner", role: "owner" },
+                        signal: abortController.signal,
+                        sessions: () => [],
+                    } as unknown as Parameters<WebHandler>[0]),
+                );
+
+                await auditStarted.promise;
+                assert.equal(auditCalled, true);
+
+                if (mode === "rotate-during-audit") {
+                    ownerAuthGen += 1;
+                } else if (mode === "trust-changed-during-audit") {
+                    trustToken = undefined;
+                } else {
+                    abortController.abort(new Error("client disconnected"));
+                }
+
+                auditRelease.resolve();
+
+                await assert.rejects(
+                    () => pending,
+                    (error: unknown) => {
+                        const serialized =
+                            error instanceof Error
+                                ? `${error.name}:${error.message}:${JSON.stringify(error)}`
+                                : String(error);
+
+                        assert.equal(serialized.includes(BENIGN_URL), false);
+                        assert.equal(serialized.includes(BENIGN_TOKEN), false);
+
+                        if (mode === "rotate-during-audit") {
+                            assert.equal((error as { status?: number }).status, 401);
+                        } else if (mode === "trust-changed-during-audit") {
+                            assert.equal((error as { status?: number }).status, 409);
+                        }
+
+                        return true;
+                    },
+                );
+            } finally {
+                auditRelease.resolve();
+                dispose();
+            }
         }
     },
 );

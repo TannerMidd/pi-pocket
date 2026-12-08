@@ -50,6 +50,8 @@ export interface SandboxRecord {
     hasSnapshot: boolean;
     /** Optional idempotency key when created by an agent tool call. */
     callKey?: string;
+    /** True for sandboxes provisioned internally for peer-delegated sessions (excluded from owner UI lists). */
+    peerManaged?: boolean;
 }
 
 export interface SandboxSummary {
@@ -222,6 +224,10 @@ export class SandboxManager {
         return this.#driver;
     }
 
+    get disposed(): boolean {
+        return this.#disposed;
+    }
+
     #recordsFile(): string {
         return join(this.#dir, "sandboxes.json");
     }
@@ -321,10 +327,16 @@ export class SandboxManager {
         return undefined;
     }
 
-    list(): SandboxSummary[] {
+    listRecords(): readonly SandboxRecord[] {
+        return [...this.#records.values()];
+    }
+
+    list(options: { includePeer?: boolean } = {}): SandboxSummary[] {
         const defaults = this.#getSettings();
+        const includePeer = options.includePeer === true;
 
         return [...this.#records.values()]
+            .filter((record) => includePeer || record.peerManaged !== true)
             .sort((a, b) => b.createdAt - a.createdAt)
             .map((record) => {
                 const entry = this.#running.get(record.id);
@@ -355,6 +367,7 @@ export class SandboxManager {
         networkMode?: NetworkMode;
         allowedHosts?: string[];
         callKey?: string;
+        peerManaged?: boolean;
     }): SandboxRecord {
         if (this.#disposed) {
             throw new Error("Sandbox manager is shut down.");
@@ -390,6 +403,7 @@ export class SandboxManager {
             seeded: false,
             hasSnapshot: false,
             ...(options.callKey === undefined ? {} : { callKey: options.callKey }),
+            ...(options.peerManaged === true ? { peerManaged: true } : {}),
         };
 
         mkdirSync(this.#sandboxDir(id), { recursive: true });

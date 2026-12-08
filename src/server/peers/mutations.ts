@@ -34,6 +34,7 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import { oneLine } from "../commands/sessions.ts";
+import type { PeerSandboxLease } from "../extensions/gondolin/peer-sandbox.ts";
 import {
     ArtifactsDoc,
     AuthorsDoc,
@@ -80,6 +81,7 @@ import {
     resolveCanonicalPeerLocalDir,
 } from "./fence.ts";
 import { type Clock, isLowerHex32, PeerProtocolError } from "./limits.ts";
+import { createPeerSandboxBinding, peerSandboxWorkspaceCwd } from "./sandbox-policy.ts";
 import {
     enqueuePeerInputInTx,
     isPeerQueueCourierWorking,
@@ -104,6 +106,8 @@ export interface PeerMutationDeliveryOptions {
     readonly beforeStartInitialInput?: (sessionId: number) => Promise<void> | void;
     /** Optional test-only hook invoked right after B creates a peer worktree and before Commit 1. */
     readonly afterWorktreeCreate?: (worktree: Worktree) => Promise<void> | void;
+    /** Optional test-only hook invoked right after B provisions a peer sandbox and before Commit 1. */
+    readonly afterSandboxProvision?: (lease: PeerSandboxLease) => Promise<void> | void;
     /** Optional test-only hook invoked right before `harness.abortTask` on a captured stop task. */
     readonly beforeStopAbortTask?: (
         sessionId: number,
@@ -134,6 +138,7 @@ export interface PeerPendingMutationRecoveryReport {
     readonly stops: PeerPendingStopRecoveryReport;
     readonly starts: PeerPendingStartRecoveryReport;
     readonly orphanWorktreesCleaned?: number;
+    readonly orphanSandboxesCleaned?: number;
 }
 
 /**
@@ -244,6 +249,7 @@ export class PeerMutationDelivery {
     readonly #admission: PeerMutationAdmission;
     readonly #beforeStartInitialInput?: (sessionId: number) => Promise<void> | void;
     readonly #afterWorktreeCreate?: (worktree: Worktree) => Promise<void> | void;
+    readonly #afterSandboxProvision?: (lease: PeerSandboxLease) => Promise<void> | void;
     readonly #beforeStopAbortTask?: (
         sessionId: number,
         targetRunTaskId: number,
@@ -253,6 +259,13 @@ export class PeerMutationDelivery {
         targetRunTaskId: number,
     ) => Promise<void> | void;
     readonly #inFlightWorktreeStarts = new Map<
+        string,
+        {
+            readonly intentHash: string;
+            readonly promise: Promise<PeerAdmissionOutcome<PeerStartReceiptResult>>;
+        }
+    >();
+    readonly #inFlightSandboxStarts = new Map<
         string,
         {
             readonly intentHash: string;
@@ -271,6 +284,7 @@ export class PeerMutationDelivery {
             });
         this.#beforeStartInitialInput = options.beforeStartInitialInput;
         this.#afterWorktreeCreate = options.afterWorktreeCreate;
+        this.#afterSandboxProvision = options.afterSandboxProvision;
         this.#beforeStopAbortTask = options.beforeStopAbortTask;
         this.#afterStopAbortTask = options.afterStopAbortTask;
     }
@@ -278,6 +292,40 @@ export class PeerMutationDelivery {
     /** Underlying transaction-bound admission state machine (for accounting/maintenance). */
     get admission(): PeerMutationAdmission {
         return this.#admission;
+    }
+
+    /** Refuse any workspace session except an exact verified own-link Gondolin peer sandbox. */
+    #assertTargetWorkspaceAllowed(
+        sessionId: number,
+        cid: ConversationId,
+        meta: {
+            readonly cwd: string;
+            readonly peerOrigin?: import("../docs.ts").PeerOrigin;
+            readonly peerSandbox?: import("../docs.ts").PeerSandboxBinding;
+        },
+        linkId: string,
+    ): void {
+        const currentCwd = this.#app.cwdOf(cid);
+        const isWorkspace =
+            this.#app.workspaceScheme(currentCwd) !== undefined ||
+            this.#app.workspaceScheme(meta.cwd) !== undefined;
+
+        if (!isWorkspace) {
+            return;
+        }
+
+        const verifiedLinkId = this.#app.verifyPeerSandboxSessionBinding(sessionId, meta, {
+            metaCwd: meta.cwd,
+            agentCwd: currentCwd,
+        });
+
+        if (verifiedLinkId !== linkId) {
+            throw new PeerProtocolError(
+                "WORKSPACE_FORBIDDEN",
+                403,
+                "Remote or sandbox workspace sessions cannot be accessed through a peer link.",
+            );
+        }
     }
 
     /**
@@ -313,8 +361,12 @@ export class PeerMutationDelivery {
             );
         }
 
+        if (request.payload.sandbox === true) {
+            return this.#startSandboxSession(caller, request);
+        }
+
         if (!request.payload.worktree) {
-            return this.#runAdmitStart(caller, request, undefined);
+            return this.#runAdmitStart(caller, request, undefined, undefined);
         }
 
         const durableKey = derivePeerOperationKey(
@@ -360,7 +412,7 @@ export class PeerMutationDelivery {
         const preflight = await this.#admission.preflightWorktreeStart(caller, request);
 
         if (preflight.kind === "existing_receipt") {
-            return this.#runAdmitStart(caller, request, undefined);
+            return this.#runAdmitStart(caller, request, undefined, undefined);
         }
 
         const safety = this.#app.peerWorktreeDestinationSafety();
@@ -377,7 +429,7 @@ export class PeerMutationDelivery {
         resolveAvailablePeerModel(this.#app, request.payload.model);
 
         const slug =
-            (request.payload.title ?? request.payload.folder)
+            (request.payload.title ?? request.payload.folder ?? "session")
                 .toLowerCase()
                 .replace(/[^a-z0-9]+/g, "-")
                 .replace(/^-+|-+$/g, "")
@@ -473,10 +525,15 @@ export class PeerMutationDelivery {
                 await this.#afterWorktreeCreate(createdWorktree);
             }
 
-            const outcome = await this.#runAdmitStart(caller, request, {
-                worktree: createdWorktree,
-                stagedName: name,
-            });
+            const outcome = await this.#runAdmitStart(
+                caller,
+                request,
+                {
+                    worktree: createdWorktree,
+                    stagedName: name,
+                },
+                undefined,
+            );
 
             // Verify whether our newly created worktree was actually attached (not bypassed by a replay).
             const sessionsSnap = await this.#app.harness.snapshot(SessionsDoc, context);
@@ -498,6 +555,131 @@ export class PeerMutationDelivery {
             }
 
             this.#activeStagedWorktreeNames.delete(name);
+        }
+    }
+
+    async #startSandboxSession(
+        caller: PeerMutationCaller,
+        request: PeerStartRequest,
+    ): Promise<PeerAdmissionOutcome<PeerStartReceiptResult>> {
+        const durableKey = derivePeerOperationKey(
+            caller.callerPeerId,
+            caller.linkId,
+            request.operationKey,
+        );
+        const intentHash = hashPeerMutationIntent(request, caller.role);
+        const flightKey = `${caller.linkId}:${durableKey}`;
+        const existingFlight = this.#inFlightSandboxStarts.get(flightKey);
+
+        if (existingFlight !== undefined) {
+            if (existingFlight.intentHash !== intentHash) {
+                throw new PeerProtocolError(
+                    "OPERATION_KEY_CONFLICT",
+                    409,
+                    "Operation key was already used with a different operation, role, target, or payload.",
+                );
+            }
+
+            await existingFlight.promise.catch(() => undefined);
+
+            return this.#startSandboxSessionInternal(caller, request);
+        }
+
+        const promise = this.#startSandboxSessionInternal(caller, request);
+
+        this.#inFlightSandboxStarts.set(flightKey, { intentHash, promise });
+
+        try {
+            return await promise;
+        } finally {
+            if (this.#inFlightSandboxStarts.get(flightKey)?.promise === promise) {
+                this.#inFlightSandboxStarts.delete(flightKey);
+            }
+        }
+    }
+
+    async #startSandboxSessionInternal(
+        caller: PeerMutationCaller,
+        request: PeerStartRequest,
+    ): Promise<PeerAdmissionOutcome<PeerStartReceiptResult>> {
+        const preflight = await this.#admission.preflightSandboxStart(caller, request);
+
+        if (preflight.kind === "existing_receipt") {
+            return this.#runAdmitStart(caller, request, undefined, undefined);
+        }
+
+        const provisioner = this.#app.peerSandboxProvisioner();
+
+        if (provisioner === undefined) {
+            throw new PeerProtocolError(
+                "SANDBOX_UNAVAILABLE",
+                503,
+                "Sandbox-only execution is unavailable because Gondolin sandboxes are not active on this server.",
+            );
+        }
+
+        const availability = await this.#app.refreshPeerSandboxAvailability();
+
+        if (!availability.available) {
+            throw new PeerProtocolError(
+                "SANDBOX_UNAVAILABLE",
+                503,
+                "Sandbox-only execution is unavailable because Gondolin sandboxes are not ready on this server.",
+            );
+        }
+
+        // Verify model is available right now before provisioning a private micro-VM sandbox.
+        resolveAvailablePeerModel(this.#app, request.payload.model);
+
+        let lease: PeerSandboxLease | undefined;
+        let attached = false;
+
+        try {
+            try {
+                lease = await provisioner.provision({
+                    linkId: caller.linkId,
+                    operationKey: preflight.durableKey,
+                });
+            } catch (error) {
+                if (error instanceof PeerProtocolError) {
+                    throw error;
+                }
+
+                throw new PeerProtocolError(
+                    "SANDBOX_UNAVAILABLE",
+                    503,
+                    "Gondolin peer sandbox could not be provisioned on this server.",
+                );
+            }
+
+            if (this.#afterSandboxProvision !== undefined) {
+                await this.#afterSandboxProvision(lease);
+            }
+
+            const outcome = await this.#runAdmitStart(caller, request, undefined, lease);
+            const sessionsSnap = await this.#app.harness.snapshot(SessionsDoc, context);
+            const targetMeta = sessionsSnap?.items[String(outcome.result.sessionId)];
+
+            if (
+                targetMeta?.peerSandbox?.sandboxId === lease.sandboxId &&
+                targetMeta.peerSandbox.linkId === caller.linkId &&
+                targetMeta.peerSandbox.operationKey === preflight.durableKey
+            ) {
+                attached = true;
+            }
+
+            return outcome;
+        } finally {
+            if (lease !== undefined && !attached && !lease.reused) {
+                await provisioner
+                    .release({
+                        sandboxId: lease.sandboxId,
+                        linkId: caller.linkId,
+                        operationKey: preflight.durableKey,
+                        reason: "start_unattached_rollback",
+                    })
+                    .catch(() => undefined);
+            }
         }
     }
 
@@ -602,14 +784,11 @@ export class PeerMutationDelivery {
         caller: PeerMutationCaller,
         request: PeerStartRequest,
         stagedWorktree: { readonly worktree: Worktree; readonly stagedName: string } | undefined,
+        stagedSandbox: PeerSandboxLease | undefined,
     ): Promise<PeerAdmissionOutcome<PeerStartReceiptResult>> {
         return this.#admission.admitStart(caller, request, {
             createSession: async (tx, ctx) => {
-                if (
-                    ctx.resolvedFolderPath === undefined ||
-                    ctx.resolvedModel === undefined ||
-                    ctx.peerOrigin === undefined
-                ) {
+                if (ctx.resolvedModel === undefined || ctx.peerOrigin === undefined) {
                     throw new PeerProtocolError(
                         "STORAGE_DAMAGED",
                         503,
@@ -617,43 +796,97 @@ export class PeerMutationDelivery {
                     );
                 }
 
-                const canonicalRepoOrDir = resolvePeerStartLocalDir(
-                    this.#app,
-                    ctx.resolvedFolderPath,
-                );
-
-                if (canonicalRepoOrDir !== ctx.resolvedFolderPath) {
-                    throw new PeerProtocolError(
-                        "FOLDER_FORBIDDEN",
-                        403,
-                        "Bound peer folder no longer resolves to its pinned real directory.",
-                    );
-                }
-
-                let sessionCwd = canonicalRepoOrDir;
+                const isSandbox = request.payload.sandbox === true;
+                let sessionCwd: string;
                 let worktreeRecord: Worktree | undefined;
+                let sandboxBinding: ReturnType<typeof createPeerSandboxBinding> | undefined;
 
-                if (request.payload.worktree) {
-                    if (stagedWorktree === undefined) {
+                if (isSandbox) {
+                    if (stagedSandbox === undefined) {
+                        throw new PeerProtocolError(
+                            "SANDBOX_UNAVAILABLE",
+                            503,
+                            "Provisioned Gondolin peer sandbox is missing for sandbox start.",
+                        );
+                    }
+
+                    if (
+                        stagedSandbox.linkId !== ctx.principal.linkId ||
+                        stagedSandbox.operationKey !== ctx.durableKey ||
+                        stagedSandbox.networkMode !== "off"
+                    ) {
+                        throw new PeerProtocolError(
+                            "WORKSPACE_FORBIDDEN",
+                            403,
+                            "Provisioned peer sandbox does not match this link and operation.",
+                        );
+                    }
+
+                    const expectedCwd = peerSandboxWorkspaceCwd(stagedSandbox.sandboxId);
+
+                    if (stagedSandbox.cwd !== expectedCwd) {
+                        throw new PeerProtocolError(
+                            "WORKSPACE_FORBIDDEN",
+                            403,
+                            "Provisioned peer sandbox workspace URI is invalid.",
+                        );
+                    }
+
+                    sessionCwd = expectedCwd;
+                    sandboxBinding = createPeerSandboxBinding({
+                        sandboxId: stagedSandbox.sandboxId,
+                        linkId: ctx.principal.linkId,
+                        operationKey: ctx.durableKey,
+                    });
+                } else {
+                    if (ctx.resolvedFolderPath === undefined) {
                         throw new PeerProtocolError(
                             "STORAGE_DAMAGED",
                             503,
-                            "Staged git worktree is missing for worktree start.",
+                            "Start admission context is incomplete.",
                         );
                     }
 
-                    const wt = stagedWorktree.worktree;
+                    const canonicalRepoOrDir = resolvePeerStartLocalDir(
+                        this.#app,
+                        ctx.resolvedFolderPath,
+                    );
 
-                    if (wt.source !== canonicalRepoOrDir || !isSafePeerWorktreeBranch(wt.branch)) {
+                    if (canonicalRepoOrDir !== ctx.resolvedFolderPath) {
                         throw new PeerProtocolError(
                             "FOLDER_FORBIDDEN",
                             403,
-                            "Staged git worktree does not match the pinned repository root.",
+                            "Bound peer folder no longer resolves to its pinned real directory.",
                         );
                     }
 
-                    sessionCwd = this.#app.verifyPeerWorktreeFolder(wt);
-                    worktreeRecord = wt;
+                    sessionCwd = canonicalRepoOrDir;
+
+                    if (request.payload.worktree) {
+                        if (stagedWorktree === undefined) {
+                            throw new PeerProtocolError(
+                                "STORAGE_DAMAGED",
+                                503,
+                                "Staged git worktree is missing for worktree start.",
+                            );
+                        }
+
+                        const wt = stagedWorktree.worktree;
+
+                        if (
+                            wt.source !== canonicalRepoOrDir ||
+                            !isSafePeerWorktreeBranch(wt.branch)
+                        ) {
+                            throw new PeerProtocolError(
+                                "FOLDER_FORBIDDEN",
+                                403,
+                                "Staged git worktree does not match the pinned repository root.",
+                            );
+                        }
+
+                        sessionCwd = this.#app.verifyPeerWorktreeFolder(wt);
+                        worktreeRecord = wt;
+                    }
                 }
 
                 const model = resolveAvailablePeerModel(this.#app, ctx.resolvedModel);
@@ -681,6 +914,7 @@ export class PeerMutationDelivery {
                     updatedAt: ctx.effectiveNowMs,
                     createdBy: ctx.effectivePayer,
                     peerOrigin: { ...ctx.peerOrigin },
+                    ...(sandboxBinding === undefined ? {} : { peerSandbox: { ...sandboxBinding } }),
                     ...(title === undefined || title === "" ? {} : { title }),
                     ...(worktreeRecord === undefined ? {} : { worktree: worktreeRecord }),
                 };
@@ -723,7 +957,7 @@ export class PeerMutationDelivery {
                     role: ctx.role,
                     durableKey: ctx.durableKey,
                     initialRequestId,
-                    folderLabel: request.payload.folder,
+                    folderLabel: isSandbox ? "" : request.payload.folder!,
                     canonicalCwd: sessionCwd,
                     model: ctx.resolvedModel,
                     content: formatted,
@@ -735,10 +969,45 @@ export class PeerMutationDelivery {
                               worktreeBranch: worktreeRecord.branch,
                               worktreeSource: worktreeRecord.source,
                           }),
+                    ...(sandboxBinding === undefined
+                        ? {}
+                        : {
+                              sandbox: true,
+                              sandboxId: sandboxBinding.sandboxId,
+                          }),
                 };
 
                 return { sessionId: Number(created.id), initialRequestId };
             },
+            afterCommit1:
+                request.payload.sandbox === true
+                    ? async (sessionId) => {
+                          const provisioner = this.#app.peerSandboxProvisioner();
+
+                          if (provisioner === undefined) {
+                              return;
+                          }
+
+                          const sessionsSnap = await this.#app.harness.snapshot(
+                              SessionsDoc,
+                              context,
+                          );
+                          const meta = sessionsSnap?.items[String(sessionId)];
+
+                          if (
+                              meta?.peerSandbox !== undefined &&
+                              meta.peerOrigin?.linkId === caller.linkId &&
+                              meta.peerSandbox.linkId === caller.linkId
+                          ) {
+                              provisioner.bindSession({
+                                  sandboxId: meta.peerSandbox.sandboxId,
+                                  linkId: caller.linkId,
+                                  operationKey: meta.peerSandbox.operationKey,
+                                  sessionId,
+                              });
+                          }
+                      }
+                    : undefined,
             admitInitialInput: async (tx, ctx) => {
                 if (this.#beforeStartInitialInput !== undefined) {
                     await this.#beforeStartInitialInput(ctx.sessionId);
@@ -746,8 +1015,11 @@ export class PeerMutationDelivery {
 
                 const inputDoc = await tx.doc(PeerStartInputDoc, ctx.conversation.id);
                 const workItem = inputDoc.pending;
+                const isSandboxItem = workItem?.sandbox === true;
                 const expectedCwd =
-                    workItem?.worktree === true ? workItem.canonicalCwd : ctx.resolvedFolderPath;
+                    isSandboxItem || workItem?.worktree === true
+                        ? workItem.canonicalCwd
+                        : ctx.resolvedFolderPath;
 
                 if (
                     workItem === undefined ||
@@ -755,6 +1027,7 @@ export class PeerMutationDelivery {
                     workItem.durableKey !== ctx.durableKey ||
                     workItem.initialRequestId !== ctx.initialRequestId ||
                     workItem.canonicalCwd !== expectedCwd ||
+                    isSandboxItem !== (ctx.sandboxMode === true) ||
                     (workItem.worktree === true &&
                         workItem.worktreeSource !== ctx.resolvedFolderPath)
                 ) {
@@ -820,6 +1093,7 @@ export class PeerMutationDelivery {
                     sessionId: ctx.sessionId,
                     submissionId: String(submissionId),
                     ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
+                    ...(isSandboxItem ? { sandboxed: true } : {}),
                 };
             },
         });
@@ -900,13 +1174,7 @@ export class PeerMutationDelivery {
                 throw new PeerProtocolError("SESSION_NOT_FOUND", 404, "Session not found.");
             }
 
-            if (this.#app.workspaceScheme(this.#app.cwdOf(cid)) !== undefined) {
-                throw new PeerProtocolError(
-                    "WORKSPACE_FORBIDDEN",
-                    403,
-                    "Remote or sandbox workspace sessions cannot be accessed through a peer link.",
-                );
-            }
+            this.#assertTargetWorkspaceAllowed(request.sessionId, cid, meta, ctx.principal.linkId);
 
             const requestId = peerRequest(
                 ctx.principal.linkId,
@@ -1038,13 +1306,12 @@ export class PeerMutationDelivery {
                     throw new PeerProtocolError("SESSION_NOT_FOUND", 404, "Session not found.");
                 }
 
-                if (this.#app.workspaceScheme(this.#app.cwdOf(cid)) !== undefined) {
-                    throw new PeerProtocolError(
-                        "WORKSPACE_FORBIDDEN",
-                        403,
-                        "Remote or sandbox workspace sessions cannot be accessed through a peer link.",
-                    );
-                }
+                this.#assertTargetWorkspaceAllowed(
+                    request.sessionId,
+                    cid,
+                    meta,
+                    ctx.principal.linkId,
+                );
 
                 // Every table read comes before the commit's first table write.
                 const live = await tx.doc(LiveDoc, cid);
@@ -1269,7 +1536,7 @@ export class PeerMutationDelivery {
         const request: PeerArchiveRequest = validated;
         const cid = request.sessionId as unknown as ConversationId;
 
-        return this.#admission.admit(caller, request, async (tx) => {
+        return this.#admission.admit(caller, request, async (tx, ctx) => {
             const sessions = await tx.doc(SessionsDoc);
             const meta = sessions.items[String(request.sessionId)];
 
@@ -1277,13 +1544,7 @@ export class PeerMutationDelivery {
                 throw new PeerProtocolError("SESSION_NOT_FOUND", 404, "Session not found.");
             }
 
-            if (this.#app.workspaceScheme(this.#app.cwdOf(cid)) !== undefined) {
-                throw new PeerProtocolError(
-                    "WORKSPACE_FORBIDDEN",
-                    403,
-                    "Remote or sandbox workspace sessions cannot be accessed through a peer link.",
-                );
-            }
+            this.#assertTargetWorkspaceAllowed(request.sessionId, cid, meta, ctx.principal.linkId);
 
             meta.archived = request.payload.archived;
 
@@ -1390,7 +1651,7 @@ export class PeerMutationDelivery {
         return cleaned;
     }
 
-    /** Recover pending stops first, then pending starts, then sweep orphaned staged worktrees. */
+    /** Recover pending stops first, then pending starts, then sweep orphaned worktrees and sandboxes. */
     async recoverPendingMutations(
         linkId?: string,
         options: {
@@ -1398,11 +1659,27 @@ export class PeerMutationDelivery {
             readonly repairOrExpireOnly?: boolean;
         } = {},
     ): Promise<PeerPendingMutationRecoveryReport> {
+        // Reconcile peer sandboxes first so any crashed-after-Commit-1 sandbox session is bound before start recovery.
+        const sandboxBefore = await this.#app.reconcileOrphanPeerSandboxes().catch(() => ({
+            cleaned: 0,
+            retained: 0,
+            failed: 0,
+        }));
         const stops = await this.recoverPendingStops(linkId, options);
         const starts = await this.recoverPendingStarts(linkId, options);
         const orphanWorktreesCleaned = await this.cleanupOrphanPeerWorktrees(linkId);
+        const sandboxAfter = await this.#app.reconcileOrphanPeerSandboxes().catch(() => ({
+            cleaned: 0,
+            retained: 0,
+            failed: 0,
+        }));
 
-        return Object.freeze({ stops, starts, orphanWorktreesCleaned });
+        return Object.freeze({
+            stops,
+            starts,
+            orphanWorktreesCleaned,
+            orphanSandboxesCleaned: sandboxBefore.cleaned + sandboxAfter.cleaned,
+        });
     }
 
     /**

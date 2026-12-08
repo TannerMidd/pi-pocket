@@ -1406,10 +1406,30 @@ export class PeerAgentSessionsService {
 
         const worktree = request.worktree === true;
         const link = resolveOutgoingPeerMachine(this.#app, request.on);
+        const sandboxOnly = link.ceiling.sandboxOnly === true;
         const message = validateAgentMessageText(request.message, "Start message");
         const title = validateOptionalStartTitle(request.title);
         const thinking = validateOptionalThinking(request.thinking);
-        const folder = resolveStartFolderLabel(request.folder, link);
+
+        if (sandboxOnly) {
+            if (request.folder !== undefined) {
+                throw new PeerProtocolError(
+                    "FOLDER_FORBIDDEN",
+                    403,
+                    "Sandbox-only peer links do not allow host folder selections.",
+                );
+            }
+
+            if (worktree) {
+                throw new PeerProtocolError(
+                    "FOLDER_FORBIDDEN",
+                    403,
+                    "Sandbox-only peer links do not allow host git worktrees.",
+                );
+            }
+        }
+
+        const folder = sandboxOnly ? "sandbox" : resolveStartFolderLabel(request.folder, link);
         const model = await resolveStartModelSpec(
             this.#app,
             sourceConversationId,
@@ -1595,12 +1615,11 @@ export class PeerAgentSessionsService {
                 preGrant.linkId,
                 {
                     operationKey: reserved.operationKey,
-                    folder,
+                    ...(sandboxOnly ? { sandbox: true as const } : { folder, worktree }),
                     model,
                     message,
                     ...(title === undefined ? {} : { title }),
                     ...(thinking === undefined ? {} : { thinking }),
-                    worktree,
                 },
                 { signal: request.signal },
             );

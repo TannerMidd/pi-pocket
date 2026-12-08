@@ -75,6 +75,8 @@ export function createPocketHost(
             internal.registerModelProvider(provider, config),
         registerWorkspaceProvider: (scheme, provider) =>
             app.registerWorkspaceProvider(scheme, provider),
+        registerPeerSandboxProvisioner: (provisioner) =>
+            app.registerPeerSandboxProvisioner(provisioner),
         describeWorkspace: (cwd) => app.describeWorkspace(cwd),
         closing: () => app.closing,
         shapeModelRequests: (shape) => {

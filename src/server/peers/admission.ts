@@ -40,6 +40,7 @@ import {
     type PeerOrigin,
     type PeerPendingRecovery,
     PeerQueueDoc,
+    type PeerSandboxBinding,
     type PeerStagedWorktree,
     PeerStartInputDoc,
     type PeerStartReceiptResult,
@@ -78,6 +79,7 @@ import {
     createPeerPrincipal,
     evaluatePeerIncomingOperationAccess,
     hasPeerScope,
+    isForbiddenPeerWorkspace,
     isPeerPrincipalId,
     isSafePeerWorktreeBranch,
     peerPrincipalId,
@@ -146,7 +148,8 @@ export interface PeerAdmissionTxContext {
 
 /** Verified transactional context passed into Commit 2 of `admitStart` (`admitInitialInput`). */
 export interface PeerStartCompleteTxContext extends PeerAdmissionTxContext {
-    readonly resolvedFolderPath: string;
+    readonly resolvedFolderPath?: string;
+    readonly sandboxMode?: boolean;
     readonly resolvedModel: string;
     readonly peerOrigin: PeerOrigin;
     readonly sessionId: number;
@@ -273,15 +276,26 @@ async function readTransactionalSessionSubject(
     tx: Tx,
     sessionId: number,
     sessionsItems: Readonly<
-        Record<string, { cwd?: string; pip?: string; peerOrigin?: PeerOrigin; worktree?: Worktree }>
+        Record<
+            string,
+            {
+                cwd?: string;
+                pip?: string;
+                peerOrigin?: PeerOrigin;
+                peerSandbox?: PeerSandboxBinding;
+                worktree?: Worktree;
+            }
+        >
     >,
     deletedItems: Readonly<Record<string, { conversations: readonly number[] }>>,
+    options: { readonly allowProvisioning?: boolean } = {},
 ): Promise<{
     readonly subject: PeerSessionSubject;
     readonly agentModel: { readonly provider: string; readonly modelId: string } | undefined;
     readonly metaCwd: string;
     readonly agentCwd: string;
     readonly metaWorktree: Worktree | undefined;
+    readonly metaPeerSandbox: PeerSandboxBinding | undefined;
 }> {
     const sidStr = String(sessionId);
     const cid = sessionId as unknown as ConversationId;
@@ -313,6 +327,22 @@ async function readTransactionalSessionSubject(
         appSubject.isWorkspace ||
         (metaCwd !== "" && app.workspaceScheme(metaCwd) !== undefined) ||
         (agentCwd !== "" && app.workspaceScheme(agentCwd) !== undefined);
+    const peerSandboxLinkId =
+        isWorkspace && !removed && !isSubagentOrInternal && !isPip && meta !== undefined
+            ? app.verifyPeerSandboxSessionBinding(
+                  sessionId,
+                  {
+                      cwd: metaCwd,
+                      peerOrigin: meta.peerOrigin,
+                      peerSandbox: meta.peerSandbox,
+                  },
+                  {
+                      metaCwd,
+                      agentCwd,
+                      allowProvisioning: options.allowProvisioning === true,
+                  },
+              )
+            : undefined;
 
     return {
         subject: Object.freeze({
@@ -323,11 +353,13 @@ async function readTransactionalSessionSubject(
             isPip,
             isWorkspace,
             peerOrigin: meta?.peerOrigin,
+            ...(peerSandboxLinkId === undefined ? {} : { peerSandboxLinkId }),
         }),
         agentModel,
         metaCwd,
         agentCwd,
         metaWorktree: meta?.worktree,
+        metaPeerSandbox: meta?.peerSandbox,
     };
 }
 
@@ -690,6 +722,120 @@ export class PeerMutationAdmission {
         return resolved;
     }
 
+    /**
+     * Enforce B-selected sandbox-only vs normal start mode against `principal.ceiling`.
+     * Never falls back to host execution on a `sandboxOnly: true` link and never allows A to
+     * opt into sandbox execution on a normal link.
+     */
+    #assertStartExecutionModeSync(principal: PeerPrincipal, request: PeerStartRequest): void {
+        if (principal.ceiling.sandboxOnly === true) {
+            if (request.payload.sandbox !== true) {
+                fail(
+                    "CAPABILITY_REQUIRED",
+                    403,
+                    "Sandbox-only peer links require sandbox: true on start requests.",
+                );
+            }
+
+            if (request.payload.folder !== undefined || request.payload.worktree === true) {
+                fail(
+                    "FOLDER_FORBIDDEN",
+                    403,
+                    "Sandbox-only peer links do not allow host folders or git worktrees.",
+                );
+            }
+
+            if (this.#app.peerSandboxProvisioner() === undefined) {
+                fail(
+                    "SANDBOX_UNAVAILABLE",
+                    503,
+                    "Sandbox-only execution is unavailable because Gondolin sandboxes are not active on this server.",
+                );
+            }
+
+            return;
+        }
+
+        if (request.payload.sandbox === true) {
+            fail(
+                "WORKSPACE_FORBIDDEN",
+                403,
+                "Sandbox execution is only permitted on sandbox-only peer links.",
+            );
+        }
+    }
+
+    #assertCanonicalStartSandboxSync(
+        principal: PeerPrincipal,
+        sessionId: number,
+        durableKey: string,
+        metaCwd: string,
+        agentCwd: string,
+        metaPeerSandbox: PeerSandboxBinding | undefined,
+        expectedCanonicalCwd?: string,
+        expectedSandboxId?: string,
+        allowProvisioning = false,
+    ): void {
+        if (principal.ceiling.sandboxOnly !== true) {
+            fail(
+                "WORKSPACE_FORBIDDEN",
+                403,
+                "Sandbox execution is only permitted on sandbox-only peer links.",
+            );
+        }
+
+        if (
+            metaPeerSandbox === undefined ||
+            metaPeerSandbox.kind !== "gondolin" ||
+            metaPeerSandbox.networkMode !== "off" ||
+            metaPeerSandbox.linkId !== principal.linkId ||
+            metaPeerSandbox.operationKey !== durableKey ||
+            (expectedSandboxId !== undefined && metaPeerSandbox.sandboxId !== expectedSandboxId)
+        ) {
+            fail(
+                "WORKSPACE_FORBIDDEN",
+                403,
+                "Start session sandbox binding does not match this peer link and operation.",
+            );
+        }
+
+        const expectedCwd = `gondolin://${metaPeerSandbox.sandboxId}/workspace`;
+
+        if (
+            metaCwd !== expectedCwd ||
+            agentCwd !== expectedCwd ||
+            (expectedCanonicalCwd !== undefined && expectedCanonicalCwd !== expectedCwd)
+        ) {
+            fail(
+                "WORKSPACE_FORBIDDEN",
+                403,
+                "Start session directory no longer matches its bound private sandbox.",
+            );
+        }
+
+        const verifiedLinkId = this.#app.verifyPeerSandboxSessionBinding(
+            sessionId,
+            {
+                cwd: metaCwd,
+                peerOrigin: createPeerOrigin(principal.linkId),
+                peerSandbox: metaPeerSandbox,
+            },
+            {
+                metaCwd,
+                agentCwd,
+                allowProvisioning,
+            },
+        );
+
+        if (verifiedLinkId !== principal.linkId) {
+            fail(
+                "SANDBOX_UNAVAILABLE",
+                503,
+                "Bound Gondolin peer sandbox is no longer active or verified on this server.",
+            );
+        }
+    }
+
     #assertCanonicalStartCwdSync(
         resolvedFolderPath: string,
         metaCwd: string,
@@ -806,10 +952,14 @@ export class PeerMutationAdmission {
 
         if (!isReplay) {
             if (request.op === "start") {
-                if (request.payload.worktree) {
-                    this.#resolveAllowedWorktreeRepoRootSync(principal, request.payload.folder);
+                this.#assertStartExecutionModeSync(principal, request);
+
+                if (request.payload.sandbox === true) {
+                    // Sandbox binding verified against live Gondolin provisioner; no host folder.
+                } else if (request.payload.worktree) {
+                    this.#resolveAllowedWorktreeRepoRootSync(principal, request.payload.folder!);
                 } else {
-                    this.#resolveAllowedStartFolderSync(principal, request.payload.folder);
+                    this.#resolveAllowedStartFolderSync(principal, request.payload.folder!);
                 }
 
                 assertPeerModelAllowed(
@@ -929,13 +1079,31 @@ export class PeerMutationAdmission {
 
                 assertPeerSessionAccess(prepared.principal, staged.subject);
                 assertOwnPeerOrigin(prepared.principal, staged.subject);
-                this.#assertCanonicalStartCwdSync(
-                    prepared.txContext.resolvedFolderPath!,
-                    staged.metaCwd,
-                    staged.agentCwd,
-                    undefined,
-                    request.payload.worktree ? { metaWorktree: staged.metaWorktree } : undefined,
-                );
+
+                if (request.payload.sandbox === true) {
+                    this.#assertCanonicalStartSandboxSync(
+                        prepared.principal,
+                        validated.sessionId,
+                        durableKey,
+                        staged.metaCwd,
+                        staged.agentCwd,
+                        staged.metaPeerSandbox,
+                        undefined,
+                        undefined,
+                        true,
+                    );
+                } else {
+                    this.#assertCanonicalStartCwdSync(
+                        prepared.txContext.resolvedFolderPath!,
+                        staged.metaCwd,
+                        staged.agentCwd,
+                        undefined,
+                        request.payload.worktree
+                            ? { metaWorktree: staged.metaWorktree }
+                            : undefined,
+                    );
+                }
+
                 targetSubject = staged.subject;
             }
 
@@ -997,6 +1165,11 @@ export class PeerMutationAdmission {
             ) =>
                 | Promise<{ readonly sessionId: number; readonly initialRequestId: string }>
                 | { readonly sessionId: number; readonly initialRequestId: string };
+            /** Optional hook invoked right after Commit 1 succeeds and before Commit 2 starts. */
+            readonly afterCommit1?: (
+                sessionId: number,
+                isRecovery: boolean,
+            ) => Promise<void> | void;
             readonly admitInitialInput: (
                 tx: Tx,
                 ctx: PeerStartCompleteTxContext,
@@ -1095,17 +1268,33 @@ export class PeerMutationAdmission {
                 pending.sessionId,
                 sessionsDoc.items,
                 deletedDoc.items,
+                { allowProvisioning: request.payload.sandbox === true },
             );
 
             assertPeerSessionAccess(prepared.principal, staged.subject);
             assertOwnPeerOrigin(prepared.principal, staged.subject);
-            this.#assertCanonicalStartCwdSync(
-                prepared.txContext.resolvedFolderPath!,
-                staged.metaCwd,
-                staged.agentCwd,
-                undefined,
-                request.payload.worktree ? { metaWorktree: staged.metaWorktree } : undefined,
-            );
+
+            if (request.payload.sandbox === true) {
+                this.#assertCanonicalStartSandboxSync(
+                    prepared.principal,
+                    pending.sessionId,
+                    durableKey,
+                    staged.metaCwd,
+                    staged.agentCwd,
+                    staged.metaPeerSandbox,
+                    undefined,
+                    undefined,
+                    true,
+                );
+            } else {
+                this.#assertCanonicalStartCwdSync(
+                    prepared.txContext.resolvedFolderPath!,
+                    staged.metaCwd,
+                    staged.agentCwd,
+                    undefined,
+                    request.payload.worktree ? { metaWorktree: staged.metaWorktree } : undefined,
+                );
+            }
 
             await this.#finalizeInTx(
                 tx,
@@ -1148,6 +1337,10 @@ export class PeerMutationAdmission {
                 principal: postPrincipal,
                 effectiveNowMs: commit1.effectiveNowMs,
             };
+        }
+
+        if (handlers.afterCommit1 !== undefined) {
+            await handlers.afterCommit1(commit1.sessionId, commit1.isRecovery);
         }
 
         const conversation = await this.#app.harness.conversation(
@@ -1278,7 +1471,7 @@ export class PeerMutationAdmission {
 
         const repoRoot = this.#resolveAllowedWorktreeRepoRootSync(
             principal,
-            request.payload.folder,
+            request.payload.folder!,
         );
 
         assertPeerModelAllowed(principal.ceiling, request.payload.model, this.#availableModelIds());
@@ -1335,6 +1528,155 @@ export class PeerMutationAdmission {
             durableKey,
             intentHash,
             repoRoot,
+            principal,
+            effectiveNowMs,
+        };
+    }
+
+    /**
+     * Read-only pre-flight before provisioning a B-internal Gondolin sandbox for a `sandboxOnly`
+     * peer start:
+     * - Detects any existing receipt so retries/recoveries NEVER leak a duplicate micro-VM.
+     * - Enforces live authority, `ceiling.sandboxOnly === true`, `request.payload.sandbox === true`,
+     *   active Gondolin provisioner, model ceiling, key window, spend cap, hourly start rate, and
+     *   receipt capacity BEFORE provisioning.
+     */
+    async preflightSandboxStart(
+        caller: PeerMutationCaller,
+        rawRequest: PeerStartRequest,
+    ): Promise<
+        | {
+              readonly kind: "existing_receipt";
+              readonly durableKey: string;
+              readonly intentHash: string;
+          }
+        | {
+              readonly kind: "fresh";
+              readonly durableKey: string;
+              readonly intentHash: string;
+              readonly principal: PeerPrincipal;
+              readonly effectiveNowMs: number;
+          }
+    > {
+        const validatedCaller = this.#validateCallerPreTx(caller);
+        const validated = validatePeerMutationRequest(rawRequest);
+
+        if (validated.op !== "start" || validated.payload.sandbox !== true) {
+            fail(
+                "INVALID_INPUT",
+                400,
+                "preflightSandboxStart only accepts sandbox start requests.",
+            );
+        }
+
+        const request: PeerStartRequest = validated;
+        const parsedKey = parsePeerOperationKey(request.operationKey);
+        const durableKey = derivePeerOperationKey(
+            validatedCaller.callerPeerId,
+            validatedCaller.linkId,
+            parsedKey.token,
+        );
+        const intentHash = hashPeerMutationIntent(request, validatedCaller.role);
+        const principal = this.#verifyLiveAuthoritySync(validatedCaller, "start");
+
+        this.#assertStartExecutionModeSync(principal, request);
+
+        const doc = await this.#app.harness.snapshot(PeerAdmissionDoc, context);
+        const effectiveNowMs = Math.max(
+            doc?.monotoneNowMs ?? 0,
+            assertSafeNonNegativeInt(this.#clock.now(), "Timestamp"),
+        );
+        const existingLinkState =
+            doc !== undefined && Object.hasOwn(doc.links, validatedCaller.linkId)
+                ? doc.links[validatedCaller.linkId]
+                : undefined;
+        const existingReceipt =
+            existingLinkState === undefined
+                ? undefined
+                : Object.hasOwn(existingLinkState.receipts, durableKey)
+                  ? existingLinkState.receipts[durableKey]
+                  : Object.hasOwn(existingLinkState.stopReceipts, durableKey)
+                    ? existingLinkState.stopReceipts[durableKey]
+                    : undefined;
+
+        if (existingReceipt !== undefined) {
+            return { kind: "existing_receipt", durableKey, intentHash };
+        }
+
+        if (parsedKey.issuedAtMs > effectiveNowMs + this.#futureSkewMs) {
+            fail("CLOCK_SKEW", 401, "Operation key timestamp is too far in the future.");
+        }
+
+        const minIssuedAtMs = existingLinkState?.minIssuedAtMs ?? 0;
+
+        if (
+            isKeyRetired(
+                parsedKey.issuedAtMs,
+                effectiveNowMs,
+                minIssuedAtMs,
+                this.#operationKeyWindowMs,
+            )
+        ) {
+            fail(
+                "OPERATION_KEY_EXPIRED",
+                409,
+                "Operation key is retired or outside the allowed server time window.",
+            );
+        }
+
+        assertPeerModelAllowed(principal.ceiling, request.payload.model, this.#availableModelIds());
+
+        if (principal.ceiling.maxSpendUsd !== null) {
+            const spendDoc = await this.#app.harness.snapshot(SpendDoc, context);
+            const peerSpentUsd =
+                spendDoc === undefined
+                    ? 0
+                    : this.#app.spend.effectivePersonSpentInTx(spendDoc, principal.id);
+
+            if (!Number.isFinite(peerSpentUsd) || peerSpentUsd < 0) {
+                fail("STORAGE_DAMAGED", 503, "Peer spend accounting state is invalid.");
+            }
+
+            if (peerSpentUsd >= principal.ceiling.maxSpendUsd) {
+                fail("SPEND_LIMIT_EXCEEDED", 409, "Peer link has reached its spend limit.");
+            }
+        }
+
+        if (existingLinkState !== undefined) {
+            const recentStarts = pruneSlidingHour(
+                existingLinkState.startTimestampsMs,
+                effectiveNowMs,
+            );
+
+            if (recentStarts.length >= principal.ceiling.maxStartsPerHour) {
+                fail("RATE_LIMITED", 429, "Peer link exceeded its hourly session start limit.");
+            }
+
+            let activeReceiptCount = 0;
+
+            for (const receipt of Object.values(existingLinkState.receipts)) {
+                if (
+                    receipt.status === "pending" ||
+                    !isKeyRetired(
+                        receipt.issuedAtMs,
+                        effectiveNowMs,
+                        minIssuedAtMs,
+                        this.#operationKeyWindowMs,
+                    )
+                ) {
+                    activeReceiptCount += 1;
+                }
+            }
+
+            if (activeReceiptCount >= this.#maxReceiptsPerLink) {
+                fail("RECEIPT_CAPACITY", 503, "Peer operation receipt store is at capacity.");
+            }
+        }
+
+        return {
+            kind: "fresh",
+            durableKey,
+            intentHash,
             principal,
             effectiveNowMs,
         };
@@ -2048,12 +2390,15 @@ export class PeerMutationAdmission {
         }
 
         const sessionsDoc = await tx.doc(SessionsDoc);
-        const branch = sessionsDoc.items[String(pending.sessionId)]?.worktree?.branch;
+        const sessionMeta = sessionsDoc.items[String(pending.sessionId)];
+        const branch = sessionMeta?.worktree?.branch;
+        const sandboxed = sessionMeta?.peerSandbox !== undefined;
         const repaired: PeerStartReceiptResult = {
             op: "start",
             sessionId: pending.sessionId,
             submissionId: String(existingSubmission.id),
             ...(isSafePeerWorktreeBranch(branch) ? { worktreeBranch: branch } : {}),
+            ...(sandboxed && !isSafePeerWorktreeBranch(branch) ? { sandboxed: true } : {}),
         };
 
         receipt.status = "completed";
@@ -2184,7 +2529,7 @@ export class PeerMutationAdmission {
 
         // Deferred first-input path: recheck ALL live guards JUST before calling admitInitialInput.
         let principal: PeerPrincipal;
-        let resolvedFolderPath: string;
+        let resolvedFolderPath: string | undefined = undefined;
         let targetSubject: PeerSessionSubject;
 
         try {
@@ -2222,22 +2567,31 @@ export class PeerMutationAdmission {
                 );
             }
 
-            resolvedFolderPath = request.payload.worktree
-                ? this.#resolveAllowedWorktreeRepoRootSync(principal, request.payload.folder)
-                : this.#resolveAllowedStartFolderSync(principal, request.payload.folder);
+            this.#assertStartExecutionModeSync(principal, request);
+
+            if (request.payload.sandbox !== true) {
+                resolvedFolderPath = request.payload.worktree
+                    ? this.#resolveAllowedWorktreeRepoRootSync(principal, request.payload.folder!)
+                    : this.#resolveAllowedStartFolderSync(principal, request.payload.folder!);
+            }
+
             const startInput = (
                 await tx.doc(PeerStartInputDoc, pending.sessionId as unknown as ConversationId)
             ).pending;
 
             if (startInput !== undefined) {
+                const expectedFolderLabel =
+                    request.payload.sandbox === true ? "" : request.payload.folder!;
+
                 if (
                     startInput.linkId !== caller.linkId ||
                     !peerIdsEqual(startInput.callerPeerId as PeerId, caller.callerPeerId) ||
                     startInput.durableKey !== durableKey ||
                     startInput.initialRequestId !== pending.initialRequestId ||
-                    startInput.folderLabel !== request.payload.folder ||
+                    startInput.folderLabel !== expectedFolderLabel ||
                     startInput.model !== request.payload.model ||
-                    (startInput.worktree === true) !== request.payload.worktree
+                    (startInput.worktree === true) !== request.payload.worktree ||
+                    (startInput.sandbox === true) !== (request.payload.sandbox === true)
                 ) {
                     fail(
                         "FOLDER_FORBIDDEN",
@@ -2247,19 +2601,34 @@ export class PeerMutationAdmission {
                 }
             }
 
-            this.#assertCanonicalStartCwdSync(
-                resolvedFolderPath,
-                target.metaCwd,
-                target.agentCwd,
-                startInput?.canonicalCwd,
-                request.payload.worktree
-                    ? {
-                          metaWorktree: target.metaWorktree,
-                          expectedBranch: startInput?.worktreeBranch,
-                          expectedSource: startInput?.worktreeSource,
-                      }
-                    : undefined,
-            );
+            if (request.payload.sandbox === true) {
+                this.#assertCanonicalStartSandboxSync(
+                    principal,
+                    pending.sessionId,
+                    durableKey,
+                    target.metaCwd,
+                    target.agentCwd,
+                    target.metaPeerSandbox,
+                    startInput?.canonicalCwd,
+                    startInput?.sandboxId,
+                    false,
+                );
+            } else {
+                this.#assertCanonicalStartCwdSync(
+                    resolvedFolderPath!,
+                    target.metaCwd,
+                    target.agentCwd,
+                    startInput?.canonicalCwd,
+                    request.payload.worktree
+                        ? {
+                              metaWorktree: target.metaWorktree,
+                              expectedBranch: startInput?.worktreeBranch,
+                              expectedSource: startInput?.worktreeSource,
+                          }
+                        : undefined,
+                );
+            }
+
             assertPeerModelAllowed(
                 principal.ceiling,
                 request.payload.model,
@@ -2307,7 +2676,8 @@ export class PeerMutationAdmission {
             effectiveNowMs,
             durableKey,
             intentHash,
-            resolvedFolderPath,
+            ...(resolvedFolderPath === undefined ? {} : { resolvedFolderPath }),
+            ...(request.payload.sandbox === true ? { sandboxMode: true } : {}),
             resolvedModel: request.payload.model,
             peerOrigin: createPeerOrigin(caller.linkId),
             sessionId: pending.sessionId,
@@ -2727,9 +3097,14 @@ export class PeerMutationAdmission {
         let peerOrigin: PeerOrigin | undefined;
 
         if (request.op === "start") {
-            resolvedFolderPath = request.payload.worktree
-                ? this.#resolveAllowedWorktreeRepoRootSync(principal, request.payload.folder)
-                : this.#resolveAllowedStartFolderSync(principal, request.payload.folder);
+            this.#assertStartExecutionModeSync(principal, request);
+
+            if (request.payload.sandbox !== true) {
+                resolvedFolderPath = request.payload.worktree
+                    ? this.#resolveAllowedWorktreeRepoRootSync(principal, request.payload.folder!)
+                    : this.#resolveAllowedStartFolderSync(principal, request.payload.folder!);
+            }
+
             assertPeerModelAllowed(
                 principal.ceiling,
                 request.payload.model,
@@ -3070,7 +3445,7 @@ export class PeerMutationAdmission {
                         target.subject.removed ||
                         target.subject.isSubagentOrInternal ||
                         target.subject.isPip ||
-                        target.subject.isWorkspace ||
+                        isForbiddenPeerWorkspace(target.subject, entryLinkId) ||
                         target.subject.peerOrigin?.linkId !== entryLinkId ||
                         target.subject.peerOrigin?.principalId !== linkState.principalId;
                     const pendingRole: PeerCallerRole = receipt.role ?? "person";
@@ -3125,7 +3500,7 @@ export class PeerMutationAdmission {
                         target.subject.removed ||
                         target.subject.isSubagentOrInternal ||
                         target.subject.isPip ||
-                        target.subject.isWorkspace ||
+                        isForbiddenPeerWorkspace(target.subject, entryLinkId) ||
                         (target.subject.peerOrigin !== undefined &&
                             target.subject.peerOrigin.linkId !== entryLinkId) ||
                         (livePrincipal !== undefined &&
@@ -3384,7 +3759,7 @@ export class PeerMutationAdmission {
                 target.subject.removed ||
                 target.subject.isSubagentOrInternal ||
                 target.subject.isPip ||
-                target.subject.isWorkspace ||
+                isForbiddenPeerWorkspace(target.subject, linkId) ||
                 target.subject.peerOrigin?.linkId !== linkId ||
                 target.subject.peerOrigin?.principalId !== linkState.principalId;
 
@@ -3423,7 +3798,11 @@ export class PeerMutationAdmission {
                 workItem.initialRequestId !== pending.initialRequestId ||
                 typeof workItem.callerPeerId !== "string" ||
                 typeof workItem.folderLabel !== "string" ||
-                workItem.folderLabel.length === 0 ||
+                (workItem.sandbox !== true && workItem.folderLabel.length === 0) ||
+                (workItem.sandbox === true &&
+                    (workItem.folderLabel.length !== 0 ||
+                        typeof workItem.sandboxId !== "string" ||
+                        workItem.sandboxId.length === 0)) ||
                 typeof workItem.canonicalCwd !== "string" ||
                 workItem.canonicalCwd.length === 0 ||
                 typeof workItem.model !== "string" ||
@@ -3481,24 +3860,42 @@ export class PeerMutationAdmission {
                     );
                 }
 
-                const resolvedFolderPath =
-                    workItem.worktree === true
-                        ? this.#resolveAllowedWorktreeRepoRootSync(principal, workItem.folderLabel)
-                        : this.#resolveAllowedStartFolderSync(principal, workItem.folderLabel);
+                if (workItem.sandbox === true) {
+                    this.#assertCanonicalStartSandboxSync(
+                        principal,
+                        pending.sessionId,
+                        durableKey,
+                        target.metaCwd,
+                        target.agentCwd,
+                        target.metaPeerSandbox,
+                        workItem.canonicalCwd,
+                        workItem.sandboxId,
+                        false,
+                    );
+                } else {
+                    const resolvedFolderPath =
+                        workItem.worktree === true
+                            ? this.#resolveAllowedWorktreeRepoRootSync(
+                                  principal,
+                                  workItem.folderLabel,
+                              )
+                            : this.#resolveAllowedStartFolderSync(principal, workItem.folderLabel);
 
-                this.#assertCanonicalStartCwdSync(
-                    resolvedFolderPath,
-                    target.metaCwd,
-                    target.agentCwd,
-                    workItem.canonicalCwd,
-                    workItem.worktree === true
-                        ? {
-                              metaWorktree: target.metaWorktree,
-                              expectedBranch: workItem.worktreeBranch,
-                              expectedSource: workItem.worktreeSource,
-                          }
-                        : undefined,
-                );
+                    this.#assertCanonicalStartCwdSync(
+                        resolvedFolderPath,
+                        target.metaCwd,
+                        target.agentCwd,
+                        workItem.canonicalCwd,
+                        workItem.worktree === true
+                            ? {
+                                  metaWorktree: target.metaWorktree,
+                                  expectedBranch: workItem.worktreeBranch,
+                                  expectedSource: workItem.worktreeSource,
+                              }
+                            : undefined,
+                    );
+                }
+
                 assertPeerModelAllowed(
                     principal.ceiling,
                     workItem.model,
@@ -3568,6 +3965,7 @@ export class PeerMutationAdmission {
                 ...(workItem.worktree === true && isSafePeerWorktreeBranch(workItem.worktreeBranch)
                     ? { worktreeBranch: workItem.worktreeBranch }
                     : {}),
+                ...(workItem.sandbox === true ? { sandboxed: true } : {}),
             };
 
             delete inputDoc.pending;
@@ -3606,24 +4004,42 @@ export class PeerMutationAdmission {
                 subject: target.subject,
             });
 
-            const finalFolder =
-                workItem.worktree === true
-                    ? this.#resolveAllowedWorktreeRepoRootSync(finalPrincipal, workItem.folderLabel)
-                    : this.#resolveAllowedStartFolderSync(finalPrincipal, workItem.folderLabel);
+            if (workItem.sandbox === true) {
+                this.#assertCanonicalStartSandboxSync(
+                    finalPrincipal,
+                    pending.sessionId,
+                    durableKey,
+                    target.metaCwd,
+                    target.agentCwd,
+                    target.metaPeerSandbox,
+                    workItem.canonicalCwd,
+                    workItem.sandboxId,
+                    false,
+                );
+            } else {
+                const finalFolder =
+                    workItem.worktree === true
+                        ? this.#resolveAllowedWorktreeRepoRootSync(
+                              finalPrincipal,
+                              workItem.folderLabel,
+                          )
+                        : this.#resolveAllowedStartFolderSync(finalPrincipal, workItem.folderLabel);
 
-            this.#assertCanonicalStartCwdSync(
-                finalFolder,
-                target.metaCwd,
-                target.agentCwd,
-                workItem.canonicalCwd,
-                workItem.worktree === true
-                    ? {
-                          metaWorktree: target.metaWorktree,
-                          expectedBranch: workItem.worktreeBranch,
-                          expectedSource: workItem.worktreeSource,
-                      }
-                    : undefined,
-            );
+                this.#assertCanonicalStartCwdSync(
+                    finalFolder,
+                    target.metaCwd,
+                    target.agentCwd,
+                    workItem.canonicalCwd,
+                    workItem.worktree === true
+                        ? {
+                              metaWorktree: target.metaWorktree,
+                              expectedBranch: workItem.worktreeBranch,
+                              expectedSource: workItem.worktreeSource,
+                          }
+                        : undefined,
+                );
+            }
+
             assertPeerModelAllowed(
                 finalPrincipal.ceiling,
                 workItem.model,
@@ -3714,7 +4130,7 @@ export class PeerMutationAdmission {
                 target.subject.removed ||
                 target.subject.isSubagentOrInternal ||
                 target.subject.isPip ||
-                target.subject.isWorkspace
+                isForbiddenPeerWorkspace(target.subject, linkId)
             ) {
                 receipt.status = "cancelled";
                 delete receipt.pending;

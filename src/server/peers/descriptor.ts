@@ -39,6 +39,17 @@ import {
     validatePeerDisplayName,
     validatePeerModelId,
 } from "./limits.ts";
+import {
+    hasPeerStartMaterials,
+    isSandboxOnlyNarrowerOrEqual,
+    negotiateSandboxOnlyMode,
+    PEER_CAPABILITY_SANDBOX_ONLY_V1,
+    validateSandboxOnlyCeilingFields,
+    validateSandboxOnlyFlag,
+    validateSandboxOnlyPreset,
+} from "./sandbox-policy.ts";
+
+export { PEER_CAPABILITY_SANDBOX_ONLY_V1 };
 
 /** Capability names; each is advertised ONLY once the running server actually implements it. */
 export const PEER_CAPABILITY_FENCE_V1 = "peer.fence.v1";
@@ -69,6 +80,11 @@ export const DEFAULT_LOCAL_PEER_CAPABILITIES: readonly string[] = Object.freeze(
     PEER_CAPABILITY_SPEND_V1,
     PEER_CAPABILITY_WORKTREE_V1,
 ]);
+
+/** Full capability set recognized by this client during capability negotiation (includes opt-in B capabilities). */
+export const CLIENT_SUPPORTED_PEER_CAPABILITIES: readonly string[] = Object.freeze(
+    [...DEFAULT_LOCAL_PEER_CAPABILITIES, PEER_CAPABILITY_SANDBOX_ONLY_V1].sort(),
+);
 
 /** Unfinished P2 capability names that MUST NOT be advertised until implemented end-to-end. */
 export const PEER_UNFINISHED_CAPABILITIES: ReadonlySet<string> = new Set([]);
@@ -129,6 +145,8 @@ export interface PeerCeiling {
     readonly allowAgents: boolean;
     /** Explicit B-owner opt-in for B-local git worktree starts in pinned repo roots (off by default). */
     readonly allowWorktree?: boolean;
+    /** Explicit B-owner-selected sandbox-only execution mode (Gondolin micro-VM only, no host fallback). */
+    readonly sandboxOnly?: boolean;
 }
 
 const CEILING_KEYS = new Set([
@@ -142,6 +160,7 @@ const CEILING_KEYS = new Set([
     "maxMessagesPerHour",
     "allowAgents",
     "allowWorktree",
+    "sandboxOnly",
 ]);
 
 function validateCapabilities(value: unknown): readonly string[] {
@@ -441,6 +460,15 @@ export function validatePeerCeiling(input: unknown): PeerCeiling {
         );
     }
 
+    const sandboxOnly = validateSandboxOnlyFlag(input.sandboxOnly);
+
+    validateSandboxOnlyCeilingFields({
+        reach: input.reach,
+        folders,
+        allowWorktree: input.allowWorktree === true,
+        sandboxOnly,
+    });
+
     return Object.freeze({
         scopes: Object.freeze(PEER_SCOPES.filter((scope) => scopeSet.has(scope))),
         reach: input.reach,
@@ -452,6 +480,7 @@ export function validatePeerCeiling(input: unknown): PeerCeiling {
         maxMessagesPerHour,
         allowAgents: input.allowAgents,
         ...(input.allowWorktree === true ? { allowWorktree: true } : {}),
+        ...(sandboxOnly === true ? { sandboxOnly: true } : {}),
     });
 }
 
@@ -467,6 +496,8 @@ export interface PresetCeilingOverrides {
     readonly allowApprove?: boolean;
     /** Explicit opt-in for B-local git worktree starts in pinned repo roots; ALWAYS false by default in every preset. */
     readonly allowWorktree?: boolean;
+    /** Explicit B-owner opt-in for sandbox-only execution (`orchestrate` preset only, no host folders/worktrees). */
+    readonly sandboxOnly?: boolean;
 }
 
 /**
@@ -502,6 +533,8 @@ export function ceilingFromPreset(
         );
     }
 
+    const sandboxOnly = validateSandboxOnlyPreset(preset, overrides.sandboxOnly);
+
     return validatePeerCeiling({
         scopes: baseScopes,
         reach: preset === "orchestrate" ? "own" : "all",
@@ -515,6 +548,7 @@ export function ceilingFromPreset(
             overrides.maxMessagesPerHour ?? (isWatch ? 0 : DEFAULT_MAX_MESSAGES_PER_HOUR),
         allowAgents,
         ...(overrides.allowWorktree === true ? { allowWorktree: true } : {}),
+        ...(sandboxOnly ? { sandboxOnly: true } : {}),
     });
 }
 
@@ -530,6 +564,7 @@ function narrowerOrEqualValidated(current: PeerCeiling, next: PeerCeiling): bool
         (current.reach === "own" && next.reach === "all") ||
         (!current.allowAgents && next.allowAgents) ||
         (current.allowWorktree !== true && next.allowWorktree === true) ||
+        !isSandboxOnlyNarrowerOrEqual(current.sandboxOnly, next.sandboxOnly) ||
         !isSubset(next.folders, current.folders) ||
         !isSubset(next.models, current.models)
     ) {
@@ -670,7 +705,7 @@ export function negotiatePeerCapabilities(
     }
 
     const local = new Set(
-        validateCapabilities(input.localSupported ?? DEFAULT_LOCAL_PEER_CAPABILITIES),
+        validateCapabilities(input.localSupported ?? CLIENT_SUPPORTED_PEER_CAPABILITIES),
     );
     const remote = validateCapabilities(input.remoteAdvertised);
     const common: string[] = [];
@@ -691,9 +726,16 @@ export function negotiatePeerCapabilities(
     const hasEvents = hasFence && commonSet.has(PEER_CAPABILITY_EVENTS_V1);
     const hasSpend = hasFence && commonSet.has(PEER_CAPABILITY_SPEND_V1);
     const hasSessions = hasFence && commonSet.has(PEER_CAPABILITY_SESSIONS_V1);
-    const hasStartMaterials = ceiling.folders.length > 0 && ceiling.models.length > 0;
+    const sandboxNegotiation = negotiateSandboxOnlyMode({
+        ceiling,
+        commonCapabilities: common,
+    });
+    const hasStartMaterials = hasPeerStartMaterials(ceiling, sandboxNegotiation.sandboxOnlyReady);
     const hasWorktree =
-        hasSessions && ceiling.allowWorktree === true && commonSet.has(PEER_CAPABILITY_WORKTREE_V1);
+        hasSessions &&
+        ceiling.sandboxOnly !== true &&
+        ceiling.allowWorktree === true &&
+        commonSet.has(PEER_CAPABILITY_WORKTREE_V1);
     const hasApprove = hasFence && commonSet.has(PEER_CAPABILITY_APPROVE_V1);
     const canHumanStart = hasSessions && scopes.has("start") && hasStartMaterials;
 

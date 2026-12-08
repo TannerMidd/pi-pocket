@@ -56,6 +56,9 @@ const MAX_FOLDER_SCAN_ENTRIES = 10_000;
 const FOLDER_READ_PAGE_SIZE = 1_000;
 const MAX_AUTHORIZED_KEY_BYTES = 16 * 1024;
 const UNSAFE_FOLDER_NAME_CHARS = /[\\/\0]/;
+const TEST_AUTH_CHANGED_ERROR = "Owner authorization changed. Sign in again and retry.";
+const TEST_STATE_CHANGED_ERROR =
+    "The machine or its host-key trust changed during the test. Review the machine and try again.";
 
 /**
  * Clean and validate a single folder entry returned by a remote daemon (rule 23).
@@ -983,6 +986,16 @@ export function registerMachineRoutes(
         "POST",
         "machines/:id/test",
         async (request) => {
+            const startedOwnerAuthGen = runtime.ownerAuthGeneration();
+
+            const assertRequestAuthority = (): void => {
+                request.signal.throwIfAborted();
+
+                if (runtime.ownerAuthGeneration() !== startedOwnerAuthGen) {
+                    throw web.error(401, TEST_AUTH_CHANGED_ERROR);
+                }
+            };
+
             assertSupportedSsh(web, await runtime.sshVersion());
 
             const id = requireMachineId(request.params.id);
@@ -991,7 +1004,7 @@ export function registerMachineRoutes(
             runtime.rememberUser(by);
             runtime.syncSessions(request.sessions());
             await requireMachine(id);
-            request.signal.throwIfAborted();
+            assertRequestAuthority();
 
             const connections = runtime.connections();
 
@@ -1011,6 +1024,8 @@ export function registerMachineRoutes(
                     detail: "host-key-changed",
                     error: reason,
                 });
+
+                assertRequestAuthority();
 
                 return {
                     ok: false,
@@ -1035,6 +1050,8 @@ export function registerMachineRoutes(
                     error: reason,
                 });
 
+                assertRequestAuthority();
+
                 return {
                     ok: false,
                     kind: "host-key-unknown" as const,
@@ -1042,43 +1059,79 @@ export function registerMachineRoutes(
                 };
             }
 
+            const pinnedStamp = machineStamp(id);
+            const pinnedTrustToken = runtime.testTrustToken(id);
+
+            if (pinnedStamp === undefined || pinnedTrustToken === undefined) {
+                throw web.error(409, TEST_STATE_CHANGED_ERROR);
+            }
+
+            const isPinnedStateCurrent = (): boolean => {
+                if (
+                    machineStamp(id) !== pinnedStamp ||
+                    runtime.testTrustToken(id) !== pinnedTrustToken
+                ) {
+                    return false;
+                }
+
+                const liveConnections = runtime.connections();
+
+                if (
+                    liveConnections === undefined ||
+                    liveConnections !== connections ||
+                    !liveConnections.hasMachine(id) ||
+                    liveConnections.lastHostKeyError(id) instanceof HostKeyChangedError
+                ) {
+                    return false;
+                }
+
+                try {
+                    return liveConnections.missingAcceptedKeyHop(id) === undefined;
+                } catch {
+                    return false;
+                }
+            };
+
+            const assertDeliveryAuthorityAndPin = (): void => {
+                assertRequestAuthority();
+
+                if (!isPinnedStateCurrent()) {
+                    throw web.error(409, TEST_STATE_CHANGED_ERROR);
+                }
+            };
+
+            const testAbort = new AbortController();
+
+            const onRequestAbort = (): void => {
+                testAbort.abort(request.signal.reason);
+            };
+
+            if (request.signal.aborted) {
+                testAbort.abort(request.signal.reason);
+            } else {
+                request.signal.addEventListener("abort", onRequestAbort, { once: true });
+            }
+
+            const unsubscribeOwnerAuth = runtime.onOwnerAuthChanged(() => {
+                testAbort.abort(web.error(401, TEST_AUTH_CHANGED_ERROR));
+            });
+
+            let detected;
+
             try {
-                const detected = await connections.testConnection(id, request.signal);
-                const updated = await runtime.registry.setPlatform(id, {
-                    platform: detected.platform,
-                    arch: detected.arch,
-                    home: detected.home,
-                    ...(detected.shell === undefined ? {} : { shell: detected.shell }),
-                });
-
-                await runtime.audit.record({
-                    kind: "test",
-                    machine: id,
-                    by,
-                    detail: "ok",
-                });
-
-                web.send("changed");
-
-                return {
-                    ok: true,
-                    platform: updated.platform!.platform,
-                    arch: updated.platform!.arch,
-                    home: updated.platform!.home,
-                    warnings: detected.warnings.map((warning) => runtime.cleanText(warning)),
-                };
+                detected = await connections.testConnection(id, testAbort.signal);
             } catch (error) {
                 if (request.signal.aborted) {
                     throw error;
                 }
 
+                assertRequestAuthority();
+
                 const kind = classifyTestFailure(error);
 
-                if (kind === "host-key-changed") {
-                    web.send("changed");
-                }
-
                 if (error instanceof TailscaleCheckRequiredError) {
+                    assertDeliveryAuthorityAndPin();
+
                     const validatedUrl = validateTailscaleCheckUrl(error.authUrl);
 
                     await runtime.audit.record({
@@ -1088,6 +1141,8 @@ export function registerMachineRoutes(
                         detail: "tailscale-check",
                         error: "Tailscale SSH check required.",
                     });
+
+                    assertDeliveryAuthorityAndPin();
 
                     if (validatedUrl !== null) {
                         return {
@@ -1108,6 +1163,38 @@ export function registerMachineRoutes(
                     };
                 }
 
+                if (error instanceof HostKeyChangedError) {
+                    if (machineStamp(id) !== pinnedStamp) {
+                        throw web.error(409, TEST_STATE_CHANGED_ERROR);
+                    }
+
+                    web.send("changed");
+
+                    const reason = runtime.cleanText(error.message);
+
+                    await runtime.audit.record({
+                        kind: "test",
+                        machine: id,
+                        by,
+                        detail: kind,
+                        error: reason,
+                    });
+
+                    assertRequestAuthority();
+
+                    if (machineStamp(id) !== pinnedStamp) {
+                        throw web.error(409, TEST_STATE_CHANGED_ERROR);
+                    }
+
+                    return {
+                        ok: false,
+                        kind,
+                        reason,
+                    };
+                }
+
+                assertDeliveryAuthorityAndPin();
+
                 const message = error instanceof Error ? error.message : String(error);
                 const reason = runtime.cleanText(message);
 
@@ -1119,12 +1206,45 @@ export function registerMachineRoutes(
                     error: reason,
                 });
 
+                assertDeliveryAuthorityAndPin();
+
                 return {
                     ok: false,
                     kind,
                     reason,
                 };
+            } finally {
+                request.signal.removeEventListener("abort", onRequestAbort);
+                unsubscribeOwnerAuth();
             }
+
+            assertDeliveryAuthorityAndPin();
+
+            const updated = await runtime.registry.setPlatform(id, {
+                platform: detected.platform,
+                arch: detected.arch,
+                home: detected.home,
+                ...(detected.shell === undefined ? {} : { shell: detected.shell }),
+            });
+
+            await runtime.audit.record({
+                kind: "test",
+                machine: id,
+                by,
+                detail: "ok",
+            });
+
+            assertDeliveryAuthorityAndPin();
+
+            web.send("changed");
+
+            return {
+                ok: true,
+                platform: updated.platform!.platform,
+                arch: updated.platform!.arch,
+                home: updated.platform!.home,
+                warnings: detected.warnings.map((warning) => runtime.cleanText(warning)),
+            };
         },
         { access: "owner" },
     );

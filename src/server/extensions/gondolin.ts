@@ -23,6 +23,7 @@ import {
     parseSandboxUri,
     sandboxUri,
 } from "./gondolin/manager.ts";
+import { PeerGondolinSandboxAdapter } from "./gondolin/peer-sandbox.ts";
 import { applyPatchToNewBranch, validBranchName } from "./gondolin/patch.ts";
 
 export const pocketApi = 2;
@@ -172,6 +173,17 @@ export default function createGondolin(
         onWarning: (message) => host.notice("warning", message),
     });
 
+    const peerSandboxes = new PeerGondolinSandboxAdapter({
+        manager,
+        dir,
+        settings: readSettings,
+    });
+
+    const unregisterPeerSandboxes =
+        typeof host.registerPeerSandboxProvisioner === "function"
+            ? host.registerPeerSandboxProvisioner(peerSandboxes)
+            : () => {};
+
     const unregisterProvider = host.registerWorkspaceProvider(SANDBOX_SCHEME, {
         isolated: true,
         env: (cwd) => manager.env(cwd),
@@ -192,6 +204,8 @@ export default function createGondolin(
     if (web !== undefined) {
         web.onDispose(async () => {
             setupRunning?.abort.abort();
+            unregisterPeerSandboxes();
+            peerSandboxes.dispose();
             unregisterProvider();
             await manager.closeAll();
         });

@@ -64,6 +64,10 @@ import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { CodingTools, createCodingTools } from "@earendil-works/pi-durable/tools";
 import { Alerts } from "./alerts.ts";
 import { AssistantTurns } from "./assistant-turns.ts";
+import type {
+    PeerSandboxAvailability,
+    PeerSandboxProvisioner,
+} from "./extensions/gondolin/peer-sandbox.ts";
 import {
     assertPeerModelAllowed,
     assertPeerOriginNoWorkspace,
@@ -89,6 +93,8 @@ import {
     peerPrincipalId,
     PeerProtocolError,
     DEFAULT_LOCAL_PEER_CAPABILITIES,
+    isPeerOwnedSandboxCwd,
+    PEER_CAPABILITY_SANDBOX_ONLY_V1,
     PEER_CAPABILITY_WORKTREE_V1,
     type PeerPublicIdentity,
     inspectAncestryPeerOrigin,
@@ -799,6 +805,10 @@ export class PocketApp {
         { token: symbol; seq: number; provider: WorkspaceProvider }[]
     >();
     #workspaceProviderSeq = 0;
+    #peerSandboxProvisioner:
+        { readonly token: symbol; readonly provisioner: PeerSandboxProvisioner } | undefined;
+    #peerSandboxAvailable = false;
+    #peerSandboxCheckSeq = 0;
     readonly #busy = new Map<ConversationId, NonNullable<LiveState["run"]>["taskId"]>();
     /** When each conversation's last run ended, since this server started: peek tiles show sessions done since a look. */
     readonly #endedAt = new Map<ConversationId, number>();
@@ -7326,6 +7336,235 @@ export class PocketApp {
     }
 
     /**
+     * Register the narrow internal Gondolin peer-sandbox provisioner (B-selected sandbox-only
+     * peer links). Never widens `requireWorkspaceOwner` or exposes owner sandboxes to peers.
+     */
+    registerPeerSandboxProvisioner(provisioner: PeerSandboxProvisioner): () => void {
+        const token = Symbol("peer-sandbox-provisioner");
+
+        this.#peerSandboxProvisioner = { token, provisioner };
+        this.#peerSandboxAvailable = false;
+        this.#peerSandboxCheckSeq += 1;
+
+        return () => {
+            if (this.#peerSandboxProvisioner?.token === token) {
+                this.#peerSandboxProvisioner = undefined;
+                this.#peerSandboxAvailable = false;
+                this.#peerSandboxCheckSeq += 1;
+            }
+        };
+    }
+
+    /** Current registered B-side internal peer-sandbox provisioner, if Gondolin is active. */
+    peerSandboxProvisioner(): PeerSandboxProvisioner | undefined {
+        if (
+            this.#peerSandboxProvisioner === undefined ||
+            !this.#workspaceProviders.has("gondolin")
+        ) {
+            return undefined;
+        }
+
+        return this.#peerSandboxProvisioner.provisioner;
+    }
+
+    /** True iff Gondolin peer sandboxes are registered and passed the latest availability check. */
+    peerSandboxAvailable(): boolean {
+        return (
+            this.#peerSandboxProvisioner !== undefined &&
+            this.#workspaceProviders.has("gondolin") &&
+            this.#peerSandboxAvailable
+        );
+    }
+
+    /**
+     * Probe live Gondolin peer-sandbox availability fail-closed and cache the result for
+     * `peerAdvertisedCapabilities()`. Stale probes from replaced/unregistered providers are ignored.
+     */
+    async refreshPeerSandboxAvailability(): Promise<PeerSandboxAvailability> {
+        const entry = this.#peerSandboxProvisioner;
+
+        if (entry === undefined || !this.#workspaceProviders.has("gondolin")) {
+            this.#peerSandboxAvailable = false;
+
+            return {
+                available: false,
+                reason: "Gondolin sandboxes are not enabled on this server.",
+            };
+        }
+
+        const seq = ++this.#peerSandboxCheckSeq;
+
+        let result: PeerSandboxAvailability;
+
+        try {
+            result = await entry.provisioner.checkAvailability();
+        } catch {
+            result = {
+                available: false,
+                reason: "Gondolin sandbox availability check failed.",
+            };
+        }
+
+        if (
+            this.#peerSandboxProvisioner?.token === entry.token &&
+            this.#peerSandboxCheckSeq === seq &&
+            this.#workspaceProviders.has("gondolin")
+        ) {
+            this.#peerSandboxAvailable = result.available;
+        } else if (this.#peerSandboxProvisioner?.token !== entry.token) {
+            return {
+                available: false,
+                reason: "Gondolin sandbox provider changed during availability check.",
+            };
+        }
+
+        return result;
+    }
+
+    /**
+     * Verify whether a session's workspace URI is an exact B-server-issued own-link Gondolin
+     * sandbox binding backed by the live registered provisioner. Returns the owning `linkId` ONLY
+     * when every invariant holds; otherwise returns `undefined` (fail closed).
+     */
+    verifyPeerSandboxSessionBinding(
+        sessionId: number,
+        meta: Pick<SessionMeta, "peerOrigin" | "peerSandbox" | "cwd"> | undefined,
+        options: {
+            readonly metaCwd?: string;
+            readonly agentCwd?: string;
+            readonly allowProvisioning?: boolean;
+        } = {},
+    ): string | undefined {
+        if (meta?.peerOrigin === undefined || meta.peerSandbox === undefined) {
+            return undefined;
+        }
+
+        const provisioner = this.peerSandboxProvisioner();
+
+        if (provisioner === undefined) {
+            return undefined;
+        }
+
+        const metaCwd = (options.metaCwd ?? meta.cwd ?? "").trim();
+        const cid = sessionId as unknown as ConversationId;
+        const agentCwd = (options.agentCwd ?? this.#agents.get(cid)?.cwd ?? "").trim();
+
+        if (!isPeerOwnedSandboxCwd(metaCwd, meta.peerOrigin, meta.peerSandbox)) {
+            return undefined;
+        }
+
+        if (agentCwd !== "" && agentCwd !== metaCwd) {
+            return undefined;
+        }
+
+        const verified = provisioner.verifyBinding({
+            sandboxId: meta.peerSandbox.sandboxId,
+            cwd: metaCwd,
+            linkId: meta.peerOrigin.linkId,
+            operationKey: meta.peerSandbox.operationKey,
+            ...(options.allowProvisioning === true ? {} : { sessionId }),
+        });
+
+        if (verified === null) {
+            return undefined;
+        }
+
+        if (options.allowProvisioning !== true && verified.state !== "bound") {
+            return undefined;
+        }
+
+        return verified.linkId;
+    }
+
+    /**
+     * Reconcile orphan peer-managed Gondolin sandboxes on startup/recovery, preserving only
+     * sandboxes attached to live non-deleted sessions whose incoming link is still active.
+     */
+    async reconcileOrphanPeerSandboxes(): Promise<{
+        readonly cleaned: number;
+        readonly retained: number;
+        readonly failed: number;
+    }> {
+        const provisioner = this.peerSandboxProvisioner();
+
+        if (provisioner === undefined) {
+            return { cleaned: 0, retained: 0, failed: 0 };
+        }
+
+        const service = this.peerService();
+        const sessionsSnap = await this.harness.snapshot(SessionsDoc, context);
+        const deletedSnap = await this.harness.snapshot(DeletedDoc, context);
+        const sessions = sessionsSnap?.items ?? {};
+        const deleted = deletedSnap?.items ?? {};
+
+        // First bind any crashed-after-Commit-1 session whose metadata already carries peerSandbox.
+        for (const [sidStr, meta] of Object.entries(sessions)) {
+            if (Object.hasOwn(deleted, sidStr)) {
+                continue;
+            }
+
+            if (meta.peerOrigin === undefined || meta.peerSandbox === undefined) {
+                continue;
+            }
+
+            if (service?.getIncomingLink(meta.peerOrigin.linkId) === undefined) {
+                continue;
+            }
+
+            const sessionId = Number(sidStr);
+
+            if (!Number.isSafeInteger(sessionId) || sessionId < 1) {
+                continue;
+            }
+
+            const existing = provisioner.verifyBinding({
+                sandboxId: meta.peerSandbox.sandboxId,
+                cwd: meta.cwd,
+                linkId: meta.peerOrigin.linkId,
+                operationKey: meta.peerSandbox.operationKey,
+            });
+
+            if (existing !== null && existing.state === "provisioning") {
+                try {
+                    provisioner.bindSession({
+                        sandboxId: meta.peerSandbox.sandboxId,
+                        linkId: meta.peerOrigin.linkId,
+                        operationKey: meta.peerSandbox.operationKey,
+                        sessionId,
+                    });
+                } catch {
+                    // Fail closed: leave for orphan cleanup if mismatched.
+                }
+            }
+        }
+
+        return provisioner.reconcileOrphans((binding) => {
+            if (binding.state !== "bound" || binding.sessionId === undefined) {
+                return false;
+            }
+
+            const sidKey = String(binding.sessionId);
+
+            if (Object.hasOwn(deleted, sidKey) || !Object.hasOwn(sessions, sidKey)) {
+                return false;
+            }
+
+            const meta = sessions[sidKey]!;
+
+            if (service?.getIncomingLink(binding.linkId) === undefined) {
+                return false;
+            }
+
+            return (
+                meta.peerOrigin?.linkId === binding.linkId &&
+                meta.peerSandbox?.sandboxId === binding.sandboxId &&
+                meta.peerSandbox?.operationKey === binding.operationKey &&
+                meta.cwd === binding.cwd
+            );
+        });
+    }
+
+    /**
      * Build B's last authoritative pre-removal fence classification from pre-removal `SessionMeta`
      * and live `AgentDoc` cwd (never a stale event cache). Returns `undefined` if no authoritative
      * classification remains so removal notices fail closed.
@@ -7345,6 +7584,11 @@ export class PocketApp {
             return undefined;
         }
 
+        const peerSandboxLinkId = this.verifyPeerSandboxSessionBinding(Number(id), preRemovalMeta, {
+            metaCwd,
+            agentCwd,
+        });
+
         return Object.freeze({
             sessionId: Number(id),
             exists: true,
@@ -7353,6 +7597,7 @@ export class PocketApp {
             isPip: preRemovalMeta.pip !== undefined,
             isWorkspace: this.#isWorkspaceCwd(metaCwd) || this.#isWorkspaceCwd(agentCwd),
             peerOrigin: preRemovalMeta.peerOrigin,
+            ...(peerSandboxLinkId === undefined ? {} : { peerSandboxLinkId }),
         });
     }
 
@@ -7364,6 +7609,10 @@ export class PocketApp {
         const removed = this.#removed.has(key) || this.#removed.has(String(root));
         const isSubagentOrInternal =
             this.#parents.has(id) || (meta === undefined && this.#agents.has(id));
+        const peerSandboxLinkId =
+            !removed && !isSubagentOrInternal && meta?.pip === undefined
+                ? this.verifyPeerSandboxSessionBinding(Number(id), meta)
+                : undefined;
 
         return Object.freeze({
             sessionId: Number(id),
@@ -7373,6 +7622,7 @@ export class PocketApp {
             isPip: meta?.pip !== undefined,
             isWorkspace: this.#isWorkspaceSession(id, meta),
             peerOrigin: meta?.peerOrigin,
+            ...(peerSandboxLinkId === undefined ? {} : { peerSandboxLinkId }),
         });
     }
 
@@ -7383,16 +7633,27 @@ export class PocketApp {
 
     /**
      * Advertised capabilities for `GET /peer/v1/descriptor`.
-     * Keeps `peer.worktree.v1` OFF whenever B's managed worktree destination safety cannot be guaranteed.
+     * Keeps `peer.worktree.v1` OFF whenever B's managed worktree destination safety cannot be guaranteed,
+     * and dynamically adds `peer.sandbox.only.v1` ONLY when Gondolin peer sandboxes are active and verified.
      */
     peerAdvertisedCapabilities(): readonly string[] {
-        if (this.peerWorktreeDestinationSafety().safe) {
+        const worktreeSafe = this.peerWorktreeDestinationSafety().safe;
+        const sandboxAvailable = this.peerSandboxAvailable();
+
+        if (worktreeSafe && !sandboxAvailable) {
             return DEFAULT_LOCAL_PEER_CAPABILITIES;
         }
 
-        return Object.freeze(
-            DEFAULT_LOCAL_PEER_CAPABILITIES.filter((cap) => cap !== PEER_CAPABILITY_WORKTREE_V1),
-        );
+        const caps = worktreeSafe
+            ? [...DEFAULT_LOCAL_PEER_CAPABILITIES]
+            : DEFAULT_LOCAL_PEER_CAPABILITIES.filter((cap) => cap !== PEER_CAPABILITY_WORKTREE_V1);
+
+        if (sandboxAvailable) {
+            caps.push(PEER_CAPABILITY_SANDBOX_ONLY_V1);
+            caps.sort();
+        }
+
+        return Object.freeze(caps);
     }
 
     /** Verify that a B-managed peer worktree folder stays pinned inside `ManagedStorage`'s `worktrees/` root. */
@@ -7775,6 +8036,18 @@ export class PocketApp {
                 if (failedRunStops > 0) {
                     cleanupFailures.push("stop_runs");
                 }
+
+                const sandboxProvisioner = this.peerSandboxProvisioner();
+
+                if (sandboxProvisioner !== undefined) {
+                    await sandboxProvisioner.cleanupLink(linkId, "link_revoked").catch((error) => {
+                        if (!this.isClosingError(error)) {
+                            this.#log(
+                                `Peer sandbox cleanup failed after revoking ${linkId}: ${describe(error)}`,
+                            );
+                        }
+                    });
+                }
             });
         }
 
@@ -7829,6 +8102,9 @@ export class PocketApp {
                         waitForTask: false,
                     });
                     await this.#peerRunOutcomes?.retireLink(link.linkId);
+                    await this.peerSandboxProvisioner()
+                        ?.cleanupLink(link.linkId, "link_expired")
+                        .catch(() => {});
                 }
             });
         }

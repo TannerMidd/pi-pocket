@@ -36,7 +36,7 @@ import {
     SessionsDoc,
 } from "../docs.ts";
 import { requestPerson } from "../requests.ts";
-import { assertPeerScope, type PeerPrincipal } from "./fence.ts";
+import { assertPeerScope, isForbiddenPeerWorkspace, type PeerPrincipal } from "./fence.ts";
 import {
     assertAllowedKeys,
     assertSafeNonNegativeInt,
@@ -509,7 +509,7 @@ export class PeerRunOutcomesJournal {
             if (
                 !subject.exists ||
                 subject.removed ||
-                subject.isWorkspace ||
+                isForbiddenPeerWorkspace(subject, meta.peerOrigin.linkId) ||
                 this.#app.isBusy(cid)
             ) {
                 continue;
@@ -653,7 +653,7 @@ export class PeerRunOutcomesJournal {
 
         if (
             subject.isPip ||
-            subject.isWorkspace ||
+            isForbiddenPeerWorkspace(subject, linkId) ||
             subject.isSubagentOrInternal ||
             (subject.exists && !subject.removed && subject.peerOrigin?.linkId !== linkId)
         ) {
@@ -750,7 +750,7 @@ export class PeerRunOutcomesJournal {
 
         if (
             subject.isPip ||
-            subject.isWorkspace ||
+            isForbiddenPeerWorkspace(subject, input.linkId) ||
             subject.isSubagentOrInternal ||
             (subject.exists && !subject.removed && subject.peerOrigin?.linkId !== input.linkId)
         ) {

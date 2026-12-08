@@ -1082,4 +1082,318 @@ describe("Tailscale SSH check-mode Chromium E2E", { skip: browserSkip }, () => {
             );
         },
     );
+
+    test(
+        "Scenario 4: delayed tailscale-check results stay inert after leaving sheet or machine/trust changes, and active cards clear immediately",
+        { timeout: 60_000 },
+        async () => {
+            const ownerApi = async (path: string, method: string, body?: unknown) => {
+                const response = await fetch(`${base}/api/x/remote-machines/${path}`, {
+                    method,
+                    headers: {
+                        authorization: `Bearer ${app!.config.ownerToken}`,
+                        "x-pocket": "1",
+                        ...(body === undefined ? {} : { "content-type": "application/json" }),
+                    },
+                    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+                });
+
+                assert.ok(
+                    response.ok,
+                    `ownerApi ${method} ${path} failed: HTTP ${response.status}`,
+                );
+            };
+
+            const installDelayedTestFetch = async () => {
+                await page!.evaluate(`
+                    const prevFetch = window.fetch.bind(window);
+                    let armed = true;
+                    let releaseFn = null;
+                    window.__delayTestFetch = {
+                        started: false,
+                        aborted: false,
+                        restore() {
+                            if (window.fetch === wrappedFetch) {
+                                window.fetch = prevFetch;
+                            }
+                            if (releaseFn) {
+                                const fn = releaseFn;
+                                releaseFn = null;
+                                fn(new Response(JSON.stringify({
+                                    ok: false,
+                                    kind: "tailscale-check",
+                                    reason: "Stale check",
+                                    tailscaleCheck: {
+                                        authUrl: ${JSON.stringify(VALID_CHECK_URL)},
+                                        context: "Stale delayed Tailscale check",
+                                    },
+                                }), {
+                                    status: 200,
+                                    headers: { "content-type": "application/json" },
+                                }));
+                            }
+                        },
+                        releaseStale() {
+                            if (releaseFn) {
+                                const fn = releaseFn;
+                                releaseFn = null;
+                                fn(new Response(JSON.stringify({
+                                    ok: false,
+                                    kind: "tailscale-check",
+                                    reason: "Stale check",
+                                    tailscaleCheck: {
+                                        authUrl: ${JSON.stringify(VALID_CHECK_URL)},
+                                        context: "Stale delayed Tailscale check",
+                                    },
+                                }), {
+                                    status: 200,
+                                    headers: { "content-type": "application/json" },
+                                }));
+                            }
+                        },
+                    };
+                    const wrappedFetch = (input, init) => {
+                        const raw = typeof input === "string" ? input : input instanceof URL ? input.href : String(input?.url ?? "");
+                        if (armed && raw.includes("/api/x/remote-machines/machines/tsbox/test")) {
+                            armed = false;
+                            window.__delayTestFetch.started = true;
+                            if (init?.signal) {
+                                if (init.signal.aborted) {
+                                    window.__delayTestFetch.aborted = true;
+                                } else {
+                                    init.signal.addEventListener("abort", () => {
+                                        window.__delayTestFetch.aborted = true;
+                                    }, { once: true });
+                                }
+                            }
+                            return new Promise((resolve) => {
+                                releaseFn = resolve;
+                            });
+                        }
+                        return prevFetch(input, init);
+                    };
+                    window.fetch = wrappedFetch;
+                `);
+            };
+
+            const cleanupDelayedTestFetch = async () => {
+                await page!.evaluate(
+                    `window.__delayTestFetch?.restore(); delete window.__delayTestFetch;`,
+                );
+            };
+
+            setStubMode("check");
+            await clickScopedButton(".rm-sheet", "Back");
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        `return JSON.stringify(document.querySelector(".rm-sheet .rm-ssh-item") !== null)`,
+                    ),
+                "return to machine list before Scenario 4",
+                10_000,
+            );
+
+            // Part A: Leaving the Machines sheet while a test is in-flight aborts it and keeps delayed results inert.
+            await installDelayedTestFetch();
+
+            try {
+                await clickMachineButton("Tailscale Box", "Test");
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            `return JSON.stringify(window.__delayTestFetch?.started === true)`,
+                        ),
+                    "in-flight test fetch started",
+                    10_000,
+                );
+
+                await page!.evaluate(`
+                    const closeBtn = [...document.querySelectorAll('button[aria-label="Close"], .sheet-head button, .sheet-close')].find((b) =>
+                        b.getAttribute("aria-label") === "Close" || b.textContent.trim() === "×" || b.textContent.trim() === "Close",
+                    );
+                    if (closeBtn) {
+                        closeBtn.click();
+                    }
+                `);
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            `return JSON.stringify(document.querySelector(".rm-sheet") === null)`,
+                        ),
+                    "Machines sheet closed",
+                    10_000,
+                );
+
+                const abortedOnLeave = await inPage<boolean>(
+                    `return JSON.stringify(window.__delayTestFetch?.aborted === true)`,
+                );
+
+                assert.equal(
+                    abortedOnLeave,
+                    true,
+                    "closing Machines sheet must abort in-flight test fetch synchronously on unmount",
+                );
+
+                await page!.evaluate(`window.__delayTestFetch.releaseStale();`);
+                await new Promise((resolve) => setTimeout(resolve, 100));
+
+                const afterLeave = await inPage<{
+                    hasTsCard: boolean;
+                    hasCheckUrl: boolean;
+                    bodyHasToken: boolean;
+                }>(`
+                    return JSON.stringify({
+                        hasTsCard: document.querySelector(".rm-ts-card") !== null,
+                        hasCheckUrl: document.querySelector('[data-testid="tailscale-check-url"]') !== null,
+                        bodyHasToken: document.body.textContent.includes(${JSON.stringify(VALID_CHECK_TOKEN)}),
+                    });
+                `);
+
+                assert.equal(afterLeave.hasTsCard, false, "delayed result must not render card");
+                assert.equal(afterLeave.hasCheckUrl, false, "delayed result must not render URL");
+                assert.equal(afterLeave.bodyHasToken, false, "delayed token must not appear");
+            } finally {
+                await cleanupDelayedTestFetch();
+            }
+
+            // Part B: Existing TailscaleCheckCard clears immediately when the machine is disabled.
+            await openMachinesSheet();
+            await clickMachineButton("Tailscale Box", "Test");
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        `return JSON.stringify(document.querySelector(".rm-ts-card") !== null)`,
+                    ),
+                "TailscaleCheckCard shown before disable",
+                15_000,
+            );
+
+            await ownerApi("machines/tsbox/enabled", "POST", { on: false });
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        `return JSON.stringify(document.querySelector(".rm-ts-card") === null && !document.body.textContent.includes(${JSON.stringify(VALID_CHECK_TOKEN)}) && document.querySelector(".rm-sheet .error-box")?.textContent.includes("turned off") === true)`,
+                    ),
+                "TailscaleCheckCard cleared when machine disabled",
+                15_000,
+            );
+
+            const retryVisibleWhenDisabled = await inPage<boolean>(`
+                const sheet = document.querySelector(".rm-sheet");
+                return JSON.stringify([...sheet.querySelectorAll("button")].some((b) => b.textContent.trim() === "Test again"));
+            `);
+
+            assert.equal(
+                retryVisibleWhenDisabled,
+                false,
+                "Test again must be hidden when machine is turned off",
+            );
+
+            // Part C: In-flight delayed tailscale-check stays inert when host-key trust is forgotten mid-test.
+            await ownerApi("machines/tsbox/enabled", "POST", { on: true });
+            await clickScopedButton(".rm-sheet", "Back");
+            await installDelayedTestFetch();
+
+            try {
+                await clickMachineButton("Tailscale Box", "Test");
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            `return JSON.stringify(window.__delayTestFetch?.started === true)`,
+                        ),
+                    "second in-flight test fetch started",
+                    10_000,
+                );
+
+                await ownerApi("machines/tsbox/forget", "POST", {});
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            `return JSON.stringify(window.__delayTestFetch?.aborted === true && document.querySelector(".rm-sheet .error-box") !== null)`,
+                        ),
+                    "in-flight test aborted on host-key forget",
+                    15_000,
+                );
+
+                await page!.evaluate(`window.__delayTestFetch.releaseStale();`);
+                await new Promise((resolve) => setTimeout(resolve, 100));
+
+                const afterTrustForget = await inPage<{
+                    hasTsCard: boolean;
+                    hasCheckUrl: boolean;
+                    bodyHasToken: boolean;
+                }>(`
+                    return JSON.stringify({
+                        hasTsCard: document.querySelector(".rm-ts-card") !== null,
+                        hasCheckUrl: document.querySelector('[data-testid="tailscale-check-url"]') !== null,
+                        bodyHasToken: document.body.textContent.includes(${JSON.stringify(VALID_CHECK_TOKEN)}),
+                    });
+                `);
+
+                assert.equal(
+                    afterTrustForget.hasTsCard,
+                    false,
+                    "stale delayed result after trust forget must not render card",
+                );
+                assert.equal(
+                    afterTrustForget.hasCheckUrl,
+                    false,
+                    "stale delayed result after trust forget must not render URL",
+                );
+                assert.equal(
+                    afterTrustForget.bodyHasToken,
+                    false,
+                    "stale delayed token after trust forget must not appear",
+                );
+            } finally {
+                await cleanupDelayedTestFetch();
+            }
+
+            // Part D: Deleting a machine while TestConnectionView is open exits the view and clears any active check card.
+            await clickScopedButton(".rm-sheet", "Back");
+            await ownerApi("machines", "POST", {
+                id: "tsdel",
+                name: "Tailscale Delete Box",
+                mode: "managed",
+                host: "127.0.0.1",
+                port: 2224,
+            });
+            const khPath = join(app!.dataDir, "x.pocket-remote", "known_hosts");
+            const existingKh = existsSync(khPath) ? readFileSync(khPath, "utf8") : "";
+
+            writeFileSync(
+                khPath,
+                `${existingKh}${hostKeyAlias("tsdel")} ssh-ed25519 ${DUMMY_ED25519_KEY}\n`,
+                { mode: 0o600 },
+            );
+
+            await clickMachineButton("Tailscale Delete Box", "Test");
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        `return JSON.stringify(document.querySelector(".rm-ts-card") !== null)`,
+                    ),
+                "TailscaleCheckCard shown before delete",
+                15_000,
+            );
+
+            await ownerApi("machines/tsdel", "DELETE");
+            await until(
+                async () =>
+                    await inPage<boolean>(
+                        `return JSON.stringify(document.querySelector(".rm-ts-card") === null && !document.body.textContent.includes(${JSON.stringify(VALID_CHECK_TOKEN)}) && document.querySelector(".rm-sheet .rm-ssh-item") !== null)`,
+                    ),
+                "TestConnectionView closed and check card removed after machine deletion",
+                15_000,
+            );
+
+            const guard = await assertZeroExternalNetworkAndPopups();
+
+            assert.deepEqual(
+                guard.errors,
+                [],
+                "zero page errors across delayed/cancelled UI boundary scenarios",
+            );
+        },
+    );
 });

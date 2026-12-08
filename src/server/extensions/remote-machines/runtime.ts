@@ -5,8 +5,8 @@
  * (F3), hostile remote-path validation (F1 / rule 23), and remote text redaction/sanitizing
  * (F2 / rules 20 & 24).
  */
-import { randomBytes } from "node:crypto";
-import { lstatSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
     awaitWithContext,
@@ -141,6 +141,16 @@ export interface RemoteMachinesRuntime {
     notifyPolicyChanged(machineId: string): Promise<void>;
     /** Synchronous opaque generation string for machine config, trust, and MCP server state. */
     mcpGeneration(machineId: string): string | undefined;
+    /** Monotonic owner authorization generation incremented on `host.onOwnerAuthChanged`. */
+    ownerAuthGeneration(): number;
+    /** Subscribe to owner authorization changes while this runtime is open. */
+    onOwnerAuthChanged(listener: () => void): () => void;
+    /**
+     * Synchronous, local-only pin token covering runtime liveness, machine + jump route identity,
+     * enabled state, and trusted `known_hosts` keys for every hop on `machineId`'s route.
+     * Returns `undefined` when unavailable, disabled, missing/untrusted hop key, or closed.
+     */
+    testTrustToken(machineId: string): string | undefined;
     /** Subscribe to machine/server MCP invalidation notifications (trust, config, disable, remove, close). */
     onMcpInvalidate(
         listener: (machineId?: string, serverId?: string, reason?: string) => void,
@@ -374,6 +384,7 @@ export function createRemoteMachinesRuntime(
                 | "cwdOf"
                 | "activity"
                 | "workspacePolicyChanged"
+                | "onOwnerAuthChanged"
             >
         >,
     options?: RemoteMachinesOptions,
@@ -412,9 +423,13 @@ export function createRemoteMachinesRuntime(
     let lastStampCheckAt = 0;
     let lastMachinesFingerprint: string | undefined;
     let lastMachineBaseFingerprints = new Map<string, string>();
+    let lastMachineRouteFingerprints = new Map<string, string>();
     let lastMachineMcpFingerprints = new Map<string, Map<string, string>>();
     const machineGenerations = new Map<string, number>();
+    const testMachineGenerations = new Map<string, number>();
     let trustGeneration = 0;
+    let ownerAuthGeneration = 0;
+    const ownerAuthListeners = new Set<() => void>();
     const mcpInvalidationListeners = new Set<
         (machineId?: string, serverId?: string, reason?: string) => void
     >();
@@ -444,6 +459,42 @@ export function createRemoteMachinesRuntime(
             machineGenerations.set(affectedId, (machineGenerations.get(affectedId) ?? 0) + 1);
         }
     };
+
+    const bumpTestMachineGeneration = (machineId: string): void => {
+        for (const affectedId of dependentMachinesOf(machineId)) {
+            testMachineGenerations.set(
+                affectedId,
+                (testMachineGenerations.get(affectedId) ?? 0) + 1,
+            );
+        }
+    };
+
+    const onOwnerAuthChanged = (listener: () => void): (() => void) => {
+        if (closed) {
+            return () => {};
+        }
+
+        ownerAuthListeners.add(listener);
+
+        return () => {
+            ownerAuthListeners.delete(listener);
+        };
+    };
+
+    const unsubscribeOwnerAuth =
+        typeof host.onOwnerAuthChanged === "function"
+            ? host.onOwnerAuthChanged(() => {
+                  ownerAuthGeneration += 1;
+
+                  for (const listener of [...ownerAuthListeners]) {
+                      try {
+                          listener();
+                      } catch {
+                          // Listeners must never block owner auth notifications.
+                      }
+                  }
+              })
+            : () => {};
 
     const terminateMcp = (machineId?: string, serverId?: string, reason?: string): void => {
         const targets =
@@ -674,6 +725,7 @@ export function createRemoteMachinesRuntime(
         lastStampCheckAt = Date.now();
         const { machines } = registry.readSync();
         const nextBaseFingerprints = new Map<string, string>();
+        const nextRouteFingerprints = new Map<string, string>();
         const nextMcpFingerprints = new Map<string, Map<string, string>>();
 
         for (const machine of machines) {
@@ -689,6 +741,20 @@ export function createRemoteMachinesRuntime(
                     machine.identityFile ?? null,
                     machine.proxyJump ?? null,
                     machine.platform?.platform ?? null,
+                ]),
+            );
+            nextRouteFingerprints.set(
+                machine.id,
+                JSON.stringify([
+                    machine.id,
+                    machine.mode,
+                    machine.enabled,
+                    machine.addedAt,
+                    machine.host,
+                    machine.user ?? null,
+                    machine.port ?? null,
+                    machine.identityFile ?? null,
+                    machine.proxyJump ?? null,
                 ]),
             );
 
@@ -709,6 +775,7 @@ export function createRemoteMachinesRuntime(
             [...nextMcpFingerprints.entries()].map(([id, map]) => [id, [...map.entries()]]),
         ]);
         const baseChangedIds: string[] = [];
+        const routeChangedIds = new Set<string>();
         const serverChangedPairs: { machineId: string; serverId: string }[] = [];
 
         if (lastMachinesFingerprint !== undefined && nextFingerprint !== lastMachinesFingerprint) {
@@ -742,12 +809,48 @@ export function createRemoteMachinesRuntime(
             }
         }
 
+        if (lastMachinesFingerprint !== undefined) {
+            for (const [id, prevRoute] of lastMachineRouteFingerprints) {
+                if (nextRouteFingerprints.get(id) !== prevRoute) {
+                    routeChangedIds.add(id);
+                }
+            }
+
+            for (const id of nextRouteFingerprints.keys()) {
+                if (!lastMachineRouteFingerprints.has(id)) {
+                    routeChangedIds.add(id);
+                }
+            }
+        }
+
+        const preSyncRouteAffected = new Set<string>();
+
+        for (const changedId of routeChangedIds) {
+            for (const affectedId of dependentMachinesOf(changedId)) {
+                preSyncRouteAffected.add(affectedId);
+            }
+        }
+
         lastMachineBaseFingerprints = nextBaseFingerprints;
+        lastMachineRouteFingerprints = nextRouteFingerprints;
         lastMachineMcpFingerprints = nextMcpFingerprints;
         lastMachinesFingerprint = nextFingerprint;
 
         machinesById = new Map(machines.map((machine) => [machine.id, machine]));
         managedList = machines.filter((machine) => machine.mode === "managed");
+
+        for (const changedId of routeChangedIds) {
+            for (const affectedId of dependentMachinesOf(changedId)) {
+                preSyncRouteAffected.add(affectedId);
+            }
+        }
+
+        for (const affectedId of preSyncRouteAffected) {
+            testMachineGenerations.set(
+                affectedId,
+                (testMachineGenerations.get(affectedId) ?? 0) + 1,
+            );
+        }
 
         for (const changedId of baseChangedIds) {
             bumpMachineGeneration(changedId);
@@ -814,6 +917,7 @@ export function createRemoteMachinesRuntime(
                 onKeyChangedSeen: (machineId, message) => {
                     stateGeneration += 1;
                     bumpMachineGeneration(machineId);
+                    bumpTestMachineGeneration(machineId);
                     terminateMcp(
                         machineId,
                         undefined,
@@ -915,6 +1019,164 @@ export function createRemoteMachinesRuntime(
         if (typeof host.workspacePolicyChanged === "function") {
             await host.workspacePolicyChanged(`ssh://${machineId}`);
         }
+    };
+
+    const knownHostsRouteDigest = (route: readonly string[]): string | undefined => {
+        if (route.length === 0 || !existsSync(knownHostsFile)) {
+            knownHostsCache.refresh();
+            connections?.invalidateKnownHosts();
+
+            return undefined;
+        }
+
+        let text: string;
+
+        try {
+            text = readFileSync(knownHostsFile, "utf8");
+        } catch {
+            knownHostsCache.refresh();
+            connections?.invalidateKnownHosts();
+
+            return undefined;
+        }
+
+        const aliases = new Map<string, string[]>();
+
+        for (const hopId of route) {
+            aliases.set(hostKeyAlias(hopId), []);
+        }
+
+        for (const rawLine of text.split(/\r?\n/)) {
+            const line = rawLine.trim();
+
+            if (line === "" || line.startsWith("#")) {
+                continue;
+            }
+
+            const parts = line.split(/\s+/);
+
+            if (parts[0] === "@cert-authority") {
+                const patterns = (parts[1] ?? "").split(",");
+                const type = parts[2] ?? "";
+                const key = parts[3] ?? "";
+
+                if (type === "" || key === "") {
+                    continue;
+                }
+
+                for (const pattern of patterns) {
+                    const bucket = aliases.get(pattern);
+
+                    if (bucket !== undefined) {
+                        bucket.push(`ca ${type} ${key}`);
+                    }
+                }
+
+                continue;
+            }
+
+            if (parts[0]?.startsWith("@")) {
+                continue;
+            }
+
+            const patterns = (parts[0] ?? "").split(",");
+            const type = parts[1] ?? "";
+            const key = parts[2] ?? "";
+
+            if (type === "" || key === "") {
+                continue;
+            }
+
+            for (const pattern of patterns) {
+                const bucket = aliases.get(pattern);
+
+                if (bucket !== undefined) {
+                    bucket.push(`plain ${type} ${key}`);
+                }
+            }
+        }
+
+        const canonical: [string, string[]][] = [];
+
+        for (const hopId of route) {
+            const entries = aliases.get(hostKeyAlias(hopId)) ?? [];
+
+            if (entries.length === 0) {
+                knownHostsCache.refresh();
+                connections?.invalidateKnownHosts();
+
+                return undefined;
+            }
+
+            entries.sort();
+            canonical.push([hopId, entries]);
+        }
+
+        return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
+    };
+
+    const testTrustToken = (machineId: string): string | undefined => {
+        if (closed) {
+            return undefined;
+        }
+
+        syncIfChanged(true);
+
+        const machine = machinesById.get(machineId);
+
+        if (machine === undefined || !machine.enabled) {
+            return undefined;
+        }
+
+        let route: string[];
+
+        try {
+            route = routeForMachine(machine);
+        } catch {
+            return undefined;
+        }
+
+        const khDigest = knownHostsRouteDigest(route);
+
+        if (khDigest === undefined) {
+            return undefined;
+        }
+
+        if (availabilityProblem(machineId) !== undefined) {
+            return undefined;
+        }
+
+        const activeConnections = connections;
+
+        if (activeConnections === undefined || !activeConnections.hasMachine(machineId)) {
+            return undefined;
+        }
+
+        if (activeConnections.lastHostKeyError(machineId) instanceof HostKeyChangedError) {
+            return undefined;
+        }
+
+        if (activeConnections.missingAcceptedKeyHop(machineId) !== undefined) {
+            return undefined;
+        }
+
+        const hops = route.map((hopId) => ({
+            id: hopId,
+            rev: testMachineGenerations.get(hopId) ?? 0,
+            fp: lastMachineRouteFingerprints.get(hopId) ?? "",
+        }));
+
+        return createHash("sha256")
+            .update(
+                JSON.stringify({
+                    runtimeNonce,
+                    machineId,
+                    trustGeneration,
+                    hops,
+                    khDigest,
+                }),
+            )
+            .digest("hex");
     };
 
     const mcpGeneration = (machineId: string): string | undefined => {
@@ -1037,6 +1299,8 @@ export function createRemoteMachinesRuntime(
         stateGeneration += 1;
         terminateMcp(undefined, undefined, "Remote machines extension closed.");
         mcpInvalidationListeners.clear();
+        unsubscribeOwnerAuth();
+        ownerAuthListeners.clear();
         unsubscribeRegistry();
         unsubscribeFile();
         execTracker.close(flushExecFallbacks);
@@ -1450,6 +1714,9 @@ export function createRemoteMachinesRuntime(
         postMachineActivity,
         notifyPolicyChanged,
         mcpGeneration,
+        ownerAuthGeneration: () => ownerAuthGeneration,
+        onOwnerAuthChanged,
+        testTrustToken,
         onMcpInvalidate,
         terminateMcp,
         sshVersion: () => {

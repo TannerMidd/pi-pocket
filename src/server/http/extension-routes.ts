@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
 import { describe, HttpError } from "../errors.ts";
-import { exposedError, MAX_FILE_BYTES } from "../extension-web.ts";
+import { exposedError, MAX_FILE_BYTES, mayUse } from "../extension-web.ts";
 import { ExtensionRequest } from "../extension-request.ts";
 import { conversationUsage } from "../conversation-usage.ts";
 import type { ConversationId } from "@earendil-works/pi-durable";
@@ -75,9 +75,12 @@ export async function extensionRoute(
     }
 
     const id = source === undefined ? undefined : (Number(source) as unknown as ConversationId);
+    const admittedTokenHash = user.tokenHash;
     const scope = new ExtensionRequest(app, user.id, route.access, id);
     // Preserve the existing signal's disconnect-only lifetime, including while the answer is being sent.
     const { signal: clientCancelled } = disconnectSignal(request, response, () => scope.close());
+    const unsubOwnerAuth =
+        route.access === "owner" ? app.config.onOwnerChange(() => scope.close()) : undefined;
 
     let result: unknown;
 
@@ -148,7 +151,25 @@ export async function extensionRoute(
 
         return failed(response, error, part.file, user);
     } finally {
+        unsubOwnerAuth?.();
         scope.close();
+    }
+
+    // Re-verify live request authority (including rotated token hash) at delivery, after async work.
+    const liveUser = app.config.userById(user.id);
+
+    if (
+        liveUser === undefined ||
+        liveUser.tokenHash !== admittedTokenHash ||
+        !mayUse(liveUser, route.access)
+    ) {
+        if (result instanceof Response) {
+            await result.body?.cancel().catch(() => {});
+        }
+
+        json(response, 401, { error: "Sign in again." });
+
+        return;
     }
 
     if (result instanceof Response) {

@@ -100,7 +100,8 @@ type Internal =
     | "isOwnerOnlyGuardConversation"
     | "workspacePolicyChanged"
     | "resolveSshToolAuthority"
-    | "onOwnerAuthChanged";
+    | "onOwnerAuthChanged"
+    | "registerPeerSandboxProvisioner";
 
 type PublicHost = Pick<PocketHost, keyof Host>;
 

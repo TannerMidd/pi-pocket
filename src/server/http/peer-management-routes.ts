@@ -156,6 +156,7 @@ export async function peerManagementRoutes(
                 configuredFolders: healthy ? (app.config.peerFolderBindings ?? {}) : {},
                 defaultModels: snapshotDefaultPeerModels(app.config.subagentModels),
                 worktreeSafety: app.peerWorktreeDestinationSafety(),
+                sandboxAvailability: await app.refreshPeerSandboxAvailability(),
             });
         }
 

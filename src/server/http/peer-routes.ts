@@ -139,6 +139,7 @@ const PUBLIC_PEER_ERROR_MESSAGES: Readonly<Record<PeerProtocolErrorCode, string>
     OPERATION_PENDING: "Operation is already in progress.",
     APPROVAL_STALE: "Approval request is no longer pending or valid.",
     APPROVAL_LOCAL_ONLY: "Approval request must be answered locally on the peer.",
+    SANDBOX_UNAVAILABLE: "Sandbox execution is unavailable on this server.",
 });
 
 function publicPeerErrorMessage(code: PeerProtocolErrorCode): string {
@@ -510,6 +511,7 @@ function matchPeerOperation(rawPath: string, method: string): MatchedPeerRoute {
 const HTTP_START_BODY_KEYS = new Set([
     "operationKey",
     "folder",
+    "sandbox",
     "model",
     "message",
     "title",
@@ -558,7 +560,8 @@ function parseStartHttpRequest(rawBody: Uint8Array): PeerStartRequest {
         op: "start",
         operationKey: body.operationKey,
         payload: {
-            folder: body.folder,
+            ...(body.folder === undefined ? {} : { folder: body.folder }),
+            ...(body.sandbox === undefined ? {} : { sandbox: body.sandbox }),
             model: body.model,
             message: body.message,
             ...(body.title === undefined ? {} : { title: body.title }),
@@ -1099,9 +1102,14 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
             }
         }
 
-        // Public descriptor (dynamically excludes peer.worktree.v1 if destination safety cannot be guaranteed).
+        // Public descriptor (dynamically excludes peer.worktree.v1 if destination safety cannot be
+        // guaranteed and includes peer.sandbox.only.v1 ONLY when Gondolin peer sandboxes are ready).
         if (spec.auth === "public") {
             try {
+                if (typeof app.refreshPeerSandboxAvailability === "function") {
+                    await app.refreshPeerSandboxAvailability();
+                }
+
                 const capabilities =
                     typeof app.peerAdvertisedCapabilities === "function"
                         ? app.peerAdvertisedCapabilities()

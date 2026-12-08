@@ -219,7 +219,14 @@ const SPEND_RESPONSE_KEYS = new Set([
     "observedAt",
 ]);
 
-const START_REPLY_KEYS = new Set(["op", "sessionId", "submissionId", "status", "worktreeBranch"]);
+const START_REPLY_KEYS = new Set([
+    "op",
+    "sessionId",
+    "submissionId",
+    "status",
+    "worktreeBranch",
+    "sandboxed",
+]);
 const MESSAGE_REPLY_KEYS = new Set(["op", "sessionId", "submissionId", "status"]);
 const STOP_REPLY_KEYS = new Set(["op", "sessionId", "stopped", "withdrawn", "status"]);
 const ARCHIVE_REPLY_KEYS = new Set(["op", "sessionId", "archived", "repeating", "status"]);
@@ -228,6 +235,7 @@ const MUTATION_STATUSES = new Set<string>(["executed", "replayed", "recovered"])
 const RELAY_START_INPUT_KEYS = new Set([
     "operationKey",
     "folder",
+    "sandbox",
     "model",
     "message",
     "title",
@@ -305,6 +313,7 @@ export interface ParsedPeerStartReply {
     readonly submissionId?: string;
     readonly status: PeerMutationOutcomeStatus;
     readonly worktreeBranch?: string;
+    readonly sandboxed?: true;
 }
 
 export interface ParsedPeerMessageReply {
@@ -944,7 +953,8 @@ export function validateRelayStartInput(raw: unknown): PeerStartRequest {
 
     const operationKey = parsePeerOperationKey(raw.operationKey).token;
     const payload: PeerStartPayload = validatePeerStartPayload({
-        folder: raw.folder,
+        ...(raw.folder === undefined ? {} : { folder: raw.folder }),
+        ...(raw.sandbox === undefined ? {} : { sandbox: raw.sandbox }),
         model: raw.model,
         message: raw.message,
         ...(raw.title === undefined ? {} : { title: raw.title }),
@@ -1811,12 +1821,23 @@ export function parseVerifiedStartReply(
         worktreeBranch = parsed.worktreeBranch;
     }
 
+    let sandboxed: true | undefined;
+
+    if (parsed.sandboxed !== undefined) {
+        if (parsed.sandboxed !== true || worktreeBranch !== undefined) {
+            unverified("Peer start reply sandboxed flag is invalid.");
+        }
+
+        sandboxed = true;
+    }
+
     return Object.freeze({
         op: "start",
         sessionId,
         ...(submissionId === undefined ? {} : { submissionId }),
         status,
         ...(worktreeBranch === undefined ? {} : { worktreeBranch }),
+        ...(sandboxed === true ? { sandboxed: true } : {}),
     });
 }
 

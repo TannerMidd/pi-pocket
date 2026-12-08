@@ -60,6 +60,52 @@ export interface PeerSessionSubject {
     readonly isPip: boolean;
     readonly isWorkspace: boolean;
     readonly peerOrigin: PeerOrigin | undefined;
+    /**
+     * Populated ONLY by server B when a `gondolin://` session matches an active B-server-issued
+     * offline `PeerSandboxBinding` for this exact `linkId`, `sessionId`, and `peerOrigin.linkId`.
+     */
+    readonly peerSandboxLinkId?: string;
+}
+
+/**
+ * True ONLY when `subject` is a B-server-issued own-link Gondolin sandbox bound to `linkId`.
+ * This is the sole narrow exception to the generalized workspace/`peerOrigin` prohibition.
+ */
+export function isOwnBoundPeerSandbox(
+    linkId: string,
+    subject: Pick<PeerSessionSubject, "isWorkspace" | "peerOrigin" | "peerSandboxLinkId">,
+): boolean {
+    return (
+        subject.isWorkspace &&
+        isLowerHex32(linkId) &&
+        subject.peerOrigin !== undefined &&
+        subject.peerOrigin.linkId === linkId &&
+        subject.peerSandboxLinkId === linkId
+    );
+}
+
+/**
+ * True iff `subject` is a workspace session forbidden to peer operations.
+ * When `linkId` is provided, permits ONLY `subject` bound to that exact `linkId`.
+ * When `linkId` is omitted, permits ONLY a session whose `peerSandboxLinkId` matches its own `peerOrigin.linkId`.
+ */
+export function isForbiddenPeerWorkspace(
+    subject: Pick<PeerSessionSubject, "isWorkspace" | "peerOrigin" | "peerSandboxLinkId">,
+    linkId?: string,
+): boolean {
+    if (!subject.isWorkspace) {
+        return false;
+    }
+
+    if (linkId !== undefined) {
+        return !isOwnBoundPeerSandbox(linkId, subject);
+    }
+
+    return !(
+        subject.peerOrigin !== undefined &&
+        isLowerHex32(subject.peerOrigin.linkId) &&
+        subject.peerSandboxLinkId === subject.peerOrigin.linkId
+    );
 }
 
 export type PeerSessionDenialReason =
@@ -268,7 +314,20 @@ export function evaluatePeerSessionAccess(
         });
     }
 
-    if (subject.isWorkspace) {
+    if (subject.isWorkspace && !isOwnBoundPeerSandbox(principal.linkId, subject)) {
+        if (
+            subject.peerOrigin !== undefined &&
+            subject.peerOrigin.linkId !== principal.linkId &&
+            subject.peerSandboxLinkId !== undefined
+        ) {
+            return Object.freeze({
+                allowed: false,
+                status: 404,
+                code: "SESSION_NOT_FOUND",
+                reason: "foreign_peer_origin",
+            });
+        }
+
         return Object.freeze({
             allowed: false,
             status: 403,

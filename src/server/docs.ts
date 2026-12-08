@@ -49,6 +49,18 @@ export type PeerOrigin = {
     readonly principalId: string;
 };
 
+/**
+ * B-internal binding for a server-provisioned private offline Gondolin sandbox created under a
+ * B-selected `sandboxOnly` peer link. Never exposed on the wire or selectable by peer A.
+ */
+export type PeerSandboxBinding = {
+    readonly kind: "gondolin";
+    readonly sandboxId: string;
+    readonly linkId: string;
+    readonly operationKey: string;
+    readonly networkMode: "off";
+};
+
 export type SessionMeta = {
     title?: string;
     cwd: string;
@@ -58,6 +70,8 @@ export type SessionMeta = {
     archived?: boolean;
     /** Immutable peer provenance stamp; absent for ordinary local sessions. */
     peerOrigin?: PeerOrigin;
+    /** B-internal exact own-link sandbox binding for a sandbox-only peer session. */
+    peerSandbox?: PeerSandboxBinding;
     /** The session this one was forked from, and the last entry it inherited; no entry: forked before the first message. */
     forkedFrom?: { id: number; entryId?: number };
     /** Exact uploads on the inherited inputs or the input this fork was created to resend. */
@@ -1273,6 +1287,8 @@ export type PeerStartReceiptResult = {
     submissionId?: string;
     /** Safe B-controlled `pocket/...` branch name when started in a B-managed git worktree. */
     worktreeBranch?: string;
+    /** True when started in a B-provisioned private offline Gondolin sandbox (never exposes sandboxId). */
+    sandboxed?: true;
 };
 
 /** Compact message receipt payload (never stores message text or credentials). */
@@ -1430,6 +1446,10 @@ export type PeerPendingStartInput = {
     worktreeBranch?: string;
     /** B-only pinned canonical git repository root for a worktree start. */
     worktreeSource?: string;
+    /** True when this start provisioned a B-internal offline Gondolin sandbox. */
+    sandbox?: boolean;
+    /** B-internal Gondolin sandbox identifier bound to this start operation. */
+    sandboxId?: string;
 };
 
 /**
