@@ -34,6 +34,7 @@ import {
     pinPeerDescriptor,
 } from "../src/server/peers/descriptor.ts";
 import { peerPrincipalId, type PeerSessionSubject } from "../src/server/peers/fence.ts";
+import { generateEphemeralPeerIdentity } from "../src/server/peers/identity.ts";
 import {
     IDLE_LINK_EXPIRY_MS,
     MAX_RUNNING_SESSIONS_LIMIT,
@@ -41,6 +42,7 @@ import {
     PEER_STORAGE_DIR,
     PeerProtocolError,
 } from "../src/server/peers/limits.ts";
+import type { StoredIncomingLink } from "../src/server/peers/links.ts";
 import { parsePairingString } from "../src/server/peers/pairing.ts";
 import {
     encodePeerReportAck,
@@ -1428,12 +1430,64 @@ describe("PeerReportSender", () => {
     test("createAppReportSourceAdapter filters strictly to exact same-link peerOrigin sessions and maps run/approval transitions", () => {
         const linkA = "1".repeat(32);
         const linkB = "2".repeat(32);
+        const linkSandbox = "3".repeat(32);
         const eventHandlers = new Map<string, Set<(data: unknown) => void>>();
         const approvalObservers = new Set<(change: unknown) => void>();
         const subjects = new Map<number, PeerSessionSubject>();
         const busySet = new Set<number>();
         const pendingApprovals = new Map<number, number>();
         let nowMs = 1_700_000_000_000;
+
+        const makeIncomingLink = (linkId: string, ceiling: PeerCeiling): StoredIncomingLink => {
+            const identity = generateEphemeralPeerIdentity();
+
+            return {
+                direction: "incoming",
+                linkId,
+                peerId: identity.id,
+                publicKey: identity.publicKey,
+                fingerprint: identity.fingerprint,
+                peerName: "Peer",
+                ceiling,
+                confirmedAt: 1_000,
+                lastUsedAt: 1_000,
+            };
+        };
+
+        const incomingLinks = new Map<string, StoredIncomingLink>([
+            [
+                linkA,
+                makeIncomingLink(
+                    linkA,
+                    ceilingFromPreset("drive", {
+                        folders: [],
+                        models: ["faux/faux-1"],
+                    }),
+                ),
+            ],
+            [
+                linkB,
+                makeIncomingLink(
+                    linkB,
+                    ceilingFromPreset("orchestrate", {
+                        folders: [],
+                        models: ["faux/faux-1"],
+                    }),
+                ),
+            ],
+            [
+                linkSandbox,
+                makeIncomingLink(
+                    linkSandbox,
+                    ceilingFromPreset("orchestrate", {
+                        folders: [],
+                        models: ["faux/faux-1"],
+                        sandboxOnly: true,
+                    }),
+                ),
+            ],
+        ]);
+        let peerServiceActive = true;
 
         subjects.set(10, {
             sessionId: 10,
@@ -1474,7 +1528,7 @@ describe("PeerReportSender", () => {
             isWorkspace: true,
             peerOrigin: { linkId: linkA, principalId: peerPrincipalId(linkA) },
         });
-        // Own-link bound Gondolin sandbox — eligible!
+        // Own-link bound Gondolin sandbox on a sandboxOnly link — eligible ONLY for sandboxOnly link!
         subjects.set(14, {
             sessionId: 14,
             exists: true,
@@ -1482,8 +1536,8 @@ describe("PeerReportSender", () => {
             isSubagentOrInternal: false,
             isPip: false,
             isWorkspace: true,
-            peerOrigin: { linkId: linkA, principalId: peerPrincipalId(linkA) },
-            peerSandboxLinkId: linkA,
+            peerOrigin: { linkId: linkSandbox, principalId: peerPrincipalId(linkSandbox) },
+            peerSandboxLinkId: linkSandbox,
         });
         // Foreign-link session — must NEVER be eligible for linkA.
         subjects.set(15, {
@@ -1500,6 +1554,14 @@ describe("PeerReportSender", () => {
             now: () => nowMs,
             rootOf: (cid: unknown) => (Number(cid) === 1001 ? 10 : cid),
             isBusy: (cid: unknown) => busySet.has(Number(cid)),
+            peerService: () =>
+                peerServiceActive
+                    ? {
+                          enabled: true,
+                          storageFaulted: false,
+                          getIncomingLink: (linkId: string) => incomingLinks.get(linkId),
+                      }
+                    : undefined,
             peerSessionSubject: (cid: unknown) =>
                 subjects.get(Number(cid)) ?? {
                     sessionId: Number(cid),
@@ -1552,7 +1614,8 @@ describe("PeerReportSender", () => {
         assert.equal(adapter.isSessionEligibleForLink(11, linkA), false);
         assert.equal(adapter.isSessionEligibleForLink(12, linkA), false);
         assert.equal(adapter.isSessionEligibleForLink(13, linkA), false);
-        assert.equal(adapter.isSessionEligibleForLink(14, linkA), true);
+        assert.equal(adapter.isSessionEligibleForLink(14, linkSandbox), true);
+        assert.equal(adapter.isSessionEligibleForLink(14, linkA), false);
         assert.equal(adapter.isSessionEligibleForLink(15, linkA), false);
 
         busySet.add(10);
@@ -1561,9 +1624,16 @@ describe("PeerReportSender", () => {
         busySet.add(13);
         busySet.add(14);
         busySet.add(15);
-        assert.equal(adapter.countActiveEligibleRuns(linkA), 2);
+        assert.equal(adapter.countActiveEligibleRuns(linkA), 1);
         assert.equal(adapter.countActiveEligibleRuns(linkB), 1);
+        assert.equal(adapter.countActiveEligibleRuns(linkSandbox), 1);
         assert.ok(adapter.countActiveEligibleRuns(linkA) <= MAX_RUNNING_SESSIONS_LIMIT);
+
+        // Fails closed when peerService() is unavailable.
+        peerServiceActive = false;
+        assert.equal(adapter.isSessionEligibleForLink(10, linkA), false);
+        assert.equal(adapter.countActiveEligibleRuns(linkA), 0);
+        peerServiceActive = true;
 
         const observed: PeerReportSourceEvent[] = [];
         const unsub = adapter.observe((event) => observed.push(event));

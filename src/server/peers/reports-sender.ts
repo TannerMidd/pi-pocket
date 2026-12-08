@@ -21,7 +21,13 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import type { PeerRunStopBy } from "../docs.ts";
 import { normalizePeerEndpoint, type NormalizedPeerEndpoint } from "./endpoint.ts";
-import { isForbiddenPeerWorkspace, peerPrincipalId, type PeerSessionSubject } from "./fence.ts";
+import {
+    createPeerPrincipal,
+    evaluatePeerSessionAccess,
+    hasPeerScope,
+    type PeerPrincipal,
+    type PeerSessionSubject,
+} from "./fence.ts";
 import {
     parsePeerId,
     type PeerFingerprint,
@@ -231,35 +237,98 @@ function damagedConfig(message: string): never {
     throw new PeerProtocolError("STORAGE_DAMAGED", 503, message);
 }
 
+function resolveReportLinkPrincipal(app: PocketApp, linkId: string): PeerPrincipal | undefined {
+    if (!isLowerHex32(linkId)) {
+        return undefined;
+    }
+
+    const service = app.peerService();
+
+    if (service === undefined || service.enabled === false || service.storageFaulted === true) {
+        return undefined;
+    }
+
+    let link;
+
+    try {
+        link = service.getIncomingLink(linkId);
+    } catch {
+        return undefined;
+    }
+
+    if (link === undefined) {
+        return undefined;
+    }
+
+    let principal: PeerPrincipal;
+
+    try {
+        principal = createPeerPrincipal(link);
+    } catch {
+        return undefined;
+    }
+
+    if (!hasPeerScope(principal, "list")) {
+        return undefined;
+    }
+
+    return principal;
+}
+
+function isEligibleReportSubjectForPrincipal(
+    principal: PeerPrincipal,
+    subject: PeerSessionSubject,
+): subject is PeerSessionSubject & {
+    readonly peerOrigin: NonNullable<PeerSessionSubject["peerOrigin"]>;
+} {
+    if (subject.peerOrigin === undefined || !isLowerHex32(subject.peerOrigin.linkId)) {
+        return false;
+    }
+
+    if (subject.peerOrigin.linkId !== principal.linkId) {
+        return false;
+    }
+
+    if (subject.peerOrigin.principalId !== principal.id) {
+        return false;
+    }
+
+    return evaluatePeerSessionAccess(principal, subject).allowed;
+}
+
 function isEligibleReportSubject(
+    app: PocketApp,
     subject: PeerSessionSubject,
     expectedLinkId?: string,
 ): subject is PeerSessionSubject & {
     readonly peerOrigin: NonNullable<PeerSessionSubject["peerOrigin"]>;
 } {
-    if (!subject.exists || subject.removed || subject.isSubagentOrInternal || subject.isPip) {
-        return false;
-    }
-
     if (subject.peerOrigin === undefined || !isLowerHex32(subject.peerOrigin.linkId)) {
         return false;
     }
 
-    if (subject.peerOrigin.principalId !== peerPrincipalId(subject.peerOrigin.linkId)) {
+    const linkId = subject.peerOrigin.linkId;
+
+    if (expectedLinkId !== undefined && linkId !== expectedLinkId) {
         return false;
     }
 
-    if (expectedLinkId !== undefined && subject.peerOrigin.linkId !== expectedLinkId) {
+    const principal = resolveReportLinkPrincipal(app, linkId);
+
+    if (principal === undefined) {
         return false;
     }
 
-    return !isForbiddenPeerWorkspace(subject, subject.peerOrigin.linkId);
+    return isEligibleReportSubjectForPrincipal(principal, subject);
 }
 
 /**
  * Real B-side report source adapter wired to `PocketApp` run lifecycle events and pending
- * approvals. Strictly fences reports to exact same-link `peerOrigin` sessions (never unrelated
- * ordinary sessions even on Drive, never PiP, never forbidden workspaces).
+ * approvals. Strictly fences reports to exact same-link `peerOrigin` sessions AND evaluates the
+ * live M5 peer session fence (`evaluatePeerSessionAccess`, including `"list"` scope and
+ * `ceiling.sandboxOnly` against a verified bound sandbox), so unrelated ordinary sessions (even on
+ * Drive), PiP, removed, subagent/internal, foreign-link, historic pre-narrowing non-sandbox
+ * sessions, and forbidden workspaces are never reported.
  */
 export function createAppReportSourceAdapter(app: PocketApp): PeerReportSourceAdapter {
     return {
@@ -271,7 +340,7 @@ export function createAppReportSourceAdapter(app: PocketApp): PeerReportSourceAd
 
                 const subject = app.peerSessionSubject(data.session as unknown as ConversationId);
 
-                if (!isEligibleReportSubject(subject)) {
+                if (!isEligibleReportSubject(app, subject)) {
                     return;
                 }
 
@@ -290,7 +359,7 @@ export function createAppReportSourceAdapter(app: PocketApp): PeerReportSourceAd
 
                 const subject = app.peerSessionSubject(data.session as unknown as ConversationId);
 
-                if (!isEligibleReportSubject(subject)) {
+                if (!isEligibleReportSubject(app, subject)) {
                     return;
                 }
 
@@ -315,7 +384,7 @@ export function createAppReportSourceAdapter(app: PocketApp): PeerReportSourceAd
 
                 const subject = app.peerSessionSubject(cid);
 
-                if (!isEligibleReportSubject(subject)) {
+                if (!isEligibleReportSubject(app, subject)) {
                     return;
                 }
 
@@ -347,11 +416,13 @@ export function createAppReportSourceAdapter(app: PocketApp): PeerReportSourceAd
 
             const subject = app.peerSessionSubject(sessionId as unknown as ConversationId);
 
-            return isEligibleReportSubject(subject, linkId);
+            return isEligibleReportSubject(app, subject, linkId);
         },
 
         countActiveEligibleRuns(linkId: string): number {
-            if (!isLowerHex32(linkId)) {
+            const principal = resolveReportLinkPrincipal(app, linkId);
+
+            if (principal === undefined) {
                 return 0;
             }
 
@@ -364,7 +435,7 @@ export function createAppReportSourceAdapter(app: PocketApp): PeerReportSourceAd
 
                 const subject = app.peerSessionSubject(row.id as unknown as ConversationId);
 
-                if (!isEligibleReportSubject(subject, linkId)) {
+                if (!isEligibleReportSubjectForPrincipal(principal, subject)) {
                     continue;
                 }
 
@@ -722,6 +793,7 @@ export class PeerReportSender {
     readonly #runtime = new Map<string, LinkRuntimeState>();
     readonly #activePumps = new Map<string, Promise<void>>();
     readonly #pendingVerifyAborts = new Map<string, Set<AbortController>>();
+    readonly #configGenerations = new Map<string, number>();
     readonly #sourceUnsub: () => void;
     #loaded = false;
     #loadedPeerId: PeerId | null = null;
@@ -860,6 +932,18 @@ export class PeerReportSender {
             ...(previousEndpoint === undefined ? {} : { previousEndpoint }),
         });
 
+        if (input.signal?.aborted) {
+            throw new PeerProtocolError(
+                "TRANSPORT_ABORTED",
+                503,
+                "Report receiver verification was cancelled.",
+            );
+        }
+
+        const configGen = this.#bumpConfigGeneration(linkId);
+
+        this.#abortPendingVerifies(linkId, "config_superseded");
+
         const verifyAbort = new AbortController();
         const work = this.#service.registerLinkWork(linkId);
 
@@ -876,7 +960,23 @@ export class PeerReportSender {
                 signal: combined.signal,
             });
 
-            if (this.#disposed || combined.signal.aborted) {
+            if (this.#disposed) {
+                throw new PeerProtocolError(
+                    "TRANSPORT_ABORTED",
+                    503,
+                    "Report receiver verification was cancelled.",
+                );
+            }
+
+            if (this.#configGenerations.get(linkId) !== configGen) {
+                throw new PeerProtocolError(
+                    "GENERATION_MISMATCH",
+                    409,
+                    "Report configuration was superseded while verifying receiver.",
+                );
+            }
+
+            if (combined.signal.aborted) {
                 throw new PeerProtocolError(
                     "TRANSPORT_ABORTED",
                     503,
@@ -911,14 +1011,15 @@ export class PeerReportSender {
             }
 
             const now = this.#now();
+            const latest = this.#configs.get(linkId);
             const preserveStream =
-                existing !== undefined &&
-                peerIdsEqual(existing.receiverPeerId, currentLink.peerId) &&
-                existing.receiverPublicKey === currentLink.publicKey;
-            const epoch = preserveStream ? existing.epoch : randomBytes(12).toString("hex");
-            const nextSeq = preserveStream ? existing.nextSeq : 1;
+                latest !== undefined &&
+                peerIdsEqual(latest.receiverPeerId, currentLink.peerId) &&
+                latest.receiverPublicKey === currentLink.publicKey;
+            const epoch = preserveStream ? latest.epoch : randomBytes(12).toString("hex");
+            const nextSeq = preserveStream ? latest.nextSeq : 1;
 
-            if (existing !== undefined && existing.endpoint !== normalized.url) {
+            if (latest !== undefined && latest.endpoint !== normalized.url) {
                 this.#abortInFlightPumpOnly(linkId);
             }
 
@@ -940,10 +1041,10 @@ export class PeerReportSender {
             try {
                 this.#persistConfigs(localIdentity.id);
             } catch (error) {
-                if (existing === undefined) {
+                if (latest === undefined) {
                     this.#configs.delete(linkId);
                 } else {
-                    this.#configs.set(linkId, existing);
+                    this.#configs.set(linkId, latest);
                 }
 
                 throw error;
@@ -1276,7 +1377,15 @@ export class PeerReportSender {
         }
     }
 
-    #cancelLinkRuntime(linkId: string, reason: string): void {
+    #bumpConfigGeneration(linkId: string): number {
+        const next = (this.#configGenerations.get(linkId) ?? 0) + 1;
+
+        this.#configGenerations.set(linkId, next);
+
+        return next;
+    }
+
+    #abortPendingVerifies(linkId: string, reason: string): void {
         const pendingVerifies = this.#pendingVerifyAborts.get(linkId);
 
         if (pendingVerifies !== undefined) {
@@ -1286,6 +1395,11 @@ export class PeerReportSender {
                 }
             }
         }
+    }
+
+    #cancelLinkRuntime(linkId: string, reason: string): void {
+        this.#bumpConfigGeneration(linkId);
+        this.#abortPendingVerifies(linkId, reason);
 
         const state = this.#runtime.get(linkId);
 
@@ -1309,12 +1423,12 @@ export class PeerReportSender {
     }
 
     #cancelAllRuntime(reason: string): void {
-        for (const controllers of [...this.#pendingVerifyAborts.values()]) {
-            for (const controller of [...controllers]) {
-                if (!controller.signal.aborted) {
-                    controller.abort(reason);
-                }
-            }
+        for (const linkId of [...this.#configGenerations.keys()]) {
+            this.#bumpConfigGeneration(linkId);
+        }
+
+        for (const linkId of [...this.#pendingVerifyAborts.keys()]) {
+            this.#abortPendingVerifies(linkId, reason);
         }
 
         for (const linkId of [...this.#runtime.keys()]) {
@@ -1362,7 +1476,7 @@ export class PeerReportSender {
             return;
         }
 
-        if (!this.#source.isSessionEligibleForLink(event.sessionId, event.linkId)) {
+        if (!this.#isSessionEligible(event.sessionId, event.linkId)) {
             return;
         }
 
@@ -1494,6 +1608,14 @@ export class PeerReportSender {
         this.#activePumps.set(linkId, promise);
     }
 
+    #isSessionEligible(sessionId: number, linkId: string): boolean {
+        try {
+            return this.#source.isSessionEligibleForLink(sessionId, linkId);
+        } catch {
+            return false;
+        }
+    }
+
     async #pumpLink(linkId: string): Promise<void> {
         const state = this.#runtime.get(linkId);
 
@@ -1535,6 +1657,14 @@ export class PeerReportSender {
                 return;
             }
 
+            const item = state.queue[0]!;
+
+            if (!this.#isSessionEligible(item.payload.sessionId, linkId)) {
+                state.queue.shift();
+
+                continue;
+            }
+
             let normalized: NormalizedPeerEndpoint;
 
             try {
@@ -1543,18 +1673,11 @@ export class PeerReportSender {
                     allowTlsTerminatingTunnel: config.allowTlsTerminatingTunnel,
                 });
             } catch (error) {
-                this.#handlePermanentItemFailure(
-                    linkId,
-                    state,
-                    state.queue[0]!,
-                    error,
-                    incomingLink,
-                );
+                this.#handlePermanentItemFailure(linkId, state, item, error, incomingLink);
 
                 continue;
             }
 
-            const item = state.queue[0]!;
             const attemptAbort = new AbortController();
             let work;
 
@@ -1593,6 +1716,14 @@ export class PeerReportSender {
                         endpoint: normalized.url,
                         receiverPublicKey: config.receiverPublicKey,
                     });
+
+                    if (!this.#isSessionEligible(item.payload.sessionId, linkId)) {
+                        if (state.queue[0] === item) {
+                            state.queue.shift();
+                        }
+
+                        continue;
+                    }
                 }
 
                 const signed = this.#service.signIncomingReportRequest({
