@@ -175,9 +175,7 @@ function sha256Hex(bytes: Buffer): string {
  * Rejects absolute/traversal/NUL/control paths, `.git`, `.gitmodules`, `.gitattributes`, `.env*`,
  * portable secret paths, and sensitive credential/key basenames or extensions.
  */
-export function classifyUnsafeTransferGitPath(
-    relPath: string,
-): {
+export function classifyUnsafeTransferGitPath(relPath: string): {
     readonly reason: "invalid" | "git_internal" | "submodule" | "secret";
     readonly message: string;
 } | null {
