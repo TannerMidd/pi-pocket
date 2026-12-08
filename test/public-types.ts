@@ -96,7 +96,9 @@ type Internal =
     | "redactHidden"
     | "runtimeFacts"
     | "isPeerOriginConversation"
-    | "assertPeerOriginModelAllowed";
+    | "assertPeerOriginModelAllowed"
+    | "isOwnerOnlyGuardConversation"
+    | "workspacePolicyChanged";
 
 type PublicHost = Pick<PocketHost, keyof Host>;
 

@@ -140,11 +140,18 @@ export class PendingActions {
     }
 
     /** Close open cards and discard undelivered actions for people who lost access. Never send a wake signal with values. */
-    async cancelRevoked(personId?: string): Promise<void> {
+    async cancelRevoked(
+        personId?: string,
+        conversations?: ReadonlySet<ConversationId>,
+    ): Promise<void> {
         const app = this.#app;
         const commits = [];
 
         for (const [id, people] of this.#people) {
+            if (conversations !== undefined && !conversations.has(id)) {
+                continue;
+            }
+
             const denied = new Set(
                 [...people].filter(
                     (by) =>

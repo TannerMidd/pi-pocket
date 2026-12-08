@@ -434,6 +434,13 @@ export class MachineRegistry {
                 throw new MachineRegistryError(400, "Machine input must be an object.");
             }
 
+            if ("guestSteer" in input || "allowGuests" in input || "guestsCanSteer" in input) {
+                throw new MachineRegistryError(
+                    400,
+                    "Guest steering is not supported on SSH machines; only the owner can steer remote machines.",
+                );
+            }
+
             const mode = asMode(input.mode);
 
             if (input.enabled !== undefined && typeof input.enabled !== "boolean") {
@@ -484,6 +491,13 @@ export class MachineRegistry {
 
             if (!isRecord(patch)) {
                 throw new MachineRegistryError(400, "Update patch must be an object.");
+            }
+
+            if ("guestSteer" in patch || "allowGuests" in patch || "guestsCanSteer" in patch) {
+                throw new MachineRegistryError(
+                    400,
+                    "Guest steering is not supported on SSH machines; only the owner can steer remote machines.",
+                );
             }
 
             if (patch.id !== undefined && patch.id !== id) {

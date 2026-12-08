@@ -6,6 +6,7 @@
  */
 import { AgentDoc, defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
 import type { ApprovalAnswer, PeerGuardContext, PocketHost } from "../host.ts";
+import { workspaceScheme } from "../paths.ts";
 
 function oneLine(text: string, max = 200): string {
     const flat = text.trim().replace(/[\r\n]+/g, " ");
@@ -106,6 +107,9 @@ export default function createGuard(host: PocketHost) {
                             return refused;
                         }
 
+                        const ownerOnlySshGuard =
+                            workspaceScheme(cwd) === "ssh" ||
+                            host.isOwnerOnlyGuardConversation?.(api.conversationId) === true;
                         const request = {
                             // The call, not just its task: a codemode script makes several calls in one task, maybe at once.
                             id: `${api.taskId}:${call.id}`,
@@ -116,6 +120,9 @@ export default function createGuard(host: PocketHost) {
                             subject,
                             reason: `${decision.reason}${scored}`,
                             ...(decision.score === undefined ? {} : { score: decision.score }),
+                            ...(ownerOnlySshGuard
+                                ? { ownerOnly: true as const, ownerOnlyDecision: true as const }
+                                : {}),
                             createdAt,
                         };
                         const asked =

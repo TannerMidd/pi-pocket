@@ -1192,6 +1192,11 @@ export async function conversationRoutes(
         if (modelOnly) {
             requireSshModelImageWorkspace(app, id);
             app.requireSteerIn(id, user);
+
+            if (user.role !== "owner" || user.sessions !== undefined) {
+                throw new HttpError(403, "Only the owner can attach images in an SSH session.");
+            }
+
             requireImageCapableModel(app, (await app.agentState(id))?.model);
 
             if (!IMAGE_TYPES.has(declaredMime)) {

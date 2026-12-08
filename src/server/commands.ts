@@ -291,6 +291,10 @@ export class Commands {
         }
 
         if (modelOnly) {
+            if (user.role !== "owner" || user.sessions !== undefined) {
+                throw new HttpError(403, "Only the owner can attach images in an SSH session.");
+            }
+
             requireImageCapableModel(app, agent?.model, submitUnsupportedModel);
 
             if (!attachments.every((file) => forModel(file.mime, file.size))) {
@@ -710,8 +714,12 @@ export class Commands {
     }
 
     /** Drop revoked people's queued and held inputs before recovery resumes or revoked runs stop. */
-    pruneQueued(ids: Iterable<ConversationId>, personId?: string): Promise<void> {
-        return this.#queue.pruneQueued(ids, personId);
+    pruneQueued(
+        ids: Iterable<ConversationId>,
+        personId?: string,
+        options?: { readonly live?: boolean },
+    ): Promise<void> {
+        return this.#queue.pruneQueued(ids, personId, options);
     }
 
     /** Send the messages a Stop held, in their order, each as it was queued. */

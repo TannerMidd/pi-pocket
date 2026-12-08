@@ -602,6 +602,7 @@ type GenerationDispatchPermit =
           readonly conversationId: ConversationId;
           readonly taskId: TaskId;
           readonly payer: string;
+          readonly requesters: readonly string[];
       };
 
 const NOOP_GENERATION_SPAN: TelemetrySpan = {
@@ -3138,6 +3139,21 @@ export class PocketApp {
         return workspaceBoundary(this.cwdOf(this.rootOf(id)));
     }
 
+    /** Whether a conversation (or its root session, for subagents) runs in an `ssh://` workspace. */
+    isSshConversation(id: ConversationId): boolean {
+        const root = this.rootOf(id);
+
+        return (
+            this.workspaceScheme(this.cwdOf(id)) === "ssh" ||
+            (root !== id && this.workspaceScheme(this.cwdOf(root)) === "ssh")
+        );
+    }
+
+    /** Whether `request` is an SSH Lancet Guard approval (never an interactive `host.ask` form). */
+    isSshGuardApproval(request: ApprovalRequest): boolean {
+        return request.form === undefined && this.isSshConversation(request.conversationId);
+    }
+
     /** Whether `user` may steer in a conversation's workspace (checking both the conversation and its root session). */
     maySteerConversation(id: ConversationId, user: { id: string; role: string }): boolean {
         const root = this.rootOf(id);
@@ -3146,6 +3162,38 @@ export class PocketApp {
             this.maySteerWorkspace(this.cwdOf(id), user) &&
             (root === id || this.maySteerWorkspace(this.cwdOf(root), user))
         );
+    }
+
+    /**
+     * Enforce a workspace boundary's steering or availability policy change (e.g. toggling
+     * per-machine SSH guest steering, disabling/removing a machine, or host-key changes).
+     * Prunes revoked queued/held inputs, aborts revoked active runs (including subagents) and
+     * `!` shell tasks on that boundary without affecting authorized owner work or other machines,
+     * and refreshes live views immediately.
+     */
+    async workspacePolicyChanged(boundary: string): Promise<void> {
+        const normalized = workspaceBoundary(`${boundary}/`) ?? boundary.toLowerCase();
+        const scheme = this.workspaceScheme(`${normalized}/`);
+        const affected: ConversationId[] = [];
+
+        for (const id of this.#agents.keys()) {
+            if (
+                workspaceBoundary(this.cwdOf(id)) === normalized ||
+                this.workspaceBoundaryOf(id) === normalized
+            ) {
+                affected.push(id);
+            }
+        }
+
+        if (scheme !== undefined) {
+            this.workspace.invalidateRemoteScheme(scheme);
+        }
+
+        if (affected.length > 0) {
+            await this.#cancelRevoked(affected, undefined, { live: true });
+        }
+
+        this.refreshViews();
     }
 
     /**
@@ -3188,12 +3236,21 @@ export class PocketApp {
             return "none";
         }
 
-        return this.uploadMode(id, cwd);
+        const mode = this.uploadMode(id, cwd);
+
+        if (mode === "model-images" && (user.role !== "owner" || user.sessions !== undefined)) {
+            return "none";
+        }
+
+        return mode;
     }
 
     /** A workspace URI reaches a provider's machines and keys: they are the owner's. */
     requireWorkspaceOwner(user: User, cwd: string): void {
-        if (user.role !== "owner" && this.workspaceScheme(cwd.trim()) !== undefined) {
+        if (
+            (user.role !== "owner" || user.sessions !== undefined) &&
+            this.workspaceScheme(cwd.trim()) !== undefined
+        ) {
             throw new HttpError(403, "Only the owner can use a remote workspace.");
         }
     }
@@ -5662,7 +5719,13 @@ export class PocketApp {
                 : "Only the person Pi works for here can answer this.";
         }
 
-        if (request.ownerOnly === true && user.role !== "owner") {
+        if (
+            (request.ownerOnly === true || this.isSshGuardApproval(request)) &&
+            (user.role !== "owner" ||
+                user.sessions !== undefined ||
+                this.config.userById(user.id)?.role !== "owner" ||
+                this.config.userById(user.id)?.sessions !== undefined)
+        ) {
             return "Only the owner can allow this call.";
         }
 
@@ -5680,6 +5743,7 @@ export class PocketApp {
         allow: boolean,
         user: User,
         values?: unknown,
+        options?: { readonly actor?: "human" | "agent" },
     ): Promise<boolean> {
         const current = this.config.userById(user.id);
 
@@ -5695,6 +5759,25 @@ export class PocketApp {
         }
 
         this.requireSteerIn(request.conversationId, current);
+
+        if (this.isSshGuardApproval(request)) {
+            if (options?.actor === "agent") {
+                throw new HttpError(
+                    403,
+                    "Only the human owner can decide Lancet Guard requests on an SSH machine.",
+                );
+            }
+
+            if (current.role !== "owner" || current.sessions !== undefined) {
+                throw new HttpError(
+                    403,
+                    allow
+                        ? "Only the owner can allow this call."
+                        : "Only the owner can decide Lancet Guard requests on an SSH machine.",
+                );
+            }
+        }
+
         const refused = allow ? this.cannotAllow(current, request) : undefined;
 
         if (refused !== undefined) {
@@ -5769,11 +5852,14 @@ export class PocketApp {
     async #cancelRevoked(
         conversations: Iterable<ConversationId>,
         personId?: string,
+        options?: { readonly live?: boolean },
     ): Promise<void> {
-        const queues = this.commands.pruneQueued(conversations, personId);
-        const revoked = new Set(this.attribution.revokedRuns(this.#busy, personId));
+        const scope = new Set(conversations);
+        const queues = this.commands.pruneQueued(scope, personId, options);
+        const busyInScope = new Map([...this.#busy].filter(([id]) => scope.has(id)));
+        const revoked = new Set(this.attribution.revokedRuns(busyInScope, personId));
         const who = personId === undefined ? undefined : this.config.userById(personId)?.name;
-        const stops = [...this.#busy]
+        const stops = [...busyInScope]
             .filter(([, task]) => revoked.has(task))
             .map(async ([id, task]) => {
                 await this.noteStop(
@@ -5785,7 +5871,12 @@ export class PocketApp {
                 void this.promoteSurvivingInbox(id, task);
             });
 
-        await Promise.all([queues, this.surfacePending.cancelRevoked(personId), ...stops]);
+        await Promise.all([
+            queues,
+            this.shell.abortRevoked(scope, personId),
+            this.surfacePending.cancelRevoked(personId, scope),
+            ...stops,
+        ]);
     }
 
     /** Whether conversation `id` currently has queued peer inputs in `PeerQueueDoc`. */
@@ -5937,6 +6028,32 @@ export class PocketApp {
                 return;
             }
 
+            for (const requesterId of permit.requesters) {
+                if (this.steeringUser(permit.conversationId, requesterId) === undefined) {
+                    const reason =
+                        "Provider request vetoed: the person who requested this turn can no longer steer this session.";
+
+                    if (signal !== undefined) {
+                        this.#dispatchPermits.set(signal, {
+                            status: "denied",
+                            conversationId: permit.conversationId,
+                            taskId: permit.taskId,
+                            reason,
+                        });
+                    }
+
+                    void this.#stopUnauthorizedGeneration(
+                        permit.conversationId,
+                        permit.taskId,
+                        reason,
+                        undefined,
+                    ).catch(() => {});
+                    void this.promoteSurvivingInbox(permit.conversationId, permit.taskId);
+
+                    throw new Error(reason);
+                }
+            }
+
             const localSpendWhy = this.spend.heldBack(permit.conversationId, permit.payer);
 
             if (localSpendWhy !== undefined) {
@@ -5985,6 +6102,21 @@ export class PocketApp {
         const requester = this.attribution.requesterOf(targetCid);
 
         if (!isPeerPrincipalId(requester)) {
+            if (requester !== undefined && this.steeringUser(targetCid, requester) === undefined) {
+                const reason =
+                    "The person who requested this turn can no longer steer this session.";
+
+                void this.#stopUnauthorizedGeneration(
+                    targetCid,
+                    targetTaskId,
+                    reason,
+                    undefined,
+                ).catch(() => {});
+                void this.promoteSurvivingInbox(targetCid, targetTaskId);
+
+                throw new Error(reason);
+            }
+
             return;
         }
 
@@ -6119,6 +6251,7 @@ export class PocketApp {
             const peerRolesByPrincipal = new Map<string, Set<PeerRequestRole>>();
             let hasLocal = false;
             let localPayer: string | undefined;
+            const localRequesters = new Set<string>();
 
             for (const subId of inputs) {
                 const subNum = Number(subId);
@@ -6142,6 +6275,7 @@ export class PocketApp {
 
                     if (person !== undefined) {
                         localPayer = person.userId;
+                        localRequesters.add(person.userId);
                     }
                 }
             }
@@ -6218,6 +6352,26 @@ export class PocketApp {
                 return;
             }
 
+            if (localRequesters.size === 0) {
+                const currentRequester = this.attribution.requesterOf(id);
+
+                if (currentRequester !== undefined && !isPeerPrincipalId(currentRequester)) {
+                    localRequesters.add(currentRequester);
+                }
+            }
+
+            for (const requesterId of localRequesters) {
+                if (this.steeringUser(id, requesterId) === undefined) {
+                    const reason =
+                        "The person who requested this turn can no longer steer this session.";
+
+                    await deny(
+                        reason,
+                        this.#stopUnauthorizedGeneration(id, taskId, reason, undefined),
+                    );
+                }
+            }
+
             const effectiveLocalPayer = localPayer ?? this.spend.payer(id);
             const spendWhy = this.spend.heldBack(id, effectiveLocalPayer);
 
@@ -6235,6 +6389,7 @@ export class PocketApp {
                     conversationId: id,
                     taskId,
                     payer: effectiveLocalPayer,
+                    requesters: [...localRequesters],
                 });
             }
         } catch (error) {

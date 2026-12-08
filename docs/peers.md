@@ -4,7 +4,7 @@ Peers lets you link your own Pi Pocket servers on different machines so you—an
 
 Each link is **one-way**: home server **A** calls peer server **B**; **B** never calls **A** and stores no address or credential for **A**. For two-way access, create one link in each direction. Links never chain (strictly **one hop**).
 
-Peers is **off by default**, **owner only**, and works **independently of the optional Remote machines (SSH) extension**.
+Peers is **off by default**, **owner only**, and works **independently of the optional Remote machines (SSH) extension**. Guests, viewers, and one-session invitees cannot manage paired Pi Pockets or steer remote sessions over a peer link (there is no guest-steering grant on paired Pi Pockets; legitimate authenticated peer principals carrying authorized owner work from a paired server continue to work within their link ceiling).
 
 ## How Peers compares to SSH machines and bookmarks
 

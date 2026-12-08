@@ -60,19 +60,38 @@ function createRemoteAuditHook(host: PocketHost, runtime: RemoteMachinesRuntime)
     return hook(ToolTask, {
         beforeTool: async (call, api, context) => {
             const knownCwd = host.cwdOf?.(api.conversationId);
+            const knownSsh =
+                (knownCwd !== undefined && knownCwd.startsWith("ssh://")) ||
+                host.isOwnerOnlyGuardConversation?.(api.conversationId) === true;
 
-            if (knownCwd !== undefined && knownCwd.startsWith("ssh://")) {
-                runtime.trackSession(Number(api.conversationId), knownCwd, undefined, Date.now());
-            }
-
-            if (call.name !== "bash") {
+            if (!knownSsh && call.name !== "bash") {
                 return undefined;
             }
 
             const agent = await api.snapshot(AgentDoc, api.conversationId, context);
             const cwd = agent?.cwd ?? knownCwd;
+            const isSsh = knownSsh || (cwd !== undefined && cwd.startsWith("ssh://"));
 
-            if (cwd === undefined || !cwd.startsWith("ssh://")) {
+            if (!isSsh) {
+                return undefined;
+            }
+
+            if (cwd !== undefined && cwd.startsWith("ssh://")) {
+                runtime.trackSession(Number(api.conversationId), cwd, undefined, Date.now());
+            }
+
+            const requester = host.requesterOf?.(api.conversationId);
+
+            if (
+                requester !== undefined &&
+                host.canSteer?.(api.conversationId, requester) !== true
+            ) {
+                return {
+                    block: "The person who requested this tool call can no longer steer this remote machine.",
+                };
+            }
+
+            if (call.name !== "bash" || cwd === undefined || !cwd.startsWith("ssh://")) {
                 return undefined;
             }
 

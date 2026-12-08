@@ -135,6 +135,7 @@ export interface RemoteMachinesRuntime {
         text: string,
         options?: { readonly by?: string; readonly sessions?: readonly WebSession[] },
     ): Promise<void>;
+    notifyPolicyChanged(machineId: string): Promise<void>;
     sshVersion(): Promise<SshVersionInfo>;
     sync(): void;
     close(flushExecFallbacks?: boolean): void;
@@ -353,7 +354,17 @@ function toMachineEntry(machine: StoredMachine): MachineEntry {
  */
 export function createRemoteMachinesRuntime(
     host: Pick<PocketHost, "dataDir"> &
-        Partial<Pick<PocketHost, "redactHidden" | "notice" | "roleOf" | "cwdOf" | "activity">>,
+        Partial<
+            Pick<
+                PocketHost,
+                | "redactHidden"
+                | "notice"
+                | "roleOf"
+                | "cwdOf"
+                | "activity"
+                | "workspacePolicyChanged"
+            >
+        >,
     options?: RemoteMachinesOptions,
 ): RemoteMachinesRuntime {
     const folder = join(host.dataDir, "x.pocket-remote");
@@ -672,6 +683,7 @@ export function createRemoteMachinesRuntime(
                         machineId,
                         `Host key of ${label} changed: the machine is stopped until the owner checks it`,
                     );
+                    void notifyPolicyChanged(machineId);
                 },
                 ...(options?.userConfigFile === undefined
                     ? {}
@@ -743,6 +755,14 @@ export function createRemoteMachinesRuntime(
         lastKnownHostsStamp = readFileStamp(knownHostsFile);
         knownHostsCache.refresh();
         connections?.invalidateKnownHosts();
+    };
+
+    const notifyPolicyChanged = async (machineId: string): Promise<void> => {
+        syncIfChanged(true);
+
+        if (typeof host.workspacePolicyChanged === "function") {
+            await host.workspacePolicyChanged(`ssh://${machineId}`);
+        }
     };
 
     const availabilityProblem = (
@@ -1254,6 +1274,7 @@ export function createRemoteMachinesRuntime(
         setSessionArchived,
         untrackSession,
         postMachineActivity,
+        notifyPolicyChanged,
         sshVersion: () => {
             if (sshVersionPromise === undefined) {
                 sshVersionPromise = detectSshVersion(options?.ssh);

@@ -221,6 +221,19 @@ export async function createUpload(
 
                 const authorize = () => {
                     if (mode === "model-images") {
+                        const live = app.steeringUser(id, by);
+
+                        if (live === undefined) {
+                            throw new HttpError(403, "You can no longer upload to this session.");
+                        }
+
+                        if (live.role !== "owner" || live.sessions !== undefined) {
+                            throw new HttpError(
+                                403,
+                                "Only the owner can attach images in an SSH session.",
+                            );
+                        }
+
                         requireSshModelImageWorkspace(app, id, expectedCwd);
 
                         if (!forModel(file.mime, file.size)) {
@@ -229,10 +242,10 @@ export async function createUpload(
                     } else {
                         // First: a session moved to a workspace address takes no upload from anyone, whoever may steer there.
                         app.workspace.requireLocal(id);
-                    }
 
-                    if (!app.steeringUser(id, by)) {
-                        throw new HttpError(403, "You can no longer upload to this session.");
+                        if (!app.steeringUser(id, by)) {
+                            throw new HttpError(403, "You can no longer upload to this session.");
+                        }
                     }
 
                     if (

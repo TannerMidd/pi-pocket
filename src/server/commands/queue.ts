@@ -143,7 +143,11 @@ export class RunQueue {
     }
 
     /** Drop revoked people's queued and held inputs before recovery resumes or revoked runs stop. */
-    async pruneQueued(ids: Iterable<ConversationId>, personId?: string): Promise<void> {
+    async pruneQueued(
+        ids: Iterable<ConversationId>,
+        personId?: string,
+        options?: { readonly live?: boolean },
+    ): Promise<void> {
         if (personId !== undefined) {
             if (isPeerPrincipalId(personId)) {
                 const targetIds = [...ids];
@@ -169,6 +173,24 @@ export class RunQueue {
                     this.#canSteer(id, personId)
                         ? undefined
                         : this.#pruneQueue(id, personId, true, true, false),
+                ),
+            );
+
+            return;
+        }
+
+        // Live boundary revocation (e.g. turning off per-machine guest steering) must join the
+        // mutation line synchronously so a racing boundary cannot admit queued guest inputs.
+        if (options?.live === true) {
+            await Promise.all(
+                Array.from(ids, (id) =>
+                    this.#pruneQueue(
+                        id,
+                        undefined,
+                        true,
+                        true,
+                        this.#app.hasPeerQueued?.(id) === true,
+                    ),
                 ),
             );
 

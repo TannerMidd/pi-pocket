@@ -136,7 +136,15 @@ export async function peerRelayRoutes(
     method: string,
     outgoingParts: readonly string[],
 ): Promise<boolean> {
-    if (route.user.role !== "owner") {
+    const liveOwner = route.app.config.userById(route.user.id);
+
+    if (
+        route.user.role !== "owner" ||
+        route.user.sessions !== undefined ||
+        liveOwner === undefined ||
+        liveOwner.role !== "owner" ||
+        liveOwner.sessions !== undefined
+    ) {
         throw new HttpError(403, "Only the owner can do that");
     }
 

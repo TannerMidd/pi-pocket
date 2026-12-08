@@ -75,30 +75,30 @@ export class Shell {
     readonly task: Task<ShellInput, { phase: "run" }, null, object>;
     /** What each running command printed so far, so a stopped one keeps it. Lost with a restart, as the command is. */
     readonly #tails = new Map<number, { output: string; clipped: boolean }>();
-    /** Active `!` shell task ids per conversation, so incompatible remote Git mutations wait until idle. */
-    readonly #running = new Map<ConversationId, Set<number>>();
+    /** Active `!` shell tasks per conversation (with initiator), so incompatible remote Git mutations wait and revoked work stops. */
+    readonly #running = new Map<ConversationId, Map<number, { taskId: TaskId; by: string }>>();
 
-    #markRunning(id: ConversationId, taskId: number): void {
-        let set = this.#running.get(id);
+    #markRunning(id: ConversationId, taskId: TaskId, by: string): void {
+        let map = this.#running.get(id);
 
-        if (set === undefined) {
-            set = new Set();
-            this.#running.set(id, set);
+        if (map === undefined) {
+            map = new Map();
+            this.#running.set(id, map);
         }
 
-        set.add(taskId);
+        map.set(Number(taskId), { taskId, by });
     }
 
     #clearRunning(id: ConversationId, taskId: number): void {
-        const set = this.#running.get(id);
+        const map = this.#running.get(id);
 
-        if (set === undefined) {
+        if (map === undefined) {
             return;
         }
 
-        set.delete(taskId);
+        map.delete(taskId);
 
-        if (set.size === 0) {
+        if (map.size === 0) {
             this.#running.delete(id);
         }
     }
@@ -106,6 +106,37 @@ export class Shell {
     /** Whether any `!` shell command is currently running in `id`. */
     hasRunning(id: ConversationId): boolean {
         return (this.#running.get(id)?.size ?? 0) > 0;
+    }
+
+    /** Abort running `!` shell tasks in `ids` whose initiator can no longer steer there (leaving authorized tasks running). */
+    async abortRevoked(ids: Iterable<ConversationId>, personId?: string): Promise<void> {
+        const aborts: Promise<void>[] = [];
+
+        for (const id of ids) {
+            const active = this.#running.get(id);
+
+            if (active === undefined) {
+                continue;
+            }
+
+            for (const entry of active.values()) {
+                if (
+                    (personId === undefined || entry.by === personId) &&
+                    this.#app.steeringUser(id, entry.by) === undefined
+                ) {
+                    aborts.push(
+                        this.#app.harness
+                            .abortTask(entry.taskId, BACKGROUND_CONTEXT)
+                            .then(() => undefined)
+                            .catch(() => {}),
+                    );
+                }
+            }
+        }
+
+        if (aborts.length > 0) {
+            await Promise.all(aborts);
+        }
     }
 
     constructor(app: PocketApp) {
@@ -118,7 +149,7 @@ export class Shell {
                 run: async (task, runtime, context) => {
                     const taskId = Number(task.id);
 
-                    this.#markRunning(runtime.conversationId, taskId);
+                    this.#markRunning(runtime.conversationId, task.id, task.input.by);
 
                     try {
                         const permitted = () =>
@@ -400,7 +431,7 @@ export class Shell {
             return created;
         }, BACKGROUND_CONTEXT);
 
-        this.#markRunning(id, taskId);
+        this.#markRunning(id, taskId as unknown as TaskId, user.id);
 
         return { taskId };
     }

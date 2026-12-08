@@ -408,6 +408,8 @@ export interface ApprovalRequest {
     requestedBy?: string;
     /** Only the owner can allow this call; anyone who can steer can still decline it. */
     ownerOnly?: boolean;
+    /** Only the human owner can decide (allow or deny) this call (SSH Lancet Guard). */
+    ownerOnlyDecision?: boolean;
     /**
      * A question for a person instead of a call to allow (`host.ask`): what the card asks, and its fields. Only the
      * person Pi works for answers it; anyone who can steer can decline it. Its values go to the asker, never here.
@@ -961,6 +963,10 @@ export interface PocketHost {
     roleOf(personId: string): Role | undefined;
     /** Internal: check the current steering access of the person recorded on deferred work. */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
+    /** Internal: whether a conversation (or its root) is on an SSH workspace requiring owner-only Lancet Guard decisions. */
+    isOwnerOnlyGuardConversation?(conversationId: ConversationId): boolean;
+    /** Internal: notify core that a workspace boundary's steering or availability policy changed. */
+    workspacePolicyChanged?(boundary: string): Promise<void>;
     /** Internal: narrow `pocket-guard` predicate & ask registration for active peer turns; never widens `canSteer`. */
     readonly peerGuard?: PeerGuardHostApi;
     /**

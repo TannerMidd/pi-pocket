@@ -162,12 +162,12 @@ const WEB_FILE_TYPES: Readonly<Record<string, string>> = {
 
 /** Whether someone may use a web part open to `access`. The owner always may; people invited to one session never. */
 export function mayUse(user: Pick<User, "role" | "sessions">, access: WebAccess): boolean {
-    if (user.role === "owner") {
-        return true;
-    }
-
     if (user.sessions !== undefined) {
         return false;
+    }
+
+    if (user.role === "owner") {
+        return true;
     }
 
     return access === "view" || (access === "steer" && user.role === "guest");

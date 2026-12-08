@@ -621,6 +621,16 @@ export function registerMachineRoutes(
                     detail: changedMachineFieldsDetail(before, updated),
                 });
 
+                if (
+                    before.enabled !== updated.enabled ||
+                    before.host !== updated.host ||
+                    before.port !== updated.port ||
+                    before.proxyJump !== updated.proxyJump ||
+                    before.mode !== updated.mode
+                ) {
+                    await runtime.notifyPolicyChanged(id);
+                }
+
                 web.send("changed");
 
                 return updated;
@@ -660,6 +670,7 @@ export function registerMachineRoutes(
                     { by: by.id, sessions: request.sessions() },
                 );
 
+                await runtime.notifyPolicyChanged(id);
                 web.send("changed");
 
                 return updated;
@@ -887,6 +898,7 @@ export function registerMachineRoutes(
                 sessions: request.sessions(),
             });
 
+            await runtime.notifyPolicyChanged(id);
             web.send("changed");
 
             return { ok: true, fingerprints };
@@ -938,6 +950,7 @@ export function registerMachineRoutes(
                 sessions: request.sessions(),
             });
 
+            await runtime.notifyPolicyChanged(id);
             web.send("changed");
 
             return { ok: true };
@@ -1330,6 +1343,7 @@ export function registerMachineRoutes(
 
             const authorizedKey = readAuthorizedPublicKey(machine.identityFile);
 
+            await runtime.notifyPolicyChanged(id);
             web.send("changed");
 
             return { removed: true, authorizedKey };
@@ -1543,6 +1557,7 @@ export function registerMachineRoutes(
                 { by: by.id, sessions: request.sessions() },
             );
 
+            await runtime.notifyPolicyChanged(id);
             web.send("changed");
 
             return {
