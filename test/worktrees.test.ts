@@ -896,7 +896,9 @@ test("transient sibling worktree commondir empty-read race retries once exclusiv
             2,
             "racer retries worktree add exactly once after sibling settles",
         );
-        assert.equal(readFileSync(join(racerRes.worktree.path, "file.txt"), "utf8"), "dirty\n");
+        const restoredText = readFileSync(join(racerRes.worktree.path, "file.txt"), "utf8");
+
+        assert.equal(restoredText.replace(/\r\n/g, "\n"), "dirty\n");
 
         setWorktreeGitForTest();
         await Promise.all([
