@@ -513,16 +513,25 @@ describe("Peer one-way opt-in reports E2E (isolated loopback)", () => {
                 const view = nodeA.app
                     .peerReportsInbox()!
                     .getLinkView(linkId, { peerId: nodeB.app.peerService()!.publicIdentity().id });
+                const sendView = nodeB.app.peerReportSender()!.getSendView(linkId);
 
-                return view.latest?.status === "done" && view.latest.sessionId === sessionId;
+                return (
+                    view.latest?.status === "done" &&
+                    view.latest.sessionId === sessionId &&
+                    sendView.pendingCount === 0
+                );
             },
-            "A to receive real terminal 'done' report from B",
+            "A to receive real terminal 'done' report from B and B to settle delivery ack",
             10_000,
         );
+        // Receiver inbox commit precedes async HTTP ack return and SpyTransport call recording on B;
+        // wait for the sender pump to settle before snapshotting nodeB.spy.calls.
+        await nodeB.app.peerReportSender()!.flushPendingForTests();
 
         const reportCalls = nodeB.spy.calls.slice(callsBeforeEligibleRun);
 
         assert.ok(reportCalls.length >= 2);
+        assert.equal(nodeB.app.peerReportSender()!.getSendView(linkId).pendingCount, 0);
 
         for (const call of reportCalls) {
             assert.equal(call.operation, "reports.deliver");
@@ -534,6 +543,39 @@ describe("Peer one-way opt-in reports E2E (isolated loopback)", () => {
             assert.equal(call.rawBodyText.includes(nodeB.cwd), false);
             assert.equal(call.rawBodyText.includes("workspace"), false);
         }
+
+        const settledStatusReports = reportCalls
+            .filter((call) => call.status === 200 && call.errorCode === undefined)
+            .map(
+                (call) =>
+                    JSON.parse(call.rawBodyText) as {
+                        readonly kind?: string;
+                        readonly reportId?: string;
+                        readonly seq?: number;
+                        readonly sessionId?: number;
+                        readonly status?: string;
+                        readonly outcome?: string;
+                    },
+            )
+            .filter((payload) => payload.kind === "status" && payload.sessionId === sessionId);
+        const workingIndex = settledStatusReports.findIndex(
+            (payload) => payload.status === "working",
+        );
+        const doneIndex = settledStatusReports.findIndex(
+            (payload) => payload.status === "done" && payload.outcome === "done",
+        );
+
+        assert.ok(workingIndex >= 0);
+        assert.ok(doneIndex > workingIndex);
+        assert.notEqual(
+            settledStatusReports[workingIndex]!.reportId,
+            settledStatusReports[doneIndex]!.reportId,
+        );
+        assert.ok(
+            typeof settledStatusReports[workingIndex]!.seq === "number" &&
+                typeof settledStatusReports[doneIndex]!.seq === "number" &&
+                settledStatusReports[workingIndex]!.seq < settledStatusReports[doneIndex]!.seq,
+        );
 
         const receiveAfterRun = await apiJson<{
             readonly receive: {
