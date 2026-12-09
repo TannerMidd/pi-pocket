@@ -70,7 +70,7 @@ export default function createDelegation(host: PocketHost, web: ExtensionWeb) {
     const delegation = defineTool({
         name: "delegation",
         description:
-            "Propose, inspect, or cancel a Step 2 delegation plan, or list authoritative human message refs ([ref: mN] / lead:mN). Use propose whenever starting more than one concurrent handoff, any handoff with request: [], or any handoff with notes when strict confirmation is on.",
+            "Propose, inspect, or cancel a delegation plan, or list authoritative human message refs ([ref: mN] / lead:mN). Use propose for handoffs with request: [], handoffs with notes when strict confirmation is on, or intentional multi-step coordination.",
         parameters: obj({
             action: union(
                 [literal("propose"), literal("status"), literal("cancel"), literal("sources")],

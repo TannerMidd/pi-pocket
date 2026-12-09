@@ -2,7 +2,7 @@
  * Pure delegation provenance and Step 2 plan-confirmation core: authoritative message refs,
  * zero-copy resolution from immutable stored entries, honest-fidelity handoff/follow-up/helper
  * envelopes, owner-only guest omission, inherited provenance (`lead:mN`), replay receipts,
- * single-active-handoff concurrency lock, plan lifecycle, and relay confirmation grammar. No I/O.
+ * handoff tracking, plan lifecycle, and relay confirmation grammar. No I/O.
  */
 import { createHash } from "node:crypto";
 import type { EntryRecord } from "@earendil-works/pi-durable";
@@ -1940,18 +1940,6 @@ export function prepareHandoff(
         );
     }
 
-    const active = activeUnconfirmedHandoffs(delegationState, params.callKey);
-
-    if (active.length > 0) {
-        const names = active.map((each) => `${each.target}:${each.workerId}`).join(", ");
-
-        throw new DelegationError(
-            "concurrent_handoff_requires_plan",
-            `An active handoff (${names}) is already running in this conversation. Wait for it to finish, or propose a delegation plan with delegation(action: "propose") and wait for confirmation.`,
-            409,
-        );
-    }
-
     if (params.confirmNotes === true && notes !== "") {
         throw new DelegationError(
             "notes_require_confirmation",
@@ -2146,18 +2134,6 @@ export function prepareFollowUp(
                 );
             }
 
-            const active = activeUnconfirmedHandoffs(delegationState, undefined, params.workerId);
-
-            if (active.length > 0) {
-                const names = active.map((each) => `${each.target}:${each.workerId}`).join(", ");
-
-                throw new DelegationError(
-                    "concurrent_handoff_requires_plan",
-                    `An active handoff (${names}) is already running in this conversation. Wait for it to finish before waking another worker, or propose a delegation plan.`,
-                    409,
-                );
-            }
-
             if (delegationState.handoffs === undefined) {
                 delegationState.handoffs = {};
             }
@@ -2175,18 +2151,6 @@ export function prepareFollowUp(
             pruneHandoffs(delegationState);
             wokeWorker = true;
         } else if (existing.status !== "running") {
-            const active = activeUnconfirmedHandoffs(delegationState, undefined, params.workerId);
-
-            if (active.length > 0) {
-                const names = active.map((each) => `${each.target}:${each.workerId}`).join(", ");
-
-                throw new DelegationError(
-                    "concurrent_handoff_requires_plan",
-                    `An active handoff (${names}) is already running in this conversation. Wait for it to finish before waking "${params.workerId}", or propose a delegation plan.`,
-                    409,
-                );
-            }
-
             previousHandoff = { ...existing, requestRefs: [...existing.requestRefs] };
             existing.status = "running";
             delete existing.endedAt;
@@ -2355,28 +2319,8 @@ export function prepareHelper(
 }
 
 // ---------------------------------------------------------------------------
-// Step 2: Concurrency lock, plan lifecycle, settlement, and relay confirmation
+// Step 2: Handoff tracking, plan lifecycle, settlement, and relay confirmation
 // ---------------------------------------------------------------------------
-
-/** Returns all currently running handoffs (planned or unplanned) blocking an unconfirmed handoff or wake. */
-export function activeUnconfirmedHandoffs(
-    delegationState: DelegationState,
-    excludeCallKey?: string,
-    excludeWorkerId?: string,
-): HandoffRecord[] {
-    const handoffs = delegationState.handoffs;
-
-    if (handoffs === undefined) {
-        return [];
-    }
-
-    return Object.values(handoffs).filter(
-        (record) =>
-            record.status === "running" &&
-            (excludeCallKey === undefined || record.callKey !== excludeCallKey) &&
-            (excludeWorkerId === undefined || record.workerId !== excludeWorkerId),
-    );
-}
 
 function pruneHandoffs(delegationState: DelegationState): void {
     const handoffs = delegationState.handoffs;

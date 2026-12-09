@@ -1729,7 +1729,7 @@ test("Astra Step 2 #11 & core lifecycle: truthful relay Markdown labels, mixed c
     );
 
     // 2) Approved slot survives >200 newer refs rotating RequestRefsState.items, enforces live roles,
-    // enforces requestedConfig, and blocks mixed unconfirmed handoffs while running.
+    // enforces requestedConfig, and allows concurrent owner-authorized handoffs without altering w-100.
     decidePlan(w.delegation, {
         planId: pTrim.id,
         decision: "approve",
@@ -1791,21 +1791,28 @@ test("Astra Step 2 #11 & core lifecycle: truthful relay Markdown labels, mixed c
         worktree: false,
     });
 
-    // Mixed concurrency: while planned worker w-100 is running, an unconfirmed handoff is refused!
-    assert.throws(
-        () =>
-            prepareHandoff(w.refs, w.delegation, {
-                callKey: "unconfirmed:mixed",
-                request: ["m206"],
-                notes: "Try concurrent unconfirmed start",
-                readEntryText: w.readEntryText,
-                now: w.now(),
-            }),
-        (err: unknown) =>
-            err instanceof DelegationError &&
-            err.code === "concurrent_handoff_requires_plan" &&
-            err.status === 409,
-    );
+    // Mixed concurrency: while planned worker w-100 is running, an unconfirmed owner-authorized
+    // handoff succeeds concurrently and leaves w-100 untouched.
+    const plannedBefore = {
+        ...w.delegation.handoffs?.["w-100"],
+        requestRefs: [...(w.delegation.handoffs?.["w-100"]?.requestRefs ?? [])],
+    };
+    const mixed = prepareHandoff(w.refs, w.delegation, {
+        callKey: "unconfirmed:mixed",
+        request: ["m206"],
+        notes: "Try concurrent unconfirmed start",
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.equal(mixed.replayed, false);
+    assert.ok(mixed.workerId);
+    assert.notEqual(mixed.workerId, "w-100");
+    assert.equal(w.delegation.handoffs?.[mixed.workerId]?.status, "running");
+    assert.equal(w.delegation.handoffs?.["w-100"]?.status, "running");
+    assert.equal(w.delegation.handoffs?.["w-100"]?.planId, plannedBefore.planId);
+    assert.equal(w.delegation.handoffs?.["w-100"]?.slot, plannedBefore.slot);
+    assert.deepEqual(w.delegation.handoffs?.["w-100"]?.requestRefs, plannedBefore.requestRefs);
 
     // releaseFailedHandoff with onlyProvisional refuses to drop bound worker w-100.
     assert.equal(

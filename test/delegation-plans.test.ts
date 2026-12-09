@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { InboxDoc } from "@earendil-works/pi-durable";
 import {
     allocateRequestRef,
     attachRefEntryId,
@@ -379,35 +380,34 @@ test("Step 2 probes P1, P2, P3, P4, P5: batch guard, concurrency lock, ownerOnly
 
     assert.equal(noNotes.replayed, false);
 
-    // P2: second unconfirmed handoff while first is running is refused (409).
-    assert.throws(
-        () =>
-            prepareHandoff(w.refs, w.delegation, {
-                callKey: "p2-concurrent",
-                request: ["m1", "m2"],
-                readEntryText: w.readEntryText,
-                now: w.now(),
-            }),
-        (err: unknown) =>
-            err instanceof DelegationError &&
-            err.code === "concurrent_handoff_requires_plan" &&
-            err.status === 409,
-    );
+    // P2: second unconfirmed handoff on the same request while first is running succeeds concurrently.
+    assert.ok(noNotes.workerId);
 
-    // Settling the first handoff unlocks sequential unconfirmed handoff.
-    bindHandoffWorker(w.delegation, "p5-no-notes", "worker-1");
-    markHandoffSettled(w.delegation, "worker-1", "finished", w.now());
-
-    const seq = prepareHandoff(w.refs, w.delegation, {
-        callKey: "p2-sequential",
+    const firstBefore = {
+        ...w.delegation.handoffs?.[noNotes.workerId],
+        requestRefs: [...(w.delegation.handoffs?.[noNotes.workerId]?.requestRefs ?? [])],
+    };
+    const concurrent = prepareHandoff(w.refs, w.delegation, {
+        callKey: "p2-concurrent",
         request: ["m1", "m2"],
-        notes: "Check docs after auth.",
+        notes: "Check docs alongside auth.",
         readEntryText: w.readEntryText,
         now: w.now(),
     });
 
-    assert.equal(seq.replayed, false);
-    bindHandoffWorker(w.delegation, "p2-sequential", "worker-2");
+    assert.equal(concurrent.replayed, false);
+    assert.ok(concurrent.workerId);
+    assert.notEqual(concurrent.workerId, noNotes.workerId);
+    assert.equal(w.delegation.handoffs?.[noNotes.workerId]?.status, "running");
+    assert.equal(w.delegation.handoffs?.[concurrent.workerId]?.status, "running");
+    assert.deepEqual(w.delegation.handoffs?.[noNotes.workerId], firstBefore);
+
+    // Bind and settle both concurrent handoffs cleanly.
+    bindHandoffWorker(w.delegation, "p5-no-notes", "worker-1");
+    bindHandoffWorker(w.delegation, "p2-concurrent", "worker-2");
+    assert.equal(w.delegation.handoffs?.["worker-1"]?.status, "running");
+    assert.equal(w.delegation.handoffs?.["worker-2"]?.status, "running");
+    markHandoffSettled(w.delegation, "worker-1", "finished", w.now());
     markHandoffSettled(w.delegation, "worker-2", "finished", w.now());
 
     // P3: ownerOnly plan (antigravity target) requires only owner active batch refs, rejects guest approval (403).
@@ -808,7 +808,7 @@ test("Step 2 probes P6, N1, N3-N7, N8, N9, N10: dependsOn stages, 1 retry, cance
     pruneTerminalPlanNotes(w.delegation.plans![stagePlan.plan.id]!);
     assert.equal(w.delegation.plans?.[stagePlan.plan.id]?.slots[0]?.notes, undefined);
 
-    // N1: follow-up wake acquires concurrency lock and rolls back cleanly on delivery failure.
+    // N1: follow-up wake runs concurrently without blocking siblings and rolls back cleanly on delivery failure.
     const wake = prepareFollowUp(w.refs, w.delegation, {
         workerId: "w-s2",
         target: "team",
@@ -820,19 +820,31 @@ test("Step 2 probes P6, N1, N3-N7, N8, N9, N10: dependsOn stages, 1 retry, cance
 
     assert.equal(w.delegation.handoffs?.["w-s2"]?.status, "running");
     assert.equal(w.delegation.handoffs?.["w-s2"]?.activeWake, true);
-    assert.throws(
-        () =>
-            prepareHandoff(w.refs, w.delegation, {
-                callKey: "concurrent-during-wake",
-                request: ["m1"],
-                readEntryText: w.readEntryText,
-                now: w.now(),
-            }),
-        (err: unknown) =>
-            err instanceof DelegationError && err.code === "concurrent_handoff_requires_plan",
-    );
+
+    const siblingDuringWake = prepareHandoff(w.refs, w.delegation, {
+        callKey: "concurrent-during-wake",
+        request: ["m1"],
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.equal(siblingDuringWake.replayed, false);
+    assert.ok(siblingDuringWake.workerId);
+
+    const siblingBeforeRollback = {
+        ...w.delegation.handoffs?.[siblingDuringWake.workerId],
+        requestRefs: [...(w.delegation.handoffs?.[siblingDuringWake.workerId]?.requestRefs ?? [])],
+    };
+
+    assert.notEqual(siblingDuringWake.workerId, "w-s2");
+    assert.equal(w.delegation.handoffs?.[siblingDuringWake.workerId]?.status, "running");
+
     rollbackFollowUpWake(w.delegation, "w-s2", wake.previousHandoff);
     assert.equal(w.delegation.handoffs?.["w-s2"]?.status, "finished");
+    assert.equal(w.delegation.handoffs?.[siblingDuringWake.workerId]?.status, "running");
+    assert.deepEqual(w.delegation.handoffs?.[siblingDuringWake.workerId], siblingBeforeRollback);
+    bindHandoffWorker(w.delegation, "concurrent-during-wake", "w-wake-sibling");
+    markHandoffSettled(w.delegation, "w-wake-sibling", "finished", w.now());
 
     // N8: parseAppPlanDecision strictness (NO bare 1/2, NO trailing qualifiers).
     assert.equal(parseAppPlanDecision("yes"), "approve");
@@ -1193,7 +1205,7 @@ test("Step 2 integration: full web plan lifecycle, HTTP API, Room SSE, restart/r
 
         await loadTools(app, lead, "team", "subagent", "delegation");
 
-        // 1) Atomic concurrency race: two parallel prepareHandoff calls -> exactly one succeeds.
+        // 1) Parallel unconfirmed prepareHandoff calls splitting one owner request both succeed concurrently.
         await app.commands.submit(lead, me, {
             text: "Audit backend and frontend.",
             requestId: reqId(),
@@ -1215,16 +1227,22 @@ test("Step 2 integration: full web plan lifecycle, HTTP API, Room SSE, restart/r
             }),
         ]);
         const fulfilled = [raceA, raceB].filter((r) => r.status === "fulfilled");
-        const rejected = [raceA, raceB].filter((r) => r.status === "rejected");
 
-        assert.equal(fulfilled.length, 1, "exactly one parallel unconfirmed start succeeds");
-        assert.equal(rejected.length, 1, "exactly one parallel unconfirmed start is refused");
-        assert.equal(
-            (rejected[0]!.reason as DelegationError).code,
-            "concurrent_handoff_requires_plan",
+        assert.equal(fulfilled.length, 2, "both parallel unconfirmed starts succeed concurrently");
+        assert.notEqual(
+            fulfilled[0]!.value.workerId,
+            fulfilled[1]!.value.workerId,
+            "parallel starts receive distinct provisional workerIds",
         );
 
-        // Helper exemption: multiple subagent helpers run without gate even while handoff is active!
+        const duringRace = await app.delegation.status(lead);
+        const runningDuringRace = duringRace.handoffs.filter((h) => h.status === "running");
+
+        assert.equal(runningDuringRace.length, 2, "both provisional handoffs are running");
+        assert.ok(runningDuringRace.some((h) => h.workerId === fulfilled[0]!.value.workerId));
+        assert.ok(runningDuringRace.some((h) => h.workerId === fulfilled[1]!.value.workerId));
+
+        // Helper exemption: multiple subagent helpers run without gate even while handoffs are active!
         const helper1 = await app.delegation.prepareHelper(lead, {
             task: "Search for auth files.",
             request: ["m1"],
@@ -1237,16 +1255,24 @@ test("Step 2 integration: full web plan lifecycle, HTTP API, Room SSE, restart/r
         assert.ok(helper1.envelope.includes("<helper-task>"));
         assert.ok(helper2.envelope.includes("<helper-task>"));
 
-        // Release failed handoff clears the reservation cleanly.
-        const winnerKey = raceA.status === "fulfilled" ? "race:1" : "race:2";
+        // Releasing race:1 leaves race:2 running and unchanged; releasing race:2 leaves 0 running.
+        const race2Id = fulfilled[1]!.value.workerId;
+        const race2Before = runningDuringRace.find((h) => h.workerId === race2Id);
 
-        await app.delegation.releaseFailedHandoff(lead, winnerKey);
+        await app.delegation.releaseFailedHandoff(lead, "race:1");
+        const afterFirstRelease = await app.delegation.status(lead);
+        const remainingRunning = afterFirstRelease.handoffs.filter((h) => h.status === "running");
+
+        assert.equal(remainingRunning.length, 1, "releasing race:1 leaves race:2 running");
+        assert.deepEqual(remainingRunning[0], race2Before);
+
+        await app.delegation.releaseFailedHandoff(lead, "race:2");
         const afterRelease = await app.delegation.status(lead);
 
         assert.equal(
             afterRelease.handoffs.filter((h) => h.status === "running").length,
             0,
-            "releaseFailedHandoff clears active reservation",
+            "releaseFailedHandoff clears remaining active reservation",
         );
 
         // 2) Strict confirmNotes setting on extensions/delegation.ts.
@@ -1669,17 +1695,37 @@ test("Step 2 integration: reliable isSettledIdle (pending approval + running/unt
         await until(() => app.approvals.forConversation(worker).length === 1, "approval parked");
         assert.equal(app.isSettledIdle(worker), false, "pending approval prevents settled idle");
 
-        await assert.rejects(
-            () =>
-                app.delegation.prepareHandoff(lead, {
-                    callKey: "settle:2",
-                    request: ["m1"],
-                    target: "team",
-                    notes: "Stage 2.",
-                }),
-            (err: unknown) =>
-                err instanceof DelegationError && err.code === "concurrent_handoff_requires_plan",
+        const workerBeforeConcurrent = (await app.delegation.status(lead)).handoffs.find(
+            (h) => h.workerId === String(worker),
         );
+        const concurrentSettle = await app.delegation.prepareHandoff(lead, {
+            callKey: "settle:2",
+            request: ["m1"],
+            target: "team",
+            notes: "Stage 2.",
+        });
+
+        assert.equal(concurrentSettle.replayed, false);
+        assert.notEqual(concurrentSettle.workerId, String(worker));
+
+        const statusWithConcurrent = await app.delegation.status(lead);
+
+        assert.equal(
+            statusWithConcurrent.handoffs.find((h) => h.workerId === concurrentSettle.workerId)
+                ?.status,
+            "running",
+        );
+        assert.deepEqual(
+            statusWithConcurrent.handoffs.find((h) => h.workerId === String(worker)),
+            workerBeforeConcurrent,
+            "concurrent prepareHandoff leaves busy worker's running handoff record unchanged",
+        );
+        assert.equal(
+            app.isSettledIdle(worker),
+            false,
+            "concurrent prepareHandoff does not settle worker with pending approval",
+        );
+        await app.delegation.releaseFailedHandoff(lead, "settle:2");
 
         await app.harness.commit(async (tx) => {
             const bg = await tx.doc(BackgroundDoc, worker);
@@ -3484,7 +3530,7 @@ test("Astra Step 2 #8, #9 & source checks: webhook edit attribution, standing re
             "pending",
         );
 
-        // Turn off take-turns; verify mixed concurrency (running planned slot blocks unconfirmed prepareHandoff).
+        // Turn off take-turns; verify mixed concurrency (running planned slot allows concurrent unconfirmed prepareHandoff).
         await app.collab.turns(idemSession, guest, { action: "off" });
         await app.delegation.preparePlannedHandoff(idemSession, {
             callKey: "mixed-plan-1",
@@ -3493,16 +3539,33 @@ test("Astra Step 2 #8, #9 & source checks: webhook edit attribution, standing re
             target: "team",
             workerId: "w-planned-1",
         });
-        await assert.rejects(
-            () =>
-                app.delegation.prepareHandoff(idemSession, {
-                    callKey: "mixed-unplanned-1",
-                    request: ["m1"],
-                    notes: "Should be blocked by running planned worker",
-                    target: "team",
-                }),
-            (err: unknown) =>
-                err instanceof DelegationError && err.code === "concurrent_handoff_requires_plan",
+
+        const plannedBeforeMixed = (await app.delegation.status(idemSession)).handoffs.find(
+            (h) => h.workerId === "w-planned-1",
+        );
+        const mixedUnplanned = await app.delegation.prepareHandoff(idemSession, {
+            callKey: "mixed-unplanned-1",
+            request: ["m1"],
+            notes: "Runs concurrently alongside planned worker",
+            target: "team",
+        });
+
+        assert.equal(mixedUnplanned.replayed, false);
+        assert.notEqual(mixedUnplanned.workerId, "w-planned-1");
+
+        const mixedStatus = await app.delegation.status(idemSession);
+
+        assert.equal(
+            mixedStatus.handoffs.find((h) => h.workerId === mixedUnplanned.workerId)?.status,
+            "running",
+        );
+        assert.deepEqual(
+            mixedStatus.handoffs.find((h) => h.workerId === "w-planned-1"),
+            plannedBeforeMixed,
+        );
+        assert.equal(
+            mixedStatus.handoffs.find((h) => h.workerId === "w-planned-1")?.status,
+            "running",
         );
     } finally {
         await app.close();
@@ -5172,6 +5235,310 @@ test("Greptile P1 #3: binding an already-finished Team or PiP worker settles imm
         }, "bg control settles once background job is done and told");
     } finally {
         releaseBusyGate?.();
+        await app.close();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("Concurrent delegation end-to-end: split assignment, independent requests, sibling wake, shared target policy, and preserved safeguards", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-pocket-concurrent-e2e-"));
+    const held = new Map<string, () => void>();
+    const holdTokens = ["HOLD_W1", "HOLD_W2", "HOLD_W3", "HOLD_WAKE_W2"] as const;
+
+    const releaseToken = (token: (typeof holdTokens)[number]) => {
+        const resolve = held.get(token);
+
+        if (resolve !== undefined) {
+            held.delete(token);
+            resolve();
+        }
+    };
+
+    const releaseAll = () => {
+        for (const resolve of [...held.values()]) {
+            resolve();
+        }
+
+        held.clear();
+    };
+
+    const model = scriptedModel(async (ctx) => {
+        const { role, text } = lastText(ctx as never);
+
+        if (role === "user") {
+            const token = holdTokens.find((each) => text.includes(each));
+
+            if (token !== undefined) {
+                await new Promise<void>((resolve) => {
+                    held.set(token, resolve);
+                });
+            }
+        }
+
+        return fauxAssistantMessage([fauxText("worker-ok")]);
+    });
+    const app = await openApp(model, dir);
+
+    try {
+        const me = owner(app);
+        const guest = app.config.addUser("GuestConcurrent", "guest").user;
+
+        await app.setExtensionEnabled(me, "agent-teams.ts", true);
+
+        const lead = await newSession(app);
+
+        await loadTools(app, lead, "team", "delegation");
+
+        await app.commands.submit(lead, me, {
+            text: "Audit both backend and frontend concurrently.",
+            requestId: reqId("conc-m1"),
+        });
+        await until(() => !app.isBusy(lead), "m1 answered");
+
+        // (a) Split assignment: one verified owner request (m1) starts two concurrent workers.
+        const w1 = await app.linkedSessions.start(
+            lead,
+            {
+                title: "Backend Worker",
+                request: ["m1"],
+                notes: "HOLD_W1 Audit src/server/ only.",
+            },
+            "conc-w1",
+        );
+
+        await until(() => held.has("HOLD_W1"), "w1 actively mid-run in scriptedModel");
+
+        const w1EntriesBefore = (await app.transcripts.allEntries(w1.session, true)).length;
+        const w1InboxBefore =
+            (await app.harness.snapshot(InboxDoc, w1.session, context))?.items.length ?? 0;
+        const w1InheritedBefore = structuredClone(
+            (await app.harness.snapshot(DelegationDoc, w1.session, context))?.inherited,
+        );
+        const w1HandoffBefore = structuredClone(
+            (await app.harness.snapshot(DelegationDoc, lead, context))?.handoffs?.[
+                String(w1.session)
+            ],
+        );
+
+        const w2 = await app.linkedSessions.start(
+            lead,
+            {
+                title: "Frontend Worker",
+                request: ["m1"],
+                notes: "HOLD_W2 Audit web/ only.",
+            },
+            "conc-w2",
+        );
+
+        await until(() => held.has("HOLD_W2"), "w2 actively mid-run in scriptedModel");
+        assert.notEqual(w2.session, w1.session, "split workers have distinct session IDs");
+        assert.equal(held.has("HOLD_W1"), true, "w1 remains actively mid-run alongside w2");
+
+        const snapAfterSplit = await app.harness.snapshot(DelegationDoc, lead, context);
+
+        assert.equal(snapAfterSplit?.handoffs?.[String(w1.session)]?.status, "running");
+        assert.equal(snapAfterSplit?.handoffs?.[String(w2.session)]?.status, "running");
+        assert.deepEqual(snapAfterSplit?.handoffs?.[String(w1.session)], w1HandoffBefore);
+        assert.equal(
+            (await app.transcripts.allEntries(w1.session, true)).length,
+            w1EntriesBefore,
+            "starting w2 does not steer, stop, or reuse w1 transcript",
+        );
+        assert.equal(
+            (await app.harness.snapshot(InboxDoc, w1.session, context))?.items.length ?? 0,
+            w1InboxBefore,
+            "starting w2 does not enqueue anything into w1 inbox",
+        );
+        assert.deepEqual(
+            (await app.harness.snapshot(DelegationDoc, w1.session, context))?.inherited,
+            w1InheritedBefore,
+            "starting w2 leaves w1 inherited provenance unchanged",
+        );
+
+        // (b) Independent new owner request (m2) starts a fresh worker while w1 stays active.
+        await app.commands.submit(lead, me, {
+            text: "Also check documentation links.",
+            requestId: reqId("conc-m2"),
+        });
+        await until(() => !app.isBusy(lead), "m2 answered");
+
+        const w3 = await app.linkedSessions.start(
+            lead,
+            {
+                title: "Docs Worker",
+                request: ["m2"],
+                notes: "HOLD_W3 Audit docs/ only.",
+            },
+            "conc-w3",
+        );
+
+        await until(() => held.has("HOLD_W3"), "w3 actively mid-run in scriptedModel");
+        assert.notEqual(w3.session, w1.session);
+        assert.notEqual(w3.session, w2.session);
+        assert.equal(held.has("HOLD_W1"), true, "w1 remains active alongside w3");
+
+        const snapWithW3 = await app.harness.snapshot(DelegationDoc, lead, context);
+
+        assert.equal(snapWithW3?.handoffs?.[String(w1.session)]?.status, "running");
+        assert.equal(snapWithW3?.handoffs?.[String(w3.session)]?.status, "running");
+        assert.deepEqual(snapWithW3?.handoffs?.[String(w1.session)], w1HandoffBefore);
+        assert.equal((await app.transcripts.allEntries(w1.session, true)).length, w1EntriesBefore);
+
+        // (c) Eligible wake without sibling interference: settle w2, then wake w2 via team send.
+        releaseToken("HOLD_W2");
+        await until(async () => {
+            const snap = await app.harness.snapshot(DelegationDoc, lead, context);
+
+            return snap?.handoffs?.[String(w2.session)]?.status === "finished";
+        }, "w2 settles finished while w1 stays active");
+        await until(() => !app.isBusy(lead), "lead settles w2 completion report");
+
+        assert.equal(held.has("HOLD_W1"), true, "w1 still mid-run after w2 settles");
+
+        await app.linkedSessions.send(
+            lead,
+            {
+                to: w2.address,
+                notes: "HOLD_WAKE_W2 Run one more frontend check.",
+            },
+            "conc-w2-wake",
+        );
+        await until(() => held.has("HOLD_WAKE_W2"), "w2 woken concurrently in scriptedModel");
+
+        const snapDuringWake = await app.harness.snapshot(DelegationDoc, lead, context);
+
+        assert.equal(snapDuringWake?.handoffs?.[String(w2.session)]?.status, "running");
+        assert.equal(snapDuringWake?.handoffs?.[String(w1.session)]?.status, "running");
+        assert.equal(held.has("HOLD_W1"), true, "w1 remains actively mid-run during w2 wake");
+        assert.deepEqual(snapDuringWake?.handoffs?.[String(w1.session)], w1HandoffBefore);
+        assert.equal(
+            (await app.transcripts.allEntries(w1.session, true)).length,
+            w1EntriesBefore,
+            "waking w2 does not modify w1 transcript",
+        );
+        assert.equal(
+            (await app.harness.snapshot(InboxDoc, w1.session, context))?.items.length ?? 0,
+            w1InboxBefore,
+            "waking w2 does not modify w1 inbox",
+        );
+        assert.deepEqual(
+            (await app.harness.snapshot(DelegationDoc, w1.session, context))?.inherited,
+            w1InheritedBefore,
+            "waking w2 leaves w1 inherited provenance unchanged",
+        );
+
+        // (d) Shared policy across Team, PiP ("session"), and Antigravity ("antigravity").
+        const pipHandoff = await app.delegation.prepareHandoff(lead, {
+            callKey: "conc-pip-1",
+            request: ["m1"],
+            target: "session",
+            ownerOnly: true,
+            notes: "PiP concurrent check.",
+        });
+        const agyHandoff = await app.delegation.prepareHandoff(lead, {
+            callKey: "conc-agy-1",
+            request: ["m1"],
+            target: "antigravity",
+            ownerOnly: true,
+            notes: "Antigravity concurrent check.",
+        });
+
+        assert.equal(pipHandoff.replayed, false);
+        assert.equal(agyHandoff.replayed, false);
+        assert.ok(pipHandoff.workerId);
+        assert.ok(agyHandoff.workerId);
+        assert.notEqual(pipHandoff.workerId, String(w1.session));
+        assert.notEqual(agyHandoff.workerId, String(w1.session));
+        assert.notEqual(pipHandoff.workerId, agyHandoff.workerId);
+
+        const snapShared = await app.harness.snapshot(DelegationDoc, lead, context);
+
+        assert.equal(snapShared?.handoffs?.[pipHandoff.workerId]?.status, "running");
+        assert.equal(snapShared?.handoffs?.[agyHandoff.workerId]?.status, "running");
+        assert.deepEqual(snapShared?.handoffs?.[String(w1.session)], w1HandoffBefore);
+
+        await app.delegation.releaseFailedHandoff(lead, "conc-pip-1");
+        await app.delegation.releaseFailedHandoff(lead, "conc-agy-1");
+
+        // (e) Preserved safeguards:
+        //   1. No-request handoff (request: []) still requires a plan.
+        await assert.rejects(
+            () =>
+                app.delegation.prepareHandoff(lead, {
+                    callKey: "conc-empty-req",
+                    request: [],
+                    target: "team",
+                    notes: "Unrequested speculative work.",
+                }),
+            (err: unknown) =>
+                err instanceof DelegationError && err.code === "empty_request_requires_plan",
+        );
+
+        //   2. Expressly opted-in strict confirmation (confirmNotes: true) still blocks notes
+        //      even when concurrent handoffs are allowed, and turns back off cleanly.
+        await app.setExtensionSettings(me, "delegation", { confirmNotes: true });
+        assert.equal(app.delegation.confirmNotesEnabled(), true);
+        await assert.rejects(
+            () =>
+                app.delegation.prepareHandoff(lead, {
+                    callKey: "conc-strict-notes",
+                    request: ["m1"],
+                    target: "team",
+                    notes: "Should be blocked by strict confirmNotes.",
+                }),
+            (err: unknown) =>
+                err instanceof DelegationError && err.code === "notes_require_confirmation",
+        );
+        await app.setExtensionSettings(me, "delegation", { confirmNotes: false });
+        assert.equal(app.delegation.confirmNotesEnabled(), false);
+
+        const afterStrictOff = await app.delegation.prepareHandoff(lead, {
+            callKey: "conc-strict-off",
+            request: ["m1"],
+            target: "team",
+            notes: "Allowed again after confirmNotes turned off.",
+        });
+
+        assert.equal(afterStrictOff.replayed, false);
+        await app.delegation.releaseFailedHandoff(lead, "conc-strict-off");
+
+        //   3. Guest/owner-only boundary: guest message ref alone on ownerOnly: true handoff fails.
+        await app.commands.submit(lead, guest, {
+            text: "Guest side task that must not authorize owner-only handoff.",
+            requestId: reqId("conc-guest"),
+        });
+        await until(() => !app.isBusy(lead), "guest message answered");
+
+        const refsSnap = await app.harness.snapshot(RequestRefsDoc, lead, context);
+        const guestRef = refsSnap?.items.find((each) => each.role === "guest")?.ref;
+
+        assert.ok(guestRef, "guest ref allocated");
+        await assert.rejects(
+            () =>
+                app.delegation.prepareHandoff(lead, {
+                    callKey: "conc-guest-owner-only",
+                    request: [guestRef!],
+                    target: "antigravity",
+                    ownerOnly: true,
+                    notes: "Should reject guest-only ref.",
+                }),
+            (err: unknown) =>
+                err instanceof DelegationError && err.code === "owner_only_request_ref",
+        );
+
+        // Release all held workers cleanly and confirm they settle.
+        releaseAll();
+        await until(async () => {
+            const snap = await app.harness.snapshot(DelegationDoc, lead, context);
+
+            return (
+                snap?.handoffs?.[String(w1.session)]?.status === "finished" &&
+                snap?.handoffs?.[String(w2.session)]?.status === "finished" &&
+                snap?.handoffs?.[String(w3.session)]?.status === "finished"
+            );
+        }, "all concurrent workers settle finished");
+    } finally {
+        releaseAll();
         await app.close();
         rmSync(dir, { recursive: true, force: true });
     }

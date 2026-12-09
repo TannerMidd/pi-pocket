@@ -384,7 +384,25 @@ describe("Combined Remote Machines + Delegation intersections", () => {
         const driverA = makeToolDriverModel();
         const spy = makeSpyTransport();
         const bPrompts: string[] = [];
-        let bHoldResolver: (() => void) | undefined;
+        const bHoldResolvers = new Map<string, () => void>();
+
+        const releaseRemoteHold = (token: string) => {
+            const resolve = bHoldResolvers.get(token);
+
+            if (resolve !== undefined) {
+                bHoldResolvers.delete(token);
+                resolve();
+            }
+        };
+
+        const releaseAllRemoteHolds = () => {
+            for (const resolve of [...bHoldResolvers.values()]) {
+                resolve();
+            }
+
+            bHoldResolvers.clear();
+        };
+
         let bShouldFailNext = false;
 
         const modelB = scriptedModel(async (ctx) => {
@@ -394,9 +412,11 @@ describe("Combined Remote Machines + Delegation intersections", () => {
 
             bPrompts.push(text);
 
-            if (text.includes("HOLD_REMOTE_RUN")) {
+            const holdToken = /HOLD_REMOTE_RUN_\d+/.exec(text)?.[0];
+
+            if (holdToken !== undefined) {
                 await new Promise<void>((resolve) => {
-                    bHoldResolver = resolve;
+                    bHoldResolvers.set(holdToken, resolve);
                 });
             }
 
@@ -442,8 +462,8 @@ describe("Combined Remote Machines + Delegation intersections", () => {
             assert.equal(rawMsgRes.isError, true);
             assert.match(rawMsgRes.text, /free-text "message" field is removed/i);
 
-            // 2. Unconfirmed remote worker occupies concurrency slot; concurrent second remote start
-            //    without an approved plan is blocked until worker 1 settles idle.
+            // 2. Concurrent unconfirmed owner-authorized remote workers run side-by-side on B
+            //    without requiring a plan and without interfering with each other.
             const firstStart = await driverA.invoke(
                 nodeA.app,
                 leadId,
@@ -455,15 +475,18 @@ describe("Combined Remote Machines + Delegation intersections", () => {
                         on: machineName,
                         folder: "repo",
                         request: ["m1", "m2"],
-                        notes: "HOLD_REMOTE_RUN first remote worker",
+                        notes: "HOLD_REMOTE_RUN_1 first remote worker",
                     },
                 },
                 "Run first worker",
             );
 
             assert.equal(firstStart.isError, false, firstStart.text);
-            assert.match(firstStart.text, /Started remote worker peerw:/);
-            await until(() => bHoldResolver !== undefined, "B holds first remote run");
+
+            const addr1 = /Started remote worker (peerw:[a-f0-9]+)/.exec(firstStart.text)?.[1];
+
+            assert.ok(addr1, `expected remote worker address in: ${firstStart.text}`);
+            await until(() => bHoldResolvers.has("HOLD_REMOTE_RUN_1"), "B holds first remote run");
 
             const concurrentRes = await driverA.invoke(
                 nodeA.app,
@@ -476,23 +499,86 @@ describe("Combined Remote Machines + Delegation intersections", () => {
                         on: machineName,
                         folder: "repo",
                         request: ["m1", "m2", "m3"],
-                        notes: "second concurrent worker without plan",
+                        notes: "HOLD_REMOTE_RUN_2 second concurrent worker without plan",
                     },
                 },
                 "Try second concurrent worker",
             );
 
-            assert.equal(concurrentRes.isError, true);
-            assert.match(concurrentRes.text, /plan/i);
+            assert.equal(concurrentRes.isError, false, concurrentRes.text);
 
-            // Release worker 1 and confirm remote handoff settles cleanly via worker-follow.
-            bHoldResolver!();
-            bHoldResolver = undefined;
+            const addr2 = /Started remote worker (peerw:[a-f0-9]+)/.exec(concurrentRes.text)?.[1];
+
+            assert.ok(addr2, `expected second remote worker address in: ${concurrentRes.text}`);
+            assert.notEqual(addr2, addr1, "concurrent remote workers receive distinct addresses");
+            await until(() => bHoldResolvers.has("HOLD_REMOTE_RUN_2"), "B holds second remote run");
+            assert.equal(
+                bHoldResolvers.has("HOLD_REMOTE_RUN_1"),
+                true,
+                "B holds worker 1 and worker 2 simultaneously",
+            );
+
+            const bothRunningSnap = await nodeA.app.harness.snapshot(
+                DelegationDoc,
+                leadId,
+                context,
+            );
+
+            assert.equal(bothRunningSnap?.handoffs?.[addr1]?.status, "running");
+            assert.equal(bothRunningSnap?.handoffs?.[addr2]?.status, "running");
+
+            const proxies = await nodeA.app.harness.snapshot(PeerWorkerProxiesDoc, leadId, context);
+            const proxy1 = proxies?.items[addr1];
+            const proxy2 = proxies?.items[addr2];
+
+            assert.ok(proxy1, "proxy1 recorded");
+            assert.ok(proxy2, "proxy2 recorded");
+            assert.notEqual(proxy1.remoteSessionId, proxy2.remoteSessionId);
+
+            const bWorker1Page = await (
+                await nodeB.app.conversation(proxy1.remoteSessionId as unknown as ConversationId)
+            ).entries({}, 20, undefined, context);
+
+            assert.equal(
+                bWorker1Page.items.filter((e) => isUserEntryKind(e.kind)).length,
+                1,
+                "worker 1 on B received only its initial handoff (no steer/stop/pause prompt)",
+            );
+            assert.equal(
+                spy.requests.filter(
+                    (r) =>
+                        r.method === "POST" &&
+                        r.path.startsWith(`/peer/v1/sessions/${String(proxy1.remoteSessionId)}/`),
+                ).length,
+                0,
+                "starting worker 2 sends zero follow-up/stop/pause calls to worker 1 on B",
+            );
+
+            // Release worker 2 first: worker 2 settles while worker 1 stays running.
+            releaseRemoteHold("HOLD_REMOTE_RUN_2");
+            await until(async () => {
+                const status = await nodeA.app.delegation.status(leadId);
+
+                return status.handoffs.find((h) => h.workerId === addr2)?.status === "finished";
+            }, "remote worker 2 settles in DelegationDoc");
+
+            const statusAfterW2 = await nodeA.app.delegation.status(leadId);
+
+            assert.equal(
+                statusAfterW2.handoffs.find((h) => h.workerId === addr1)?.status,
+                "running",
+                "worker 1 remains running after worker 2 settles",
+            );
+            assert.equal(bHoldResolvers.has("HOLD_REMOTE_RUN_1"), true);
+
+            // Release worker 1 and confirm both remote handoffs settle cleanly via worker-follow.
+            releaseRemoteHold("HOLD_REMOTE_RUN_1");
             await until(async () => {
                 const status = await nodeA.app.delegation.status(leadId);
 
                 return status.handoffs.every((h) => h.status !== "running");
             }, "remote worker 1 settles in DelegationDoc");
+            await until(() => !nodeA.app.isBusy(leadId), "lead idle after remote worker reports");
 
             // 3. Propose a 2-slot remote plan (`slot-a` -> `slot-b`) on Build Box / repo.
             const proposeRes = await driverA.invoke(
@@ -910,6 +996,7 @@ describe("Combined Remote Machines + Delegation intersections", () => {
             assert.match(thirdTry.text, /single allowed retry/i);
             assert.equal(spy.requests.filter((r) => r.path === "/peer/v1/sessions").length, 0);
         } finally {
+            releaseAllRemoteHolds();
             await nodeA.close();
             await nodeB.close();
         }
