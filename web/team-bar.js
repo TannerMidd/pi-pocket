@@ -31,6 +31,7 @@ import {
     openSheet,
     serverClockOffset,
     store,
+    viewSynced,
 } from "./store.js";
 import { clockTime, formatDuration, html, Icon, Spinner, timeAgo } from "./ui.js";
 
@@ -67,11 +68,198 @@ function writeMark(key, id, at) {
 /** Account-scoped fallback for peer dismissal marks when `personStorage` is locked or unavailable. */
 let memoryPeerDismissed = { account: null, marks: {} };
 
+/**
+ * Memory-only pending/uncertain peer Stop requests keyed by `<accountId>:<conversationId>:<address>`.
+ * Never written to localStorage, sessionStorage, personStorage, or IndexedDB.
+ */
+const pendingPeerStops = new Map();
+
+/** Maximum number of remote peer timestamp observations retained in memory. */
+const MAX_PEER_OBSERVATIONS = 200;
+
+/**
+ * Memory-only remote peer timestamp observations keyed by `<accountId>:<conversationId>:<address>`.
+ * Keeps clock-ahead remote timestamps stable across re-renders and unchanged refreshes without device storage.
+ */
+const peerObservations = new Map();
+
+const peerScopeKey = (conversationId, address, accountId = store.state.me?.id ?? "") =>
+    `${accountId}:${conversationId ?? ""}:${address}`;
+
+const isSamePendingStopTarget = (entry, accountId, conversationId, item) =>
+    entry.accountId === accountId &&
+    entry.conversationId === conversationId &&
+    entry.address === item.address &&
+    entry.linkId === item.linkId &&
+    entry.peerId === item.peerId &&
+    entry.remoteSessionId === item.remoteSessionId;
+
+function readPendingPeerStop(item, conversationId) {
+    if (item.kind !== "peer" || conversationId == null) {
+        return null;
+    }
+
+    if (!peersRelayActive(store.state)) {
+        pendingPeerStops.clear();
+
+        return null;
+    }
+
+    const accountId = store.state.me?.id ?? "";
+    const key = peerScopeKey(conversationId, item.address, accountId);
+    const entry = pendingPeerStops.get(key);
+
+    if (entry === undefined) {
+        return null;
+    }
+
+    if (
+        !isSamePendingStopTarget(entry, accountId, conversationId, item) ||
+        !item.peerWorker?.canStop ||
+        item.liveSession?.actions?.canStop === false ||
+        item.linkState === "rejected" ||
+        item.linkState === "unlinked" ||
+        item.state === "stopped" ||
+        item.state === "done" ||
+        item.state === "failed"
+    ) {
+        pendingPeerStops.delete(key);
+
+        return null;
+    }
+
+    return entry;
+}
+
+async function executePeerStop(stopKey, conversationId, item) {
+    if (!peersRelayActive(store.state) || conversationId == null) {
+        return;
+    }
+
+    const accountId = store.state.me?.id ?? "";
+    const existing = pendingPeerStops.get(stopKey);
+
+    if (
+        existing !== undefined &&
+        isSamePendingStopTarget(existing, accountId, conversationId, item) &&
+        existing.status === "in_flight"
+    ) {
+        return;
+    }
+
+    const operationKey =
+        existing !== undefined && isSamePendingStopTarget(existing, accountId, conversationId, item)
+            ? existing.operationKey
+            : makeOperationKey();
+    const entry = {
+        accountId,
+        conversationId,
+        address: item.address,
+        linkId: item.linkId,
+        peerId: item.peerId,
+        remoteSessionId: item.remoteSessionId,
+        operationKey,
+        status: "in_flight",
+        errorMessage: null,
+    };
+
+    pendingPeerStops.set(stopKey, entry);
+    store.set({});
+
+    try {
+        const res = await peersApi.stopSession(entry.linkId, entry.remoteSessionId, {
+            operationKey: entry.operationKey,
+        });
+
+        if (pendingPeerStops.get(stopKey) !== entry) {
+            return;
+        }
+
+        pendingPeerStops.delete(stopKey);
+
+        if (
+            res?.replayed ||
+            res?.recovered ||
+            res?.status === "replayed" ||
+            res?.status === "recovered"
+        ) {
+            notify("info", `Stop request reconciled on ${item.peerName}.`);
+        } else {
+            notify("info", `Stopped run on ${item.peerName}.`);
+        }
+
+        void refreshPeerSessions({ force: true });
+        store.set({});
+    } catch (error) {
+        if (pendingPeerStops.get(stopKey) !== entry) {
+            return;
+        }
+
+        const message = error instanceof Error ? error.message : String(error);
+
+        if (isAmbiguousPeerMutationError(error)) {
+            pendingPeerStops.set(stopKey, {
+                ...entry,
+                status: "uncertain",
+                errorMessage: message,
+            });
+            store.set({});
+        } else {
+            pendingPeerStops.delete(stopKey);
+            notify("error", message);
+            store.set({});
+        }
+    }
+}
+
+function setPeerObservation(obsKey, value) {
+    if (peerObservations.has(obsKey)) {
+        peerObservations.delete(obsKey);
+    }
+
+    peerObservations.set(obsKey, value);
+
+    while (peerObservations.size > MAX_PEER_OBSERVATIONS) {
+        const oldestKey = peerObservations.keys().next().value;
+
+        if (oldestKey === undefined) {
+            break;
+        }
+
+        peerObservations.delete(oldestKey);
+    }
+}
+
 if (typeof addEventListener === "function") {
     addEventListener("pocket:signedOut", () => {
         memoryPeerDismissed = { account: null, marks: {} };
+        pendingPeerStops.clear();
+        peerObservations.clear();
     });
 }
+
+store.subscribe((state) => {
+    if (!peersRelayActive(state)) {
+        pendingPeerStops.clear();
+        peerObservations.clear();
+
+        return;
+    }
+
+    const currentAccountId = state.me?.id ?? "";
+
+    for (const [key, entry] of pendingPeerStops) {
+        if (entry.accountId !== currentAccountId) {
+            pendingPeerStops.delete(key);
+        }
+    }
+
+    for (const [key, entry] of peerObservations) {
+        if (entry.accountId !== currentAccountId) {
+            peerObservations.delete(key);
+        }
+    }
+});
 
 function readPeerDismissedMarks() {
     const account = store.state.me?.id ?? null;
@@ -393,6 +581,19 @@ function peerStaleReason(pw, linkState, peerName, hasOfflineSince) {
  * Never matches by title or session number alone, and never mislabels unreachable active workers as done/stopped.
  */
 function peerWorkerItem(pw, peersData, conversationId, dismissedMarks) {
+    const accountId = store.state.me?.id ?? "";
+    const scopeKey = peerScopeKey(conversationId, pw.address, accountId);
+
+    if (pw.archived === true) {
+        if (conversationId != null) {
+            pendingPeerStops.delete(scopeKey);
+        }
+
+        peerObservations.delete(scopeKey);
+
+        return null;
+    }
+
     const groups = Array.isArray(peersData?.groups) ? peersData.groups : [];
     const group = groups.find((each) => each.linkId === pw.linkId && each.peerId === pw.peerId);
     const liveSession =
@@ -404,44 +605,60 @@ function peerWorkerItem(pw, peersData, conversationId, dismissedMarks) {
                       each.peerId === pw.peerId,
               )
             : undefined;
-
-    if (pw.archived === true || liveSession?.archived === true) {
-        return null;
-    }
-
     const peerName = group?.peerName || pw.peerName || "Peer";
+    const serverLinkState =
+        typeof pw.linkState === "string" && pw.linkState !== "" ? pw.linkState : null;
+    const groupLinkState =
+        typeof group?.status?.state === "string" && group.status.state !== ""
+            ? group.status.state
+            : null;
     const linkState =
-        pw.linkState === "unlinked"
-            ? "unlinked"
-            : (group?.status?.state ?? pw.linkState ?? "offline");
-    const initialSeed =
-        peersData?.loading === true &&
-        peersData?.fetchedAt === null &&
-        group?.ok === false &&
-        group?.error == null;
+        serverLinkState && serverLinkState !== "ready"
+            ? serverLinkState
+            : (groupLinkState ?? serverLinkState ?? "offline");
+    const initialSeed = peersData?.loading === true && group?.ok === false && group?.error == null;
     const hasOfflineSince = typeof pw.offlineSince === "number" && pw.offlineSince > 0;
     const hasTerminalError =
         typeof pw.followTerminalError === "string" && pw.followTerminalError !== "";
+    const groupFetchedAt = group?.fetchedAt ?? peersData?.fetchedAt;
+    const liveAfterOffline =
+        !hasOfflineSince ||
+        (liveSession !== undefined &&
+            group?.ok === true &&
+            groupLinkState === "ready" &&
+            typeof groupFetchedAt === "number" &&
+            groupFetchedAt > pw.offlineSince);
     const liveReachable =
         linkState === "ready" &&
         (group === undefined || initialSeed || group.ok !== false) &&
-        !(hasOfflineSince && !liveSession);
+        liveAfterOffline;
 
+    if (liveReachable && liveSession?.archived === true) {
+        if (conversationId != null) {
+            pendingPeerStops.delete(scopeKey);
+        }
+
+        peerObservations.delete(scopeKey);
+
+        return null;
+    }
+
+    const freshLive = liveReachable ? liveSession : undefined;
     let state;
     let staleReason = null;
 
-    if (liveReachable && liveSession) {
+    if (liveReachable && freshLive) {
         if (
-            liveSession.waitingApprovalOnMachine ||
-            liveSession.waiting ||
-            liveSession.status === "waiting"
+            freshLive.waitingApprovalOnMachine ||
+            freshLive.waiting ||
+            freshLive.status === "waiting"
         ) {
             state = "waiting";
-        } else if (liveSession.busy || liveSession.status === "working") {
+        } else if (freshLive.busy || freshLive.status === "working") {
             state = "working";
-        } else if (liveSession.status === "failed" || Boolean(liveSession.failure)) {
+        } else if (freshLive.status === "failed" || Boolean(freshLive.failure)) {
             state = "failed";
-        } else if (liveSession.status === "stopped") {
+        } else if (freshLive.status === "stopped") {
             state = "stopped";
         } else if (!pw.controlledRunActive && pw.lastStatus === "stopped") {
             state = "stopped";
@@ -450,7 +667,7 @@ function peerWorkerItem(pw, peersData, conversationId, dismissedMarks) {
         } else {
             state = "done";
         }
-    } else if (liveReachable && group?.ok === true && !group.truncated && !liveSession) {
+    } else if (liveReachable && group?.ok === true && !group.truncated && !freshLive) {
         if (pw.controlledRunActive) {
             state = "stale";
             staleReason = `Unavailable on ${peerName} · status unknown`;
@@ -490,19 +707,56 @@ function peerWorkerItem(pw, peersData, conversationId, dismissedMarks) {
         liveReachable &&
         linkState === "ready" &&
         (group === undefined || initialSeed || group.ok === true) &&
-        liveSession?.actions?.canStop !== false,
+        freshLive?.actions?.canStop !== false,
     );
     const canOpen = Boolean(pw.canOpen && linkState !== "unlinked");
-    // Cap remote peer B timestamps to A's server clock so remote clock skew never poisons CLEARED_KEY or WhenOf.
+    // Cap remote peer B timestamps once per observed remote state change so clock-ahead peers neither drift on refresh nor poison CLEARED_KEY.
     const aSideBase = Math.max(pw.updatedAt ?? 0, pw.createdAt ?? 0, pw.report?.receivedAt ?? 0);
-    const aSideCap = Math.max(
-        aSideBase,
-        peersData?.fetchedAt ?? 0,
-        Date.now() + serverClockOffset(),
-    );
-    const clampPeerTime = (ms) => (typeof ms === "number" && ms > 0 ? Math.min(ms, aSideCap) : 0);
-    const clampedEnded = clampPeerTime(liveSession?.endedAt);
-    const changed = Math.max(aSideBase, clampedEnded, clampPeerTime(liveSession?.updatedAt));
+    const prevObs = peerObservations.get(scopeKey);
+    let changed;
+    let endedAt;
+
+    if (liveReachable && freshLive !== undefined) {
+        const remoteSig = JSON.stringify([
+            freshLive.status ?? null,
+            freshLive.busy === true,
+            freshLive.waiting === true,
+            freshLive.endedAt ?? null,
+            freshLive.updatedAt ?? null,
+            freshLive.failure ?? null,
+            freshLive.stopBy ?? null,
+        ]);
+
+        if (prevObs !== undefined && prevObs.sig === remoteSig) {
+            changed = Math.max(aSideBase, prevObs.observedAt);
+            endedAt = prevObs.endedAt || changed;
+        } else {
+            const nowA = Math.max(aSideBase, Date.now() + serverClockOffset());
+            const clampOnce = (ms) => (typeof ms === "number" && ms > 0 ? Math.min(ms, nowA) : 0);
+            const obsEnded = clampOnce(freshLive.endedAt);
+            const obsUpdated = clampOnce(freshLive.updatedAt);
+            let observedAt = Math.max(aSideBase, obsEnded, obsUpdated);
+
+            if (prevObs !== undefined && prevObs.sig !== remoteSig) {
+                observedAt = Math.max(observedAt, nowA, prevObs.observedAt + 1);
+            }
+
+            const nextEndedAt = obsEnded > 0 ? Math.min(obsEnded, observedAt) : observedAt;
+
+            setPeerObservation(scopeKey, {
+                accountId,
+                sig: remoteSig,
+                observedAt,
+                endedAt: nextEndedAt,
+            });
+            changed = Math.max(aSideBase, observedAt);
+            endedAt = nextEndedAt || changed;
+        }
+    } else {
+        changed = Math.max(aSideBase, prevObs?.observedAt ?? 0);
+        endedAt = prevObs?.endedAt || changed;
+    }
+
     const dismissKey = `${conversationId}:${pw.address}`;
     const dismissedAt = dismissedMarks[dismissKey] ?? 0;
     const deadLink = linkState === "rejected" || linkState === "unlinked";
@@ -512,12 +766,11 @@ function peerWorkerItem(pw, peersData, conversationId, dismissedMarks) {
         (state === "failed" && changed <= dismissedAt) ||
         (terminalStale && (changed <= dismissedAt || deadDismissed));
     const trouble = (state === "failed" || terminalStale) && !dismissed;
-    const spendUsd = Math.max(liveSession?.spendUsd ?? 0, pw.countedSpendUsd ?? 0);
+    const spendUsd = Math.max(freshLive?.spendUsd ?? 0, pw.countedSpendUsd ?? 0);
     const offlineStale =
         state === "stale" &&
         (linkState === "offline" || (linkState === "ready" && hasOfflineSince));
-
-    return {
+    const item = {
         kind: "peer",
         key: `p:${pw.address}`,
         address: pw.address,
@@ -525,21 +778,18 @@ function peerWorkerItem(pw, peersData, conversationId, dismissedMarks) {
         peerId: pw.peerId,
         peerName,
         remoteSessionId: pw.remoteSessionId,
-        title: liveSession?.title || pw.title || `Session #${pw.remoteSessionId}`,
+        title: freshLive?.title || pw.title || `Session #${pw.remoteSessionId}`,
         state,
         linkState,
         offlineStale,
         peerWorker: pw,
-        liveSession,
+        liveSession: freshLive,
         peerStep:
-            typeof liveSession?.step === "string" && liveSession.step !== ""
-                ? liveSession.step
-                : null,
+            typeof freshLive?.step === "string" && freshLive.step !== "" ? freshLive.step : null,
         staleReason,
-        failure: liveSession?.failure ?? null,
-        worktreeBranch: liveSession?.worktreeBranch ?? pw.worktreeBranch ?? null,
-        sandboxed:
-            liveSession !== undefined ? liveSession.sandboxed === true : pw.sandboxed === true,
+        failure: freshLive?.failure ?? null,
+        worktreeBranch: freshLive?.worktreeBranch ?? pw.worktreeBranch ?? null,
+        sandboxed: freshLive !== undefined ? freshLive.sandboxed === true : pw.sandboxed === true,
         canStop,
         canOpen,
         spendUsd,
@@ -548,20 +798,26 @@ function peerWorkerItem(pw, peersData, conversationId, dismissedMarks) {
                 ? pw.updatedAt
                 : undefined,
         changed,
-        endedAt: clampedEnded || changed,
+        endedAt,
         dismissKey,
         dismissed,
         trouble,
         running: false,
+        pendingStop: null,
     };
+
+    item.pendingStop = readPendingPeerStop(item, conversationId);
+
+    return item;
 }
 
-/** In the list: what runs, waits, is stale (unless dismissed), failed with nobody dealing with it yet, or has jobs. */
+/** In the list: what runs, waits, is stale (unless dismissed), failed with nobody dealing with it yet, has jobs, or awaits stop reconciliation. */
 const listed = (item) =>
     LIVE.has(item.state) ||
     (item.state === "stale" && !item.dismissed) ||
     item.trouble ||
-    item.running;
+    item.running ||
+    item.pendingStop != null;
 
 const stopJobs = (session, jobs) =>
     Promise.all(
@@ -579,26 +835,21 @@ const busyOf = (item) =>
  * subagent or peer worker has no local jobs of its own. Fetches `c/:id/background` lazily once when opened (zero
  * background polling). Peer stops carry a stable operationKey for explicit same-key retry on ambiguous transport errors.
  */
-function StopConfirm({ item, onClose, onReconcileChange }) {
+function StopConfirm({ item, conversationId, pendingStop, onClose }) {
     const isPeer = item.kind === "peer";
     const idle = !busyOf(item);
     const hasJobs = item.kind === "session" && (item.session.background ?? 0) > 0;
     const [running, setRunning] = useState([]);
     const [loadingJobs, setLoadingJobs] = useState(hasJobs);
     const [alsoJobs, setAlsoJobs] = useState(false);
-    const [busy, setBusy] = useState(false);
-    const [reconcileError, setReconcileError] = useState(null);
-    const pendingKeyRef = useRef(null);
-    const mountedRef = useRef(true);
+    const [localBusy, setLocalBusy] = useState(false);
     const keep = useRef(null);
+    const busy = isPeer ? pendingStop?.status === "in_flight" : localBusy;
+    const reconcileError =
+        isPeer && pendingStop?.status === "uncertain" ? pendingStop.errorMessage : null;
 
     useEffect(() => {
-        mountedRef.current = true;
         keep.current?.focus();
-
-        return () => {
-            mountedRef.current = false;
-        };
     }, []);
 
     useEffect(() => {
@@ -631,69 +882,32 @@ function StopConfirm({ item, onClose, onReconcileChange }) {
     }, [item.id, hasJobs, item.session?.background]);
 
     const discard = () => {
-        pendingKeyRef.current = null;
-        setReconcileError(null);
-        onReconcileChange?.(false);
+        if (isPeer && conversationId != null) {
+            pendingPeerStops.delete(peerScopeKey(conversationId, item.address));
+            onClose();
+            store.set({});
+
+            return;
+        }
+
         onClose();
     };
 
     const stop = async () => {
         if (isPeer) {
-            setBusy(true);
-            setReconcileError(null);
-            onReconcileChange?.(true);
-            const operationKey = pendingKeyRef.current ?? makeOperationKey();
-
-            pendingKeyRef.current = operationKey;
-
-            try {
-                const res = await peersApi.stopSession(item.linkId, item.remoteSessionId, {
-                    operationKey,
-                });
-
-                if (!mountedRef.current) {
-                    return;
-                }
-
-                pendingKeyRef.current = null;
-                setBusy(false);
-                onReconcileChange?.(false);
-
-                if (
-                    res?.replayed ||
-                    res?.recovered ||
-                    res?.status === "replayed" ||
-                    res?.status === "recovered"
-                ) {
-                    notify("info", `Stop request reconciled on ${item.peerName}.`);
-                } else {
-                    notify("info", `Stopped run on ${item.peerName}.`);
-                }
-
-                void refreshPeerSessions({ force: true });
-                onClose();
-            } catch (error) {
-                if (!mountedRef.current) {
-                    return;
-                }
-
-                setBusy(false);
-                const message = error instanceof Error ? error.message : String(error);
-
-                if (isAmbiguousPeerMutationError(error)) {
-                    setReconcileError(message);
-                    onReconcileChange?.(true);
-                } else {
-                    pendingKeyRef.current = null;
-                    onReconcileChange?.(false);
-                    notify("error", message);
-                }
+            if (conversationId == null) {
+                return;
             }
+
+            const stopKey = peerScopeKey(conversationId, item.address);
+
+            onClose();
+            void executePeerStop(stopKey, conversationId, item);
 
             return;
         }
 
-        setBusy(true);
+        setLocalBusy(true);
         const done = await attempt(async () => {
             if (!idle) {
                 await api(`c/${item.id}/abort`, {});
@@ -713,7 +927,7 @@ function StopConfirm({ item, onClose, onReconcileChange }) {
             return true;
         });
 
-        setBusy(false);
+        setLocalBusy(false);
 
         if (done) {
             onClose();
@@ -889,11 +1103,11 @@ function WhenOf({ item }) {
     return `${state} ${ago(ended)}`.trim();
 }
 
-function ItemRow({ item, onOpenPeer }) {
+function ItemRow({ item, conversationId, onOpenPeer }) {
     const { kind, state, session, agent, step } = item;
     const isPeer = kind === "peer";
+    const pendingStop = isPeer ? (item.pendingStop ?? null) : null;
     const [confirming, setConfirming] = useState(false);
-    const [reconciling, setReconciling] = useState(false);
     const steer = canSteer();
     const runningCount = kind === "session" ? (session.background ?? 0) : 0;
     const queuedCount = kind === "session" ? (session.backgroundQueued ?? 0) : 0;
@@ -972,17 +1186,10 @@ function ItemRow({ item, onOpenPeer }) {
 
     // What it would stop ended meanwhile: the confirm goes, unless an ambiguous peer stop awaits retry/discard.
     useEffect(() => {
-        if (state === "stopped" || state === "done" || state === "failed") {
-            setConfirming(false);
-            setReconciling(false);
-
-            return;
-        }
-
-        if (!stoppable && !reconciling) {
+        if (state === "stopped" || state === "done" || state === "failed" || !stoppable) {
             setConfirming(false);
         }
-    }, [stoppable, reconciling, state]);
+    }, [stoppable, state]);
 
     return html`<div
         class=${`agent-row team-row ${isPeer ? "peer-worker " : ""}${look(state)}`}
@@ -1125,9 +1332,15 @@ function ItemRow({ item, onOpenPeer }) {
                 html`<button
                     class="icon-button agent-stop"
                     aria-label=${stopLabel}
-                    aria-expanded=${confirming}
+                    aria-expanded=${confirming || pendingStop !== null}
                     title="Stop"
-                    onClick=${() => setConfirming(!confirming)}
+                    onClick=${() => {
+                        if (pendingStop !== null) {
+                            return;
+                        }
+
+                        setConfirming(!confirming);
+                    }}
                 >
                     <${Icon} name="stop" size=${13} />
                 </button>`
@@ -1175,14 +1388,12 @@ function ItemRow({ item, onOpenPeer }) {
             </div>`
         }
         ${
-            ((confirming && stoppable) || reconciling) &&
+            ((confirming && stoppable) || pendingStop !== null) &&
             html`<${StopConfirm}
                 item=${item}
-                onReconcileChange=${setReconciling}
-                onClose=${() => {
-                    setConfirming(false);
-                    setReconciling(false);
-                }}
+                conversationId=${conversationId}
+                pendingStop=${pendingStop}
+                onClose=${() => setConfirming(false)}
             />`
         }
     </div>`;
@@ -1376,7 +1587,17 @@ function BarSummary({
 }
 
 /** The bar, while it shows: watches its rows for peeks; leaf components tick their own elapsed clocks. */
-function Bar({ rows, finished, open, held, teamSpend, openKey, onClear, onOpenPeer }) {
+function Bar({
+    rows,
+    finished,
+    open,
+    held,
+    teamSpend,
+    openKey,
+    conversationId,
+    onClear,
+    onOpenPeer,
+}) {
     const box = useRef(null);
     const [showAll, setShowAll] = useState(false);
     const live = rows.filter((row) => LIVE.has(row.state));
@@ -1460,7 +1681,12 @@ function Bar({ rows, finished, open, held, teamSpend, openKey, onClear, onOpenPe
             html`<div class="agents-list">
                 ${visibleRows.map(
                     (row) =>
-                        html`<${ItemRow} key=${row.key} item=${row} onOpenPeer=${onOpenPeer} />`,
+                        html`<${ItemRow}
+                            key=${row.key}
+                            item=${row}
+                            conversationId=${conversationId}
+                            onOpenPeer=${onOpenPeer}
+                        />`,
                 )}
                 ${
                     rows.length > ROW_CAP &&
@@ -1501,7 +1727,7 @@ export function TeamBar({ conversationId: propId, view: propView, surface, onOpe
     const lastPeerRefreshRef = useRef(0);
 
     const peerRefreshSig = (() => {
-        if (!relayOn || rawPeerWorkers.length === 0) {
+        if (!relayOn || rawPeerWorkers.length === 0 || peersData?.loading === true) {
             return "";
         }
 
@@ -1519,9 +1745,7 @@ export function TeamBar({ conversationId: propId, view: propView, surface, onOpe
             }
 
             if (!peersData?.loaded) {
-                if (!peersData?.loading) {
-                    parts.push(`${pw.address}:init`);
-                }
+                parts.push(`${pw.address}:init`);
 
                 continue;
             }
@@ -1529,24 +1753,59 @@ export function TeamBar({ conversationId: propId, view: propView, surface, onOpe
             const group = groups.find(
                 (each) => each.linkId === pw.linkId && each.peerId === pw.peerId,
             );
-            const missingLive =
-                !group ||
-                (group.ok === true &&
-                    !group.truncated &&
-                    !(group.sessions ?? []).some(
-                        (each) =>
-                            each.id === pw.remoteSessionId &&
-                            each.linkId === pw.linkId &&
-                            each.peerId === pw.peerId,
-                    ));
+            const cachedLive =
+                group?.ok === true
+                    ? (group.sessions ?? []).find(
+                          (each) =>
+                              each.id === pw.remoteSessionId &&
+                              each.linkId === pw.linkId &&
+                              each.peerId === pw.peerId,
+                      )
+                    : undefined;
+            const missingLive = !group || (group.ok === true && !group.truncated && !cachedLive);
+            const groupFetchedAt = group?.fetchedAt ?? fetchedAt;
 
-            if (missingLive || (pw.controlledRunActive && (pw.updatedAt ?? 0) > fetchedAt)) {
-                parts.push(`${pw.address}:${pw.updatedAt ?? 0}:${pw.controlledRunActive ? 1 : 0}`);
+            if (
+                missingLive ||
+                (pw.linkState === "ready" && group?.ok === false) ||
+                ((pw.controlledRunActive ||
+                    cachedLive?.busy === true ||
+                    cachedLive?.waiting === true) &&
+                    typeof pw.updatedAt === "number" &&
+                    pw.updatedAt > groupFetchedAt)
+            ) {
+                parts.push(
+                    `${pw.address}:${pw.updatedAt ?? 0}:${pw.controlledRunActive ? 1 : 0}:${pw.linkState ?? ""}:${group?.ok === false ? 0 : 1}`,
+                );
             }
         }
 
         return parts.join("|");
     })();
+
+    const canPruneStops =
+        relayOn &&
+        conversationId != null &&
+        (propView !== undefined
+            ? view?.conversation?.id === conversationId
+            : viewSynced(conversationId));
+
+    if (canPruneStops) {
+        const accountId = store.state.me?.id ?? "";
+        const activeAddresses = new Set(
+            rawPeerWorkers.filter((pw) => pw.archived !== true).map((pw) => pw.address),
+        );
+
+        for (const [key, entry] of pendingPeerStops) {
+            if (
+                entry.accountId === accountId &&
+                entry.conversationId === conversationId &&
+                !activeAddresses.has(entry.address)
+            ) {
+                pendingPeerStops.delete(key);
+            }
+        }
+    }
 
     useEffect(() => {
         if (!peerRefreshSig) {
@@ -1554,9 +1813,15 @@ export function TeamBar({ conversationId: propId, view: propView, surface, onOpe
         }
 
         const nowMs = Date.now();
+        const elapsed = nowMs - lastPeerRefreshRef.current;
 
-        if (nowMs - lastPeerRefreshRef.current < 2000) {
-            return;
+        if (elapsed < 2000) {
+            const timer = setTimeout(() => {
+                lastPeerRefreshRef.current = Date.now();
+                void refreshPeerSessions({ force: true });
+            }, 2000 - elapsed);
+
+            return () => clearTimeout(timer);
         }
 
         lastPeerRefreshRef.current = nowMs;
@@ -1609,6 +1874,7 @@ export function TeamBar({ conversationId: propId, view: propView, surface, onOpe
         teamSpend=${teamSpend}
         open=${teamOpen === openKey}
         openKey=${openKey}
+        conversationId=${conversationId}
         onOpenPeer=${onOpenPeer}
         onClear=${() => {
             writeMark(

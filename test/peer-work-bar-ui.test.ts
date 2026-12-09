@@ -10,6 +10,12 @@
 //    with `Dismiss`.
 // 3. PiP origin in floating PiP panel (phone 390x844 auto-closing PiP on open, desktop 1440x900,
 //    Stop from PiP work bar) and strict isolation for unrelated local parents and shared-session guests.
+// 4. Stale cached ready/working peersData must not mask newer server pw.linkState or pw.offlineSince,
+//    and recovers cleanly once reachability and peer refresh catch up.
+// 5. Ambiguous Stop survives fold/unfold (including in-flight fold) with exact operationKey,
+//    zero device-storage persistence, parent/account isolation, and revocation/sign-out cleanup.
+// 6. Clock-ahead (+5 min) remote timestamps keep dismissed failures hidden and cleared finished work
+//    cleared across re-renders and unchanged refreshes, while genuine new events reappear.
 import { cleanUp, home, root, scriptedModel, until, work } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -703,6 +709,31 @@ async function ensureWorkBarOpen(
     );
 }
 
+async function foldWorkBar(
+    page: BrowserPage,
+    barSelector = ".team-bar",
+    what = "work bar folded",
+): Promise<void> {
+    await inPage(
+        page,
+        `const btn = document.querySelector(${JSON.stringify(`${barSelector} .agents-summary`)});
+         if (btn && btn.getAttribute("aria-expanded") === "true") btn.click();
+         return "null";`,
+    );
+    await see(
+        page,
+        `const btn = document.querySelector(${JSON.stringify(`${barSelector} .agents-summary`)});
+         return JSON.stringify(btn?.getAttribute("aria-expanded") === "false");`,
+        what,
+    );
+}
+
+async function flushRender(page: BrowserPage): Promise<void> {
+    await page.evaluate(
+        `await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));`,
+    );
+}
+
 async function triggerPeerRefresh(page: BrowserPage): Promise<void> {
     await page.evaluate(`
         const mod = await import("/peers-store.js");
@@ -1107,6 +1138,60 @@ describe("Parent work bar (.team-bar) with remote peer workers", () => {
                      );`,
                     "returned from Linux PeerSessionView to lead1",
                 );
+
+                // Fresh desktop (1440x900) initial route load with ZERO manual refreshPeerSessions calls:
+                // .team-bar must automatically settle to "3 work" (all 3 rows .working, zero "Unavailable ... status unknown").
+                const freshDesktopPage = await openTrackedPage(bag, DESKTOP);
+
+                await freshDesktopPage.navigate(
+                    `${srvA.base}/login?token=${encodeURIComponent(appA.config.ownerToken)}&next=${encodeURIComponent(`/s/${lead1}`)}`,
+                );
+                await see(
+                    freshDesktopPage,
+                    `const { store } = await import("/store.js");
+                     return JSON.stringify(store.state.me?.role === "owner" && store.state.conversationId === ${Number(lead1)});`,
+                    "fresh desktop page signed in on lead1",
+                );
+                await installSingleOriginGuard(freshDesktopPage);
+                await see(
+                    freshDesktopPage,
+                    `const count = document.querySelector(".team-bar .agents-count")?.textContent?.trim() ?? "";
+                     return JSON.stringify(count.includes("3 work"));`,
+                    "fresh desktop route load automatically settles .team-bar to 3 work without manual refresh",
+                );
+                await ensureWorkBarOpen(
+                    freshDesktopPage,
+                    ".team-bar",
+                    "fresh desktop work bar open",
+                );
+                const freshDesktopSnap = await inPage<{
+                    workingCount: number;
+                    macWorking: boolean;
+                    linuxWorking: boolean;
+                    localWorking: boolean;
+                    barText: string;
+                }>(
+                    freshDesktopPage,
+                    `const bar = document.querySelector(".team-bar");
+                     return JSON.stringify({
+                         workingCount: document.querySelectorAll(".team-bar .team-row.working").length,
+                         macWorking: document.querySelector('.team-bar .team-row.peer-worker.working[data-peer-worker="${macAddr}"]') !== null,
+                         linuxWorking: document.querySelector('.team-bar .team-row.peer-worker.working[data-peer-worker="${linuxAddr}"]') !== null,
+                         localWorking: document.querySelector('.team-bar .team-row.working[data-peek="${Number(localWorker)}"]') !== null,
+                         barText: bar?.innerText ?? "",
+                     });`,
+                );
+
+                assert.equal(freshDesktopSnap.workingCount, 3, "all 3 rows must be .working");
+                assert.equal(freshDesktopSnap.macWorking, true);
+                assert.equal(freshDesktopSnap.linuxWorking, true);
+                assert.equal(freshDesktopSnap.localWorking, true);
+                assert.doesNotMatch(
+                    freshDesktopSnap.barText,
+                    /Unavailable.*status unknown/i,
+                    `fresh desktop load must not show Unavailable status unknown: ${freshDesktopSnap.barText}`,
+                );
+                await assertNoErrorsOrForeignFetches(freshDesktopPage);
 
                 // Check desktop (1440x900) layout of .team-bar.
                 await page.setViewport(DESKTOP);
@@ -1973,6 +2058,1318 @@ describe("Parent work bar (.team-bar) with remote peer workers", () => {
                      );`,
                     "owner token rotation clears view.peerWorkers and removes .team-bar on open SSE tab",
                 );
+            } finally {
+                await disposeBag(bag);
+            }
+        },
+    );
+
+    test(
+        "stale cached ready/working peersData must not mask newer server pw.linkState or pw.offlineSince, and cleanly recovers",
+        { skip: skipReason, timeout: 90_000 },
+        async () => {
+            const bag = makeBag();
+
+            try {
+                const { driverA, appA, appB1, srvA, srvB1, linkMac, ownerA } =
+                    await setupMultiPocketFixture(bag, "pwb-stale-mask");
+
+                const lead = await createAttributedSession(appA, ownerA, "Stale Mask Lead");
+                const startMac = await invokeToolTurn(appA, driverA, ownerA, lead, {
+                    name: "team",
+                    arguments: {
+                        action: "start",
+                        on: "Mac",
+                        folder: "Workspace",
+                        title: "Mac Live Worker",
+                        request: [CURRENT_REF],
+                        notes: "HOLD_REMOTE:mac-stale-mask REPLY_TEXT:MAC_STALE_OK",
+                    },
+                });
+
+                assert.equal(startMac.isError, false, `startMac failed: ${startMac.text}`);
+                const macAddr = extractWorkerAddress(startMac.text);
+                const macProxy = (await appA.harness.snapshot(PeerWorkerProxiesDoc, lead, context))
+                    ?.items[macAddr];
+
+                assert.ok(macProxy !== undefined, "expected Mac proxy on lead");
+                const macCid = macProxy.remoteSessionId as unknown as ConversationId;
+
+                await until(() => appB1.isBusy(macCid), "Mac worker busy");
+
+                const page = await openTrackedPage(bag, PHONE);
+
+                await page.navigate(
+                    `${srvA.base}/login?token=${encodeURIComponent(appA.config.ownerToken)}&next=${encodeURIComponent(`/s/${lead}`)}`,
+                );
+                await see(
+                    page,
+                    `const { store } = await import("/store.js");
+                     return JSON.stringify(store.state.me?.role === "owner" && store.state.conversationId === ${Number(lead)});`,
+                    "signed in on lead",
+                );
+                await installSingleOriginGuard(page);
+                await triggerPeerRefresh(page);
+                await ensureWorkBarOpen(page, ".team-bar", "lead work bar open");
+
+                // Confirm live Mac worker renders .working with .agent-stop and cached peersData has ready + busy:true.
+                await see(
+                    page,
+                    `const { store } = await import("/store.js");
+                     const group = (store.state.peersData?.groups ?? []).find((g) => g.linkId === ${JSON.stringify(linkMac.linkId)});
+                     const live = (group?.sessions ?? []).find((s) => s.id === ${macProxy.remoteSessionId});
+                     const row = document.querySelector('.team-row.peer-worker.working[data-peer-worker="${macAddr}"]');
+                     return JSON.stringify(
+                         row !== null &&
+                         row.querySelector(".agent-stop") !== null &&
+                         group?.status?.state === "ready" &&
+                         group?.ok === true &&
+                         live?.busy === true
+                     );`,
+                    "Mac worker working with cached ready peersData",
+                );
+
+                // Freeze browser peer-list refreshes so peersData keeps the stale cached ready + busy:true group
+                // while Home A's real follower detects B1 reachability loss and pushes pw.offlineSince via Room SSE.
+                await page.evaluate(`
+                    window.__holdPeerList = true;
+                    const prevFetch = window.fetch;
+                    window.fetch = (input, init) => {
+                        const url = typeof input === "string" ? input : input?.url ?? "";
+                        if (
+                            window.__holdPeerList &&
+                            (url.includes("/api/peers/outgoing/status") ||
+                                url.includes("/api/peers/outgoing/sessions"))
+                        ) {
+                            return new Promise((_, reject) => {
+                                const onAbort = () =>
+                                    reject(new DOMException("Aborted", "AbortError"));
+                                if (init?.signal?.aborted) {
+                                    onAbort();
+                                    return;
+                                }
+                                init?.signal?.addEventListener("abort", onAbort, { once: true });
+                            });
+                        }
+                        return prevFetch(input, init);
+                    };
+                `);
+
+                srvB1.setPeerBlocked(true);
+
+                let offlineSinceSeen = 0;
+
+                try {
+                    // Wait for real server Room SSE push of pw.offlineSince while peersData is STILL stale cached ready+busy.
+                    await see(
+                        page,
+                        `const { store } = await import("/store.js");
+                         const pw = (store.state.view.peerWorkers ?? []).find((w) => w.address === ${JSON.stringify(macAddr)});
+                         return JSON.stringify(typeof pw?.offlineSince === "number" && pw.offlineSince > 0);`,
+                        "Room SSE pushed pw.offlineSince after B1 became unreachable",
+                    );
+                    await flushRender(page);
+
+                    const staleBeforeRefresh = await inPage<{
+                        offlineSince: number | null;
+                        cachedGroupReady: boolean;
+                        cachedLiveBusy: boolean;
+                        isStale: boolean;
+                        isWorking: boolean;
+                        hasStop: boolean;
+                        text: string;
+                    }>(
+                        page,
+                        `const { store } = await import("/store.js");
+                         const pw = (store.state.view.peerWorkers ?? []).find((w) => w.address === ${JSON.stringify(macAddr)});
+                         const group = (store.state.peersData?.groups ?? []).find((g) => g.linkId === ${JSON.stringify(linkMac.linkId)});
+                         const live = (group?.sessions ?? []).find((s) => s.id === ${macProxy.remoteSessionId});
+                         const row = document.querySelector('.team-row.peer-worker[data-peer-worker="${macAddr}"]');
+                         return JSON.stringify({
+                             offlineSince: pw?.offlineSince ?? null,
+                             cachedGroupReady: group?.status?.state === "ready" && group?.ok === true,
+                             cachedLiveBusy: live?.busy === true,
+                             isStale: row?.classList.contains("stale") ?? false,
+                             isWorking: row?.classList.contains("working") ?? false,
+                             hasStop: row?.querySelector(".agent-stop") !== null,
+                             text: row?.innerText ?? "",
+                         });`,
+                    );
+
+                    offlineSinceSeen = staleBeforeRefresh.offlineSince ?? 0;
+                    assert.equal(staleBeforeRefresh.cachedGroupReady, true);
+                    assert.equal(staleBeforeRefresh.cachedLiveBusy, true);
+                    assert.equal(
+                        staleBeforeRefresh.isStale,
+                        true,
+                        `row must render .stale when pw.offlineSince (${offlineSinceSeen}) is newer than cached peersData; text=${JSON.stringify(staleBeforeRefresh.text)}`,
+                    );
+                    assert.equal(
+                        staleBeforeRefresh.isWorking,
+                        false,
+                        "row must NEVER render .working while server reports pw.offlineSince before peer-list refresh",
+                    );
+                    assert.equal(
+                        staleBeforeRefresh.hasStop,
+                        false,
+                        "stale/offline row must NOT render .agent-stop",
+                    );
+                    assert.match(
+                        staleBeforeRefresh.text,
+                        /offline|stale|unreachable|unknown/i,
+                        `truthful offline/stale reason must be shown: ${staleBeforeRefresh.text}`,
+                    );
+                } finally {
+                    srvB1.setPeerBlocked(false);
+                    await page.evaluate(`window.__holdPeerList = false;`);
+                }
+
+                // Case 1b: Recovery — B1 becomes reachable again, Room clears pw.offlineSince, and peersData refreshes.
+                await see(
+                    page,
+                    `const { store } = await import("/store.js");
+                     const pw = (store.state.view.peerWorkers ?? []).find((w) => w.address === ${JSON.stringify(macAddr)});
+                     return JSON.stringify(pw?.linkState === "ready" && pw?.offlineSince === null);`,
+                    "Room SSE cleared pw.offlineSince after B1 recovered",
+                );
+                await triggerPeerRefresh(page);
+                await see(
+                    page,
+                    `const { store } = await import("/store.js");
+                     const group = (store.state.peersData?.groups ?? []).find((g) => g.linkId === ${JSON.stringify(linkMac.linkId)});
+                     const live = (group?.sessions ?? []).find((s) => s.id === ${macProxy.remoteSessionId});
+                     const fetchedAt = store.state.peersData?.fetchedAt ?? 0;
+                     const row = document.querySelector('.team-row.peer-worker.working[data-peer-worker="${macAddr}"]');
+                     return JSON.stringify(
+                         fetchedAt > ${offlineSinceSeen} &&
+                         group?.ok === true &&
+                         live?.busy === true &&
+                         row !== null &&
+                         !row.classList.contains("stale") &&
+                         row.querySelector(".agent-stop") !== null
+                     );`,
+                    "Mac row cleanly recovers to .working with .agent-stop after B1 recovery and refresh",
+                );
+
+                // Exact server pw.linkState ("offline" and "rejected") must ALSO override stale cached ready+busy peersData,
+                // positive serverClockOffset must not let stale fetchedAt < pw.offlineSince masquerade as live,
+                // and data-only fallback must still render .working with .agent-stop when peersData.groups is empty/unloaded.
+                await page.evaluate(`window.__holdPeerList = true;`);
+
+                // Positive serverClockOffset (+2 min server ahead of browser): stale cached peersData with
+                // fetchedAt < pw.offlineSince (both on Server A's clock) must STILL render .stale, never .working/.agent-stop.
+                await page.evaluate(`
+                    const { store, serverClockOffset } = await import("/store.js");
+                    const { keptServer } = await import("/view-merge.js");
+                    const { moment } = await import("/clock.js");
+                    keptServer(
+                        store.state.server,
+                        { ...(store.state.server ?? {}), now: Date.now() + 120_000 },
+                        moment(),
+                    );
+                    const serverNow = Date.now() + serverClockOffset();
+                    const prev = store.state.view.peerWorkers ?? [];
+                    store.set({
+                        peersData: {
+                            ...store.state.peersData,
+                            fetchedAt: serverNow - 10_000,
+                            groups: (store.state.peersData?.groups ?? []).map((g) =>
+                                g.linkId === ${JSON.stringify(linkMac.linkId)}
+                                    ? { ...g, fetchedAt: serverNow - 10_000 }
+                                    : g,
+                            ),
+                        },
+                        view: {
+                            ...store.state.view,
+                            peerWorkers: prev.map((w) =>
+                                w.address === ${JSON.stringify(macAddr)}
+                                    ? {
+                                          ...w,
+                                          linkState: "ready",
+                                          offlineSince: serverNow - 1_000,
+                                      }
+                                    : w,
+                            ),
+                        },
+                    });
+                `);
+                await flushRender(page);
+
+                const offsetStaleSnap = await inPage<{
+                    clockOffset: number;
+                    fetchedAt: number;
+                    offlineSince: number;
+                    isStale: boolean;
+                    isWorking: boolean;
+                    hasStop: boolean;
+                }>(
+                    page,
+                    `const { store, serverClockOffset } = await import("/store.js");
+                     const pw = (store.state.view.peerWorkers ?? []).find((w) => w.address === ${JSON.stringify(macAddr)});
+                     const row = document.querySelector('.team-row.peer-worker[data-peer-worker="${macAddr}"]');
+                     return JSON.stringify({
+                         clockOffset: serverClockOffset(),
+                         fetchedAt: store.state.peersData?.fetchedAt ?? 0,
+                         offlineSince: pw?.offlineSince ?? 0,
+                         isStale: row?.classList.contains("stale") ?? false,
+                         isWorking: row?.classList.contains("working") ?? false,
+                         hasStop: row?.querySelector(".agent-stop") !== null,
+                     });`,
+                );
+
+                assert.ok(
+                    offsetStaleSnap.clockOffset >= 100_000,
+                    `expected positive serverClockOffset >= 100s, got ${offsetStaleSnap.clockOffset}`,
+                );
+                assert.ok(
+                    offsetStaleSnap.fetchedAt < offsetStaleSnap.offlineSince,
+                    `expected stale fetchedAt (${offsetStaleSnap.fetchedAt}) < pw.offlineSince (${offsetStaleSnap.offlineSince})`,
+                );
+                assert.equal(
+                    offsetStaleSnap.isStale,
+                    true,
+                    "stale cached peersData (fetchedAt < pw.offlineSince) must STILL render .stale under positive serverClockOffset",
+                );
+                assert.equal(
+                    offsetStaleSnap.isWorking,
+                    false,
+                    "stale cached peersData must NEVER render .working under positive serverClockOffset",
+                );
+                assert.equal(
+                    offsetStaleSnap.hasStop,
+                    false,
+                    "stale cached peersData must NOT render .agent-stop under positive serverClockOffset",
+                );
+
+                for (const override of [
+                    { linkState: "offline", reasonRe: /offline|stale|unreachable/i },
+                    { linkState: "rejected", reasonRe: /revoked|stale|unknown/i },
+                ] as const) {
+                    await page.evaluate(`
+                        const { store } = await import("/store.js");
+                        const prev = store.state.view.peerWorkers ?? [];
+                        store.set({
+                            view: {
+                                ...store.state.view,
+                                peerWorkers: prev.map((w) =>
+                                    w.address === ${JSON.stringify(macAddr)}
+                                        ? {
+                                              ...w,
+                                              linkState: ${JSON.stringify(override.linkState)},
+                                              offlineSince: null,
+                                              updatedAt: Date.now() + 1000,
+                                          }
+                                        : w,
+                                ),
+                            },
+                        });
+                    `);
+                    await flushRender(page);
+
+                    const snap = await inPage<{
+                        isStale: boolean;
+                        isWorking: boolean;
+                        hasStop: boolean;
+                        text: string;
+                    }>(
+                        page,
+                        `const row = document.querySelector('.team-row.peer-worker[data-peer-worker="${macAddr}"]');
+                         return JSON.stringify({
+                             isStale: row?.classList.contains("stale") ?? false,
+                             isWorking: row?.classList.contains("working") ?? false,
+                             hasStop: row?.querySelector(".agent-stop") !== null,
+                             text: row?.innerText ?? "",
+                         });`,
+                    );
+
+                    assert.equal(
+                        snap.isStale,
+                        true,
+                        `pw.linkState=${override.linkState} must render .stale despite cached ready peersData`,
+                    );
+                    assert.equal(
+                        snap.isWorking,
+                        false,
+                        `pw.linkState=${override.linkState} must NEVER render .working`,
+                    );
+                    assert.equal(
+                        snap.hasStop,
+                        false,
+                        `pw.linkState=${override.linkState} must NOT render .agent-stop`,
+                    );
+                    assert.match(
+                        snap.text,
+                        override.reasonRe,
+                        `pw.linkState=${override.linkState} must show truthful reason: ${snap.text}`,
+                    );
+                }
+
+                // Data-only fallback when peersData.groups is empty/unloaded and pw.linkState === "ready" with no offlineSince.
+                await page.evaluate(`
+                    const { store } = await import("/store.js");
+                    const prev = store.state.view.peerWorkers ?? [];
+                    store.set({
+                        peersData: {
+                            loading: false,
+                            loaded: false,
+                            groups: [],
+                            fetchedAt: null,
+                            error: null,
+                        },
+                        view: {
+                            ...store.state.view,
+                            peerWorkers: prev.map((w) =>
+                                w.address === ${JSON.stringify(macAddr)}
+                                    ? {
+                                          ...w,
+                                          linkState: "ready",
+                                          offlineSince: null,
+                                          controlledRunActive: true,
+                                          lastStatus: "working",
+                                      }
+                                    : w,
+                            ),
+                        },
+                    });
+                `);
+                await flushRender(page);
+
+                const fallbackSnap = await inPage<{
+                    isWorking: boolean;
+                    isStale: boolean;
+                    hasStop: boolean;
+                }>(
+                    page,
+                    `const row = document.querySelector('.team-row.peer-worker[data-peer-worker="${macAddr}"]');
+                     return JSON.stringify({
+                         isWorking: row?.classList.contains("working") ?? false,
+                         isStale: row?.classList.contains("stale") ?? false,
+                         hasStop: row?.querySelector(".agent-stop") !== null,
+                     });`,
+                );
+
+                assert.equal(
+                    fallbackSnap.isWorking,
+                    true,
+                    "data-only fallback with empty peersData and ready pw must render .working",
+                );
+                assert.equal(fallbackSnap.isStale, false);
+                assert.equal(
+                    fallbackSnap.hasStop,
+                    true,
+                    "data-only fallback with empty peersData and ready pw must still offer .agent-stop",
+                );
+
+                await assertNoErrorsOrForeignFetches(page);
+            } finally {
+                await disposeBag(bag);
+            }
+        },
+    );
+
+    test(
+        "ambiguous Stop survives fold/unfold (including in-flight fold) with exact operationKey, zero device-storage persistence, parent isolation, and revocation/sign-out cleanup",
+        { skip: skipReason, timeout: 90_000 },
+        async () => {
+            const bag = makeBag();
+
+            try {
+                const { driverA, appA, appB1, appB2, srvA, linkMac, linkLinux, ownerA } =
+                    await setupMultiPocketFixture(bag, "pwb-stop-fold");
+
+                const lead1 = await createAttributedSession(appA, ownerA, "Stop Fold Lead 1");
+                const lead2 = await createAttributedSession(appA, ownerA, "Stop Fold Lead 2");
+                const plan1 = await approveConcurrentPeerPlan(appA, ownerA, lead1, [
+                    {
+                        slot: "mac",
+                        on: "Mac",
+                        title: "Mac Fold Stop",
+                        notes: "HOLD_REMOTE:mac-stop-fold-1 REPLY_TEXT:MAC_FOLD1_SHOULD_ABORT",
+                    },
+                    {
+                        slot: "linux",
+                        on: "Linux",
+                        title: "Linux Revoke Stop",
+                        notes: "HOLD_REMOTE:linux-stop-revoke REPLY_TEXT:LINUX_REVOKE_OK",
+                    },
+                ]);
+
+                const startMac1 = await invokeToolTurn(appA, driverA, ownerA, lead1, {
+                    name: "team",
+                    arguments: {
+                        action: "start",
+                        on: "Mac",
+                        folder: "Workspace",
+                        title: "Mac Fold Stop",
+                        plan: plan1,
+                        slot: "mac",
+                    },
+                });
+
+                assert.equal(startMac1.isError, false, `startMac1 failed: ${startMac1.text}`);
+                const mac1Addr = extractWorkerAddress(startMac1.text);
+                const mac1Proxy = (
+                    await appA.harness.snapshot(PeerWorkerProxiesDoc, lead1, context)
+                )?.items[mac1Addr];
+
+                assert.ok(mac1Proxy !== undefined);
+                const mac1Cid = mac1Proxy.remoteSessionId as unknown as ConversationId;
+
+                await until(() => appB1.isBusy(mac1Cid), "lead1 Mac worker busy");
+
+                const startLinux = await invokeToolTurn(appA, driverA, ownerA, lead1, {
+                    name: "team",
+                    arguments: {
+                        action: "start",
+                        on: "Linux",
+                        folder: "Workspace",
+                        title: "Linux Revoke Stop",
+                        plan: plan1,
+                        slot: "linux",
+                    },
+                });
+
+                assert.equal(startLinux.isError, false, `startLinux failed: ${startLinux.text}`);
+                const linuxAddr = extractWorkerAddress(startLinux.text);
+                const linuxProxy = (
+                    await appA.harness.snapshot(PeerWorkerProxiesDoc, lead1, context)
+                )?.items[linuxAddr];
+
+                assert.ok(linuxProxy !== undefined);
+                await until(
+                    () => appB2.isBusy(linuxProxy.remoteSessionId as unknown as ConversationId),
+                    "lead1 Linux worker busy",
+                );
+
+                // Unrelated parent lead2 with its own busy remote worker on Mac.
+                const startMac2 = await invokeToolTurn(appA, driverA, ownerA, lead2, {
+                    name: "team",
+                    arguments: {
+                        action: "start",
+                        on: "Mac",
+                        folder: "Workspace",
+                        title: "Lead2 Mac Task",
+                        request: [CURRENT_REF],
+                        notes: "HOLD_REMOTE:mac-stop-fold-2 REPLY_TEXT:MAC_FOLD2_OK",
+                    },
+                });
+
+                assert.equal(startMac2.isError, false, `startMac2 failed: ${startMac2.text}`);
+                const mac2Addr = extractWorkerAddress(startMac2.text);
+                const mac2Proxy = (
+                    await appA.harness.snapshot(PeerWorkerProxiesDoc, lead2, context)
+                )?.items[mac2Addr];
+
+                assert.ok(mac2Proxy !== undefined);
+                await until(
+                    () => appB1.isBusy(mac2Proxy.remoteSessionId as unknown as ConversationId),
+                    "lead2 Mac worker busy",
+                );
+
+                const page = await openTrackedPage(bag, PHONE);
+
+                await page.navigate(
+                    `${srvA.base}/login?token=${encodeURIComponent(appA.config.ownerToken)}&next=${encodeURIComponent(`/s/${lead1}`)}`,
+                );
+                await see(
+                    page,
+                    `const { store } = await import("/store.js");
+                     return JSON.stringify(store.state.me?.role === "owner" && store.state.conversationId === ${Number(lead1)});`,
+                    "signed in on lead1",
+                );
+                await installSingleOriginGuard(page);
+                await triggerPeerRefresh(page);
+                await ensureWorkBarOpen(page, ".team-bar", "lead1 work bar open");
+                await see(
+                    page,
+                    `return JSON.stringify(
+                        document.querySelector('.team-row.peer-worker.working[data-peer-worker="${mac1Addr}"] .agent-stop') !== null &&
+                        document.querySelector('.team-row.peer-worker.working[data-peer-worker="${linuxAddr}"] .agent-stop') !== null
+                    )`,
+                    "lead1 Mac and Linux working rows with Stop buttons",
+                );
+
+                // Intercept Stop POSTs so we can deterministically hold one in-flight and fail it with 503.
+                await page.evaluate(`
+                    window.__stopPosts = [];
+                    window.__holdNextStop = false;
+                    window.__heldStopResolvers = [];
+                    window.__failHeldStop = (status = 503) => {
+                        const resolver = window.__heldStopResolvers.shift();
+                        if (!resolver) return false;
+                        resolver(
+                            new Response(
+                                JSON.stringify({
+                                    error: "Peer transport timed out",
+                                    code: "TRANSPORT_ERROR",
+                                }),
+                                {
+                                    status,
+                                    headers: { "content-type": "application/json" },
+                                },
+                            ),
+                        );
+                        return true;
+                    };
+                    const prevFetch = window.fetch;
+                    window.fetch = (input, init) => {
+                        const url = typeof input === "string" ? input : input?.url ?? "";
+                        const match = /\\/api\\/peers\\/outgoing\\/([^/]+)\\/sessions\\/([^/]+)\\/stop$/.exec(
+                            new URL(url, location.origin).pathname,
+                        );
+                        if (match && (init?.method ?? "GET").toUpperCase() === "POST") {
+                            let operationKey = null;
+                            try {
+                                operationKey = JSON.parse(String(init?.body || "{}")).operationKey ?? null;
+                            } catch {}
+                            window.__stopPosts.push({
+                                linkId: decodeURIComponent(match[1]),
+                                sessionId: decodeURIComponent(match[2]),
+                                operationKey,
+                            });
+                            if (window.__holdNextStop) {
+                                return new Promise((resolve) => {
+                                    window.__heldStopResolvers.push(resolve);
+                                });
+                            }
+                        }
+                        return prevFetch(input, init);
+                    };
+                `);
+
+                // 1. In-flight fold: click Stop -> confirm -> fold while Stop POST is in-flight -> fail 503 -> unfold!
+                await inPage(
+                    page,
+                    `window.__holdNextStop = true;
+                     document.querySelector('.team-row.peer-worker[data-peer-worker="${mac1Addr}"] .agent-stop').click();
+                     return "null";`,
+                );
+                await see(
+                    page,
+                    `return JSON.stringify(document.querySelector('.team-row.peer-worker[data-peer-worker="${mac1Addr}"] .team-confirm .button.danger') !== null)`,
+                    "Mac Stop confirm visible",
+                );
+                await inPage(
+                    page,
+                    `document.querySelector('.team-row.peer-worker[data-peer-worker="${mac1Addr}"] .team-confirm .button.danger').click();
+                     return "null";`,
+                );
+                await see(
+                    page,
+                    `return JSON.stringify((window.__stopPosts?.length ?? 0) === 1 && (window.__heldStopResolvers?.length ?? 0) === 1)`,
+                    "1st Stop POST is in-flight",
+                );
+
+                // Fold the work bar WHILE the Stop POST is still in-flight!
+                await foldWorkBar(page, ".team-bar", "folded while Stop POST in-flight");
+
+                // Fail the in-flight Stop POST with an ambiguous 503 error while folded.
+                const failedInFlight = await inPage<boolean>(
+                    page,
+                    `return JSON.stringify(window.__failHeldStop(503))`,
+                );
+
+                assert.equal(failedInFlight, true);
+                await page.evaluate(`await new Promise((r) => setTimeout(r, 60));`);
+                await flushRender(page);
+
+                const postsWhileFolded = await inPage<
+                    { linkId: string; sessionId: string; operationKey: string | null }[]
+                >(page, `return JSON.stringify(window.__stopPosts)`);
+
+                assert.equal(
+                    postsWhileFolded.length,
+                    1,
+                    "no automatic retry may fire while folded",
+                );
+                assert.ok(
+                    typeof postsWhileFolded[0]?.operationKey === "string" &&
+                        postsWhileFolded[0].operationKey.length > 0,
+                    "1st Stop POST must carry a non-empty operationKey",
+                );
+
+                // Unfold -> exact uncertain StopConfirm MUST already be visible without firing a retry!
+                await ensureWorkBarOpen(page, ".team-bar", "unfolded after in-flight 503");
+                await flushRender(page);
+
+                const afterUnfold = await inPage<{
+                    labels: string[];
+                    stopPostCount: number;
+                    storageLeaks: string[];
+                }>(
+                    page,
+                    `const confirm = document.querySelector('.team-row.peer-worker[data-peer-worker="${mac1Addr}"] .team-confirm');
+                     const labels = [...(confirm?.querySelectorAll("button") ?? [])].map((b) => b.textContent.trim());
+                     const opKey = window.__stopPosts[0]?.operationKey ?? "";
+                     const needles = [opKey, "Mac Fold Stop", ${JSON.stringify(linkMac.linkId)}, "peerw:"];
+                     const storageLeaks = [];
+                     for (const [name, storage] of [["localStorage", localStorage], ["sessionStorage", sessionStorage]]) {
+                         for (let i = 0; i < storage.length; i += 1) {
+                             const k = storage.key(i) ?? "";
+                             const v = storage.getItem(k) ?? "";
+                             for (const needle of needles) {
+                                 if (needle && (k.includes(needle) || v.includes(needle))) {
+                                     storageLeaks.push(name + ":" + k + " matched " + needle);
+                                 }
+                             }
+                         }
+                     }
+                     return JSON.stringify({
+                         labels,
+                         stopPostCount: window.__stopPosts.length,
+                         storageLeaks,
+                     });`,
+                );
+
+                assert.ok(
+                    afterUnfold.labels.includes("Retry same request") &&
+                        afterUnfold.labels.includes("Discard"),
+                    `uncertain StopConfirm (Retry same request / Discard) must be visible on unfold after in-flight 503; got buttons=${JSON.stringify(afterUnfold.labels)}`,
+                );
+                assert.equal(afterUnfold.stopPostCount, 1, "no automatic retry may fire on unfold");
+                assert.deepEqual(
+                    afterUnfold.storageLeaks,
+                    [],
+                    `zero private worker details or operationKey may persist to device storage: ${JSON.stringify(afterUnfold.storageLeaks)}`,
+                );
+
+                // 2. Fold and unfold again while uncertain -> Retry same request / Discard STILL present.
+                await foldWorkBar(page, ".team-bar", "folded while uncertain");
+                await ensureWorkBarOpen(page, ".team-bar", "unfolded again while uncertain");
+                await flushRender(page);
+
+                const afterSecondFold = await inPage<{ labels: string[]; stopPostCount: number }>(
+                    page,
+                    `const confirm = document.querySelector('.team-row.peer-worker[data-peer-worker="${mac1Addr}"] .team-confirm');
+                     return JSON.stringify({
+                         labels: [...(confirm?.querySelectorAll("button") ?? [])].map((b) => b.textContent.trim()),
+                         stopPostCount: window.__stopPosts.length,
+                     });`,
+                );
+
+                assert.ok(
+                    afterSecondFold.labels.includes("Retry same request") &&
+                        afterSecondFold.labels.includes("Discard"),
+                    `StopConfirm must survive fold/unfold while uncertain; got=${JSON.stringify(afterSecondFold.labels)}`,
+                );
+                assert.equal(afterSecondFold.stopPostCount, 1);
+
+                // 3. Parent/worker isolation: switching to lead2 does NOT show lead1's pending Stop; returning to lead1 STILL shows it.
+                await page.evaluate(`(await import("/store.js")).navigate(${Number(lead2)});`);
+                await see(
+                    page,
+                    `const { store } = await import("/store.js");
+                     return JSON.stringify(store.state.conversationId === ${Number(lead2)});`,
+                    "switched to lead2",
+                );
+                await ensureWorkBarOpen(page, ".team-bar", "lead2 work bar open");
+                await see(
+                    page,
+                    `return JSON.stringify(document.querySelector('.team-row.peer-worker[data-peer-worker="${mac2Addr}"]') !== null)`,
+                    "lead2 Mac worker visible",
+                );
+
+                const lead2StopCheck = await inPage<{
+                    hasAnyConfirm: boolean;
+                    hasLead1Worker: boolean;
+                }>(
+                    page,
+                    `return JSON.stringify({
+                         hasAnyConfirm: document.querySelector(".team-bar .team-confirm") !== null,
+                         hasLead1Worker: document.querySelector('.team-bar [data-peer-worker="${mac1Addr}"]') !== null,
+                     });`,
+                );
+
+                assert.equal(
+                    lead2StopCheck.hasAnyConfirm,
+                    false,
+                    "unrelated parent lead2 must NOT show lead1's pending Stop",
+                );
+                assert.equal(lead2StopCheck.hasLead1Worker, false);
+
+                // Return to lead1 -> mac1Addr STILL has uncertain StopConfirm, sibling linuxAddr does NOT.
+                await page.evaluate(`(await import("/store.js")).navigate(${Number(lead1)});`);
+                await see(
+                    page,
+                    `const { store } = await import("/store.js");
+                     return JSON.stringify(store.state.conversationId === ${Number(lead1)});`,
+                    "returned to lead1",
+                );
+                await ensureWorkBarOpen(page, ".team-bar", "lead1 work bar open after return");
+                await flushRender(page);
+
+                const backOnLead1 = await inPage<{
+                    mac1Labels: string[];
+                    linuxHasConfirm: boolean;
+                }>(
+                    page,
+                    `const macConfirm = document.querySelector('.team-row.peer-worker[data-peer-worker="${mac1Addr}"] .team-confirm');
+                     const linuxConfirm = document.querySelector('.team-row.peer-worker[data-peer-worker="${linuxAddr}"] .team-confirm');
+                     return JSON.stringify({
+                         mac1Labels: [...(macConfirm?.querySelectorAll("button") ?? [])].map((b) => b.textContent.trim()),
+                         linuxHasConfirm: linuxConfirm !== null,
+                     });`,
+                );
+
+                assert.ok(
+                    backOnLead1.mac1Labels.includes("Retry same request") &&
+                        backOnLead1.mac1Labels.includes("Discard"),
+                    `returning to lead1 must still show mac1's uncertain StopConfirm; got=${JSON.stringify(backOnLead1.mac1Labels)}`,
+                );
+                assert.equal(
+                    backOnLead1.linuxHasConfirm,
+                    false,
+                    "sibling worker on lead1 must NOT show mac1's pending Stop",
+                );
+
+                // 4. Same-key retry: allow real Stop POST -> click Retry same request -> exact same (linkId, sessionId, operationKey), aborts B1, closes confirm.
+                await inPage(
+                    page,
+                    `window.__holdNextStop = false;
+                     const btn = [...document.querySelectorAll('.team-row.peer-worker[data-peer-worker="${mac1Addr}"] .team-confirm button')].find((b) => b.textContent.trim() === "Retry same request");
+                     btn.click();
+                     return "null";`,
+                );
+                await until(() => !appB1.isBusy(mac1Cid), "Mac1 worker aborted cleanly on B1");
+                await triggerPeerRefresh(page);
+                await see(
+                    page,
+                    `return JSON.stringify(document.querySelector('.team-row.peer-worker[data-peer-worker="${mac1Addr}"] .team-confirm') === null)`,
+                    "Mac1 StopConfirm closed after reconciled retry",
+                );
+
+                const retryPosts = await inPage<
+                    { linkId: string; sessionId: string; operationKey: string | null }[]
+                >(page, `return JSON.stringify(window.__stopPosts)`);
+
+                assert.equal(retryPosts.length, 2, "expected initial Stop + explicit Retry");
+                assert.equal(retryPosts[1]?.linkId, linkMac.linkId);
+                assert.equal(retryPosts[1]?.sessionId, String(mac1Proxy.remoteSessionId));
+                assert.equal(retryPosts[1]?.linkId, retryPosts[0]?.linkId);
+                assert.equal(retryPosts[1]?.sessionId, retryPosts[0]?.sessionId);
+                assert.equal(
+                    retryPosts[1]?.operationKey,
+                    retryPosts[0]?.operationKey,
+                    "Retry same request must reuse the exact same operationKey",
+                );
+
+                // 5a. Revocation / permission loss cleanup: create uncertain Stop on Linux worker -> revoke link -> pending Stop cleared and NOT offered.
+                await inPage(
+                    page,
+                    `window.__holdNextStop = true;
+                     document.querySelector('.team-row.peer-worker[data-peer-worker="${linuxAddr}"] .agent-stop').click();
+                     return "null";`,
+                );
+                await see(
+                    page,
+                    `return JSON.stringify(document.querySelector('.team-row.peer-worker[data-peer-worker="${linuxAddr}"] .team-confirm .button.danger') !== null)`,
+                    "Linux Stop confirm visible",
+                );
+                await inPage(
+                    page,
+                    `document.querySelector('.team-row.peer-worker[data-peer-worker="${linuxAddr}"] .team-confirm .button.danger').click();
+                     return "null";`,
+                );
+                await see(
+                    page,
+                    `return JSON.stringify((window.__heldStopResolvers?.length ?? 0) === 1)`,
+                    "Linux Stop POST in-flight",
+                );
+                await inPage(page, `return JSON.stringify(window.__failHeldStop(503))`);
+                await see(
+                    page,
+                    `const labels = [...document.querySelectorAll('.team-row.peer-worker[data-peer-worker="${linuxAddr}"] .team-confirm button')].map((b) => b.textContent.trim());
+                     return JSON.stringify(labels.includes("Retry same request") && labels.includes("Discard"));`,
+                    "Linux uncertain StopConfirm visible before revocation",
+                );
+
+                await appB2.revokeIncomingPeerLink(linkLinux.linkId);
+                await triggerPeerRefresh(page);
+                await see(
+                    page,
+                    `return JSON.stringify(document.querySelector('.team-row.peer-worker.stale[data-peer-worker="${linuxAddr}"]') !== null)`,
+                    "revoked Linux row transitioned to .stale",
+                );
+                await flushRender(page);
+
+                const revokedStopCleared = await inPage<boolean>(
+                    page,
+                    `return JSON.stringify(document.querySelector('.team-row.peer-worker[data-peer-worker="${linuxAddr}"] .team-confirm') === null)`,
+                );
+
+                assert.equal(
+                    revokedStopCleared,
+                    true,
+                    "pending Stop must be cleared and NOT offered once link is revoked (linkState=rejected / canStop=false)",
+                );
+
+                // 5b. Sign-out cleanup: create uncertain Stop on lead2's Mac worker -> fire pocket:signedOut -> pending Stop cleared and NOT offered.
+                await page.evaluate(`(await import("/store.js")).navigate(${Number(lead2)});`);
+                await see(
+                    page,
+                    `const { store } = await import("/store.js");
+                     return JSON.stringify(store.state.conversationId === ${Number(lead2)});`,
+                    "navigated to lead2 for sign-out cleanup check",
+                );
+                await ensureWorkBarOpen(
+                    page,
+                    ".team-bar",
+                    "lead2 work bar open for sign-out check",
+                );
+                await see(
+                    page,
+                    `return JSON.stringify(document.querySelector('.team-row.peer-worker.working[data-peer-worker="${mac2Addr}"] .agent-stop') !== null)`,
+                    "lead2 Mac worker Stop button visible",
+                );
+                await inPage(
+                    page,
+                    `window.__holdNextStop = true;
+                     document.querySelector('.team-row.peer-worker[data-peer-worker="${mac2Addr}"] .agent-stop').click();
+                     return "null";`,
+                );
+                await see(
+                    page,
+                    `return JSON.stringify(document.querySelector('.team-row.peer-worker[data-peer-worker="${mac2Addr}"] .team-confirm .button.danger') !== null)`,
+                    "lead2 Mac Stop confirm visible",
+                );
+                await inPage(
+                    page,
+                    `document.querySelector('.team-row.peer-worker[data-peer-worker="${mac2Addr}"] .team-confirm .button.danger').click();
+                     return "null";`,
+                );
+                await see(
+                    page,
+                    `return JSON.stringify((window.__heldStopResolvers?.length ?? 0) === 1)`,
+                    "lead2 Mac Stop POST in-flight",
+                );
+                await inPage(page, `return JSON.stringify(window.__failHeldStop(503))`);
+                await see(
+                    page,
+                    `const labels = [...document.querySelectorAll('.team-row.peer-worker[data-peer-worker="${mac2Addr}"] .team-confirm button')].map((b) => b.textContent.trim());
+                     return JSON.stringify(labels.includes("Retry same request") && labels.includes("Discard"));`,
+                    "lead2 Mac uncertain StopConfirm visible before pocket:signedOut",
+                );
+
+                await page.evaluate(`
+                    window.dispatchEvent(new Event("pocket:signedOut"));
+                    const { store } = await import("/store.js");
+                    store.set({});
+                `);
+                await triggerPeerRefresh(page);
+                await ensureWorkBarOpen(page, ".team-bar", "lead2 work bar open after signedOut");
+                await flushRender(page);
+
+                const afterSignedOut = await inPage<boolean>(
+                    page,
+                    `return JSON.stringify(document.querySelector('.team-row.peer-worker[data-peer-worker="${mac2Addr}"] .team-confirm') === null)`,
+                );
+
+                assert.equal(
+                    afterSignedOut,
+                    true,
+                    "pocket:signedOut must clear pending Stop so it is NOT offered afterwards",
+                );
+
+                await assertNoErrorsOrForeignFetches(page);
+            } finally {
+                await disposeBag(bag);
+            }
+        },
+    );
+
+    test(
+        "clock-ahead (+5 min) remote timestamps keep dismissed failures hidden and cleared finished work cleared across re-renders and unchanged refreshes, while genuine new events reappear",
+        { skip: skipReason, timeout: 90_000 },
+        async () => {
+            const bag = makeBag();
+
+            try {
+                const latches = makeLatchRegistry(bag);
+                const driverA = makeHomeDriverModel(latches);
+                const appA = await openDisposableApp(bag, "pwb-clock-a", driverA.model.provider, {
+                    peerDisplayName: "Home A",
+                });
+
+                appA.config.subagentModels = [ALLOWED_MODEL];
+                appA.enablePeers();
+                const srvA = await startDisposableServer(bag, appA);
+                const ownerA = ownerOf(appA);
+                const lead = await createAttributedSession(appA, ownerA, "Clock Skew Lead");
+
+                // Start an active local sibling so .team-bar remains mounted while testing Finished clear.
+                const { session: localSibling } = await appA.linkedSessions.start(
+                    lead,
+                    { title: "Active Local Sibling", message: "HOLD_LOCAL:clock-sibling" },
+                    "clock-sibling",
+                );
+
+                await until(() => appA.isBusy(localSibling), "active local sibling busy");
+
+                const page = await openTrackedPage(bag, PHONE);
+
+                await page.navigate(
+                    `${srvA.base}/login?token=${encodeURIComponent(appA.config.ownerToken)}&next=${encodeURIComponent(`/s/${lead}`)}`,
+                );
+                await see(
+                    page,
+                    `const { store } = await import("/store.js");
+                     return JSON.stringify(store.state.me?.role === "owner" && store.state.conversationId === ${Number(lead)});`,
+                    "signed in on Clock Skew Lead",
+                );
+                await installSingleOriginGuard(page);
+
+                // Block background peer list fetches from overwriting our controlled +5 min clock-skew peersData fixture.
+                await page.evaluate(`
+                    const prevFetch = window.fetch;
+                    window.fetch = (input, init) => {
+                        const url = typeof input === "string" ? input : input?.url ?? "";
+                        if (
+                            url.includes("/api/peers/outgoing/status") ||
+                            url.includes("/api/peers/outgoing/sessions")
+                        ) {
+                            return new Promise((_, reject) => {
+                                const onAbort = () =>
+                                    reject(new DOMException("Aborted", "AbortError"));
+                                if (init?.signal?.aborted) {
+                                    onAbort();
+                                    return;
+                                }
+                                init?.signal?.addEventListener("abort", onAbort, { once: true });
+                            });
+                        }
+                        return prevFetch(input, init);
+                    };
+                `);
+
+                const failAddr = "peerw:1111111111111111";
+                const doneAddr = "peerw:2222222222222222";
+                const linkId = "lnk-clock-ahead";
+                const peerId = "peer-clock-ahead";
+
+                // Inject a failed remote worker AND a finished (done) remote worker whose remote timestamps are +5 min ahead.
+                await page.evaluate(`
+                    const { store } = await import("/store.js");
+                    const baseNow = Date.now();
+                    const futureTs = baseNow + 5 * 60_000;
+                    window.__clockFixture = { baseNow, futureTs };
+                    const makeGroup = (sessions, fetchedAt) => ({
+                        loading: false,
+                        loaded: true,
+                        fetchedAt,
+                        error: null,
+                        groups: [
+                            {
+                                linkId: ${JSON.stringify(linkId)},
+                                peerId: ${JSON.stringify(peerId)},
+                                peerName: "Mac",
+                                ok: true,
+                                truncated: false,
+                                status: {
+                                    linkId: ${JSON.stringify(linkId)},
+                                    peerId: ${JSON.stringify(peerId)},
+                                    peerName: "Mac",
+                                    state: "ready",
+                                },
+                                sessions,
+                            },
+                        ],
+                    });
+                    window.__makeClockPeersData = makeGroup;
+                    window.__clockFailSession = {
+                        id: 401,
+                        linkId: ${JSON.stringify(linkId)},
+                        peerId: ${JSON.stringify(peerId)},
+                        title: "Clock Ahead Failure",
+                        status: "failed",
+                        busy: false,
+                        waiting: false,
+                        failure: "Remote build exited 1",
+                        updatedAt: futureTs,
+                        endedAt: futureTs,
+                        archived: false,
+                    };
+                    window.__clockDoneSession = {
+                        id: 402,
+                        linkId: ${JSON.stringify(linkId)},
+                        peerId: ${JSON.stringify(peerId)},
+                        title: "Clock Ahead Done",
+                        status: "idle",
+                        busy: false,
+                        waiting: false,
+                        updatedAt: futureTs,
+                        endedAt: futureTs,
+                        archived: false,
+                    };
+                    store.set({
+                        peersData: makeGroup(
+                            [window.__clockFailSession, window.__clockDoneSession],
+                            baseNow,
+                        ),
+                        view: {
+                            ...store.state.view,
+                            peerWorkers: [
+                                {
+                                    address: ${JSON.stringify(failAddr)},
+                                    linkId: ${JSON.stringify(linkId)},
+                                    peerId: ${JSON.stringify(peerId)},
+                                    peerName: "Mac",
+                                    remoteSessionId: 401,
+                                    title: "Clock Ahead Failure",
+                                    folder: "Workspace",
+                                    model: ${JSON.stringify(ALLOWED_MODEL)},
+                                    createdAt: baseNow - 60_000,
+                                    updatedAt: baseNow - 30_000,
+                                    archived: false,
+                                    controlledRunActive: false,
+                                    lastStatus: "failed",
+                                    offlineSince: null,
+                                    followTerminalError: null,
+                                    countedSpendUsd: 0,
+                                    worktreeBranch: null,
+                                    sandboxed: false,
+                                    linkState: "ready",
+                                    canOpen: true,
+                                    canStop: true,
+                                    report: null,
+                                },
+                                {
+                                    address: ${JSON.stringify(doneAddr)},
+                                    linkId: ${JSON.stringify(linkId)},
+                                    peerId: ${JSON.stringify(peerId)},
+                                    peerName: "Mac",
+                                    remoteSessionId: 402,
+                                    title: "Clock Ahead Done",
+                                    folder: "Workspace",
+                                    model: ${JSON.stringify(ALLOWED_MODEL)},
+                                    createdAt: baseNow - 60_000,
+                                    updatedAt: baseNow - 30_000,
+                                    archived: false,
+                                    controlledRunActive: false,
+                                    lastStatus: "idle",
+                                    offlineSince: null,
+                                    followTerminalError: null,
+                                    countedSpendUsd: 0,
+                                    worktreeBranch: null,
+                                    sandboxed: false,
+                                    linkState: "ready",
+                                    canOpen: true,
+                                    canStop: true,
+                                    report: null,
+                                },
+                            ],
+                        },
+                    });
+                `);
+
+                await ensureWorkBarOpen(page, ".team-bar", "clock skew work bar open");
+                await see(
+                    page,
+                    `return JSON.stringify(
+                        document.querySelector('.team-row.peer-worker.failed[data-peer-worker="${failAddr}"]') !== null &&
+                        document.querySelector('.team-bar .team-finished') !== null
+                    )`,
+                    "clock-ahead failed worker and Finished line rendered",
+                );
+
+                // Part 1: Dismiss the failed remote worker -> must STAY hidden across re-renders & unchanged refresh with newer fetchedAt.
+                await inPage(
+                    page,
+                    `const row = document.querySelector('.team-row.peer-worker.failed[data-peer-worker="${failAddr}"]');
+                     const dismiss = [...row.querySelectorAll("button")].find((b) => b.textContent.trim() === "Dismiss");
+                     dismiss.click();
+                     return "null";`,
+                );
+                await flushRender(page);
+
+                const hiddenAfterDismiss = await inPage<boolean>(
+                    page,
+                    `return JSON.stringify(document.querySelector('.team-row.peer-worker[data-peer-worker="${failAddr}"]') === null)`,
+                );
+
+                assert.equal(
+                    hiddenAfterDismiss,
+                    true,
+                    "Dismiss must hide the failed remote worker",
+                );
+
+                // Advance wall clock slightly, force multiple re-renders, and deliver an unchanged peersData refresh with newer fetchedAt.
+                await page.evaluate(`
+                    const { store } = await import("/store.js");
+                    await new Promise((r) => setTimeout(r, 60));
+                    store.set({});
+                    await new Promise((r) => setTimeout(r, 30));
+                    store.set({
+                        peersData: window.__makeClockPeersData(
+                            [window.__clockFailSession, window.__clockDoneSession],
+                            Date.now() + 1000,
+                        ),
+                    });
+                    await new Promise((r) => setTimeout(r, 30));
+                    store.set({});
+                `);
+                await flushRender(page);
+
+                const stayedHiddenAfterRefresh = await inPage<boolean>(
+                    page,
+                    `return JSON.stringify(document.querySelector('.team-row.peer-worker[data-peer-worker="${failAddr}"]') === null)`,
+                );
+
+                assert.equal(
+                    stayedHiddenAfterRefresh,
+                    true,
+                    "dismissed clock-ahead failure must STAY hidden across re-renders and unchanged peersData refresh with newer fetchedAt",
+                );
+
+                // Genuine new failure event -> worker MUST immediately reappear!
+                await page.evaluate(`
+                    const { store } = await import("/store.js");
+                    const nextFuture = window.__clockFixture.futureTs + 10_000;
+                    window.__clockFailSession = {
+                        ...window.__clockFailSession,
+                        failure: "Remote build exited 2",
+                        updatedAt: nextFuture,
+                        endedAt: nextFuture,
+                    };
+                    store.set({
+                        peersData: window.__makeClockPeersData(
+                            [window.__clockFailSession, window.__clockDoneSession],
+                            Date.now() + 2000,
+                        ),
+                    });
+                `);
+                await flushRender(page);
+
+                const reappearedAfterNewFailure = await inPage<{ visible: boolean; text: string }>(
+                    page,
+                    `const row = document.querySelector('.team-row.peer-worker.failed[data-peer-worker="${failAddr}"]');
+                     return JSON.stringify({
+                         visible: row !== null,
+                         text: row?.innerText ?? "",
+                     });`,
+                );
+
+                assert.equal(
+                    reappearedAfterNewFailure.visible,
+                    true,
+                    "genuine new failure event on clock-ahead worker must immediately reappear",
+                );
+                assert.match(reappearedAfterNewFailure.text, /Remote build exited 2/);
+
+                // Part 2: Click Clear in Finished -> must STAY cleared across re-renders & unchanged refresh with newer fetchedAt.
+                await see(
+                    page,
+                    `return JSON.stringify(document.querySelector(".team-bar .team-finished") !== null)`,
+                    "Finished line visible before Clear",
+                );
+                await inPage(
+                    page,
+                    `const clearBtn = [...document.querySelectorAll(".team-bar .team-finished .team-link")].find((b) => b.textContent.trim() === "Clear");
+                     clearBtn.click();
+                     return "null";`,
+                );
+                await flushRender(page);
+
+                const clearedImmediately = await inPage<boolean>(
+                    page,
+                    `return JSON.stringify(document.querySelector(".team-bar .team-finished") === null)`,
+                );
+
+                assert.equal(clearedImmediately, true, "Clear must hide Finished work");
+
+                // CLEARED_KEY must NOT be poisoned with the +5 min future remote timestamp (otherwise future local finished siblings would be hidden).
+                const clearedMarkCheck = await inPage<{
+                    clearedMark: number | null;
+                    futureTs: number;
+                }>(
+                    page,
+                    `const marks = JSON.parse(localStorage.getItem("pocket.workCleared") ?? "{}");
+                     const val = marks[${JSON.stringify(String(lead))}];
+                     return JSON.stringify({
+                         clearedMark: typeof val === "number" ? val : null,
+                         futureTs: window.__clockFixture.futureTs,
+                     });`,
+                );
+
+                assert.ok(
+                    clearedMarkCheck.clearedMark !== null &&
+                        clearedMarkCheck.clearedMark > 0 &&
+                        clearedMarkCheck.clearedMark < clearedMarkCheck.futureTs,
+                    `CLEARED_KEY mark (${clearedMarkCheck.clearedMark}) must stay strictly below remote +5 min futureTs (${clearedMarkCheck.futureTs})`,
+                );
+
+                await page.evaluate(`
+                    const { store } = await import("/store.js");
+                    await new Promise((r) => setTimeout(r, 60));
+                    store.set({});
+                    await new Promise((r) => setTimeout(r, 30));
+                    store.set({
+                        peersData: window.__makeClockPeersData(
+                            [window.__clockFailSession, window.__clockDoneSession],
+                            Date.now() + 3000,
+                        ),
+                    });
+                    await new Promise((r) => setTimeout(r, 30));
+                    store.set({});
+                `);
+                await flushRender(page);
+
+                const stayedClearedAfterRefresh = await inPage<boolean>(
+                    page,
+                    `return JSON.stringify(document.querySelector(".team-bar .team-finished") === null)`,
+                );
+
+                assert.equal(
+                    stayedClearedAfterRefresh,
+                    true,
+                    "cleared clock-ahead Finished work must STAY cleared across re-renders and unchanged peersData refresh with newer fetchedAt",
+                );
+
+                // Genuine new remote completion -> MUST immediately reappear in Finished!
+                await page.evaluate(`
+                    const { store } = await import("/store.js");
+                    const nextDoneFuture = window.__clockFixture.futureTs + 15_000;
+                    window.__clockDoneSession = {
+                        ...window.__clockDoneSession,
+                        updatedAt: nextDoneFuture,
+                        endedAt: nextDoneFuture,
+                    };
+                    store.set({
+                        peersData: window.__makeClockPeersData(
+                            [window.__clockFailSession, window.__clockDoneSession],
+                            Date.now() + 4000,
+                        ),
+                    });
+                `);
+                await flushRender(page);
+
+                const reappearedFinished = await inPage<boolean>(
+                    page,
+                    `const fin = document.querySelector(".team-bar .team-finished");
+                     if (!fin) return JSON.stringify(false);
+                     const showBtn = [...fin.querySelectorAll(".team-link")].find((b) => b.textContent.trim() === "Show");
+                     showBtn?.click();
+                     return JSON.stringify(true);`,
+                );
+
+                assert.equal(
+                    reappearedFinished,
+                    true,
+                    "genuine new remote completion on clock-ahead worker must immediately reappear in Finished",
+                );
+                await flushRender(page);
+
+                const finishedRowVisible = await inPage<boolean>(
+                    page,
+                    `return JSON.stringify(document.querySelector('.team-bar .team-fin-row.peer-worker[data-peer-worker="${doneAddr}"]') !== null)`,
+                );
+
+                assert.equal(
+                    finishedRowVisible,
+                    true,
+                    "reappeared Finished list must contain the clock-ahead completed peer worker row",
+                );
+
+                await assertNoErrorsOrForeignFetches(page);
             } finally {
                 await disposeBag(bag);
             }

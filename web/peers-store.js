@@ -16,6 +16,7 @@ export {
     PEER_AUTO_PROBE_TRANSIENT_DELAYS_MS,
 } from "./peers-summary.js";
 import { clearWorkspaceReadCaches, store, uid } from "./store-state.js";
+import { serverClockOffset } from "./store.js";
 
 /** Shell-equivalent trust warning required on both B offer and A connect pairing forms (§A, §G). */
 export const PEER_SHELL_WARNING =
@@ -573,7 +574,7 @@ export async function refreshPeerSessions({ force = false } = {}) {
                     loading: false,
                     loaded: true,
                     groups: [],
-                    fetchedAt: Date.now(),
+                    fetchedAt: Date.now() + serverClockOffset(),
                     error: null,
                 },
             });
@@ -631,7 +632,7 @@ export async function refreshPeerSessions({ force = false } = {}) {
                 loading: false,
                 loaded: true,
                 groups,
-                fetchedAt: reply?.fetchedAt ?? Date.now(),
+                fetchedAt: reply?.fetchedAt ?? Date.now() + serverClockOffset(),
                 error: null,
             },
         });
