@@ -2,11 +2,6 @@
 // sign-in uses to ask for a code or a key.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
-    formatTokenThreshold,
-    MIN_AUTO_COMPACT_TOKENS,
-    parseTokenThreshold,
-} from "../auto-compact.js";
-import {
     api,
     attempt,
     closeSheet,
@@ -15,7 +10,7 @@ import {
     signInAnswered,
     store,
 } from "../store.js";
-import { formatTokens, html, Icon, Loader, MODEL_SEARCH_AT, Sheet } from "../ui.js";
+import { html, Icon, Loader, MODEL_SEARCH_AT, Sheet } from "../ui.js";
 import { RefreshModelsButton, RefreshModelsStatus } from "../model-refresh.js";
 import { favoriteModels, setModelFavorite } from "../model-favorites.js";
 import { EndpointForm, removeCustomProvider, useCustomProviders } from "./custom-providers.js";
@@ -338,191 +333,6 @@ function LimitWait() {
                 </button>`,
             )}
         </div>
-    </div>`;
-}
-
-/**
- * Optional per-model context token threshold at which ordinary sessions auto-compact, preserving
- * each model's true context window and leaving PiP / Antigravity compaction settings isolated.
- */
-function AutoCompactModels() {
-    const { models, server } = store.state;
-    const thresholds = server?.modelAutoCompactAt;
-    const eligible = models.filter((model) => (model.contextWindow ?? 0) > 0);
-    const [selected, setSelected] = useState("");
-    const [draft, setDraft] = useState("");
-    const [saving, setSaving] = useState(false);
-    const [error, setError] = useState(null);
-
-    const activeSpec =
-        selected !== "" && eligible.some((model) => `${model.provider}/${model.id}` === selected)
-            ? selected
-            : eligible[0]
-              ? `${eligible[0].provider}/${eligible[0].id}`
-              : "";
-    const activeThreshold =
-        thresholds && activeSpec !== "" && Object.hasOwn(thresholds, activeSpec)
-            ? thresholds[activeSpec]
-            : undefined;
-
-    useEffect(() => {
-        setDraft(activeThreshold === undefined ? "" : formatTokenThreshold(activeThreshold));
-        setError(null);
-    }, [activeSpec, activeThreshold]);
-
-    // A server that does not keep per-model thresholds sends none.
-    if (!thresholds || typeof thresholds !== "object") {
-        return null;
-    }
-
-    const configured = Object.entries(thresholds).sort(([a], [b]) => a.localeCompare(b));
-
-    const save = async (spec, tokens) => {
-        setSaving(true);
-        setError(null);
-
-        try {
-            const answer = await api("model-auto-compact", { model: spec, tokens });
-
-            if (answer?.modelAutoCompactAt) {
-                store.set((state) => ({
-                    server: { ...state.server, modelAutoCompactAt: answer.modelAutoCompactAt },
-                }));
-            }
-
-            if (spec === activeSpec) {
-                setDraft(tokens === null ? "" : formatTokenThreshold(tokens));
-            }
-        } catch (failure) {
-            setError(failure?.message ?? "Could not save auto-compact threshold.");
-        } finally {
-            setSaving(false);
-        }
-    };
-
-    const submit = (event) => {
-        event.preventDefault();
-
-        if (activeSpec === "") {
-            return;
-        }
-
-        const parsed = parseTokenThreshold(draft);
-
-        if (parsed === null) {
-            if (activeThreshold !== undefined) {
-                void save(activeSpec, null);
-            } else {
-                setError("Enter a token count like 400k or 400000.");
-            }
-
-            return;
-        }
-
-        if (Number.isNaN(parsed)) {
-            setError("Enter a token count like 400k or 400000.");
-
-            return;
-        }
-
-        if (parsed < MIN_AUTO_COMPACT_TOKENS) {
-            setError(`Minimum is ${MIN_AUTO_COMPACT_TOKENS.toLocaleString("en-US")} tokens.`);
-
-            return;
-        }
-
-        void save(activeSpec, parsed);
-    };
-
-    return html`<div class="limit-wait auto-compact-models">
-        <label class="small" for="auto-compact-model">Auto-compact threshold by model</label>
-        <p class="muted small">
-            Optional context token limit at which ordinary sessions auto-compact early, keeping each model's true context window intact. Unset models use normal compaction.
-        </p>
-        ${
-            configured.length > 0 &&
-            html`<div class="auto-compact-list" role="list" aria-label="Configured model thresholds">
-                ${configured.map(([spec, tokens]) => {
-                    const model = models.find((each) => `${each.provider}/${each.id}` === spec);
-
-                    return html`<div class="auto-compact-row" role="listitem" key=${spec}>
-                        <div class="auto-compact-row-info">
-                            <span class="small">
-                                ${model?.name ?? spec.slice(spec.indexOf("/") + 1)}
-                            </span>
-                            <span class="muted small">
-                                ${spec}${
-                                    model && (model.contextWindow ?? 0) > 0
-                                        ? ` · ${formatTokens(model.contextWindow)} context`
-                                        : html` · <span class="warn">not signed in</span>`
-                                }
-                            </span>
-                        </div>
-                        <span
-                            class="small num auto-compact-pill"
-                            title=${`${tokens.toLocaleString("en-US")} tokens`}
-                        >
-                            ${formatTokenThreshold(tokens)}
-                        </span>
-                        <button
-                            type="button"
-                            class="button small ghost"
-                            disabled=${saving}
-                            onClick=${() => void save(spec, null)}
-                        >
-                            Reset
-                        </button>
-                    </div>`;
-                })}
-            </div>`
-        }
-        ${
-            eligible.length > 0
-                ? html`<form class="auto-compact-form" onSubmit=${submit}>
-                      <select
-                          id="auto-compact-model"
-                          value=${activeSpec}
-                          disabled=${saving}
-                          onChange=${(event) => setSelected(event.currentTarget.value)}
-                      >
-                          ${eligible.map((model) => {
-                              const spec = `${model.provider}/${model.id}`;
-
-                              return html`<option value=${spec} key=${spec}>
-                                  ${model.name} · ${model.provider} (${formatTokens(model.contextWindow)} context)
-                              </option>`;
-                          })}
-                      </select>
-                      <div class="auto-compact-controls">
-                          <input
-                              type="text"
-                              class="auto-compact-input"
-                              aria-label="Auto-compact token threshold"
-                              placeholder="e.g. 400k or 400000"
-                              value=${draft}
-                              disabled=${saving}
-                              onInput=${(event) => {
-                                  setDraft(event.currentTarget.value);
-                                  setError(null);
-                              }}
-                          />
-                          <button type="submit" class="button small" disabled=${saving}>Save</button>
-                          ${
-                              activeThreshold !== undefined &&
-                              html`<button
-                                  type="button"
-                                  class="button small ghost"
-                                  disabled=${saving}
-                                  onClick=${() => void save(activeSpec, null)}
-                              >
-                                  Reset
-                              </button>`
-                          }
-                      </div>
-                  </form>`
-                : html`<p class="muted small">Sign in to a provider to set a model threshold.</p>`
-        }
-        ${error && html`<div class="error-box small">${error}</div>`}
     </div>`;
 }
 
@@ -851,7 +661,6 @@ export function ProvidersSheet() {
                 ${auth && !authInList && html`<${AuthDialog} inline=${true} />`}
                 ${owner && html`<${ClassifierModel} providers=${providers} />`}
                 ${owner && html`<${LimitWait} />`}
-                ${owner && html`<${AutoCompactModels} />`}
                 <label class="search">
                     <${Icon} name="search" size=${16} />
                     <input

@@ -2,12 +2,6 @@
 // shorter forms. The app's own items are here: the connection, people here, reply speed, context, cache, provider usage,
 // spend, background tasks, scheduled messages, and Lancet Guard. The message box (composer.js) draws it.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import {
-    formatTokenThreshold,
-    MIN_AUTO_COMPACT_TOKENS,
-    parseTokenThreshold,
-    thresholdOf,
-} from "./auto-compact.js";
 import { useBack } from "./back.js";
 import { schedulesAvailable } from "./commands.js";
 import { fromServer } from "./seen.js";
@@ -260,9 +254,47 @@ function contextFill() {
     };
 }
 
+function parseThreshold(text) {
+    const clean = String(text ?? "")
+        .trim()
+        .replace(/[,_\s]+/g, "");
+
+    if (clean === "") {
+        return null;
+    }
+
+    const match = /^(\d+(?:\.\d+)?)([km])?$/i.exec(clean);
+
+    if (!match) {
+        return Number.NaN;
+    }
+
+    const value = Math.round(
+        Number(match[1]) * (match[2] ? (match[2].toLowerCase() === "m" ? 1_000_000 : 1_000) : 1),
+    );
+
+    return Number.isSafeInteger(value) && value > 0 ? value : Number.NaN;
+}
+
+const formatThreshold = (tokens) =>
+    tokens >= 1_000_000 && tokens % 100_000 === 0
+        ? `${tokens / 1_000_000}M`
+        : tokens >= 1_000 && tokens % 1_000 === 0
+          ? `${tokens / 1_000}k`
+          : tokens.toLocaleString("en-US");
+
+function thresholdOf(server, model) {
+    const value =
+        model?.provider && model?.modelId
+            ? server?.modelAutoCompactAt?.[`${model.provider}/${model.modelId}`]
+            : undefined;
+
+    return typeof value === "number" && value > 0 ? value : undefined;
+}
+
 const contextTitle = ({ used, window, about }, threshold) =>
     `${about}${formatTokens(used)} of ${formatTokens(window)} tokens in context${
-        threshold !== undefined ? ` · auto-compacts at ${formatTokenThreshold(threshold)}` : ""
+        threshold !== undefined ? ` · auto-compacts at ${formatThreshold(threshold)}` : ""
     }`;
 
 /** Clickable context meter with a lightweight popover showing exact counts and Compact / New context actions. */
@@ -286,7 +318,7 @@ function ContextItem() {
     useBack(open, close);
     useEffect(() => {
         if (open) {
-            setDraft(threshold === undefined ? "" : formatTokenThreshold(threshold));
+            setDraft(threshold === undefined ? "" : formatThreshold(threshold));
             setError(null);
         }
     }, [open, model?.provider, model?.modelId, threshold]);
@@ -327,14 +359,16 @@ function ContextItem() {
     const busy = view.live?.busy === true;
     const blocked = collab() && view.turns?.on && view.turns.driver !== me?.id;
     const canAct = canSteer() && !busy && !blocked;
-    const spec = model ? `${model.provider}/${model.modelId}` : "";
 
     const applyThreshold = async (tokens) => {
         setSaving(true);
         setError(null);
 
         try {
-            const answer = await api("model-auto-compact", { model: spec, tokens });
+            const answer = await api("model-auto-compact", {
+                model: `${model.provider}/${model.modelId}`,
+                tokens,
+            });
 
             if (answer?.modelAutoCompactAt) {
                 store.set((state) => ({
@@ -342,7 +376,7 @@ function ContextItem() {
                 }));
             }
 
-            setDraft(tokens === null ? "" : formatTokenThreshold(tokens));
+            setDraft(tokens === null ? "" : formatThreshold(tokens));
         } catch (failure) {
             setError(failure?.message ?? "Could not save auto-compact threshold.");
         } finally {
@@ -352,30 +386,17 @@ function ContextItem() {
 
     const saveThreshold = (event) => {
         event.preventDefault();
-
-        const parsed = parseTokenThreshold(draft);
+        const parsed = parseThreshold(draft);
 
         if (parsed === null) {
             if (threshold !== undefined) {
                 void applyThreshold(null);
             }
-
-            return;
-        }
-
-        if (Number.isNaN(parsed)) {
+        } else if (Number.isNaN(parsed)) {
             setError("Enter a token count like 400k or 400000.");
-
-            return;
+        } else {
+            void applyThreshold(parsed);
         }
-
-        if (parsed < MIN_AUTO_COMPACT_TOKENS) {
-            setError(`Minimum is ${MIN_AUTO_COMPACT_TOKENS.toLocaleString("en-US")} tokens.`);
-
-            return;
-        }
-
-        void applyThreshold(parsed);
     };
 
     return html`<span class="context-wrap" ref=${wrap}>
@@ -419,7 +440,7 @@ function ContextItem() {
                             <div class="muted small">
                                 ${
                                     threshold !== undefined
-                                        ? `Auto-compacts at ${formatTokenThreshold(threshold)}`
+                                        ? `Auto-compacts at ${formatThreshold(threshold)}`
                                         : "Auto-compact: model default"
                                 }
                             </div>
@@ -495,16 +516,11 @@ defineItem("status", {
     render: () => (contextFill() ? html`<${ContextItem} />` : null),
     detail() {
         const fill = contextFill();
-
-        if (!fill) {
-            return null;
-        }
-
         const threshold = showsPip()
             ? undefined
             : thresholdOf(store.state.server, store.state.view.agent?.model);
 
-        return contextTitle(fill, threshold);
+        return fill && contextTitle(fill, threshold);
     },
 });
 

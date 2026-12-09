@@ -179,11 +179,11 @@ export function ArtifactViewer({ id, version }) {
                 </button>`
             }
             ${
+                shareable &&
                 artifact &&
-                me?.role !== undefined &&
                 html`<button
                     class="button small"
-                    title=${shareable ? "Download or publish a link" : "Download this artifact"}
+                    title="Publish it to anyone with a link"
                     onClick=${() => openSheet({ type: "artifact-share", id, version: shown })}
                 >
                     Share
@@ -261,9 +261,8 @@ function ShareRow({ share, base, fresh, canEnd, onRevoke }) {
 }
 
 /**
- * Share one artifact version: download it locally (as its native file, or a ZIP archive with bundled assets) without
- * publishing a link, or publish it to anyone with a link, which needs no sign-in. A version that is named stays as it
- * is; the newest one follows the artifact. Give both up by ending the link.
+ * Share one artifact version: publish it to anyone with a link, which needs no sign-in. A version that is named stays as
+ * it is; the newest one follows the artifact. Give both up by ending the link.
  */
 export function ArtifactShareSheet({ id, version }) {
     const { view, me } = store.state;
@@ -279,19 +278,6 @@ export function ArtifactShareSheet({ id, version }) {
     const makingNow = useRef(false);
     // As the server checks: only people who steer and see every session publish or end a link.
     const steer = me?.role !== undefined && me.role !== "viewer" && me.sessions === undefined;
-    const latest = artifact?.versions.at(-1)?.version;
-    const selectedVersion = version ?? latest;
-    const selectedMeta = artifact?.versions.find((each) => each.version === selectedVersion);
-    const assetCount = selectedMeta?.assets ?? 0;
-    const downloadHref = `/api/c/${view.conversation.id}/artifacts/${encodeURIComponent(id)}/download${selectedVersion !== undefined ? `?version=${selectedVersion}` : ""}`;
-    const formatLabel =
-        assetCount > 0
-            ? `ZIP archive (${assetCount} bundled ${assetCount === 1 ? "asset" : "assets"})`
-            : artifact?.type === "markdown"
-              ? "Markdown (.md)"
-              : artifact?.type === "svg"
-                ? "SVG (.svg)"
-                : "HTML (.html)";
 
     const load = () =>
         attempt(async () => {
@@ -301,11 +287,7 @@ export function ArtifactShareSheet({ id, version }) {
             setBase(result.base ?? null);
         });
 
-    useEffect(() => {
-        if (steer) {
-            void load();
-        }
-    }, [steer]);
+    useEffect(() => void load(), []);
 
     // One share per tap: a second tap while the first is on its way would publish another.
     const make = () => {
@@ -348,80 +330,65 @@ export function ArtifactShareSheet({ id, version }) {
         onClose=${() => (fromDesign ? closeSheet() : openSheet({ type: "viewer", id, version }))}
         wide=${true}
     >
-        <div class="hook">
-            <div class="hook-head">
-                <strong class="grow">Download</strong>
-                <span class="muted small">${formatLabel}</span>
-            </div>
-            <div class="hook-actions">
-                <span class="muted small grow">
-                    ${selectedVersion !== undefined ? `Saves version ${selectedVersion} locally without publishing a link or changing access.` : "Saves this artifact locally without publishing a link or changing access."}
-                </span>
-                <a class="button" href=${downloadHref} download>
-                    <${Icon} path="M12 4v12M7 11l5 5 5-5M4 20h16" size=${15} />
-                    <span>${selectedVersion !== undefined ? `Download v${selectedVersion}` : "Download"}</span>
-                </a>
-            </div>
-        </div>
+        <p class="muted small">
+            Anyone with the link can view this page without signing in. It runs sandboxed with no access to Pi Pocket.
+        </p>
         ${
             steer &&
-            html`<p class="muted small">
-                    Anyone with the link can view this page without signing in. It runs sandboxed with no access to Pi Pocket.
-                </p>
-                <div class="hook-form">
-                    <div class="field">
-                        <div class="label">Shows</div>
-                        <div class="segmented">
-                            <button
-                                class=${pin ? "on" : ""}
-                                aria-pressed=${pin}
-                                onClick=${() => setPin(true)}
-                            >
-                                Version ${selectedVersion ?? 1}
-                            </button>
-                            <button
-                                class=${pin ? "" : "on"}
-                                aria-pressed=${!pin}
-                                onClick=${() => setPin(false)}
-                            >
-                                Newest
-                            </button>
-                        </div>
-                        <div class="muted small">
-                            ${pin ? "Pinned to this version." : "Always shows the latest version."}
-                        </div>
+            html`<div class="hook-form">
+                <div class="field">
+                    <div class="label">Shows</div>
+                    <div class="segmented">
+                        <button
+                            class=${pin ? "on" : ""}
+                            aria-pressed=${pin}
+                            onClick=${() => setPin(true)}
+                        >
+                            Version ${version ?? artifact?.versions.at(-1)?.version ?? 1}
+                        </button>
+                        <button
+                            class=${pin ? "" : "on"}
+                            aria-pressed=${!pin}
+                            onClick=${() => setPin(false)}
+                        >
+                            Newest
+                        </button>
                     </div>
-                    <div class="field">
-                        <div class="label">Lasts</div>
-                        <div class="segmented">
-                            ${SHARE_LIFE.map(
-                                ([hours, label]) => html`<button
-                                    class=${life === hours ? "on" : ""}
-                                    aria-pressed=${life === hours}
-                                    onClick=${() => setLife(hours)}
-                                >
-                                    ${label}
-                                </button>`,
-                            )}
-                        </div>
+                    <div class="muted small">
+                        ${pin ? "Pinned to this version." : "Always shows the latest version."}
                     </div>
-                    <button class="button primary" disabled=${making} onClick=${make}>
-                        ${making ? "Publishing…" : "Publish link"}
-                    </button>
                 </div>
-                ${!list && html`<${Loader} label="Reading the links" />`}
-                ${list?.length === 0 && html`<p class="muted small">No published links yet.</p>`}
-                ${list?.map((share) =>
-                    ShareRow({
-                        share,
-                        base,
-                        fresh: fresh === share.token,
-                        canEnd: steer,
-                        onRevoke: () => revoke(share),
-                    }),
-                )}
-                ${base ? "" : html`<p class="muted small">Links use ${location.origin} and require network access to this server.</p>`}`
+                <div class="field">
+                    <div class="label">Lasts</div>
+                    <div class="segmented">
+                        ${SHARE_LIFE.map(
+                            ([hours, label]) => html`<button
+                                class=${life === hours ? "on" : ""}
+                                aria-pressed=${life === hours}
+                                onClick=${() => setLife(hours)}
+                            >
+                                ${label}
+                            </button>`,
+                        )}
+                    </div>
+                </div>
+                <button class="button primary" disabled=${making} onClick=${make}>
+                    ${making ? "Publishing…" : "Publish link"}
+                </button>
+            </div>`
         }
+        ${!list && html`<${Loader} label="Reading the links" />`}
+        ${list?.length === 0 && html`<p class="muted small">No published links yet.</p>`}
+        ${list?.map((share) =>
+            ShareRow({
+                share,
+                base,
+                fresh: fresh === share.token,
+                canEnd: steer,
+                onRevoke: () => revoke(share),
+            }),
+        )}
+        ${base ? "" : html`<p class="muted small">Links use ${location.origin} and require network access to this server.</p>`}
     <//>`;
 }
 

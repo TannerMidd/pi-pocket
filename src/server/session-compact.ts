@@ -1023,25 +1023,19 @@ export class SessionCompaction {
                 : typeof checkpoint.maxTokens === "number"
                   ? checkpoint.maxTokens
                   : 8_192;
-        const spec = `${model.provider}/${model.id}`;
         let effectiveMaxTokens = maxTokens;
+        let effectiveOptions = options;
 
-        // When an earlier per-model auto-compact threshold raised reserveTokens, keep the summary's own output budget
-        // capped at the model's normal summary budget rather than inflating it toward `model.maxTokens`.
-        if (Object.hasOwn(this.#app.config.modelAutoCompactAt, spec)) {
-            const normalReserve = normalCompactionReserve(this.#app.settings, model);
-            const normalSummaryMaxTokens = Math.min(
-                Math.floor(0.8 * normalReserve),
-                model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY,
-            );
+        if (Object.hasOwn(this.#app.config.modelAutoCompactAt, `${model.provider}/${model.id}`)) {
+            const normal = Math.floor(0.8 * normalCompactionReserve(this.#app.settings, model));
+            const cap = model.maxTokens > 0 ? Math.min(normal, model.maxTokens) : normal;
 
-            effectiveMaxTokens = Math.min(maxTokens, normalSummaryMaxTokens);
+            if (cap < effectiveMaxTokens) {
+                effectiveMaxTokens = cap;
+                effectiveOptions = { ...options, maxTokens: cap };
+            }
         }
 
-        const effectiveOptions =
-            effectiveMaxTokens === options?.maxTokens
-                ? options
-                : { ...options, maxTokens: effectiveMaxTokens };
         const windowChars =
             model.contextWindow > 0
                 ? Math.max(

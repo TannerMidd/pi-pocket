@@ -113,10 +113,7 @@ interface PocketConfig {
     approvals?: ApprovalRule;
     /** The tokens of context above which PiP compacts itself once idle; 0: only as sessions do. Absent: the default. */
     pipCompactAt?: number;
-    /**
-     * Optional per-model context token threshold at which ordinary sessions auto-compact (`provider/modelId` → tokens).
-     * Absent or unset for a model: uses Pi's compaction settings / `summaryReserve` as usual.
-     */
+    /** Optional per-model auto-compaction thresholds for ordinary sessions (`provider/modelId` → tokens). */
     modelAutoCompactAt?: Record<string, number>;
     /**
      * The models (`provider/modelId`) Pi may start subagents on, as the owner allowed them.
@@ -303,16 +300,12 @@ export class ConfigStore {
             const slash = key.indexOf("/");
 
             if (
-                slash <= 0 ||
-                slash >= key.length - 1 ||
-                key === "__proto__" ||
-                key === "constructor" ||
-                key === "prototype"
+                slash > 0 &&
+                slash < key.length - 1 &&
+                typeof tokens === "number" &&
+                Number.isSafeInteger(tokens) &&
+                tokens > 0
             ) {
-                continue;
-            }
-
-            if (typeof tokens === "number" && Number.isSafeInteger(tokens) && tokens > 0) {
                 out[key] = tokens;
             }
         }
@@ -320,14 +313,12 @@ export class ConfigStore {
         return out;
     }
 
-    /** Set or clear one model's ordinary-session auto-compaction context token threshold. */
     setModelAutoCompactAt(model: string, tokens: number | undefined): void {
         const key = model.trim();
         const next: Record<string, number> = { ...this.modelAutoCompactAt };
 
         if (tokens === undefined) {
             delete next[key];
-            delete next[model];
         } else {
             next[key] = tokens;
         }

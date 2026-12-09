@@ -26,8 +26,8 @@ export type ReserveModel = {
  */
 export const RESERVE_LIMIT = 32_768;
 
-/** Lowest configurable per-model auto-compaction context token threshold for ordinary sessions. */
-export const MIN_AUTO_COMPACT_TOKENS = 10_000;
+/** Minimum headroom above `keepRecentTokens` so auto-compaction frees context instead of looping. */
+export const MIN_AUTO_COMPACT_HEADROOM = 20_000;
 
 /**
  * The free context kept for a model when Pi's settings give none. Pi Durable writes a summary in at most 80% of it
@@ -80,41 +80,58 @@ function readGeneral(
     }
 }
 
-/**
- * A model's normal compaction `reserveTokens` from Pi's settings (its own `compaction.modelOverrides`, then general
- * `compaction.reserveTokens`, then `summaryReserve(model)`), handling invalid Pi settings safely.
- */
+const validOverride = (
+    raw: ReturnType<SettingsManager["getSettings"]>["compaction"],
+    model: ReserveModel,
+) => {
+    const entry = raw?.modelOverrides?.[`${model.provider}/${model.id}`];
+
+    return typeof entry === "object" &&
+        entry !== null &&
+        (entry.reserveTokens === undefined || whole(entry.reserveTokens)) &&
+        (entry.keepRecentTokens === undefined || whole(entry.keepRecentTokens))
+        ? entry
+        : undefined;
+};
+
+/** A model's normal compaction `reserveTokens` (Pi override -> general -> `summaryReserve`). */
 export function normalCompactionReserve(settings: SettingsManager, model: ReserveModel): number {
-    const general = readGeneral(settings, () => {});
     const raw = settings.getSettings().compaction;
-    const spec = `${model.provider}/${model.id}`;
-    const entry = raw?.modelOverrides?.[spec];
+    const own = validOverride(raw, model)?.reserveTokens;
 
-    if (typeof entry === "object" && entry !== null) {
-        const ownReserve = entry.reserveTokens;
-        const ownKeep = entry.keepRecentTokens;
-
-        if (whole(ownReserve) && (ownKeep === undefined || whole(ownKeep))) {
-            return ownReserve;
-        }
+    if (own !== undefined) {
+        return own;
     }
 
     if (raw?.reserveTokens !== undefined) {
-        return whole(general.reserveTokens)
-            ? general.reserveTokens
-            : DEFAULT_COMPACTION_POLICY.reserveTokens;
+        const general = readGeneral(settings, () => {}).reserveTokens;
+
+        return whole(general) ? general : DEFAULT_COMPACTION_POLICY.reserveTokens;
     }
 
     return summaryReserve(model);
 }
 
-/**
- * Highest meaningful per-model auto-compaction token threshold for `model`: above this, the model's normal safety
- * reserve already compacts sooner.
- */
-export function maxAutoCompactThreshold(settings: SettingsManager, model: ReserveModel): number {
-    return Math.max(0, model.contextWindow - normalCompactionReserve(settings, model));
+/** A model's normal `keepRecentTokens` (Pi override -> general -> Pi Durable default). */
+export function normalKeepRecentTokens(settings: SettingsManager, model: ReserveModel): number {
+    const own = validOverride(settings.getSettings().compaction, model)?.keepRecentTokens;
+
+    if (own !== undefined) {
+        return own;
+    }
+
+    const general = readGeneral(settings, () => {}).keepRecentTokens;
+
+    return whole(general) ? general : DEFAULT_COMPACTION_POLICY.keepRecentTokens;
 }
+
+/** Lowest safe auto-compaction threshold for `model`: `keepRecentTokens + MIN_AUTO_COMPACT_HEADROOM`. */
+export const minAutoCompactThreshold = (settings: SettingsManager, model: ReserveModel): number =>
+    normalKeepRecentTokens(settings, model) + MIN_AUTO_COMPACT_HEADROOM;
+
+/** Highest meaningful auto-compaction threshold for `model`: above this, its safety reserve compacts sooner. */
+export const maxAutoCompactThreshold = (settings: SettingsManager, model: ReserveModel): number =>
+    Math.max(0, model.contextWindow - normalCompactionReserve(settings, model));
 
 /**
  * What Pi Durable compacts by, read afresh at each call: Pi's settings, and for each model with values of its own,
@@ -215,9 +232,6 @@ export function compactionReader(
             }
         }
 
-        // Optional per-model auto-compaction thresholds: raise reserveTokens to `contextWindow - threshold` and
-        // disable early background compaction so auto-compaction triggers right at `threshold`, while never weakening
-        // the model's normal safety reserve.
         if (hasThresholds && list !== undefined) {
             const bySpec = new Map<string, ReserveModel>();
 
@@ -225,26 +239,27 @@ export function compactionReader(
                 bySpec.set(`${model.provider}/${model.id}`, model);
             }
 
-            for (const [spec, threshold] of Object.entries(activeThresholds)) {
-                if (!whole(threshold) || threshold <= 0) {
-                    continue;
-                }
+            const generalKeep = whole(general.keepRecentTokens)
+                ? general.keepRecentTokens
+                : DEFAULT_COMPACTION_POLICY.keepRecentTokens;
+            const generalReserve = whole(general.reserveTokens)
+                ? general.reserveTokens
+                : DEFAULT_COMPACTION_POLICY.reserveTokens;
 
+            for (const [spec, threshold] of Object.entries(activeThresholds)) {
                 const model = bySpec.get(spec);
 
-                if (model === undefined || model.contextWindow <= 0) {
+                if (!whole(threshold) || threshold <= 0 || !model || model.contextWindow <= 0) {
                     continue;
                 }
 
                 const own = modelOverrides[spec];
+                const minThreshold =
+                    (own?.keepRecentTokens ?? generalKeep) + MIN_AUTO_COMPACT_HEADROOM;
                 const normalReserve =
                     own?.reserveTokens ??
-                    (raw?.reserveTokens !== undefined
-                        ? whole(general.reserveTokens)
-                            ? general.reserveTokens
-                            : DEFAULT_COMPACTION_POLICY.reserveTokens
-                        : summaryReserve(model));
-                const neededReserve = model.contextWindow - threshold;
+                    (raw?.reserveTokens !== undefined ? generalReserve : summaryReserve(model));
+                const neededReserve = model.contextWindow - Math.max(threshold, minThreshold);
 
                 if (neededReserve >= normalReserve) {
                     modelOverrides[spec] = {

@@ -431,47 +431,29 @@ export class Pip {
         return [...PIP_EXTENSIONS, ...new Set(added)];
     }
 
-    /**
-     * Base compaction overrides that keep PiP isolated from ordinary-session per-model auto-compaction thresholds:
-     * Pi Durable checks conversation `modelOverrides` before harness `modelOverrides`, so giving PiP each thresholded
-     * model's normal reserve and background policy lets PiP follow its own `pipCompactAt` / safety compaction only.
-     */
+    /** Normal per-model compaction overrides so ordinary-session thresholds never affect PiP. */
     #pipCompaction(): { modelOverrides: Record<string, Partial<CompactionPolicy>> } | undefined {
-        const specs = Object.keys(this.#app.config.modelAutoCompactAt).sort();
-
-        if (specs.length === 0) {
-            return undefined;
-        }
-
         const modelOverrides: Record<string, Partial<CompactionPolicy>> = {};
 
-        for (const spec of specs) {
+        for (const spec of Object.keys(this.#app.config.modelAutoCompactAt).sort()) {
             const slash = spec.indexOf("/");
+            const model =
+                slash > 0
+                    ? this.#app.models.getModel(spec.slice(0, slash), spec.slice(slash + 1))
+                    : undefined;
 
-            if (slash <= 0 || slash >= spec.length - 1) {
-                continue;
+            if (model !== undefined) {
+                modelOverrides[spec] = {
+                    reserveTokens: normalCompactionReserve(this.#app.settings, model),
+                    backgroundTokens: DEFAULT_COMPACTION_POLICY.backgroundTokens,
+                };
             }
-
-            const model = this.#app.models.getModel(spec.slice(0, slash), spec.slice(slash + 1));
-
-            if (model === undefined) {
-                continue;
-            }
-
-            modelOverrides[spec] = {
-                reserveTokens: normalCompactionReserve(this.#app.settings, model),
-                backgroundTokens: DEFAULT_COMPACTION_POLICY.backgroundTokens,
-            };
         }
 
         return Object.keys(modelOverrides).length === 0 ? undefined : { modelOverrides };
     }
 
-    /**
-     * Give PiP the extensions, tools, and compaction isolation this version runs it with, when it has others: made by
-     * an older one, before a module that sends its extensions to PiP came or went, or when ordinary-session per-model
-     * auto-compaction thresholds changed.
-     */
+    /** Give PiP the extensions, tools, and compaction isolation this version runs it with. */
     async #tune(id: ConversationId): Promise<void> {
         // Compared in the commit, not with the app's copy of the agent, which a commit just made may not have reached:
         // two tunes close together then both see what is stored. One that changes nothing writes nothing.
