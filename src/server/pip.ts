@@ -23,8 +23,10 @@ import {
     AgentDoc,
     AssistantEntry,
     CompactionEntry,
+    type CompactionPolicy,
     type ConversationId,
     type Cursor,
+    DEFAULT_COMPACTION_POLICY,
     defineTask,
     InboxDoc,
     LiveDoc,
@@ -34,6 +36,7 @@ import {
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
+import { normalCompactionReserve } from "./compaction.ts";
 import type { User } from "./config.ts";
 import { AuthorsDoc, FollowsDoc, PipAskedDoc, SessionsDoc } from "./docs.ts";
 import { presentationOptions, presentationPip } from "./entry-presentation.ts";
@@ -428,21 +431,57 @@ export class Pip {
         return [...PIP_EXTENSIONS, ...new Set(added)];
     }
 
-    /**
-     * Give PiP the extensions and tools this version runs it with, when it has others: made by an older one, or before a
-     * module that sends its extensions to PiP came or went.
-     */
+    /** Normal per-model compaction overrides so ordinary-session thresholds never affect PiP. */
+    #pipCompaction(): { modelOverrides: Record<string, Partial<CompactionPolicy>> } | undefined {
+        const modelOverrides: Record<string, Partial<CompactionPolicy>> = {};
+
+        for (const spec of Object.keys(this.#app.config.modelAutoCompactAt).sort()) {
+            const slash = spec.indexOf("/");
+            const model =
+                slash > 0
+                    ? this.#app.models.getModel(spec.slice(0, slash), spec.slice(slash + 1))
+                    : undefined;
+
+            if (model !== undefined) {
+                modelOverrides[spec] = {
+                    reserveTokens: normalCompactionReserve(this.#app.settings, model),
+                    backgroundTokens: DEFAULT_COMPACTION_POLICY.backgroundTokens,
+                };
+            }
+        }
+
+        return Object.keys(modelOverrides).length === 0 ? undefined : { modelOverrides };
+    }
+
+    /** Give PiP the extensions, tools, and compaction isolation this version runs it with. */
     async #tune(id: ConversationId): Promise<void> {
         // Compared in the commit, not with the app's copy of the agent, which a commit just made may not have reached:
         // two tunes close together then both see what is stored. One that changes nothing writes nothing.
         await this.#app.harness.commit(async (tx) => {
             const state = await tx.doc(AgentDoc, id);
             const extensions = this.extensions();
-            const want = JSON.stringify({ extensions, tools: { remove: PIP_WITHOUT } });
+            const compaction = this.#pipCompaction();
+            const want = JSON.stringify({
+                extensions,
+                tools: { remove: PIP_WITHOUT },
+                compaction,
+            });
 
-            if (JSON.stringify({ extensions: state.extensions, tools: state.tools }) !== want) {
+            if (
+                JSON.stringify({
+                    extensions: state.extensions,
+                    tools: state.tools,
+                    compaction: state.compaction,
+                }) !== want
+            ) {
                 state.extensions = extensions;
                 state.tools = { remove: [...PIP_WITHOUT] };
+
+                if (compaction === undefined) {
+                    delete state.compaction;
+                } else {
+                    state.compaction = compaction;
+                }
             }
         }, context);
     }

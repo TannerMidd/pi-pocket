@@ -6,6 +6,7 @@
 import { join } from "node:path";
 import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { PocketApp } from "../app.ts";
+import { maxAutoCompactThreshold, minAutoCompactThreshold } from "../compaction.ts";
 import type { User } from "../config.ts";
 import { describe, HttpError } from "../errors.ts";
 import { changeSettings, shownSettings } from "../extension-settings.ts";
@@ -831,4 +832,62 @@ async function saveSubagentModels(
     if (said.length > 0) {
         app.ownerNotice("info", `${said.join("; ")}.`);
     }
+}
+
+/** Set or clear one model's ordinary-session auto-compaction threshold (`null` clears any spec). */
+export async function setModelAutoCompactAt(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+    model: unknown,
+    tokens: unknown,
+): Promise<Readonly<Record<string, number>>> {
+    if (user.role !== "owner") {
+        throw new HttpError(403, "Only the owner can do that");
+    }
+
+    const spec = typeof model === "string" ? model.trim() : "";
+    const slash = spec.indexOf("/");
+
+    if (slash <= 0 || slash >= spec.length - 1) {
+        throw new HttpError(400, "model must be provider/modelId.");
+    }
+
+    if (tokens === null) {
+        app.config.setModelAutoCompactAt(spec, undefined);
+    } else {
+        if (typeof tokens !== "number" || !Number.isSafeInteger(tokens) || tokens <= 0) {
+            throw new HttpError(400, "tokens must be null or a positive whole number.");
+        }
+
+        const found = app.models.getModel(spec.slice(0, slash), spec.slice(slash + 1));
+
+        if (found === undefined) {
+            throw new HttpError(400, `${spec} is not a model Pi knows (provider/modelId).`);
+        }
+
+        const min = minAutoCompactThreshold(app.settings, found);
+        const max = maxAutoCompactThreshold(app.settings, found);
+
+        if (found.contextWindow <= 0 || max < min) {
+            throw new HttpError(
+                400,
+                `${found.provider}/${found.id} (${found.contextWindow.toLocaleString("en-US")} token window) leaves no room for an earlier auto-compact threshold (minimum ${min.toLocaleString("en-US")}).`,
+            );
+        }
+
+        if (tokens < min || tokens > max) {
+            throw new HttpError(
+                400,
+                `Auto-compact threshold for ${found.provider}/${found.id} must be between ${min.toLocaleString("en-US")} and ${max.toLocaleString("en-US")} tokens.`,
+            );
+        }
+
+        app.config.setModelAutoCompactAt(`${found.provider}/${found.id}`, tokens);
+    }
+
+    await app.pip.tuneAll(internal.log);
+    await internal.refreshClients();
+
+    return app.config.modelAutoCompactAt;
 }

@@ -5,6 +5,7 @@ import { basename, extname } from "node:path";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ConversationId } from "@earendil-works/pi-durable";
+import { artifactDownload } from "../artifact-download.ts";
 import { readState, writeState } from "../artifact-state.ts";
 import { deleteArtifact } from "../artifacts.ts";
 import { outcome } from "../background.ts";
@@ -608,6 +609,33 @@ export async function conversationRoutes(
             200,
             await actOnSurface(app, id, user, fourth, await readJson(request)),
         );
+    }
+
+    // Downloading one artifact version locally (native file, or ZIP with bundled local assets): anyone who sees the session.
+    if (
+        third === "artifacts" &&
+        fourth !== undefined &&
+        parts[4] === "download" &&
+        parts.length === 5 &&
+        (method === "GET" || method === "HEAD")
+    ) {
+        const raw = url.searchParams.get("version");
+        const version = raw === null || raw === "latest" ? undefined : Number(raw);
+
+        if (
+            version !== undefined &&
+            (!/^[1-9][0-9]*$/.test(raw!) || !Number.isSafeInteger(version))
+        ) {
+            throw new HttpError(400, "Version must be a positive integer.");
+        }
+
+        const file = await artifactDownload(app, id, fourth, version);
+
+        return send(response, 200, file.bytes, file.contentType, {
+            "content-disposition": file.disposition,
+            "x-content-type-options": "nosniff",
+            "cache-control": "no-store",
+        });
     }
 
     // Deleting an artifact with all its versions (`artifacts.ts`): anyone who sees the session and steers.

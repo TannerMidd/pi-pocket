@@ -852,11 +852,16 @@ export class Room {
                 type: meta.type,
                 ...(meta.group === undefined ? {} : { group: meta.group }),
                 ...(meta.kind === undefined ? {} : { kind: meta.kind }),
-                versions: meta.versions.map((version) => ({
-                    version: version.version,
-                    size: version.size,
-                    createdAt: version.createdAt,
-                })),
+                versions: meta.versions.map((version) => {
+                    const assetCount = Object.keys(version.assets ?? {}).length;
+
+                    return {
+                        version: version.version,
+                        size: version.size,
+                        createdAt: version.createdAt,
+                        ...(assetCount > 0 ? { assets: assetCount } : {}),
+                    };
+                }),
             })),
             artifactsEnded: this.artifactsEnded,
             subagents: Object.entries(this.subagents).map(([name, record]) => {

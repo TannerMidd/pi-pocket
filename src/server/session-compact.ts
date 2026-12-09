@@ -36,6 +36,7 @@ import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import type { EntryId, TaskId } from "@earendil-works/pi-durable";
 import type { TelemetryContext, TelemetrySpan } from "@earendil-works/pi-telemetry";
 import type { PocketApp } from "./app.ts";
+import { normalCompactionReserve } from "./compaction.ts";
 import { FILE_BLOCK } from "./entry-format.ts";
 
 const background = BACKGROUND_CONTEXT;
@@ -1022,11 +1023,24 @@ export class SessionCompaction {
                 : typeof checkpoint.maxTokens === "number"
                   ? checkpoint.maxTokens
                   : 8_192;
+        let effectiveMaxTokens = maxTokens;
+        let effectiveOptions = options;
+
+        if (Object.hasOwn(this.#app.config.modelAutoCompactAt, `${model.provider}/${model.id}`)) {
+            const normal = Math.floor(0.8 * normalCompactionReserve(this.#app.settings, model));
+            const cap = model.maxTokens > 0 ? Math.min(normal, model.maxTokens) : normal;
+
+            if (cap < effectiveMaxTokens) {
+                effectiveMaxTokens = cap;
+                effectiveOptions = { ...options, maxTokens: cap };
+            }
+        }
+
         const windowChars =
             model.contextWindow > 0
                 ? Math.max(
                       MIN_SOURCE_CHARS,
-                      Math.floor((model.contextWindow - maxTokens - 4_096) * 2.5),
+                      Math.floor((model.contextWindow - effectiveMaxTokens - 4_096) * 2.5),
                   )
                 : DEFAULT_MAX_SOURCE_CHARS;
         const budget = Math.min(MAX_SOURCE_CHARS_CAP, windowChars);
@@ -1053,7 +1067,7 @@ export class SessionCompaction {
             ],
         });
 
-        let message = await underlying(model, buildContext(budget), options);
+        let message = await underlying(model, buildContext(budget), effectiveOptions);
 
         // If even the bounded source overflowed the provider's window, tighten once and carry any usage forward.
         if (
@@ -1064,7 +1078,7 @@ export class SessionCompaction {
             const tighter = Math.max(MIN_SOURCE_CHARS, Math.floor(budget / 2));
 
             if (tighter < budget) {
-                const retry = await underlying(model, buildContext(tighter), options);
+                const retry = await underlying(model, buildContext(tighter), effectiveOptions);
 
                 message =
                     message.usage.totalTokens > 0 || message.usage.cost.total > 0

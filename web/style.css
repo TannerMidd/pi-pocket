@@ -24132,6 +24132,27 @@ textarea.surf-input {
     margin-top: 0.15rem;
 }
 
+.context-pop-compact {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding-top: 0.45rem;
+    border-top: 1px solid var(--line);
+}
+
+.context-pop-compact-form {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.context-pop-compact-input {
+    flex: 1;
+    min-width: 0;
+    padding: 0.25rem 0.45rem;
+    font-size: 0.8rem;
+}
+
 /* Transcript: Turn recovery actions, LiveLine expandable why, ToolStep toolbar, Contextual .jump */
 .turn-recovery {
     display: flex;
