@@ -183,7 +183,13 @@ test("a session's tile names its subagents at work, and each row's own peek says
         await until(() => {
             const last = peeks(tab, helper).at(-1)?.lines.at(-1);
 
-            return last?.kind === "tool" && last.name === "bash" && last.status === "running";
+            // The call's arguments stream in: wait for all of them, not only for the call.
+            return (
+                last?.kind === "tool" &&
+                last.name === "bash" &&
+                last.status === "running" &&
+                last.args?.command === "sleep 30"
+            );
         }, "the subagent's working call");
         assert.deepEqual(peeks(tab, helper).at(-1)!.lines.at(-1), {
             kind: "tool",
