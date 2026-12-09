@@ -80,6 +80,7 @@ export const emptyView = () => ({
     /** Pocket Surfaces by id (`surfaces.js`): the server sends a surface again only when its revision is new. */
     surfaces: {},
     subagents: [],
+    peerWorkers: [],
     authors: {},
     linkedPeers: {},
     reactions: {},

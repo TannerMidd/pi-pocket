@@ -692,6 +692,8 @@ export async function peerManagementRoutes(
                     signal: disconnect.signal,
                 });
 
+                app.refreshPeerWorkerViews();
+
                 return json(response, 201, result);
             } finally {
                 disconnect.dispose();
@@ -764,6 +766,8 @@ export async function peerManagementRoutes(
                     : {}),
             });
 
+            app.refreshPeerWorkerViews();
+
             return json(response, 200, {
                 link: service.outgoingLinkView(updated.linkId) ?? updated,
                 requiresProbe: true,
@@ -787,6 +791,8 @@ export async function peerManagementRoutes(
             }
 
             const link = service.setOutgoingAgentsEnabled(linkId, body.agentsEnabled);
+
+            app.refreshPeerWorkerViews();
 
             return json(response, 200, { link });
         }
@@ -880,6 +886,7 @@ export async function peerManagementRoutes(
                     peerName: liveLink.peerName,
                     reason: body.enabled ? "receive_enabled" : "receive_disabled",
                 });
+                app.refreshPeerWorkerViews();
 
                 return json(response, 200, { linkId, receive });
             } catch (error) {
@@ -912,6 +919,7 @@ export async function peerManagementRoutes(
 
                 return json(response, 200, result);
             } finally {
+                app.refreshPeerWorkerViews();
                 disconnect.dispose();
             }
         }
@@ -935,6 +943,7 @@ export async function peerManagementRoutes(
 
                 return json(response, 200, result);
             } finally {
+                app.refreshPeerWorkerViews();
                 disconnect.dispose();
             }
         }

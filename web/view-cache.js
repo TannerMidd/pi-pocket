@@ -53,13 +53,20 @@ function keepable(view) {
     );
 }
 
-/** Strip per-client remote capability, write generation, and branch state before keeping or restoring a cached view. */
+/** Strip per-client remote capability, write generation, branch, and peer worker state before keeping or restoring a cached view. */
 function scrubRemoteReadState(view) {
-    if (!isWorkspaceUri(view.agent?.cwd) && !isWorkspaceUri(view.conversation?.cwd)) {
+    const isRemote = isWorkspaceUri(view.agent?.cwd) || isWorkspaceUri(view.conversation?.cwd);
+    const needsPeerScrub = !Array.isArray(view.peerWorkers) || view.peerWorkers.length > 0;
+
+    if (!isRemote && !needsPeerScrub) {
         return view;
     }
 
-    return { ...view, workspaceRead: null, workspaceWrite: null, branch: null };
+    return {
+        ...view,
+        ...(isRemote ? { workspaceRead: null, workspaceWrite: null, branch: null } : {}),
+        ...(needsPeerScrub ? { peerWorkers: [] } : {}),
+    };
 }
 
 /**
@@ -443,7 +450,14 @@ export async function warmFromDevice() {
         }
 
         if (usable(found, info.id)) {
-            read.push([info.id, { ...found.record, size: found.info.size }]);
+            read.push([
+                info.id,
+                {
+                    ...found.record,
+                    view: scrubRemoteReadState(found.record.view),
+                    size: found.info.size,
+                },
+            ]);
         }
     }
 

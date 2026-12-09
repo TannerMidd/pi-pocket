@@ -35,6 +35,8 @@ import {
     LinkedSessionPeersDoc,
     type Notes,
     NotesDoc,
+    PeerWorkerProxiesDoc,
+    type PeerWorkerProxy,
     type Pin,
     PinsDoc,
     PlanDoc,
@@ -54,6 +56,7 @@ import { COMMAND_ENTRY, extractUserHeader, readInputStamp, SHELL_ENTRY } from ".
 import { describe } from "./errors.ts";
 import { presentationOptions, queuePresentation } from "./entry-presentation.ts";
 import { agentInfo } from "./models.ts";
+import { type PeerId, peerIdsEqual } from "./peers/index.ts";
 import {
     type ClientBlock,
     type ClientEntry,
@@ -98,6 +101,7 @@ export const ROOM_DOCS = new Set(
         HeldDoc,
         SurfacesDoc,
         DelegationDoc,
+        PeerWorkerProxiesDoc,
     ].map((doc) => doc.definition.kind),
 );
 /** A typing indicator lasts this long unless the browser renews it. */
@@ -147,6 +151,8 @@ const USER_MESSAGE_TEXT = 4000;
 export interface Client {
     readonly id: string;
     readonly user: User;
+    /** Snapshot of `user.tokenHash` at admission time, immune to in-place `rotateOwnerToken()` mutation. */
+    readonly admittedTokenHash?: string;
     /** The conversation this tab watches; cleared when the person may not (or no longer may) see it. */
     conversationId: ConversationId | undefined;
     send(event: string, data: unknown): void;
@@ -324,6 +330,51 @@ function hidden(record: SubagentRecord): boolean {
  */
 export type SubagentModel = { name: string; thinking?: string; other?: true };
 
+/** Latest received A-side report for one owned remote worker session, when report receive is enabled. */
+export interface PeerWorkerViewReport {
+    readonly status: string;
+    readonly outcome: string | null;
+    readonly stopBy: string | null;
+    readonly occurredAt: number;
+    readonly receivedAt: number;
+}
+
+/**
+ * Source-bound projection of one owned remote peer worker in this conversation's `view.peerWorkers`.
+ * Projected strictly for a live unscoped server owner with zero network I/O.
+ */
+export interface PeerWorkerViewItem {
+    readonly address: string;
+    readonly linkId: string;
+    readonly peerId: string;
+    readonly peerName: string;
+    readonly remoteSessionId: number;
+    readonly title: string;
+    readonly folder: string;
+    readonly model: string;
+    readonly createdAt: number;
+    readonly updatedAt: number;
+    readonly archived: boolean;
+    readonly controlledRunActive: boolean;
+    readonly lastStatus: "working" | "waiting" | "failed" | "stopped" | "idle" | null;
+    readonly offlineSince: number | null;
+    readonly followTerminalError: string | null;
+    readonly countedSpendUsd: number;
+    readonly worktreeBranch: string | null;
+    readonly sandboxed: boolean;
+    readonly linkState:
+        | "ready"
+        | "awaiting_peer_owner"
+        | "probe_required"
+        | "offline"
+        | "rejected"
+        | "degraded"
+        | "unlinked";
+    readonly canOpen: boolean;
+    readonly canStop: boolean;
+    readonly report: PeerWorkerViewReport | null;
+}
+
 /**
  * One subagent as the web app shows it, in its parent's subagents bar and on the subagents board: what it was asked and
  * when, whether it works, and how it ended (`stopped` is a `failed` that was stopped; `dealt`, a failure a person
@@ -416,6 +467,8 @@ export class Room {
     watch: PrWatch | undefined;
     /** The sessions this one knows by an address (`linked-sessions.ts`): whom each linked session's message is from. */
     peers: Record<string, number> = {};
+    /** Source-bound remote peer worker proxies owned by this conversation (`PeerWorkerProxiesDoc`). */
+    peerWorkers: Record<string, PeerWorkerProxy> = {};
     /** Step 2 delegation state (plans and handoffs) kept in sync from `DelegationDoc`. */
     delegation: DelegationState | undefined;
     /** Cached resolved request blocks per active delegation plan for synchronous `Room.push`. */
@@ -506,6 +559,9 @@ export class Room {
         this.peers = {
             ...((await harness.snapshot(LinkedSessionPeersDoc, this.id, context))?.peers ?? {}),
         };
+        this.peerWorkers = {
+            ...((await harness.snapshot(PeerWorkerProxiesDoc, this.id, context))?.items ?? {}),
+        };
         this.delegation = await harness.snapshot(DelegationDoc, this.id, context);
         this.#planRequests = await this.#app.delegation.loadPlanRequests(this.id, this.delegation);
 
@@ -593,6 +649,8 @@ export class Room {
             this.watch = (value?.watch as PrWatch | undefined) ?? undefined;
         } else if (kind === LinkedSessionPeersDoc.definition.kind) {
             this.peers = { ...((value?.peers as Record<string, number>) ?? {}) };
+        } else if (kind === PeerWorkerProxiesDoc.definition.kind) {
+            this.peerWorkers = { ...((value?.items as Record<string, PeerWorkerProxy>) ?? {}) };
         } else if (kind === SurfacesDoc.definition.kind) {
             this.surfaces = { ...((value?.items as Record<string, Surface>) ?? {}) };
         } else if (kind === DelegationDoc.definition.kind) {
@@ -996,6 +1054,7 @@ export class Room {
             }),
             // Reports on their way that a spend limit holds back, and why: the subagents bar says so.
             subagentsHeld: this.#reporting.size > 0 ? (this.#held ?? null) : null,
+            peerWorkers: this.#peerWorkersFor(client),
             linkedReportsHeld: this.#app.linkedSessions.heldFor(this.id) ?? null,
             authors: this.authors,
             // The session each linked session's message is from, by its address: only those this person may open.
@@ -1158,6 +1217,133 @@ export class Room {
                 agentState.cwd ?? this.#app.cwdOf(this.id),
             ),
             ...fields,
+        });
+    }
+
+    /**
+     * Source-bound projection of this conversation's remote peer workers for `view.peerWorkers`.
+     * Fails closed to `[]` for anyone other than a live unscoped owner, when Peers is off/faulted,
+     * and never performs network I/O.
+     */
+    #peerWorkersFor(client: Client): PeerWorkerViewItem[] {
+        if (!this.#app.peersEnabled) {
+            return [];
+        }
+
+        const admittedHash = client.admittedTokenHash ?? client.user.tokenHash;
+
+        if (
+            client.user.role !== "owner" ||
+            client.user.sessions !== undefined ||
+            typeof admittedHash !== "string" ||
+            admittedHash.length === 0
+        ) {
+            return [];
+        }
+
+        const live = this.#app.config.userById(client.user.id);
+
+        if (
+            live === undefined ||
+            live.role !== "owner" ||
+            live.sessions !== undefined ||
+            live.tokenHash !== admittedHash
+        ) {
+            return [];
+        }
+
+        const service = this.#app.peerService();
+
+        if (service === undefined || service.storageFaulted) {
+            return [];
+        }
+
+        const proxies = Object.values(this.peerWorkers);
+
+        if (proxies.length === 0) {
+            return [];
+        }
+
+        proxies.sort(
+            (a, b) =>
+                b.updatedAt - a.updatedAt ||
+                b.createdAt - a.createdAt ||
+                a.address.localeCompare(b.address),
+        );
+
+        const peerClient = this.#app.peerClient();
+        const reportsInbox = this.#app.peerReportsInbox();
+
+        return proxies.map((proxy) => {
+            const link = service.outgoingLinkView(proxy.linkId);
+            const linkMatches =
+                link !== undefined && peerIdsEqual(link.peerId, proxy.peerId as PeerId);
+
+            let linkState: PeerWorkerViewItem["linkState"];
+
+            if (!linkMatches) {
+                linkState = "unlinked";
+            } else {
+                try {
+                    linkState = peerClient.linkStatus(proxy.linkId)?.state ?? "probe_required";
+                } catch {
+                    linkState = "probe_required";
+                }
+            }
+
+            let report: PeerWorkerViewReport | null = null;
+
+            if (linkMatches && reportsInbox !== undefined) {
+                try {
+                    const reports = reportsInbox.getLinkView(proxy.linkId, { peerId: link.peerId });
+
+                    if (reports.enabled === true) {
+                        const matched = reports.sessions.find(
+                            (session) => session.sessionId === proxy.remoteSessionId,
+                        );
+
+                        if (matched !== undefined) {
+                            report = {
+                                status: matched.status,
+                                outcome: matched.outcome,
+                                stopBy: matched.stopBy,
+                                occurredAt: matched.occurredAt,
+                                receivedAt: matched.receivedAt,
+                            };
+                        }
+                    }
+                } catch {
+                    report = null;
+                }
+            }
+
+            return {
+                address: proxy.address,
+                linkId: proxy.linkId,
+                peerId: proxy.peerId,
+                peerName: linkMatches ? link.peerName : proxy.peerName,
+                remoteSessionId: proxy.remoteSessionId,
+                title: proxy.title,
+                folder: proxy.folder,
+                model: proxy.model,
+                createdAt: proxy.createdAt,
+                updatedAt: proxy.updatedAt,
+                archived: proxy.archived === true,
+                controlledRunActive: proxy.controlledRunActive === true,
+                lastStatus: proxy.lastStatus ?? null,
+                offlineSince: proxy.offlineSince ?? null,
+                followTerminalError: proxy.followTerminalError ?? null,
+                countedSpendUsd: proxy.countedSpendUsd ?? 0,
+                worktreeBranch: proxy.worktreeBranch ?? null,
+                sandboxed:
+                    linkMatches &&
+                    link.ceiling.sandboxOnly === true &&
+                    proxy.worktreeBranch === undefined,
+                linkState,
+                canOpen: linkMatches && link.ceiling.scopes.includes("read"),
+                canStop: linkMatches && link.ceiling.scopes.includes("stop"),
+                report,
+            };
         });
     }
 

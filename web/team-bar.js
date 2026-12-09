@@ -8,14 +8,36 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { nowDoing } from "./agent-now.js";
 import { useOnScreen, wholeOnTile } from "./peeks.js";
+import {
+    formatReportStatusLabel,
+    isAmbiguousPeerMutationError,
+    makeOperationKey,
+    openPeerSession,
+    peersApi,
+    peersRelayActive,
+    refreshPeerSessions,
+} from "./peers-store.js";
+import { personStorage } from "./person-storage.js";
 import { fromServer } from "./seen.js";
 import { dismissFailures, needOf } from "./sessions.js";
 import { dismiss, newest, openSubagent, stateOf, SubagentModel, unresolved } from "./subagents.js";
-import { actions, api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
+import {
+    actions,
+    api,
+    attempt,
+    canSteer,
+    navigate,
+    notify,
+    openSheet,
+    serverClockOffset,
+    store,
+} from "./store.js";
 import { clockTime, formatDuration, html, Icon, Spinner, timeAgo } from "./ui.js";
 
 /** When each session's finished work was cleared in this browser, by the server's clock: newer work shows again. */
 const CLEARED_KEY = "pocket.workCleared";
+/** Account-scoped dismissed peer worker failures / terminal stale notices, keyed by `<conversationId>:<address>`. */
+const PEER_DISMISSED_KEY = "peerWorkDismissed";
 /** Finished work counts for this long after it ended, until it is cleared. */
 const ENDED_MS = 24 * 60 * 60_000;
 /** How many active rows the unfolded bar shows before offering a Show all toggle. */
@@ -40,6 +62,46 @@ function writeMark(key, id, at) {
         .slice(0, 50);
 
     localStorage.setItem(key, JSON.stringify(Object.fromEntries(kept)));
+}
+
+/** Account-scoped fallback for peer dismissal marks when `personStorage` is locked or unavailable. */
+let memoryPeerDismissed = { account: null, marks: {} };
+
+if (typeof addEventListener === "function") {
+    addEventListener("pocket:signedOut", () => {
+        memoryPeerDismissed = { account: null, marks: {} };
+    });
+}
+
+function readPeerDismissedMarks() {
+    const account = store.state.me?.id ?? null;
+    const raw = personStorage.get(PEER_DISMISSED_KEY);
+
+    if (raw === null) {
+        return memoryPeerDismissed.account === account ? memoryPeerDismissed.marks : {};
+    }
+
+    try {
+        const parsed = JSON.parse(raw);
+
+        return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+        return {};
+    }
+}
+
+function writePeerDismissedMark(id, at) {
+    const account = store.state.me?.id ?? null;
+    const kept = Object.entries({ ...readPeerDismissedMarks(), [id]: at })
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 50);
+    const next = Object.fromEntries(kept);
+
+    if (personStorage.set(PEER_DISMISSED_KEY, JSON.stringify(next))) {
+        memoryPeerDismissed = { account, marks: {} };
+    } else {
+        memoryPeerDismissed = { account, marks: next };
+    }
 }
 
 const plural = (count, one, more = `${one}s`) => `${count} ${count === 1 ? one : more}`;
@@ -95,13 +157,15 @@ const LIVE = new Set(["waiting", "working", "queued"]);
 /** A state's class: `queued` is taken by queued messages (`style.css`). */
 const look = (state) => (state === "queued" ? "in-queue" : state);
 /** The order of the states, in the dots, the counts, and the rows: what needs a person first. */
-const RANK = { waiting: 0, working: 1, queued: 2, failed: 3, stopped: 4, done: 5 };
-const MARKS = { waiting: "!", failed: "×", stopped: "■", done: "✓" };
+const RANK = { waiting: 0, working: 1, queued: 2, stale: 3, failed: 4, stopped: 5, done: 6 };
+const MARKS = { waiting: "!", stale: "○", failed: "×", stopped: "■", done: "✓" };
 const COUNTS = {
     waiting: (n) => (n === 1 ? "1 waits for you" : `${n} wait for you`),
     working: (n) => (n === 1 ? "1 works" : `${n} work`),
     queued: (n) => `${n} queued`,
     jobs: (n) => (n === 1 ? "1 runs a job" : `${n} run jobs`),
+    stale: (n) => `${n} stale`,
+    offline: (n) => `${n} offline`,
     failed: (n) => `${n} failed`,
     stopped: (n) => `${n} stopped`,
     done: (n) => `${n} done`,
@@ -271,8 +335,233 @@ function subagentItem(agent) {
     };
 }
 
-/** In the list: what runs, waits, or failed with nobody dealing with it yet, and a worker whose jobs still run. */
-const listed = (item) => LIVE.has(item.state) || item.trouble || item.running;
+function peerKnownWord(pw) {
+    switch (pw.lastStatus) {
+        case "working":
+            return "working";
+        case "waiting":
+            return "waiting";
+        case "failed":
+            return "failed";
+        default:
+            return pw.controlledRunActive ? "working" : "unknown";
+    }
+}
+
+function peerStaleReason(pw, linkState, peerName, hasOfflineSince) {
+    switch (linkState) {
+        case "unlinked":
+            return "Link removed · status unknown";
+        case "rejected":
+            return `Link revoked on ${peerName} · status unknown`;
+        case "probe_required":
+            return `Probe required on ${peerName} · status stale`;
+        case "awaiting_peer_owner":
+            return `Confirm pairing on ${peerName} · status stale`;
+        case "degraded":
+            return "Link degraded · status stale";
+        default:
+            break;
+    }
+
+    if (linkState === "offline" || (linkState === "ready" && hasOfflineSince)) {
+        if (pw.report != null) {
+            const reportedLabel = formatReportStatusLabel(
+                pw.report.status,
+                pw.report.outcome,
+                pw.report.stopBy,
+            ).toLowerCase();
+            const at =
+                typeof pw.report.receivedAt === "number" && pw.report.receivedAt > 0
+                    ? ` ${ago(pw.report.receivedAt)}`
+                    : "";
+
+            return `Offline · reported ${reportedLabel}${at} (not live)`;
+        }
+
+        const sinceOffline =
+            hasOfflineSince && pw.offlineSince > 0 ? ` · ${ago(pw.offlineSince)}` : "";
+
+        return `Offline · last known ${peerKnownWord(pw)}${sinceOffline}`;
+    }
+
+    return `Unavailable on ${peerName} · status unknown`;
+}
+
+/**
+ * Join a source-owned peer worker strictly by `(linkId, peerId, remoteSessionId)` against relayed peer groups.
+ * Never matches by title or session number alone, and never mislabels unreachable active workers as done/stopped.
+ */
+function peerWorkerItem(pw, peersData, conversationId, dismissedMarks) {
+    const groups = Array.isArray(peersData?.groups) ? peersData.groups : [];
+    const group = groups.find((each) => each.linkId === pw.linkId && each.peerId === pw.peerId);
+    const liveSession =
+        group?.ok === true
+            ? (group.sessions ?? []).find(
+                  (each) =>
+                      each.id === pw.remoteSessionId &&
+                      each.linkId === pw.linkId &&
+                      each.peerId === pw.peerId,
+              )
+            : undefined;
+
+    if (pw.archived === true || liveSession?.archived === true) {
+        return null;
+    }
+
+    const peerName = group?.peerName || pw.peerName || "Peer";
+    const linkState =
+        pw.linkState === "unlinked"
+            ? "unlinked"
+            : (group?.status?.state ?? pw.linkState ?? "offline");
+    const initialSeed =
+        peersData?.loading === true &&
+        peersData?.fetchedAt === null &&
+        group?.ok === false &&
+        group?.error == null;
+    const hasOfflineSince = typeof pw.offlineSince === "number" && pw.offlineSince > 0;
+    const hasTerminalError =
+        typeof pw.followTerminalError === "string" && pw.followTerminalError !== "";
+    const liveReachable =
+        linkState === "ready" &&
+        (group === undefined || initialSeed || group.ok !== false) &&
+        !(hasOfflineSince && !liveSession);
+
+    let state;
+    let staleReason = null;
+
+    if (liveReachable && liveSession) {
+        if (
+            liveSession.waitingApprovalOnMachine ||
+            liveSession.waiting ||
+            liveSession.status === "waiting"
+        ) {
+            state = "waiting";
+        } else if (liveSession.busy || liveSession.status === "working") {
+            state = "working";
+        } else if (liveSession.status === "failed" || Boolean(liveSession.failure)) {
+            state = "failed";
+        } else if (liveSession.status === "stopped") {
+            state = "stopped";
+        } else if (!pw.controlledRunActive && pw.lastStatus === "stopped") {
+            state = "stopped";
+        } else if (!pw.controlledRunActive && pw.lastStatus === "failed") {
+            state = "failed";
+        } else {
+            state = "done";
+        }
+    } else if (liveReachable && group?.ok === true && !group.truncated && !liveSession) {
+        if (pw.controlledRunActive) {
+            state = "stale";
+            staleReason = `Unavailable on ${peerName} · status unknown`;
+        } else if (pw.lastStatus === "stopped") {
+            state = "stopped";
+        } else if (pw.lastStatus === "failed") {
+            state = "failed";
+        } else {
+            state = "done";
+        }
+    } else if (liveReachable) {
+        if (pw.lastStatus === "waiting") {
+            state = "waiting";
+        } else if (pw.controlledRunActive || pw.lastStatus === "working") {
+            state = "working";
+        } else if (pw.lastStatus === "failed") {
+            state = "failed";
+        } else if (pw.lastStatus === "stopped") {
+            state = "stopped";
+        } else {
+            state = "done";
+        }
+    } else if (
+        !pw.controlledRunActive &&
+        !hasTerminalError &&
+        !hasOfflineSince &&
+        (pw.lastStatus === "idle" || pw.lastStatus === "stopped" || pw.lastStatus === "failed")
+    ) {
+        state = pw.lastStatus === "idle" ? "done" : pw.lastStatus;
+    } else {
+        state = "stale";
+        staleReason = peerStaleReason(pw, linkState, peerName, hasOfflineSince);
+    }
+
+    const canStop = Boolean(
+        pw.canStop &&
+        liveReachable &&
+        linkState === "ready" &&
+        (group === undefined || initialSeed || group.ok === true) &&
+        liveSession?.actions?.canStop !== false,
+    );
+    const canOpen = Boolean(pw.canOpen && linkState !== "unlinked");
+    // Cap remote peer B timestamps to A's server clock so remote clock skew never poisons CLEARED_KEY or WhenOf.
+    const aSideBase = Math.max(pw.updatedAt ?? 0, pw.createdAt ?? 0, pw.report?.receivedAt ?? 0);
+    const aSideCap = Math.max(
+        aSideBase,
+        peersData?.fetchedAt ?? 0,
+        Date.now() + serverClockOffset(),
+    );
+    const clampPeerTime = (ms) => (typeof ms === "number" && ms > 0 ? Math.min(ms, aSideCap) : 0);
+    const clampedEnded = clampPeerTime(liveSession?.endedAt);
+    const changed = Math.max(aSideBase, clampedEnded, clampPeerTime(liveSession?.updatedAt));
+    const dismissKey = `${conversationId}:${pw.address}`;
+    const dismissedAt = dismissedMarks[dismissKey] ?? 0;
+    const deadLink = linkState === "rejected" || linkState === "unlinked";
+    const deadDismissed = deadLink && (dismissedMarks[`${dismissKey}:dead`] ?? 0) > 0;
+    const terminalStale = state === "stale" && (deadLink || hasTerminalError);
+    const dismissed =
+        (state === "failed" && changed <= dismissedAt) ||
+        (terminalStale && (changed <= dismissedAt || deadDismissed));
+    const trouble = (state === "failed" || terminalStale) && !dismissed;
+    const spendUsd = Math.max(liveSession?.spendUsd ?? 0, pw.countedSpendUsd ?? 0);
+    const offlineStale =
+        state === "stale" &&
+        (linkState === "offline" || (linkState === "ready" && hasOfflineSince));
+
+    return {
+        kind: "peer",
+        key: `p:${pw.address}`,
+        address: pw.address,
+        linkId: pw.linkId,
+        peerId: pw.peerId,
+        peerName,
+        remoteSessionId: pw.remoteSessionId,
+        title: liveSession?.title || pw.title || `Session #${pw.remoteSessionId}`,
+        state,
+        linkState,
+        offlineStale,
+        peerWorker: pw,
+        liveSession,
+        peerStep:
+            typeof liveSession?.step === "string" && liveSession.step !== ""
+                ? liveSession.step
+                : null,
+        staleReason,
+        failure: liveSession?.failure ?? null,
+        worktreeBranch: liveSession?.worktreeBranch ?? pw.worktreeBranch ?? null,
+        sandboxed:
+            liveSession !== undefined ? liveSession.sandboxed === true : pw.sandboxed === true,
+        canStop,
+        canOpen,
+        spendUsd,
+        started:
+            state === "working" && typeof pw.updatedAt === "number" && pw.updatedAt > 0
+                ? pw.updatedAt
+                : undefined,
+        changed,
+        endedAt: clampedEnded || changed,
+        dismissKey,
+        dismissed,
+        trouble,
+        running: false,
+    };
+}
+
+/** In the list: what runs, waits, is stale (unless dismissed), failed with nobody dealing with it yet, or has jobs. */
+const listed = (item) =>
+    LIVE.has(item.state) ||
+    (item.state === "stale" && !item.dismissed) ||
+    item.trouble ||
+    item.running;
 
 const stopJobs = (session, jobs) =>
     Promise.all(
@@ -287,18 +576,30 @@ const busyOf = (item) =>
 
 /**
  * The confirm in the row: stop the run (and a worker's jobs when ticked), or only the jobs of an idle worker. A
- * subagent has no jobs of its own. Fetches `c/:id/background` lazily once when opened (zero background polling).
+ * subagent or peer worker has no local jobs of its own. Fetches `c/:id/background` lazily once when opened (zero
+ * background polling). Peer stops carry a stable operationKey for explicit same-key retry on ambiguous transport errors.
  */
-function StopConfirm({ item, onClose }) {
+function StopConfirm({ item, onClose, onReconcileChange }) {
+    const isPeer = item.kind === "peer";
     const idle = !busyOf(item);
     const hasJobs = item.kind === "session" && (item.session.background ?? 0) > 0;
     const [running, setRunning] = useState([]);
     const [loadingJobs, setLoadingJobs] = useState(hasJobs);
     const [alsoJobs, setAlsoJobs] = useState(false);
     const [busy, setBusy] = useState(false);
+    const [reconcileError, setReconcileError] = useState(null);
+    const pendingKeyRef = useRef(null);
+    const mountedRef = useRef(true);
     const keep = useRef(null);
 
-    useEffect(() => keep.current?.focus(), []);
+    useEffect(() => {
+        mountedRef.current = true;
+        keep.current?.focus();
+
+        return () => {
+            mountedRef.current = false;
+        };
+    }, []);
 
     useEffect(() => {
         if (!hasJobs) {
@@ -329,7 +630,69 @@ function StopConfirm({ item, onClose }) {
         };
     }, [item.id, hasJobs, item.session?.background]);
 
+    const discard = () => {
+        pendingKeyRef.current = null;
+        setReconcileError(null);
+        onReconcileChange?.(false);
+        onClose();
+    };
+
     const stop = async () => {
+        if (isPeer) {
+            setBusy(true);
+            setReconcileError(null);
+            onReconcileChange?.(true);
+            const operationKey = pendingKeyRef.current ?? makeOperationKey();
+
+            pendingKeyRef.current = operationKey;
+
+            try {
+                const res = await peersApi.stopSession(item.linkId, item.remoteSessionId, {
+                    operationKey,
+                });
+
+                if (!mountedRef.current) {
+                    return;
+                }
+
+                pendingKeyRef.current = null;
+                setBusy(false);
+                onReconcileChange?.(false);
+
+                if (
+                    res?.replayed ||
+                    res?.recovered ||
+                    res?.status === "replayed" ||
+                    res?.status === "recovered"
+                ) {
+                    notify("info", `Stop request reconciled on ${item.peerName}.`);
+                } else {
+                    notify("info", `Stopped run on ${item.peerName}.`);
+                }
+
+                void refreshPeerSessions({ force: true });
+                onClose();
+            } catch (error) {
+                if (!mountedRef.current) {
+                    return;
+                }
+
+                setBusy(false);
+                const message = error instanceof Error ? error.message : String(error);
+
+                if (isAmbiguousPeerMutationError(error)) {
+                    setReconcileError(message);
+                    onReconcileChange?.(true);
+                } else {
+                    pendingKeyRef.current = null;
+                    onReconcileChange?.(false);
+                    notify("error", message);
+                }
+            }
+
+            return;
+        }
+
         setBusy(true);
         const done = await attempt(async () => {
             if (!idle) {
@@ -360,15 +723,19 @@ function StopConfirm({ item, onClose }) {
     const jobCount = running.length > 0 ? running.length : (item.session?.background ?? 0);
     const jobWords =
         running.length === 1 ? `its job ${running[0].command}` : `its ${plural(jobCount, "job")}`;
-    const question = idle
-        ? `Stop ${jobWords}? The worker hears that you stopped it.`
-        : item.kind === "session"
-          ? `Stop “${item.title}”? Pi will be notified and won’t retry it.`
-          : `Stop ${item.title}? Pi hears that you stopped it.`;
+    const question = isPeer
+        ? `Stop “${item.title}” on ${item.peerName}?`
+        : idle
+          ? `Stop ${jobWords}? The worker hears that you stopped it.`
+          : item.kind === "session"
+            ? `Stop “${item.title}”? Pi will be notified and won’t retry it.`
+            : `Stop ${item.title}? Pi hears that you stopped it.`;
 
     return html`<div class="team-confirm" role="group" aria-label=${`Stop ${item.title}`}>
         <p>${question}</p>
+        ${reconcileError && html`<p class="team-why">Stop status uncertain: ${reconcileError}</p>`}
         ${
+            !isPeer &&
             !idle &&
             (running.length > 0 || (hasJobs && !loadingJobs)) &&
             jobCount > 0 &&
@@ -382,12 +749,31 @@ function StopConfirm({ item, onClose }) {
             </label>`
         }
         <div class="team-confirm-actions">
-            <button class="button small" ref=${keep} disabled=${busy} onClick=${onClose}>
-                Keep
-            </button>
-            <button class="button small danger" disabled=${busy} onClick=${stop}>
-                <${Icon} name="stop" size=${12} /> ${idle ? "Stop jobs" : "Stop"}
-            </button>
+            ${
+                reconcileError
+                    ? html`<button
+                              class="button small"
+                              ref=${keep}
+                              disabled=${busy}
+                              onClick=${discard}
+                          >
+                              Discard
+                          </button>
+                          <button class="button small danger" disabled=${busy} onClick=${stop}>
+                              Retry same request
+                          </button>`
+                    : html`<button
+                              class="button small"
+                              ref=${keep}
+                              disabled=${busy}
+                              onClick=${discard}
+                          >
+                              Keep
+                          </button>
+                          <button class="button small danger" disabled=${busy} onClick=${stop}>
+                              <${Icon} name="stop" size=${12} /> ${idle ? "Stop jobs" : "Stop"}
+                          </button>`
+            }
         </div>
     </div>`;
 }
@@ -440,8 +826,29 @@ function Approval({ approval }) {
     </div>`;
 }
 
-/** Open what a row names: a worker's session, or a subagent (which marks a failure seen there). */
-const openItem = (item) => (item.kind === "session" ? navigate(item.id) : openSubagent(item.id));
+/** Open what a row names: a worker's session, a relayed peer session, or a subagent (marking a failure seen). */
+function openItem(item, onOpenPeer) {
+    if (item.kind === "peer") {
+        if (!item.canOpen) {
+            return;
+        }
+
+        if (item.state === "failed" && item.trouble) {
+            writePeerDismissedMark(item.dismissKey, Math.max(item.changed, 1));
+        }
+
+        openPeerSession(item.linkId, item.remoteSessionId);
+        onOpenPeer?.(item);
+
+        return;
+    }
+
+    if (item.kind === "session") {
+        navigate(item.id);
+    } else {
+        openSubagent(item.id);
+    }
+}
 
 /** What a row's head says of its time and state (leaf ticking for live states). */
 function WhenOf({ item }) {
@@ -463,25 +870,51 @@ function WhenOf({ item }) {
         return "queued";
     }
 
+    if (state === "stale") {
+        return item.offlineStale ? "offline" : "stale";
+    }
+
     if (state === "stopped" && session?.stopped) {
         return `stopped ${clockTime(new Date(fromServer(session.stopped.at)))}`;
     }
 
-    const ended = session ? (session.endedAt ?? session.updatedAt) : agent.answeredAt;
+    const rawEnded =
+        item.kind === "peer"
+            ? item.endedAt
+            : session
+              ? (session.endedAt ?? session.updatedAt)
+              : agent.answeredAt;
+    const ended = typeof rawEnded === "number" && rawEnded > 0 ? rawEnded : undefined;
 
     return `${state} ${ago(ended)}`.trim();
 }
 
-function ItemRow({ item }) {
+function ItemRow({ item, onOpenPeer }) {
     const { kind, state, session, agent, step } = item;
+    const isPeer = kind === "peer";
     const [confirming, setConfirming] = useState(false);
+    const [reconciling, setReconciling] = useState(false);
     const steer = canSteer();
     const runningCount = kind === "session" ? (session.background ?? 0) : 0;
     const queuedCount = kind === "session" ? (session.backgroundQueued ?? 0) : 0;
     const activeJobs = Math.max(0, runningCount - queuedCount);
-    const stoppable = steer && (busyOf(item) || runningCount > 0);
-    const stopLabel = busyOf(item) ? `Stop ${item.title}` : `Stop the jobs of ${item.title}`;
-    const call = kind === "session" ? session.approval : subagentCall(agent);
+    const stoppable = isPeer
+        ? steer &&
+          item.canStop &&
+          item.linkState === "ready" &&
+          (state === "working" || state === "waiting")
+        : steer && (busyOf(item) || runningCount > 0);
+    const stopLabel = isPeer
+        ? `Stop ${item.title} on ${item.peerName}`
+        : busyOf(item)
+          ? `Stop ${item.title}`
+          : `Stop the jobs of ${item.title}`;
+    const call =
+        kind === "session"
+            ? session.approval
+            : kind === "subagent"
+              ? subagentCall(agent)
+              : undefined;
     // A call that may be allowed from the row shows whole, never cut.
     const whole = call !== undefined && wholeOnTile(call);
     const tags =
@@ -492,18 +925,26 @@ function ItemRow({ item }) {
                   queuedCount > 0 && plural(queuedCount, "heavy job queued", "heavy jobs queued"),
                   session.spend >= 0.01 && formatSpend(session.spend),
               ].filter(Boolean)
-            : [];
+            : isPeer
+              ? [
+                    item.sandboxed && "Sandbox",
+                    item.spendUsd >= 0.01 && formatSpend(item.spendUsd),
+                ].filter(Boolean)
+              : [];
+    const worktreeBranch = kind === "session" ? session.worktree?.branch : item.worktreeBranch;
     // A worker that waits on a card, not on a call.
     const card = kind === "session" && !session.approval && session.card !== undefined;
     // What a row shows is what Allow and Deny answer: a subagent's call from the session list when it has it.
     const what =
         kind === "session"
             ? waitWords(session)
-            : call
-              ? `${call.tool} ${call.subject}`.trim()
-              : agent.approval
-                ? `${agent.approval.tool} ${agent.approval.subject}`.trim()
-                : "needs approval";
+            : isPeer
+              ? `Waiting for approval on ${item.peerName}`
+              : call
+                ? `${call.tool} ${call.subject}`.trim()
+                : agent.approval
+                  ? `${agent.approval.tool} ${agent.approval.subject}`.trim()
+                  : "needs approval";
 
     const [dismissing, setDismissing] = useState(false);
 
@@ -519,19 +960,47 @@ function ItemRow({ item }) {
         }
     };
 
-    // What it would stop ended meanwhile: the confirm goes.
+    const dismissPeer = () => {
+        writePeerDismissedMark(item.dismissKey, Math.max(item.changed, 1));
+
+        if (item.linkState === "rejected" || item.linkState === "unlinked") {
+            writePeerDismissedMark(`${item.dismissKey}:dead`, Date.now());
+        }
+
+        store.set({});
+    };
+
+    // What it would stop ended meanwhile: the confirm goes, unless an ambiguous peer stop awaits retry/discard.
     useEffect(() => {
-        if (!stoppable) {
+        if (state === "stopped" || state === "done" || state === "failed") {
+            setConfirming(false);
+            setReconciling(false);
+
+            return;
+        }
+
+        if (!stoppable && !reconciling) {
             setConfirming(false);
         }
-    }, [stoppable]);
+    }, [stoppable, reconciling, state]);
 
-    return html`<div class=${`agent-row team-row ${look(state)}`} data-peek=${item.id}>
+    return html`<div
+        class=${`agent-row team-row ${isPeer ? "peer-worker " : ""}${look(state)}`}
+        data-peek=${isPeer ? undefined : item.id}
+        data-peer-worker=${isPeer ? item.address : undefined}
+        data-peer-link=${isPeer ? item.linkId : undefined}
+        data-peer-session=${isPeer ? item.remoteSessionId : undefined}
+    >
         <div class="team-line">
             <button
                 class="agent-open"
-                aria-label=${`Open ${item.title}: ${state}`}
-                onClick=${() => openItem(item)}
+                disabled=${isPeer && !item.canOpen}
+                aria-label=${
+                    isPeer
+                        ? `Open ${item.title} on ${item.peerName}: ${state}`
+                        : `Open ${item.title}: ${state}`
+                }
+                onClick=${() => openItem(item, onOpenPeer)}
             >
                 <span class="agent-mark" aria-hidden="true">
                     ${
@@ -553,6 +1022,16 @@ function ItemRow({ item }) {
                         <span class=${`agent-name ${kind === "subagent" ? "mono" : ""}`}>
                             ${item.title}
                         </span>
+                        ${
+                            isPeer &&
+                            html`<span
+                                class="team-peer-host"
+                                data-peer-host=${item.peerName}
+                                title=${`Peer: ${item.peerName}`}
+                            >
+                                ${item.peerName}
+                            </span>`
+                        }
                         ${kind === "subagent" && html`<${SubagentModel} agent=${agent} />`}
                         <span class="agent-when"><${WhenOf} item=${item} /></span>
                     </span>
@@ -565,8 +1044,15 @@ function ItemRow({ item }) {
                     }
                     ${
                         state === "working" &&
+                        (!isPeer || item.peerStep) &&
                         html`<span class="agent-now">
-                            ${kind === "session" ? doing(session) : nowDoing(agent)}
+                            ${
+                                kind === "session"
+                                    ? doing(session)
+                                    : isPeer
+                                      ? item.peerStep
+                                      : nowDoing(agent)
+                            }
                         </span>`
                     }
                     ${
@@ -585,6 +1071,11 @@ function ItemRow({ item }) {
                         </span>`
                     }
                     ${
+                        state === "stale" &&
+                        item.staleReason &&
+                        html`<span class="team-why">${item.staleReason}</span>`
+                    }
+                    ${
                         state === "queued" &&
                         html`<span class="agent-now">
                             ${plural(queuedCount || 1, "heavy job")} queued
@@ -593,7 +1084,13 @@ function ItemRow({ item }) {
                     ${
                         state === "failed" &&
                         html`<span class="agent-error">
-                            ${(kind === "session" ? session.failure : agent.error) ?? "It failed."}
+                            ${
+                                (kind === "session"
+                                    ? session.failure
+                                    : isPeer
+                                      ? item.failure
+                                      : agent.error) ?? "It failed."
+                            }
                         </span>`
                     }
                     ${
@@ -608,15 +1105,15 @@ function ItemRow({ item }) {
                         html`<span class="agent-asked">${agent.asked}</span>`
                     }
                     ${
-                        (tags.length > 0 || session?.worktree) &&
+                        (tags.length > 0 || worktreeBranch) &&
                         html`<span class="team-tags">
                             ${tags.map(
                                 (tag) => html`<span class="team-tag" key=${tag}>${tag}</span>`,
                             )}
                             ${
-                                session?.worktree &&
+                                worktreeBranch &&
                                 html`<span class="team-tag mono" title="Its git worktree">
-                                    <${Icon} name="fork" size=${10} />${session.worktree.branch}
+                                    <${Icon} name="fork" size=${10} />${worktreeBranch}
                                 </span>`
                             }
                         </span>`
@@ -636,7 +1133,7 @@ function ItemRow({ item }) {
                 </button>`
             }
         </div>
-        ${state === "waiting" && steer && call && html`<${Approval} approval=${call} />`}
+        ${state === "waiting" && !isPeer && steer && call && html`<${Approval} approval=${call} />`}
         ${
             state === "waiting" &&
             !call &&
@@ -649,7 +1146,11 @@ function ItemRow({ item }) {
                           >
                               Open card
                           </button>`
-                        : html`<button class="button small primary" onClick=${() => openItem(item)}>
+                        : html`<button
+                              class="button small primary"
+                              disabled=${isPeer && !item.canOpen}
+                              onClick=${() => openItem(item, onOpenPeer)}
+                          >
                               Open
                           </button>`
                 }
@@ -657,28 +1158,39 @@ function ItemRow({ item }) {
         }
         ${
             item.trouble &&
-            (kind === "session" || steer) &&
+            (kind === "session" || isPeer || steer) &&
             html`<div class="team-acts">
                 <button
                     class="button small"
                     disabled=${dismissing}
                     onClick=${() =>
-                        kind === "session" ? dismissFailures([session]) : dismissAgent()}
+                        kind === "session"
+                            ? dismissFailures([session])
+                            : isPeer
+                              ? dismissPeer()
+                              : dismissAgent()}
                 >
                     Dismiss
                 </button>
             </div>`
         }
         ${
-            confirming &&
-            stoppable &&
-            html`<${StopConfirm} item=${item} onClose=${() => setConfirming(false)} />`
+            ((confirming && stoppable) || reconciling) &&
+            html`<${StopConfirm}
+                item=${item}
+                onReconcileChange=${setReconciling}
+                onClose=${() => {
+                    setConfirming(false);
+                    setReconciling(false);
+                }}
+            />`
         }
     </div>`;
 }
 
 /** A finished one, in a line: its mark, its name, and when it ended. */
-function FinishedRow({ item }) {
+function FinishedRow({ item, onOpenPeer }) {
+    const isPeer = item.kind === "peer";
     const stop = item.session?.stopped;
     const who =
         stop?.by === "person" && stop.who
@@ -688,9 +1200,13 @@ function FinishedRow({ item }) {
               : "";
 
     return html`<button
-        class=${`team-fin-row ${item.state}`}
-        data-peek=${item.id}
-        onClick=${() => openItem(item)}
+        class=${`team-fin-row ${isPeer ? "peer-worker " : ""}${item.state}`}
+        data-peek=${isPeer ? undefined : item.id}
+        data-peer-worker=${isPeer ? item.address : undefined}
+        data-peer-link=${isPeer ? item.linkId : undefined}
+        data-peer-session=${isPeer ? item.remoteSessionId : undefined}
+        disabled=${isPeer && !item.canOpen}
+        onClick=${() => openItem(item, onOpenPeer)}
     >
         <span class="agent-mark" aria-hidden="true">${MARKS[item.state]}</span>
         ${
@@ -702,6 +1218,16 @@ function FinishedRow({ item }) {
         <span class=${`team-fin-name ${item.kind === "subagent" ? "mono" : ""}`}>
             ${item.title}${who}
         </span>
+        ${
+            isPeer &&
+            html`<span
+                class="team-peer-host"
+                data-peer-host=${item.peerName}
+                title=${`Peer: ${item.peerName}`}
+            >
+                ${item.peerName}
+            </span>`
+        }
         <span class="team-fin-when"><${WhenOf} item=${item} /></span>
     </button>`;
 }
@@ -709,7 +1235,7 @@ function FinishedRow({ item }) {
 const openBoard = () => store.set({ board: "subagents", boardAgents: null });
 
 /** The line for finished work: how much, Show for the newest, and Clear for this browser. */
-function Finished({ items, onClear }) {
+function Finished({ items, onClear, onOpenPeer }) {
     const [shown, setShown] = useState(false);
     const count = (state) => items.filter((item) => item.state === state).length;
     const words = ["done", "stopped", "failed"]
@@ -740,9 +1266,14 @@ function Finished({ items, onClear }) {
         ${
             shown &&
             html`<div class="team-fin-list">
-                ${newestFirst
-                    .slice(0, FINISHED_SHOWN)
-                    .map((item) => html`<${FinishedRow} key=${item.key} item=${item} />`)}
+                ${newestFirst.slice(0, FINISHED_SHOWN).map(
+                    (item) =>
+                        html`<${FinishedRow}
+                                key=${item.key}
+                                item=${item}
+                                onOpenPeer=${onOpenPeer}
+                            />`,
+                )}
                 ${
                     rest > 0 &&
                     html`<div class="team-fin-more">
@@ -793,7 +1324,7 @@ function BarSummary({
     hasOldest,
     teamSpend,
     open,
-    conversationId,
+    openKey,
 }) {
     const [, tick] = useState(0);
 
@@ -814,14 +1345,14 @@ function BarSummary({
         class="agents-summary"
         aria-label=${label}
         aria-expanded=${open}
-        onClick=${() => store.set({ teamOpen: open ? null : conversationId })}
+        onClick=${() => store.set({ teamOpen: open ? null : openKey })}
     >
         <span class="agents-dots" aria-hidden="true">
             ${rows.slice(0, 6).map(
                 (row) =>
                     html`<span
-                            class=${`agents-dot ${kindOf(row) === "jobs" ? "working" : look(row.state)}`}
-                        ></span>`,
+                        class=${`agents-dot ${kindOf(row) === "jobs" ? "working" : look(row.state)}`}
+                    ></span>`,
             )}
             ${rows.length > 6 && html`<span class="agents-more">+${rows.length - 6}</span>`}
         </span>
@@ -833,7 +1364,7 @@ function BarSummary({
             !open &&
             html`<span
                 class=${`agents-lead ${named.state === "waiting" ? "waiting" : ""}`}
-                data-peek=${named.id}
+                data-peek=${named.kind === "peer" ? undefined : named.id}
             >
                 ${namedWords}
             </span>`
@@ -845,44 +1376,62 @@ function BarSummary({
 }
 
 /** The bar, while it shows: watches its rows for peeks; leaf components tick their own elapsed clocks. */
-function Bar({ rows, finished, open, held, teamSpend, onClear }) {
+function Bar({ rows, finished, open, held, teamSpend, openKey, onClear, onOpenPeer }) {
     const box = useRef(null);
     const [showAll, setShowAll] = useState(false);
     const live = rows.filter((row) => LIVE.has(row.state));
-    // A worker that ended while its jobs run counts as running a job: its row keeps its own state.
-    const kindOf = (row) =>
-        !LIVE.has(row.state) && row.state !== "failed" && row.running ? "jobs" : row.state;
+
+    // A worker that ended while its jobs run counts as running a job; offline and non-offline stale rows count separately.
+    const kindOf = (row) => {
+        if (row.state === "stale") {
+            return row.offlineStale ? "offline" : "stale";
+        }
+
+        return !LIVE.has(row.state) && row.state !== "failed" && row.running ? "jobs" : row.state;
+    };
+
     const count = (kind) => rows.filter((row) => kindOf(row) === kind).length;
-    const summary = ["waiting", "working", "queued", "jobs", "failed"]
+    const summary = ["waiting", "working", "queued", "jobs", "offline", "stale", "failed"]
         .filter((kind) => count(kind) > 0)
         .map((kind) => COUNTS[kind](count(kind)))
         .join(" · ");
     const waiting = count("waiting") > 0;
     const working = rows.filter((row) => row.state === "working");
     const newestFirst = [...working].sort((a, b) => (b.started ?? 0) - (a.started ?? 0));
-    // What the folded line names: what waits first, else the newest step, else the newest at work.
+    // What the folded line names: what waits first, else the newest step, else the newest at work, else stale.
     const stepped = working
         .filter((row) => row.step !== undefined)
         .sort((a, b) => (b.step.at ?? 0) - (a.step.at ?? 0));
-    const named = rows.find((row) => row.state === "waiting") ?? stepped[0] ?? newestFirst[0];
+    const named =
+        rows.find((row) => row.state === "waiting") ??
+        stepped[0] ??
+        newestFirst[0] ??
+        rows.find((row) => row.state === "stale");
     const oldest = Math.min(...working.map((row) => row.started).filter((at) => at !== undefined));
     const hasOldest = Number.isFinite(oldest);
-    const conversationId = store.state.conversationId;
     const visibleRows = showAll || rows.length <= ROW_CAP ? rows : rows.slice(0, ROW_CAP);
 
     useOnScreen(box);
 
     const tool = named?.agent?.approval?.tool;
-    const namedWords =
+    const namedTitle = named?.kind === "peer" ? `${named.title} · ${named.peerName}` : named?.title;
+    const namedDetail =
         named &&
-        `${named.title}: ${
-            named.state === "waiting"
-                ? named.kind === "session"
-                    ? waitWords(named.session)
-                    : `needs approval${tool ? ` · ${tool}` : ""}`
-                : (named.step?.text ??
-                  (named.kind === "session" ? doing(named.session) : nowDoing(named.agent)))
-        }`;
+        (named.state === "waiting"
+            ? named.kind === "session"
+                ? waitWords(named.session)
+                : named.kind === "peer"
+                  ? "needs approval"
+                  : `needs approval${tool ? ` · ${tool}` : ""}`
+            : named.state === "stale"
+              ? named.staleReason
+              : (named.step?.text ??
+                (named.kind === "session"
+                    ? doing(named.session)
+                    : named.kind === "peer"
+                      ? (named.peerStep ?? "working")
+                      : nowDoing(named.agent))));
+    const namedWords = named && `${namedTitle}: ${namedDetail}`;
 
     return html`<div
         class=${`agents-bar team-bar ${open ? "open" : ""} ${live.length > 0 ? "busy" : ""} ${waiting ? "waiting" : ""}`}
@@ -901,7 +1450,7 @@ function Bar({ rows, finished, open, held, teamSpend, onClear }) {
                 hasOldest=${hasOldest}
                 teamSpend=${teamSpend}
                 open=${open}
-                conversationId=${conversationId}
+                openKey=${openKey}
             />
         </div>
         ${held && html`<${Held} why=${held} />`}
@@ -909,7 +1458,10 @@ function Bar({ rows, finished, open, held, teamSpend, onClear }) {
             open &&
             (rows.length > 0 || finished.length > 0) &&
             html`<div class="agents-list">
-                ${visibleRows.map((row) => html`<${ItemRow} key=${row.key} item=${row} />`)}
+                ${visibleRows.map(
+                    (row) =>
+                        html`<${ItemRow} key=${row.key} item=${row} onOpenPeer=${onOpenPeer} />`,
+                )}
                 ${
                     rows.length > ROW_CAP &&
                     html`<div class="team-fin-more">
@@ -921,28 +1473,116 @@ function Bar({ rows, finished, open, held, teamSpend, onClear }) {
                         </button>
                     </div>`
                 }
-                ${finished.length > 0 && html`<${Finished} items=${finished} onClear=${onClear} />`}
+                ${
+                    finished.length > 0 &&
+                    html`<${Finished}
+                        items=${finished}
+                        onClear=${onClear}
+                        onOpenPeer=${onOpenPeer}
+                    />`
+                }
             </div>`
         }
     </div>`;
 }
 
 /**
- * This session's workers and subagents, while one runs, waits for a person, failed with nobody dealing with it, or a
- * worker's jobs run, and while a spend limit holds reports back. Finished work rides along as one line until cleared.
+ * This session's workers, remote peer workers, and subagents, while one runs, waits for a person, is stale, failed
+ * with nobody dealing with it, or a worker's jobs run, and while a spend limit holds reports back. Finished work rides
+ * along as one line until cleared.
  */
-export function TeamBar() {
-    const { sessions, conversationId, teamOpen, view } = store.state;
-    const workers = (sessions ?? []).filter(
-        (session) => session.linkedFrom?.id === conversationId && !session.archived,
-    );
-    const cleared = readMarks(CLEARED_KEY)[conversationId] ?? 0;
+export function TeamBar({ conversationId: propId, view: propView, surface, onOpenPeer } = {}) {
+    const { sessions, teamOpen, peersData } = store.state;
+    const conversationId = propId ?? store.state.conversationId;
+    const view = propView ?? store.state.view;
+    const openKey = surface === "pip" ? `pip:${conversationId}` : conversationId;
+    const relayOn = peersRelayActive(store.state);
+    const rawPeerWorkers = relayOn && Array.isArray(view?.peerWorkers) ? view.peerWorkers : [];
+    const lastPeerRefreshRef = useRef(0);
+
+    const peerRefreshSig = (() => {
+        if (!relayOn || rawPeerWorkers.length === 0) {
+            return "";
+        }
+
+        const groups = Array.isArray(peersData?.groups) ? peersData.groups : [];
+        const fetchedAt = peersData?.fetchedAt ?? 0;
+        const parts = [];
+
+        for (const pw of rawPeerWorkers) {
+            if (
+                pw.archived === true ||
+                pw.linkState === "unlinked" ||
+                pw.linkState === "rejected"
+            ) {
+                continue;
+            }
+
+            if (!peersData?.loaded) {
+                if (!peersData?.loading) {
+                    parts.push(`${pw.address}:init`);
+                }
+
+                continue;
+            }
+
+            const group = groups.find(
+                (each) => each.linkId === pw.linkId && each.peerId === pw.peerId,
+            );
+            const missingLive =
+                !group ||
+                (group.ok === true &&
+                    !group.truncated &&
+                    !(group.sessions ?? []).some(
+                        (each) =>
+                            each.id === pw.remoteSessionId &&
+                            each.linkId === pw.linkId &&
+                            each.peerId === pw.peerId,
+                    ));
+
+            if (missingLive || (pw.controlledRunActive && (pw.updatedAt ?? 0) > fetchedAt)) {
+                parts.push(`${pw.address}:${pw.updatedAt ?? 0}:${pw.controlledRunActive ? 1 : 0}`);
+            }
+        }
+
+        return parts.join("|");
+    })();
+
+    useEffect(() => {
+        if (!peerRefreshSig) {
+            return;
+        }
+
+        const nowMs = Date.now();
+
+        if (nowMs - lastPeerRefreshRef.current < 2000) {
+            return;
+        }
+
+        lastPeerRefreshRef.current = nowMs;
+        void refreshPeerSessions({ force: true });
+    }, [peerRefreshSig]);
+
+    const workers =
+        conversationId != null
+            ? (sessions ?? []).filter(
+                  (session) => session.linkedFrom?.id === conversationId && !session.archived,
+              )
+            : [];
+    const cleared = conversationId != null ? (readMarks(CLEARED_KEY)[conversationId] ?? 0) : 0;
+    const dismissedMarks = rawPeerWorkers.length > 0 ? readPeerDismissedMarks() : {};
     const now = Date.now();
+    const peerItems = rawPeerWorkers
+        .map((pw) => peerWorkerItem(pw, peersData, conversationId, dismissedMarks))
+        .filter((item) => item !== null);
     const items = [
         ...workers.map((session) => workerItem(session, undefined)),
-        ...(view.subagents ?? []).map(subagentItem),
+        ...peerItems,
+        ...(view?.subagents ?? []).map(subagentItem),
     ];
-    const teamSpend = workers.reduce((sum, session) => sum + (session.spend ?? 0), 0);
+    const teamSpend =
+        workers.reduce((sum, session) => sum + (session.spend ?? 0), 0) +
+        peerItems.reduce((sum, item) => sum + item.spendUsd, 0);
     // Newest first in each state: at work by when it started, the rest by when they changed (an idle worker has no run).
     const when = (item) => (LIVE.has(item.state) ? (item.started ?? item.changed) : item.changed);
     const rows = items
@@ -951,11 +1591,12 @@ export function TeamBar() {
     const finished = items.filter(
         (item) =>
             !listed(item) &&
+            item.state !== "stale" &&
             item.agent?.hidden !== true &&
             item.changed > cleared &&
             now - fromServer(item.changed) < ENDED_MS,
     );
-    const held = view.subagentsHeld ?? view.linkedReportsHeld;
+    const held = view?.subagentsHeld ?? view?.linkedReportsHeld;
 
     if (rows.length === 0 && !held) {
         return null;
@@ -966,7 +1607,9 @@ export function TeamBar() {
         finished=${finished}
         held=${held}
         teamSpend=${teamSpend}
-        open=${teamOpen === conversationId}
+        open=${teamOpen === openKey}
+        openKey=${openKey}
+        onOpenPeer=${onOpenPeer}
         onClear=${() => {
             writeMark(
                 CLEARED_KEY,

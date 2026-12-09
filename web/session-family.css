@@ -192,6 +192,35 @@
 }
 .team-bar .agent-head {
     flex-wrap: nowrap;
+    align-items: center;
+    min-width: 0;
+}
+.team-peer-host {
+    flex: none;
+    max-width: 9rem;
+    padding: 1px 6px;
+    border: 1px solid var(--hair);
+    border-radius: 999px;
+    background: var(--surface-2, var(--bg));
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.3;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+@media (max-width: 699px) {
+    .team-peer-host {
+        max-width: 7rem;
+    }
+}
+.team-bar .agent-open {
+    min-height: max(2.75rem, 40px);
+}
+.team-bar .agent-open:disabled,
+.team-fin-row:disabled {
+    cursor: default;
+    opacity: 0.78;
 }
 .team-bar .agent-when {
     flex: none;
@@ -216,6 +245,10 @@
     background: transparent;
     box-shadow: inset 0 0 0 1px var(--muted);
 }
+.agents-dot.stale {
+    background: transparent;
+    box-shadow: inset 0 0 0 1.5px var(--warn);
+}
 .team-row {
     flex-direction: column;
     align-items: stretch;
@@ -235,6 +268,10 @@
     color: var(--err);
 }
 .team-row.waiting .agent-when {
+    color: var(--warn);
+}
+.team-row.stale .agent-mark,
+.team-row.stale .agent-when {
     color: var(--warn);
 }
 .team-step {
@@ -474,7 +511,7 @@
     align-items: center;
     gap: 0.6rem;
     width: 100%;
-    min-height: 2.5rem;
+    min-height: max(2.5rem, 40px);
     padding: 0 0.75rem 0 0.6rem;
     border-bottom: 1px solid var(--hair);
     text-align: left;
@@ -507,4 +544,18 @@
     flex: none;
     color: var(--muted);
     font: 12px var(--mono);
+}
+.pip-work-bar {
+    flex: none;
+    min-width: 0;
+    padding: 0 10px;
+}
+.pip-work-bar:empty {
+    display: none;
+}
+.pip-work-bar .agents-bar {
+    margin-bottom: 4px;
+}
+.pip-work-bar .agents-list {
+    max-height: min(28vh, 13rem);
 }

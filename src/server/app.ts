@@ -929,6 +929,7 @@ export class PocketApp {
     #unsubscribeRunEnds: (() => void) | undefined;
     #unsubscribeApprovals: (() => void) | undefined;
     #unsubscribeBrowsers: (() => void) | undefined;
+    #unsubscribeOwnerChange: (() => void) | undefined;
     #lockFile: string;
     #releaseLock: (() => void) | undefined;
     #db: NodeSqliteDatabase | undefined;
@@ -1036,6 +1037,9 @@ export class PocketApp {
                 : {}),
         });
         this.config = new ConfigStore(options.dataDir);
+        this.#unsubscribeOwnerChange = this.config.onOwnerChange(() =>
+            this.refreshPeerWorkerViews(true),
+        );
         this.managedStorage = new ManagedStorage(options.dataDir);
         this.canonicalDataDir = this.managedStorage.canonicalDataDir;
         this.peerQueueTask = createPeerQueueTask(this);
@@ -4005,6 +4009,7 @@ export class PocketApp {
         const panel: Client = {
             id: tab.id,
             user: tab.user,
+            admittedTokenHash: tab.admittedTokenHash ?? tab.user.tokenHash,
             connection: tab.connection,
             conversationId: id,
             get visible() {
@@ -7570,9 +7575,28 @@ export class PocketApp {
             probeTimeoutMs: this.#peerClientTimeouts?.probeTimeoutMs,
             listTimeoutMs: this.#peerClientTimeouts?.listTimeoutMs,
             relayLimits: this.#peerRelayLimits,
+            onLinkStateChange: () => this.refreshPeerWorkerViews(),
         });
 
         return this.#peerClient;
+    }
+
+    /**
+     * Re-schedule open rooms whose `view.peerWorkers` projection may have changed (e.g. after Peers
+     * is toggled on/off, an outgoing link changes state, or an inbound status report lands).
+     * When `allRooms` is false (default), only rooms currently holding peer workers are scheduled.
+     */
+    refreshPeerWorkerViews(allRooms = false): void {
+        for (const pending of this.#rooms.values()) {
+            void pending.then(
+                (room) => {
+                    if (allRooms || Object.keys(room.peerWorkers).length > 0) {
+                        room.schedule();
+                    }
+                },
+                () => {},
+            );
+        }
     }
 
     /** Non-secret owner-facing summary of Peers state; never writes to disk. */
@@ -8360,6 +8384,7 @@ export class PocketApp {
         this.#peerExternalServeDiscovery.invalidate();
         this.#pinPeerFolderBindingsIfPossible();
         void this.#refreshClients((user) => user.role === "owner");
+        this.refreshPeerWorkerViews(true);
 
         return identity;
     }
@@ -8704,6 +8729,7 @@ export class PocketApp {
             this.peerAgentRead.clear();
             this.#peers?.disable();
             void this.#refreshClients((user) => user.role === "owner");
+            this.refreshPeerWorkerViews(true);
         }
     }
 
@@ -8822,6 +8848,7 @@ export class PocketApp {
             this.#peerRunOutcomes = undefined;
             this.#peerReportSender?.handleLifecycleEvent(event);
             this.#disposePeerReports();
+            this.refreshPeerWorkerViews(true);
             void this.#trackPeerLifecycleOp(async () => {
                 if (this.peersEnabled || this.#peers?.generation !== event.generation) {
                     return;
@@ -8850,6 +8877,7 @@ export class PocketApp {
             this.#peerRunOutcomes?.abortAllPollers();
             this.#peerReportSender?.handleLifecycleEvent(event);
             this.#disposePeerReports();
+            this.refreshPeerWorkerViews(true);
             void this.#trackPeerLifecycleOp(async () => {
                 if (
                     this.#peers?.generation !== event.generation ||
@@ -8927,6 +8955,7 @@ export class PocketApp {
 
         if (event.kind === "outgoing.revoked" || event.kind === "outgoing.expired") {
             this.#peerReportsInbox?.purgeLink(event.linkId);
+            this.refreshPeerWorkerViews();
         }
     }
 
@@ -9034,6 +9063,7 @@ export class PocketApp {
             this.#unsetComponents?.();
             this.#unsubscribeApprovals?.();
             this.#unsubscribeBrowsers?.();
+            this.#unsubscribeOwnerChange?.();
             this.guard.close();
             this.localClassifier.close();
             this.#peerEvents?.dispose();

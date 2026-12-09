@@ -105,6 +105,7 @@ export function mergeView(current, data) {
         artifactsEnded: data.artifactsEnded ?? base.artifactsEnded,
         surfaces: mergeSurfaces(base.surfaces, data),
         subagents: data.subagents ?? base.subagents,
+        peerWorkers: data.peerWorkers ?? base.peerWorkers,
         authors: data.authors ?? base.authors,
         linkedPeers: data.linkedPeers ?? base.linkedPeers,
         reactions: data.reactions ?? base.reactions,

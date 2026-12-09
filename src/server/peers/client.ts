@@ -183,6 +183,8 @@ export interface PeerClientOptions {
     readonly probeTimeoutMs?: number;
     readonly listTimeoutMs?: number;
     readonly relayLimits?: PeerRelayLimits;
+    /** Optional non-blocking hook called when an outgoing link's runtime state or pairing changes. */
+    readonly onLinkStateChange?: (linkId: string) => void;
 }
 
 export interface PeerClientCallOptions {
@@ -860,6 +862,7 @@ export class PeerClient {
     readonly #transport: PeerTransport;
     readonly #clock: Clock;
     readonly #hiddenValues: Pick<HiddenValues, "replace"> | undefined;
+    readonly #onLinkStateChange: ((linkId: string) => void) | undefined;
     readonly #actionTimeoutMs: number;
     readonly #probeTimeoutMs: number;
     readonly #listTimeoutMs: number;
@@ -891,6 +894,7 @@ export class PeerClient {
         this.#transport = options.transport;
         this.#clock = options.clock ?? SYSTEM_CLOCK;
         this.#hiddenValues = options.hiddenValues;
+        this.#onLinkStateChange = options.onLinkStateChange;
         this.#actionTimeoutMs = options.actionTimeoutMs ?? PEER_ACTION_TIMEOUT_MS;
         this.#probeTimeoutMs = options.probeTimeoutMs ?? PEER_PROBE_TIMEOUT_MS;
         this.#listTimeoutMs =
@@ -1064,6 +1068,7 @@ export class PeerClient {
                     list: pinnedB.capabilities,
                     fetchedAt: this.#clock.now(),
                 };
+                this.#notifyLinkStateChange(saved.linkId);
 
                 return Object.freeze({
                     link: view,
@@ -1317,6 +1322,7 @@ export class PeerClient {
                 });
 
                 this.#recordHealthy(localPeerId, serviceGeneration, updated);
+                this.#notifyLinkStateChange(updated.linkId);
 
                 if (wasAlreadyProbed) {
                     await this.#refreshCapabilitiesAfterProbe({
@@ -1558,6 +1564,7 @@ export class PeerClient {
         }
 
         this.#purgeLinkPartitions(linkId);
+        this.#notifyLinkStateChange(linkId);
 
         const { link, signedUnlink } = removed;
 
@@ -5176,12 +5183,26 @@ export class PeerClient {
         }
     }
 
+    #notifyLinkStateChange(linkId: string): void {
+        if (this.#onLinkStateChange === undefined) {
+            return;
+        }
+
+        try {
+            this.#onLinkStateChange(linkId);
+        } catch {
+            // View-refresh hooks must never disrupt peer client state transitions.
+        }
+    }
+
     #recordHealthy(
         localPeerId: PeerId,
         serviceGeneration: number,
         link: Pick<StoredOutgoingLink, "linkId" | "peerId" | "endpointGeneration" | "endpoint">,
     ): void {
+        const hadPartition = this.#getPartition(localPeerId, serviceGeneration, link) !== undefined;
         const part = this.#getOrCreatePartition(localPeerId, serviceGeneration, link);
+        const changed = !hadPartition || part.health !== "ready" || part.backoffUntil !== null;
 
         part.lastReachableAt = this.#clock.now();
         part.health = "ready";
@@ -5189,6 +5210,10 @@ export class PeerClient {
         part.backoffUntil = null;
         part.rateLimitUntil = null;
         part.lastError = null;
+
+        if (changed) {
+            this.#notifyLinkStateChange(link.linkId);
+        }
     }
 
     #recordRateLimited(
@@ -5849,10 +5874,16 @@ export class PeerClient {
         code: PeerProtocolErrorCode,
         message: string,
     ): void {
+        const hadPartition = this.#getPartition(localPeerId, serviceGeneration, link) !== undefined;
         const part = this.#getOrCreatePartition(localPeerId, serviceGeneration, link);
+        const changed = !hadPartition || part.health !== "offline";
 
         part.health = "offline";
         part.lastError = Object.freeze({ code, message, at: this.#clock.now() });
+
+        if (changed) {
+            this.#notifyLinkStateChange(link.linkId);
+        }
     }
 
     #recordRejected(
@@ -5863,7 +5894,9 @@ export class PeerClient {
         message: string,
         remoteStatus?: number,
     ): void {
+        const hadPartition = this.#getPartition(localPeerId, serviceGeneration, link) !== undefined;
         const part = this.#getOrCreatePartition(localPeerId, serviceGeneration, link);
+        const changed = !hadPartition || part.health !== "rejected";
 
         part.health = "rejected";
         part.folders = undefined;
@@ -5874,6 +5907,10 @@ export class PeerClient {
             at: this.#clock.now(),
             ...(remoteStatus === undefined ? {} : { remoteStatus }),
         });
+
+        if (changed) {
+            this.#notifyLinkStateChange(link.linkId);
+        }
     }
 
     #recordDefect(
@@ -5883,8 +5920,10 @@ export class PeerClient {
         code: PeerProtocolErrorCode,
         message: string,
     ): void {
+        const hadPartition = this.#getPartition(localPeerId, serviceGeneration, link) !== undefined;
         const part = this.#getOrCreatePartition(localPeerId, serviceGeneration, link);
         const now = this.#clock.now();
+        const changed = !hadPartition || part.health !== "degraded" || part.backoffUntil === null;
 
         part.defectCount += 1;
         const delay = Math.min(
@@ -5897,6 +5936,10 @@ export class PeerClient {
         part.folders = undefined;
         part.models = undefined;
         part.lastError = Object.freeze({ code, message, at: now });
+
+        if (changed) {
+            this.#notifyLinkStateChange(link.linkId);
+        }
     }
 
     #invalidateDiscovery(

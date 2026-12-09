@@ -1308,6 +1308,7 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                     peerName: link.peerName,
                     reason: ack.disposition,
                 });
+                app.refreshPeerWorkerViews();
 
                 return sendSignedReportBytes(200, encodePeerReportAck(ack));
             } catch (error) {

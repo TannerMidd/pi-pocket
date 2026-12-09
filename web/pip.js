@@ -31,6 +31,7 @@ import {
     uid,
 } from "./store.js";
 import { spendTap } from "./taps.js";
+import { TeamBar } from "./team-bar.js";
 import { prefs } from "./theme.js";
 import { memoryAvailable, PendingMemories } from "./sheets/memory.js";
 import { itemsOf, says, summarize } from "./turns.js";
@@ -1296,6 +1297,7 @@ export function PipBoardBox({ children }) {
 
     return html`<footer class="composer-wrap pip-board-box" data-part="composer">
         <div class="pip-waiting"><${Waiting} id=${pip?.id} view=${view} busy=${busy} /></div>
+        <${TeamBar} conversationId=${pip?.id} view=${view} />
         <${Composer} id=${pip?.id} busy=${busy} board=${true} />
         ${children}
     </footer>`;
@@ -1513,6 +1515,21 @@ function PipPanel({ leaving, scrim }) {
                 >
                     Review
                 </button>
+            </div>`
+        }
+        ${
+            ready &&
+            html`<div class="pip-work-bar">
+                <${TeamBar}
+                    conversationId=${id}
+                    view=${view}
+                    surface="pip"
+                    onOpenPeer=${() => {
+                        if (NARROW.matches) {
+                            closePip();
+                        }
+                    }}
+                />
             </div>`
         }
         <${Composer} id=${id} busy=${busy} />
