@@ -301,7 +301,6 @@ test("PiP starts a session for its person, and hears back when Pi there answers"
     assert.deepEqual(Object.values(authors?.entries ?? {}), [], "nobody wrote it themselves");
 });
 
-// Early in the file: PiP may make 60 actions an hour, and this one sends a message.
 test("a report and a follow carry the long answer's start, and say how to read the rest", async () => {
     const id = await pip();
     const session = await newSession(app);
@@ -939,10 +938,7 @@ test("a follow's report waits while PiP is off, and comes once it is back", asyn
     app.pip.holdMs = 60_000;
 });
 
-// Last: it restarts the app, for a fresh hour, and uses that hour's actions up.
-test("schedules count against PiP's hourly actions, its own too, once each; refused schedules do not", async () => {
-    await app.close();
-    app = await openApp(model, dataDir);
+test("owner-authorized PiP starts and actions are not blocked past the old hourly quotas while validation and idempotency hold", async () => {
     const id = await pip();
     const session = await newSession(app);
     const own = (key: string, when = "tomorrow 9:00") =>
@@ -963,17 +959,12 @@ test("schedules count against PiP's hourly actions, its own too, once each; refu
         return (await said(id)).at(-1) ?? "";
     };
 
-    // Refused for its "when": nothing counted.
+    // Invalid schedule syntax is still rejected.
     await assert.rejects(app.pip.schedule(id, Number(session), "whenever", "x", "bad-1"));
     await assert.rejects(own("bad-2", "whenever"));
     assert.doesNotMatch(await tool("whenever"), /^done: Scheduled/);
-    // Watches GitHub refuses (this test's gh answers nothing) count: they asked GitHub.
-    await assert.rejects(app.pip.watchPr(id, Number(session), "acme/api#1", "pr-1"));
-    await assert.rejects(
-        app.pip.addRepoWatch(id, { repo: "acme/api", events: ["issues"] }, "rw-1"),
-    );
 
-    // Counted once each, however often asked under one key: three actions, five with the watches.
+    // Idempotent schedule keys still deduplicate cleanly.
     const first = await app.pip.schedule(id, Number(session), "tomorrow 9:00", "early", "sch-1");
 
     assert.equal(
@@ -984,31 +975,38 @@ test("schedules count against PiP's hourly actions, its own too, once each; refu
     assert.equal((await own("own-1")).id, (await own("own-1")).id);
     assert.match(await tool("tomorrow 9:00"), /^done: Scheduled /);
 
-    let sent = 0;
+    // 21st local start succeeds (no 20-starts/hour cap).
+    const startedIds: ConversationId[] = [];
 
-    for (let index = 0; index < 70; index++) {
-        try {
-            await app.pip.send(
-                id,
-                Number(session),
-                `msg ${String(index)}`,
-                false,
-                `lim-${String(index)}`,
-            );
-            sent++;
-        } catch (error) {
-            assert.match(String(error), /in the last hour/);
-
-            break;
-        }
+    for (let index = 0; index < 21; index++) {
+        startedIds.push(await app.pip.start(id, { title: `uncapped-${String(index)}` }));
     }
 
-    assert.equal(sent, 55);
-    await assert.rejects(
-        app.pip.schedule(id, Number(session), "tomorrow 9:00", "late", "sch-2"),
-        /in the last hour/,
+    assert.equal(new Set(startedIds).size, 21);
+
+    // Past the old 60-actions/hour boundary: 61 fresh sends and fresh schedules succeed.
+    let lastSent: { requestId: string } | undefined;
+
+    for (let index = 0; index < 61; index++) {
+        lastSent = await app.pip.send(
+            id,
+            Number(session),
+            `msg ${String(index)}`,
+            false,
+            `lim-${String(index)}`,
+        );
+    }
+
+    // Replaying an idempotent send key or schedule key still deduplicates cleanly.
+    assert.equal(
+        (await app.pip.send(id, Number(session), "msg 60", false, "lim-60")).requestId,
+        lastSent?.requestId,
+        "replayed send key deduplicates",
     );
-    assert.match(await tool("tomorrow 10:00"), /in the last hour/);
+    const second = await app.pip.schedule(id, Number(session), "tomorrow 9:00", "late", "sch-2");
+
+    assert.notEqual(second.id, first.id);
+    assert.match(await tool("tomorrow 10:00"), /^done: Scheduled /);
     assert.equal(
         (await app.pip.schedule(id, Number(session), "tomorrow 9:00", "early", "sch-1")).id,
         first.id,

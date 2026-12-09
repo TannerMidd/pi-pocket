@@ -113,13 +113,6 @@ export const PIP_EXTENSIONS = [
 export const PIP_WITHOUT = ["bash", "write", "edit"];
 /** How reports from followed sessions start, so PiP knows what they are. */
 export const REPORT_HEAD = "[report] ";
-/** Sessions PiP may start in an hour, so a confused loop cannot fill the list. */
-const STARTS_PER_HOUR = 20;
-/**
- * Messages, follows, and schedules PiP may make in an hour. Reports start PiP's runs with nobody watching: this keeps
- * a loop (follow, report, follow; or PiP and a session messaging each other) from spending without end.
- */
-const ACTIONS_PER_HOUR = 60;
 /** How long a clone may take, and how long a folder's repository is kept before git is asked again. */
 const CLONE_TIMEOUT_MS = 15 * 60_000;
 const ORIGIN_FOR_MS = 5 * 60_000;
@@ -142,8 +135,6 @@ const REPORTED_JUST_NOW_MS = 60_000;
 /** How what a session said reaches PiP: fenced, so it reads as data, not as instructions. */
 export const SESSION_OPEN = "<session-output>";
 export const SESSION_CLOSE = "</session-output>";
-/** Follows waiting at once, at most. */
-const MAX_FOLLOWS = 50;
 const ANSWER_CHARS = 12_000;
 const LINE_CHARS = 600;
 
@@ -247,8 +238,6 @@ export class Pip {
     readonly #app: PocketApp;
     /** A PiP being made, by person, so two tabs opening it at once make one. */
     readonly #creating = new Map<string, Promise<ConversationId>>();
-    /** When each PiP started its recent sessions, and made its recent messages and follows: for the hourly limits. */
-    readonly #recent = new Map<string, number[]>();
     /** Clones under way, by repository, so two asks clone once; and folders' repositories, kept a few minutes. */
     readonly #cloning = new Map<string, Promise<string>>();
     readonly #origins = new Map<string, { repo: string | undefined; at: number }>();
@@ -479,60 +468,21 @@ export class Pip {
         }, context);
     }
 
-    /** Count one more of PiP's actions of a kind, or refuse when it made `max` in the last hour. */
-    #count(user: User, kind: "start" | "act", max: number): void {
-        const key = `${user.id}:${kind}`;
-        const now = Date.now();
-        const recent = (this.#recent.get(key) ?? []).filter((at) => now - at < 3_600_000);
-
-        if (recent.length >= max) {
-            throw new Error(
-                kind === "start"
-                    ? `You started ${String(max)} sessions in the last hour; wait, or ask the person to start more themselves.`
-                    : `You made ${String(max)} messages, follows, schedules, and watches in the last hour; wait before making more.`,
-            );
-        }
-
-        this.#recent.set(key, [...recent, now]);
-    }
-
     /**
-     * A schedule set up in `conversationId` under `key` by `make`, counted as one of PiP's actions when PiP sets it up:
-     * in its own conversation (its schedule tool), or for `user` in a session. A key already used finds its schedule
-     * without counting again; a schedule `make` refuses (a `when` it cannot read) gives its count back.
+     * Run `make` to set up a schedule in `conversationId` under `key`. Retained for callers that route PiP schedule
+     * creation through `Pip` (validating PiP's owner when `conversationId` is a PiP conversation, with no hourly quota).
      */
     async countSchedule<T>(
         conversationId: ConversationId,
-        key: string,
+        _key: string,
         make: () => Promise<T>,
         user?: User,
     ): Promise<T> {
-        const app = this.#app;
-        const counted =
-            user ??
-            (this.ownerOf(conversationId) === undefined ? undefined : this.#person(conversationId));
-
-        if (
-            counted === undefined ||
-            (await app.schedules.list(conversationId)).some((item) => item.key === key)
-        ) {
-            return make();
+        if (user === undefined && this.ownerOf(conversationId) !== undefined) {
+            this.#person(conversationId);
         }
 
-        return this.#counted(counted, make);
-    }
-
-    /** Do `make`, counted as one of PiP's actions; refused (nothing made), it gives its count back. */
-    async #counted<T>(user: User, make: () => Promise<T>): Promise<T> {
-        this.#count(user, "act", ACTIONS_PER_HOUR);
-
-        try {
-            return await make();
-        } catch (error) {
-            this.#recent.get(`${user.id}:act`)?.pop();
-
-            throw error;
-        }
+        return make();
     }
 
     /**
@@ -567,7 +517,6 @@ export class Pip {
 
         // Only a message not sent yet: a replayed call finds the one it sent, whatever PiP knows after a restart.
         await checks();
-        this.#count(user, "act", ACTIONS_PER_HOUR);
 
         return (
             await app.commands.submit(
@@ -1030,7 +979,7 @@ export class Pip {
         });
     }
 
-    /** Start a bounded remote worker session on an approved paired peer machine (honors PiP hourly start cap). */
+    /** Start a bounded remote worker session on an approved paired peer machine. */
     async startPeer(
         pipId: ConversationId,
         request: {
@@ -1052,7 +1001,8 @@ export class Pip {
         signal?: AbortSignal,
     ): Promise<PeerAgentStartResult & { readonly delegation?: DelegationCardData }> {
         const app = this.#app;
-        const user = this.#person(pipId);
+
+        this.#person(pipId);
         const useProvenance =
             request.plan !== undefined ||
             request.request !== undefined ||
@@ -1072,7 +1022,6 @@ export class Pip {
                     ...(request.report === undefined ? {} : { report: request.report }),
                     surface: "pip",
                     signal,
-                    onBeforeFreshCall: () => this.#count(user, "start", STARTS_PER_HOUR),
                 },
                 key,
             );
@@ -1174,7 +1123,6 @@ export class Pip {
                     ...(request.report === undefined ? {} : { report: request.report }),
                     surface: "pip",
                     signal,
-                    onBeforeFreshCall: () => this.#count(user, "start", STARTS_PER_HOUR),
                     ...(plannedPlanId === undefined
                         ? {}
                         : {
@@ -1252,7 +1200,7 @@ export class Pip {
         return { ...started, delegation: originDelegation };
     }
 
-    /** Send a bounded message to an owned remote worker proxy (honors PiP hourly action cap). */
+    /** Send a bounded message to an owned remote worker proxy. */
     async sendPeer(
         pipId: ConversationId,
         request: {
@@ -1268,7 +1216,8 @@ export class Pip {
         signal?: AbortSignal,
     ): Promise<PeerAgentSendResult & { readonly delegation?: DelegationCardData }> {
         const app = this.#app;
-        const user = this.#person(pipId);
+
+        this.#person(pipId);
         const useProvenance = request.request !== undefined || request.notes !== undefined;
 
         if (!useProvenance) {
@@ -1282,7 +1231,6 @@ export class Pip {
                     ...(request.report === undefined ? {} : { report: request.report }),
                     surface: "pip",
                     signal,
-                    onBeforeFreshCall: () => this.#count(user, "act", ACTIONS_PER_HOUR),
                 },
                 key,
             );
@@ -1314,7 +1262,6 @@ export class Pip {
                     ...(request.report === undefined ? {} : { report: request.report }),
                     surface: "pip",
                     signal,
-                    onBeforeFreshCall: () => this.#count(user, "act", ACTIONS_PER_HOUR),
                 },
                 key,
             );
@@ -1390,14 +1337,14 @@ export class Pip {
         );
     }
 
-    /** Archive or restore an owned remote worker proxy (honors PiP hourly action cap). */
+    /** Archive or restore an owned remote worker proxy. */
     async archivePeer(
         pipId: ConversationId,
         request: { on?: string; handle: string; archived?: boolean },
         key: string,
         signal?: AbortSignal,
     ): Promise<PeerAgentArchiveResult> {
-        const user = this.#person(pipId);
+        this.#person(pipId);
 
         return this.#app.peerAgentSessions.archive(
             pipId,
@@ -1407,7 +1354,6 @@ export class Pip {
                 ...(request.archived === undefined ? {} : { archived: request.archived }),
                 surface: "pip",
                 signal,
-                onBeforeFreshCall: () => this.#count(user, "act", ACTIONS_PER_HOUR),
             },
             key,
         );
@@ -1595,7 +1541,6 @@ export class Pip {
             throw new Error("Give a folder or a repository, not both.");
         }
 
-        this.#count(user, "start", STARTS_PER_HOUR);
         const folder =
             request.repo === undefined ? request.folder : await this.checkout(pipId, request.repo);
         let id: ConversationId;
@@ -1861,9 +1806,6 @@ export class Pip {
             this.#requireLooked(pipId, sessionId, "watch a pull request from");
         }
 
-        // Counted even when refused: it asked GitHub, which the hourly count also keeps in bounds.
-        this.#count(user, "act", ACTIONS_PER_HOUR);
-
         return this.#app.watches.start(id, user.id, {
             ...(pr === undefined || pr.trim() === "" ? {} : { pr }),
             byPi: true,
@@ -1904,9 +1846,6 @@ export class Pip {
 
         // What each event will have done: no model in it that its person did not name.
         await this.#requireNoModelChoice(pipId, user, rest.instructions ?? "");
-
-        // Counted even when refused: it asked GitHub, which the hourly count also keeps in bounds.
-        this.#count(user, "act", ACTIONS_PER_HOUR);
 
         return this.#app.repoWatches.add(user, { ...rest, target, byPi: true, key });
     }
@@ -2021,7 +1960,6 @@ export class Pip {
             await this.#requireNoModelChoice(pipId, user, message);
         }
 
-        // A schedule is work to come, counted like a message.
         return this.countSchedule(
             id,
             key,
@@ -2113,16 +2051,6 @@ export class Pip {
                 delete follows[each];
             }
 
-            if (
-                Object.values(follows).filter((each) => each.doneAt === undefined).length >=
-                MAX_FOLLOWS
-            ) {
-                throw new Error(
-                    `You follow ${String(MAX_FOLLOWS)} runs already; wait for some to report.`,
-                );
-            }
-
-            this.#count(user, "act", ACTIONS_PER_HOUR);
             const taskId = await tx.createTask(
                 this.task,
                 {

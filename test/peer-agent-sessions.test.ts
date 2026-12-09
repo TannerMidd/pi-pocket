@@ -10,7 +10,7 @@
 // - B-side untrusted `<peer-agent-message>` framing & defanging, one-hop `peerOrigin` across forks, worker delegation/approval/link blocks,
 //   B human Lancet Guard separation, `allowAgents` narrowing, and agent-vs-person receipt role binding.
 // - Plan mode controls, controlled-run Stop exception, and status drift (drift to idle revokes plan-mode stop; B local archive/removal).
-// - PiP hourly start cap enforcement and replay non-double-charging.
+// - No PiP hourly start cap past 20 starts, safe replay deduplication, and explicit peer B ceiling enforcement.
 // - Ambiguous post-commit timeout + real A & B server restarts reusing the exact persisted `operationKey` and `proxyAddress` safely once, plus key-conflict rejection.
 import { cleanUp, home, root, scriptedModel, until, work } from "./helpers.ts";
 import assert from "node:assert/strict";
@@ -1528,7 +1528,7 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
         }
     });
 
-    test("ambiguous post-commit timeout + A/B restart receipt reuse, safe idempotency, agent-vs-person key conflict, and PiP hourly start cap", async () => {
+    test("ambiguous post-commit timeout + A/B restart receipt reuse, safe idempotency, agent-vs-person key conflict, and uncapped PiP starts with peer B ceiling enforcement", async () => {
         const bag: ResourceBag = { servers: [], apps: [], cleanups: [] };
 
         try {
@@ -1745,7 +1745,8 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
                     err instanceof PeerProtocolError && err.code === "OPERATION_KEY_CONFLICT",
             );
 
-            // 7. PiP hourly start cap honored on remote starts (and replays do NOT double-charge!).
+            // 7. No PiP hourly start cap on remote starts, replays still deduplicate without network calls,
+            //    and peer B's explicit ceiling is still enforced when configured.
             const ownerA2 = ownerOf(appA2);
             const pipA = await appA2.pip.ensure(ownerA2);
 
@@ -1753,10 +1754,9 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
                 model: { provider: "faux", modelId: "faux-1" },
             });
 
-            // Raise B's link start rate and running-session caps so A's PiP cap (20/hour) is the brake!
-            // Fill 19 local PiP starts on A, then 1 remote start (20th) succeeds, replay succeeds, and 21st remote start is refused!
+            // 19 local PiP starts on A + 20th remote start + replay + 21st fresh remote start all succeed!
             for (let i = 0; i < 19; i += 1) {
-                await appA2.pip.start(pipA, { title: `Local Cap ${i}` });
+                await appA2.pip.start(pipA, { title: `Local Start ${i}` });
             }
 
             const twentieth = await appA2.pip.startPeer(
@@ -1765,30 +1765,53 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
                     on: "Restart Box",
                     folder: "Workspace",
                     title: "PiP 20th Start",
-                    message: "within cap",
+                    message: "twentieth start",
                 },
                 "pip-cap:20",
             );
 
             assert.equal(isPeerWorkerAddress(twentieth.address), true);
 
-            // Replay of the 20th start MUST succeed (not double-charged against the hourly cap!).
+            // Replay of the 20th start MUST return the cached proxy without double-starting or network calls.
+            spy2.reset();
             const twentiethReplay = await appA2.pip.startPeer(
                 pipA,
                 {
                     on: "Restart Box",
                     folder: "Workspace",
                     title: "PiP 20th Start",
-                    message: "within cap",
+                    message: "twentieth start",
                 },
                 "pip-cap:20",
             );
 
             assert.equal(twentiethReplay.address, twentieth.address);
             assert.equal(twentiethReplay.replayed, true);
+            assert.equal(spy2.calls.length, 0);
 
-            // 21st fresh start MUST be refused by PiP's hourly cap BEFORE any network call!
-            spy2.reset();
+            // 21st fresh start MUST succeed (no PiP hourly cap refusal!).
+            const twentyFirst = await appA2.pip.startPeer(
+                pipA,
+                {
+                    on: "Restart Box",
+                    folder: "Workspace",
+                    title: "PiP 21st Start",
+                    message: "past old pip cap",
+                },
+                "pip-cap:21",
+            );
+
+            assert.equal(isPeerWorkerAddress(twentyFirst.address), true);
+            assert.notEqual(twentyFirst.address, twentieth.address);
+            assert.equal(twentyFirst.replayed, false);
+
+            // Explicit destination ceiling on peer B is still enforced when B sets a limit (3 starts already made on B).
+            const currentIncomingB = appB2.peerService()!.getIncomingLink(linkB.linkId)!;
+
+            await appB2.narrowIncomingPeerLink(linkB.linkId, {
+                ...currentIncomingB.ceiling,
+                maxStartsPerHour: 3,
+            });
             await assert.rejects(
                 () =>
                     appA2.pip.startPeer(
@@ -1796,21 +1819,20 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
                         {
                             on: "Restart Box",
                             folder: "Workspace",
-                            title: "PiP 21st Start",
-                            message: "over cap",
+                            title: "PiP 22nd Start",
+                            message: "over peer B ceiling",
                         },
-                        "pip-cap:21",
+                        "pip-cap:22",
                     ),
-                /too many sessions|hour|cap/i,
+                (err: unknown) => err instanceof PeerProtocolError && err.code === "RATE_LIMITED",
             );
-            assert.equal(spy2.calls.length, 0);
 
-            // Verify B never had any unused extra sessions from failed starts or replays.
+            // Verify B created exactly 3 remote sessions (1st + 20th + 21st) and never created extras from replays or B ceiling refusals.
             const finalBSessions = Object.keys(
                 (await appB2.harness.snapshot(SessionsDoc, context))?.items ?? {},
             ).length;
 
-            assert.equal(finalBSessions, sessionsBeforeOnB + 2);
+            assert.equal(finalBSessions, sessionsBeforeOnB + 3);
             assert.equal(
                 formatPeerOperationKey(clock.now(), "sanity-check-id-01").length > 0,
                 true,
