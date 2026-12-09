@@ -2,7 +2,7 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest patch: [0.33.2](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.33.2).** Set an optional per-model auto-compaction threshold from the context meter, and download the viewed artifact version from its Share menu.
+**Latest patch: [0.33.3](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.33.3).** Upgrades the Pi runtime to 1.9.0 with minimal mid-conversation prompt updates, updated model catalogs, and MCP and codemode fixes.
 
 ## The week
 

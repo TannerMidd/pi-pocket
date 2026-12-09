@@ -22,6 +22,8 @@ Since 0.31.0 (Pi 1.7), Pi Durable tags tool parks (`{ kind: "sleep" | "wait", â€
 
 Since 0.33.0 (Pi 1.8), an `ExecutionEnv` must have `flushDir(path, context)`: it puts the names in a folder on disk, and fails with `not_directory` when the path is not a folder. A workspace provider with an environment of its own must add it, or TypeScript refuses the environment. Pi Pocket does not call it. Pi Durable refuses a document kind or a task kind with a lone surrogate or NUL, a document key that is empty or has NUL, and a request ID that is empty or has a lone surrogate or NUL. It changes a lone surrogate in a document key to U+FFFD.
 
+Since 0.33.3 (Pi 1.9), Pi Durable sends only changed prompt sections and tool declarations mid-conversation (newly activated sections append until the next baseline instead of re-emitting all sections to restore order), reserves only `pi.generation`, `pi.tool`, and `pi.compaction` against hook task starts, and migrates `pi.live` documents from version 3 to 4 (adding `from` to retry records). `ProviderModelConfig` adds optional `rank`, `label`, `samplingParamsByThinkingLevel`, and `compat`, and `@earendil-works/pi-codemode/discovery` and `isMcpInputSchemaDeclarable` (`@earendil-works/pi-mcp`) are available.
+
 ## `pocketApi`
 
 A module can export `pocketApi`: the server module, the browser module, or both.
