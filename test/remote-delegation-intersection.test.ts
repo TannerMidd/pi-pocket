@@ -580,7 +580,7 @@ describe("Combined Remote Machines + Delegation intersections", () => {
             }, "remote worker 1 settles in DelegationDoc");
             await until(() => !nodeA.app.isBusy(leadId), "lead idle after remote worker reports");
 
-            // 3. Propose a 2-slot remote plan (`slot-a` -> `slot-b`) on Build Box / repo.
+            // 3. Propose a 2-slot remote plan (`slot-a` -> `slot-b`) on Build Box / repo with explicit confirmation.
             const proposeRes = await driverA.invoke(
                 nodeA.app,
                 leadId,
@@ -589,6 +589,7 @@ describe("Combined Remote Machines + Delegation intersections", () => {
                     name: "delegation",
                     arguments: {
                         action: "propose",
+                        confirm: true,
                         summary: "Two-stage remote Build Box run",
                         slots: [
                             {
@@ -879,7 +880,8 @@ describe("Combined Remote Machines + Delegation intersections", () => {
                 "cancelled plan slot must never call B",
             );
 
-            // 7. Single retry boundary after remote failure: 1st run fails -> 1 retry succeeds -> 2nd retry blocked.
+            // 7. Unlimited unchanged retries after remote failure on owner-authorized formal plan
+            //    (activates immediately without routine confirmation): 1st run fails -> 1st retry fails -> 2nd retry succeeds.
             const retryPlanRes = await driverA.invoke(
                 nodeA.app,
                 leadId,
@@ -915,15 +917,7 @@ describe("Combined Remote Machines + Delegation intersections", () => {
                 (p) => p.summary === "Retry boundary remote plan",
             )!;
 
-            const approveRetry = await apiJson(
-                nodeA.origin,
-                nodeA.ownerToken,
-                "POST",
-                `/api/c/${String(leadId)}/delegation-plans/${encodeURIComponent(retryPlan.id)}/decide`,
-                { decision: "approve", planHash: retryPlan.planHash },
-            );
-
-            assert.equal(approveRetry.status, 200);
+            assert.equal(retryPlan.status, "approved");
             bShouldFailNext = true;
             const firstTry = await driverA.invoke(
                 nodeA.app,
@@ -948,7 +942,7 @@ describe("Combined Remote Machines + Delegation intersections", () => {
                 return snap?.plans?.[retryPlan.id]?.slots[0]?.status === "failed";
             }, "retry-slot settles failed");
 
-            // Single allowed retry succeeds and settles finished.
+            // First retry also fails -> retries === 1.
             bShouldFailNext = true;
             const secondTry = await driverA.invoke(
                 nodeA.app,
@@ -963,7 +957,7 @@ describe("Combined Remote Machines + Delegation intersections", () => {
                         slot: "retry-slot",
                     },
                 },
-                "Allowed single retry",
+                "First retry (will fail)",
             );
 
             assert.equal(secondTry.isError, false, secondTry.text);
@@ -972,9 +966,9 @@ describe("Combined Remote Machines + Delegation intersections", () => {
                 const slot = snap?.plans?.[retryPlan.id]?.slots[0];
 
                 return slot?.status === "failed" && (slot.retries ?? 0) === 1;
-            }, "retry-slot settles failed after single retry");
+            }, "retry-slot settles failed after first retry");
 
-            // Second retry is refused (bounded retry limit = 1).
+            // Second retry succeeds (no artificial per-slot retry cap) -> retries === 2 and settles finished.
             spy.clear();
             const thirdTry = await driverA.invoke(
                 nodeA.app,
@@ -989,12 +983,17 @@ describe("Combined Remote Machines + Delegation intersections", () => {
                         slot: "retry-slot",
                     },
                 },
-                "Disallowed second retry",
+                "Second retry (succeeds)",
             );
 
-            assert.equal(thirdTry.isError, true);
-            assert.match(thirdTry.text, /single allowed retry/i);
-            assert.equal(spy.requests.filter((r) => r.path === "/peer/v1/sessions").length, 0);
+            assert.equal(thirdTry.isError, false, thirdTry.text);
+            await until(async () => {
+                const snap = await nodeA.app.harness.snapshot(DelegationDoc, leadId, context);
+                const slot = snap?.plans?.[retryPlan.id]?.slots[0];
+
+                return slot?.status === "finished" && (slot.retries ?? 0) === 2;
+            }, "retry-slot settles finished after second retry");
+            assert.equal(spy.requests.filter((r) => r.path === "/peer/v1/sessions").length, 1);
         } finally {
             releaseAllRemoteHolds();
             await nodeA.close();
@@ -1194,6 +1193,7 @@ describe("Combined Remote Machines + Delegation intersections", () => {
                     name: "delegation",
                     arguments: {
                         action: "propose",
+                        confirm: true,
                         summary: "Plan before link revocation",
                         slots: [
                             {
@@ -1550,6 +1550,7 @@ describe("Combined Remote Machines + Delegation intersections", () => {
                             name: "delegation",
                             arguments: {
                                 action: "propose",
+                                confirm: true,
                                 summary: "Owner SSH plan",
                                 slots: [
                                     {

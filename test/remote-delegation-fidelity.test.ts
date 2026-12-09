@@ -1220,6 +1220,7 @@ describe("Remote delegation receiver fidelity and trust fence", () => {
                 const teamProp = await nodeA.app.delegation.proposePlan(leadId, {
                     callKey: "prop-team-cancel",
                     requestedBy: me.id,
+                    requireConfirmation: true,
                     summary: "Team cancelled pending retry plan",
                     slots: [
                         {
@@ -1344,6 +1345,7 @@ describe("Remote delegation receiver fidelity and trust fence", () => {
                 const pipProp = await nodeA.app.delegation.proposePlan(pipId, {
                     callKey: "prop-pip-cancel",
                     requestedBy: me.id,
+                    requireConfirmation: true,
                     summary: "PiP cancelled pending retry plan",
                     slots: [
                         {
@@ -1420,6 +1422,7 @@ describe("Remote delegation receiver fidelity and trust fence", () => {
                 const expProp = await nodeA.app.delegation.proposePlan(leadId, {
                     callKey: "prop-team-expire",
                     requestedBy: me.id,
+                    requireConfirmation: true,
                     summary: "Team expired pending retry plan",
                     slots: [
                         {
@@ -1494,6 +1497,7 @@ describe("Remote delegation receiver fidelity and trust fence", () => {
                 const activeProp = await nodeA.app.delegation.proposePlan(leadId, {
                     callKey: "prop-team-active",
                     requestedBy: me.id,
+                    requireConfirmation: true,
                     summary: "Active retry then completed replay",
                     slots: [
                         {

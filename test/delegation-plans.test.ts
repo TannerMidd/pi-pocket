@@ -28,7 +28,6 @@ import {
     initialRequestRefsState,
     markAssistantTurnEnded,
     markHandoffSettled,
-    MAX_IDENTICAL_SLOTS,
     MAX_PLANS,
     MAX_PLAN_SLOT_NOTES,
     MAX_PLAN_TITLE,
@@ -254,7 +253,7 @@ function makeFakeRelayConnector(
 
 // ─── Pure Step 2 unit tests (incident replay + Fable v2 probes P1..P7, N1..N10) ───────────
 
-test("Step 2 incident replay: 6-audit broadcast refused, duplicate warning >= 2, and correction preserved", () => {
+test("Step 2 incident replay: identical briefs warn without blocking, owner plans activate immediately, confirm preserves pending, and correction preserved", () => {
     const w = makeWorld();
 
     w.say(
@@ -267,29 +266,25 @@ test("Step 2 incident replay: 6-audit broadcast refused, duplicate warning >= 2,
     );
     w.say("Tanner", "owner", "Actually fix anything trivial with tests too.", { by: "u-owner" });
 
-    // > MAX_IDENTICAL_SLOTS (4) identical slots -> duplicate_broadcast (400).
-    assert.throws(
-        () =>
-            proposePlan(w.refs, w.delegation, {
-                summary: "Run 6 identical full-codebase audits.",
-                slots: Array.from({ length: MAX_IDENTICAL_SLOTS + 2 }, (_, i) => ({
-                    slot: `audit-${String(i + 1)}`,
-                    target: "team" as const,
-                    title: `Audit pass ${String(i + 1)}`,
-                    request: ["m1", "m2"],
-                    notes: "Audit everything.",
-                })),
-                requestedBy: "u-owner",
-                readEntryText: w.readEntryText,
-                now: w.now(),
-            }),
-        (err: unknown) =>
-            err instanceof DelegationError &&
-            err.code === "duplicate_broadcast" &&
-            err.status === 400,
-    );
+    // 6 identical slots (> old limit of 4) -> succeeds with informational duplicateWarning and activates immediately for owner.
+    const sixDup = proposePlan(w.refs, w.delegation, {
+        summary: "Run 6 identical full-codebase audits.",
+        slots: Array.from({ length: 6 }, (_, i) => ({
+            slot: `audit-${String(i + 1)}`,
+            target: "team" as const,
+            title: `Audit pass ${String(i + 1)}`,
+            request: ["m1", "m2"],
+            notes: "Audit everything.",
+        })),
+        requestedBy: "u-owner",
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
 
-    // 2 identical slots (<= 4) -> allowed with duplicateWarning.
+    assert.equal(sixDup.plan.status, "approved");
+    assert.match(sixDup.plan.duplicateWarning ?? "", /6 slots/);
+
+    // 2 identical slots with requireConfirmation: true -> pending with duplicateWarning and full corrections preserved.
     const dup = proposePlan(w.refs, w.delegation, {
         summary: "Run two independent audits.",
         slots: [
@@ -309,6 +304,7 @@ test("Step 2 incident replay: 6-audit broadcast refused, duplicate warning >= 2,
             },
         ],
         requestedBy: "u-owner",
+        requireConfirmation: true,
         readEntryText: w.readEntryText,
         now: w.now(),
     });
@@ -603,6 +599,7 @@ test("Step 2 probes P6, N1, N3-N7, N8, N9, N10: dependsOn stages, 1 retry, cance
             },
         ],
         requestedBy: "u-alex",
+        requireConfirmation: true,
         readEntryText: w.readEntryText,
         now: w.now(),
     });
@@ -693,22 +690,20 @@ test("Step 2 probes P6, N1, N3-N7, N8, N9, N10: dependsOn stages, 1 retry, cance
     bindHandoffWorker(w.delegation, "call-build-retry-1", "w-build-2");
     markHandoffSettled(w.delegation, "w-build-2", "stopped", w.now());
 
-    // 2nd retry refused (slot_retry_exhausted).
-    assert.throws(
-        () =>
-            preparePlannedHandoff(w.refs, w.delegation, {
-                callKey: "call-build-retry-2",
-                planId: proposed.plan.id,
-                slot: "build",
-                target: "team",
-                readEntryText: w.readEntryText,
-                now: w.now(),
-            }),
-        (err: unknown) =>
-            err instanceof DelegationError &&
-            err.code === "slot_retry_exhausted" &&
-            err.status === 409,
-    );
+    // 2nd retry also succeeds (no artificial per-slot retry cap; retries counter increments).
+    const buildRetry2 = preparePlannedHandoff(w.refs, w.delegation, {
+        callKey: "call-build-retry-2",
+        planId: proposed.plan.id,
+        slot: "build",
+        target: "team",
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.equal(buildRetry2.replayed, false);
+    assert.equal(w.delegation.plans?.[proposed.plan.id]?.slots[0]?.retries, 2);
+    bindHandoffWorker(w.delegation, "call-build-retry-2", "w-build-3");
+    markHandoffSettled(w.delegation, "w-build-3", "finished", w.now());
 
     // Fresh plan for stage-2 <stage-handoff> + cancel approved + terminal note pruning.
     const stagePlan = proposePlan(w.refs, w.delegation, {
@@ -739,6 +734,7 @@ test("Step 2 probes P6, N1, N3-N7, N8, N9, N10: dependsOn stages, 1 retry, cance
             },
         ],
         requestedBy: "u-alex",
+        requireConfirmation: true,
         readEntryText: w.readEntryText,
         now: w.now(),
     });
@@ -869,6 +865,7 @@ test("Step 2 probes P6, N1, N3-N7, N8, N9, N10: dependsOn stages, 1 retry, cance
             },
         ],
         requestedBy: "u-alex",
+        requireConfirmation: true,
         readEntryText: w.readEntryText,
         now: w.now(),
     });
@@ -910,6 +907,7 @@ test("Step 2 probes P6, N1, N3-N7, N8, N9, N10: dependsOn stages, 1 retry, cance
             },
         ],
         requestedBy: "u-alex",
+        requireConfirmation: true,
         readEntryText: w.readEntryText,
         now: w.now(),
     });
@@ -945,6 +943,7 @@ test("Step 2 probe P7: long-plan relay delivery (Discord, Telegram, Slack/Matrix
             },
         ],
         requestedBy: "u-alex",
+        requireConfirmation: true,
         readEntryText: w.readEntryText,
         now: w.now(),
     });
@@ -1050,6 +1049,7 @@ test("Step 2 probe P7: long-plan relay delivery (Discord, Telegram, Slack/Matrix
             },
         ],
         requestedBy: "u-alex",
+        requireConfirmation: true,
         readEntryText: w.readEntryText,
         now: w.now(),
     });
@@ -1292,7 +1292,7 @@ test("Step 2 integration: full web plan lifecycle, HTTP API, Room SSE, restart/r
         await app.setExtensionSettings(me, "delegation", { confirmNotes: false });
         assert.equal(app.delegation.confirmNotesEnabled(), false);
 
-        // 3) Agent proposes a 2-stage plan via the `delegation` tool.
+        // 3) Agent proposes a 2-stage plan via the `delegation` tool with deliberate confirmation.
         script.pendingAction = {
             when: "Run the two-stage plan.",
             calls: [
@@ -1300,6 +1300,7 @@ test("Step 2 integration: full web plan lifecycle, HTTP API, Room SSE, restart/r
                     name: "delegation",
                     args: {
                         action: "propose",
+                        confirm: true,
                         summary: "Backend and frontend in parallel, then integration review.",
                         slots: [
                             {
@@ -1496,6 +1497,7 @@ test("Step 2 integration: full web plan lifecycle, HTTP API, Room SSE, restart/r
                 },
             ],
             requestedBy: owner(app).id,
+            requireConfirmation: true,
         });
 
         await app.commands.submit(lead, owner(app), { text: "Yes.", requestId: reqId() });
@@ -1542,6 +1544,7 @@ test("Step 2 integration: full web plan lifecycle, HTTP API, Room SSE, restart/r
                 },
             ],
             requestedBy: owner(app).id,
+            requireConfirmation: true,
         });
 
         await app.commands.submit(lead, owner(app), {
@@ -1595,6 +1598,7 @@ test("Step 2 integration: full web plan lifecycle, HTTP API, Room SSE, restart/r
                 },
             ],
             requestedBy: owner(app).id,
+            requireConfirmation: true,
         });
 
         await app.delegation.decidePlanFromWeb(pipId, owner(app), pipPlan.plan.id, {
@@ -2014,6 +2018,7 @@ test(
                     },
                 ],
                 requestedBy: me.id,
+                requireConfirmation: true,
             });
 
             await app.delegation.decidePlanFromWeb(lead, me, plan.id, {
@@ -2189,6 +2194,7 @@ test("Step 2 integration: simulated Discord, Telegram, and Slack relay plan deli
                     },
                 ],
                 requestedBy: me.id,
+                requireConfirmation: true,
             });
             const dcPrepared = await app.delegation.preparePlanForRelay(lead, pDc.id, {
                 supportsFiles: true,
@@ -2253,6 +2259,7 @@ test("Step 2 integration: simulated Discord, Telegram, and Slack relay plan deli
                     },
                 ],
                 requestedBy: me.id,
+                requireConfirmation: true,
             });
             const dcPrepared2 = await app.delegation.preparePlanForRelay(lead, pDc2.id, {
                 supportsFiles: true,
@@ -2313,6 +2320,7 @@ test("Step 2 integration: simulated Discord, Telegram, and Slack relay plan deli
                     },
                 ],
                 requestedBy: me.id,
+                requireConfirmation: true,
             });
             const tgPrepared = await app.delegation.preparePlanForRelay(lead, pTg.id, {
                 supportsFiles: true,
@@ -2374,6 +2382,7 @@ test("Step 2 integration: simulated Discord, Telegram, and Slack relay plan deli
                     },
                 ],
                 requestedBy: me.id,
+                requireConfirmation: true,
             });
             const slPrepared = await app.delegation.preparePlanForRelay(lead, pSl.id, {
                 supportsFiles: false,
@@ -2525,6 +2534,7 @@ test(
                     },
                 ],
                 requestedBy: me.id,
+                requireConfirmation: true,
             });
 
             assert.equal(teamPlan.plan.slots[0]!.folder, subA);
@@ -2624,6 +2634,7 @@ test(
                     },
                 ],
                 requestedBy: me.id,
+                requireConfirmation: true,
             });
 
             assert.equal(agyPlan.plan.slots[0]!.folder, realpathSync(subA));
@@ -2713,6 +2724,7 @@ test(
                     },
                 ],
                 requestedBy: me.id,
+                requireConfirmation: true,
             });
 
             await app.delegation.decidePlanFromWeb(pipId, me, pipPlan.plan.id, {
@@ -2820,6 +2832,7 @@ test("Astra Step 2 #2-#6: pinned refs survive >200 refs, retry handoff bound, MA
                 },
             ],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
 
         await app.delegation.decidePlanFromWeb(lead, me, p1.id, {
@@ -2950,7 +2963,8 @@ test("Astra Step 2 #2-#6: pinned refs survive >200 refs, retry handoff bound, MA
 
         assert.equal(stage2Retry.stageHandoff, "Exact stage-1 summary");
 
-        // 4) At MAX_PLANS = 32 active approved plans (with p1 running w-stage2-2), 33rd proposal is refused and p1 stays intact!
+        // 4) Beyond MAX_PLANS = 32 active approved plans (with firstActive running w-cap-1),
+        //    33rd proposal succeeds without evicting running plans!
         const lead2 = await newSession(app);
 
         await app.commands.submit(lead2, me, {
@@ -2965,11 +2979,7 @@ test("Astra Step 2 #2-#6: pinned refs survive >200 refs, retry handoff bound, MA
             requestedBy: me.id,
         });
 
-        await app.delegation.decidePlanFromWeb(lead2, me, firstActive.id, {
-            decision: "approve",
-            planHash: firstActive.planHash,
-        });
-        await until(() => !app.isBusy(lead2), "firstActive approved");
+        assert.equal(firstActive.status, "approved");
         await app.delegation.preparePlannedHandoff(lead2, {
             callKey: "cap-run-1",
             planId: firstActive.id,
@@ -2985,31 +2995,23 @@ test("Astra Step 2 #2-#6: pinned refs survive >200 refs, retry handoff bound, MA
                 requestedBy: me.id,
             });
 
-            await app.delegation.decidePlanFromWeb(lead2, me, extra.id, {
-                decision: "approve",
-                planHash: extra.planHash,
-            });
-            await until(() => !app.isBusy(lead2), `extra plan ${String(i)} approved`);
+            assert.equal(extra.status, "approved");
         }
 
-        await assert.rejects(
-            () =>
-                app.delegation.proposePlan(lead2, {
-                    summary: "Plan 33 overflow",
-                    slots: [{ slot: "s", target: "team", title: "S", request: ["m1"] }],
-                    requestedBy: me.id,
-                }),
-            (err: unknown) =>
-                err instanceof DelegationError &&
-                err.code === "plan_capacity_exceeded" &&
-                err.status === 409,
-        );
+        const { plan: plan33 } = await app.delegation.proposePlan(lead2, {
+            summary: "Plan 33 active",
+            slots: [{ slot: "s", target: "team", title: "S", request: ["m1"] }],
+            requestedBy: me.id,
+        });
+
+        assert.equal(plan33.status, "approved");
 
         const capStatus = await app.delegation.status(lead2);
 
+        assert.equal(capStatus.plans.length, MAX_PLANS + 1);
         assert.ok(
             capStatus.plans.some((p) => p.id === firstActive.id),
-            "running plan must never be deleted at capacity",
+            "running plan must never be evicted when exceeding MAX_PLANS active plans",
         );
 
         // 5) Durable expiry persists `expired` on rejected approval AND clears waitingForPerson/isSettledIdle immediately past deadline!
@@ -3025,6 +3027,7 @@ test("Astra Step 2 #2-#6: pinned refs survive >200 refs, retry handoff bound, MA
             summary: "Expiring plan.",
             slots: [{ slot: "s", target: "team", title: "S", request: ["m1"] }],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
 
         assert.equal(app.waitingForPerson(expLead), true);
@@ -3054,6 +3057,7 @@ test("Astra Step 2 #2-#6: pinned refs survive >200 refs, retry handoff bound, MA
             summary: "Auto-expiring plan.",
             slots: [{ slot: "s", target: "team", title: "S", request: ["m1"] }],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
 
         clock += PLAN_TTL_MS + 10_000;
@@ -3187,6 +3191,7 @@ test(
                     },
                 ],
                 requestedBy: meAfter.id,
+                requireConfirmation: true,
             });
 
             await app.delegation.decidePlanFromWeb(lead, meAfter, cancelPlan.id, {
@@ -3241,6 +3246,7 @@ test(
                     },
                 ],
                 requestedBy: meAfter.id,
+                requireConfirmation: true,
             });
 
             await app.delegation.decidePlanFromWeb(lead, meAfter, truncPlan.id, {
@@ -3451,12 +3457,14 @@ test("Astra Step 2 #8, #9 & source checks: webhook edit attribution, standing re
             summary: "First plan.",
             slots: [{ slot: "s1", target: "team", title: "Slot 1", request: ["m1"] }],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
         const propB = await app.delegation.proposePlan(idemSession, {
             callKey: "task-1:call-propose",
             summary: "Duplicate replay.",
             slots: [{ slot: "s1", target: "team", title: "Slot 1", request: ["m1"] }],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
 
         assert.equal(propB.plan.id, propA.plan.id);
@@ -3478,6 +3486,7 @@ test("Astra Step 2 #8, #9 & source checks: webhook edit attribution, standing re
             summary: "Second plan.",
             slots: [{ slot: "s2", target: "team", title: "Slot 2", request: ["m1"] }],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
 
         await app.commands.submit(idemSession, me, {
@@ -3585,6 +3594,7 @@ test("Astra Step 2 follow-up: evicted plan proposal callKey fails closed without
         summary: "Original plan p1.",
         slots: [{ slot: "s1", target: "team", title: "Slot 1", request: [m1] }],
         requestedBy: "user-tanner",
+        requireConfirmation: true,
         visibleRefs,
         readEntryText: w.readEntryText,
         now: T0 + 1_000,
@@ -3607,6 +3617,7 @@ test("Astra Step 2 follow-up: evicted plan proposal callKey fails closed without
             summary: `Cancelled plan p${String(i)}.`,
             slots: [{ slot: "s1", target: "team", title: `Slot ${String(i)}`, request: [m1] }],
             requestedBy: "user-tanner",
+            requireConfirmation: true,
             visibleRefs,
             readEntryText: w.readEntryText,
             now: T0 + i * 10_000,
@@ -3628,6 +3639,7 @@ test("Astra Step 2 follow-up: evicted plan proposal callKey fails closed without
         summary: "Current pending plan p33.",
         slots: [{ slot: "s33", target: "team", title: "Slot 33", request: [m1] }],
         requestedBy: "user-tanner",
+        requireConfirmation: true,
         visibleRefs,
         readEntryText: w.readEntryText,
         now: T0 + 400_000,
@@ -3646,6 +3658,7 @@ test("Astra Step 2 follow-up: evicted plan proposal callKey fails closed without
                 summary: "Delayed replay of p1.",
                 slots: [{ slot: "s1", target: "team", title: "Slot 1", request: [m1] }],
                 requestedBy: "user-tanner",
+                requireConfirmation: true,
                 visibleRefs,
                 readEntryText: w.readEntryText,
                 now: T0 + 410_000,
@@ -3664,6 +3677,7 @@ test("Astra Step 2 follow-up: evicted plan proposal callKey fails closed without
         summary: "Fresh legitimate plan p34.",
         slots: [{ slot: "s34", target: "team", title: "Slot 34", request: [m1] }],
         requestedBy: "user-tanner",
+        requireConfirmation: true,
         visibleRefs,
         readEntryText: w.readEntryText,
         now: T0 + 420_000,
@@ -3683,6 +3697,7 @@ test("Astra Step 2 follow-up: evicted plan proposal callKey fails closed without
         summary: "Trigger retired-key floor overflow.",
         slots: [{ slot: "s35", target: "team", title: "Slot 35", request: [m1] }],
         requestedBy: "user-tanner",
+        requireConfirmation: true,
         visibleRefs,
         readEntryText: w.readEntryText,
         now: T0 + 430_000,
@@ -3698,6 +3713,7 @@ test("Astra Step 2 follow-up: evicted plan proposal callKey fails closed without
                 summary: "Floor-evicted replay.",
                 slots: [{ slot: "s", target: "team", title: "S", request: [m1] }],
                 requestedBy: "user-tanner",
+                requireConfirmation: true,
                 visibleRefs,
                 readEntryText: w.readEntryText,
                 now: T0 + 440_000,
@@ -3716,6 +3732,7 @@ test("Astra Step 2 follow-up: evicted plan proposal callKey fails closed without
         summary: "Trigger opaque retired-key overflow.",
         slots: [{ slot: "s36", target: "team", title: "Slot 36", request: [m1] }],
         requestedBy: "user-tanner",
+        requireConfirmation: true,
         visibleRefs,
         readEntryText: w.readEntryText,
         now: T0 + 450_000,
@@ -3783,6 +3800,7 @@ test("Astra Step 2 follow-up: web card, relay, and typed decisions commit atomic
             summary: "Card submit-failure recovery plan.",
             slots: [{ slot: "s1", target: "team", title: "Slot 1", request: ["m1"] }],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
 
         let injectedSubmitFailures = 0;
@@ -3887,6 +3905,7 @@ test("Astra Step 2 follow-up: web card, relay, and typed decisions commit atomic
             summary: "Card tx-admit failure recovery plan.",
             slots: [{ slot: "s2", target: "team", title: "Slot 2", request: ["m1"] }],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
 
         const replayCardRes = await fetch(
@@ -4039,6 +4058,7 @@ test("Astra Step 2 follow-up: web card, relay, and typed decisions commit atomic
             summary: "Relay atomic recovery plan.",
             slots: [{ slot: "s3", target: "team", title: "Slot 3", request: ["m1"] }],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
 
         await app.delegation.confirmPlanRelay(lead, p3.id, {
@@ -4121,6 +4141,7 @@ test("Astra Step 2 follow-up: web card, relay, and typed decisions commit atomic
             summary: "Typed atomic recovery plan.",
             slots: [{ slot: "s4", target: "team", title: "Slot 4", request: ["m1"] }],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
         const relayReplay = await app.delegation.decidePlanFromRelay(lead, {
             connector: "dc-atomic",
@@ -4222,6 +4243,7 @@ test("Astra Step 2 follow-up: web card, relay, and typed decisions commit atomic
             summary: "Later pending plan p5.",
             slots: [{ slot: "s5", target: "team", title: "Slot 5", request: ["m1"] }],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
         const typedReplay = await app.commands.submit(lead, me, {
             text: "yes",
@@ -4341,6 +4363,7 @@ test("Greptile P1 #1: Team and PiP planned starts re-check plan eligibility insi
             summary: "Team cancel during inPlace prep.",
             slots: [{ slot: "worker-a", target: "team", title: "Worker A", request: ["m1"] }],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
 
         await app.delegation.decidePlanFromWeb(lead, me, pTeamPrep.id, {
@@ -4398,6 +4421,7 @@ test("Greptile P1 #1: Team and PiP planned starts re-check plan eligibility insi
             summary: "Team cancel before first admission.",
             slots: [{ slot: "worker-b", target: "team", title: "Worker B", request: ["m1"] }],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
 
         await app.delegation.decidePlanFromWeb(lead, me, pTeamAdmit.id, {
@@ -4490,6 +4514,7 @@ test("Greptile P1 #1: Team and PiP planned starts re-check plan eligibility insi
             summary: "PiP cancel during start prep.",
             slots: [{ slot: "pip-a", target: "session", title: "PiP A", request: ["m1"] }],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
 
         await app.delegation.decidePlanFromWeb(pipId, me, pPipPrep.id, {
@@ -4554,6 +4579,7 @@ test("Greptile P1 #1: Team and PiP planned starts re-check plan eligibility insi
             summary: "PiP cancel before first admission.",
             slots: [{ slot: "pip-b", target: "session", title: "PiP B", request: ["m1"] }],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
 
         await app.delegation.decidePlanFromWeb(pipId, me, pPipAdmit.id, {
@@ -4602,6 +4628,7 @@ test("Greptile P1 #1: Team and PiP planned starts re-check plan eligibility insi
             summary: "PiP expiry before first admission.",
             slots: [{ slot: "pip-c", target: "session", title: "PiP C", request: ["m1"] }],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
 
         await app.delegation.decidePlanFromWeb(pipId, me, pPipExp.id, {
@@ -4669,6 +4696,7 @@ test("Greptile P1 #2: reply-bound relay cancel works on approved plans without r
             { slot: "b", target: "team", title: "Slot B", request: [m1], dependsOn: ["a"] },
         ],
         requestedBy: "user-tanner",
+        requireConfirmation: true,
         visibleRefs: new Set([m1]),
         readEntryText: w.readEntryText,
         now: T0 + 1_000,
@@ -4830,6 +4858,7 @@ test("Greptile P1 #2: reply-bound relay cancel works on approved plans without r
                     },
                 ],
                 requestedBy: me.id,
+                requireConfirmation: true,
             });
 
             await app.delegation.confirmPlanRelay(lead, plan.id, {
@@ -4994,6 +5023,7 @@ test("Greptile P1 #3: binding an already-finished Team or PiP worker settles imm
                 },
             ],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
 
         await app.delegation.decidePlanFromWeb(lead, me, teamPlan.id, {
@@ -5086,6 +5116,7 @@ test("Greptile P1 #3: binding an already-finished Team or PiP worker settles imm
                 },
             ],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
 
         await app.delegation.decidePlanFromWeb(pipId, me, pipPlan.id, {
@@ -5539,6 +5570,198 @@ test("Concurrent delegation end-to-end: split assignment, independent requests, 
         }, "all concurrent workers settle finished");
     } finally {
         releaseAll();
+        await app.close();
+        rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("Formal owner plans activate immediately via delegation tool while confirm, request:[], confirmNotes, and guest stay pending", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "pi-pocket-owner-formal-plans-"));
+    let pendingCall: { name: string; args: Record<string, unknown> } | undefined;
+    const toolReplies: string[] = [];
+    const model = scriptedModel(async (request) => {
+        const { role, text } = lastText(request);
+
+        if (role === "toolResult") {
+            toolReplies.push(text);
+
+            return fauxAssistantMessage([fauxText("tool-ack")]);
+        }
+
+        if (pendingCall !== undefined) {
+            const call = pendingCall;
+
+            pendingCall = undefined;
+
+            return fauxAssistantMessage([fauxToolCall(call.name, call.args as never)], {
+                stopReason: "toolUse",
+            });
+        }
+
+        return fauxAssistantMessage([fauxText("ok")]);
+    });
+    const app = await openApp(model, dir);
+
+    try {
+        const me = owner(app);
+        const guest = app.config.addUser("GuestFormal", "guest").user;
+
+        await app.setExtensionEnabled(me, "agent-teams.ts", true);
+        const lead = await newSession(app);
+
+        await loadTools(app, lead, "team", "delegation");
+
+        // 1) Owner formal plan with 13 slots & dependsOn via tool (no confirm) -> activates immediately!
+        pendingCall = {
+            name: "delegation",
+            args: {
+                action: "propose",
+                summary: "Owner 13-slot staged plan",
+                slots: Array.from({ length: 13 }, (_, i) => ({
+                    slot: `stage-${String(i + 1)}`,
+                    target: "team",
+                    title: `Stage ${String(i + 1)}`,
+                    request: ["m1"],
+                    notes: `Work item ${String(i + 1)}`,
+                    ...(i === 12 ? { dependsOn: ["stage-1"] } : {}),
+                })),
+            },
+        };
+        await app.commands.submit(lead, me, {
+            text: "Run all 13 staged modules.",
+            requestId: reqId("fp"),
+        });
+        await until(() => !app.isBusy(lead), "13-slot proposal finished");
+
+        assert.match(toolReplies.at(-1) ?? "", /status: approved from attached owner request/);
+        const st1 = await app.delegation.status(lead);
+        const autoPlan = st1.plans.find((p) => p.summary === "Owner 13-slot staged plan")!;
+
+        assert.equal(autoPlan.status, "approved");
+        assert.equal(autoPlan.slots.length, 13);
+        assert.equal(app.waitingForPerson(lead), false);
+
+        // Dispatch stage-1 and then dependent stage-13 without any routine approval!
+        await app.linkedSessions.start(
+            lead,
+            { plan: autoPlan.id, slot: "stage-1" },
+            "fp-auto-stage-1",
+        );
+        await until(async () => {
+            const cur = await app.delegation.status(lead);
+
+            return (
+                cur.plans.find((p) => p.id === autoPlan.id)?.slots.find((s) => s.slot === "stage-1")
+                    ?.status === "finished"
+            );
+        }, "auto-approved stage-1 settled");
+
+        await app.linkedSessions.start(
+            lead,
+            { plan: autoPlan.id, slot: "stage-13", handoff: "Stage 1 ready." },
+            "fp-auto-stage-13",
+        );
+        await until(async () => {
+            const cur = await app.delegation.status(lead);
+
+            return (
+                cur.plans
+                    .find((p) => p.id === autoPlan.id)
+                    ?.slots.find((s) => s.slot === "stage-13")?.status === "finished"
+            );
+        }, "auto-approved dependent stage-13 settled");
+
+        // 2) Deliberate confirm: true waits for human confirmation.
+        pendingCall = {
+            name: "delegation",
+            args: {
+                action: "propose",
+                confirm: true,
+                summary: "Deliberate sign-off plan",
+                slots: [
+                    {
+                        slot: "c1",
+                        target: "team",
+                        title: "Confirm slot",
+                        request: ["m1", "m2"],
+                        notes: "Wait for owner sign-off.",
+                    },
+                ],
+            },
+        };
+        await app.commands.submit(lead, me, {
+            text: "Prepare a plan for my sign-off.",
+            requestId: reqId("fp"),
+        });
+        await until(() => !app.isBusy(lead), "confirm:true proposal finished");
+
+        assert.match(toolReplies.at(-1) ?? "", /status: pending/);
+        const stConfirm = await app.delegation.status(lead);
+
+        assert.equal(
+            stConfirm.plans.find((p) => p.summary === "Deliberate sign-off plan")?.status,
+            "pending",
+        );
+
+        // 3) request: [] ALWAYS stays pending even with confirm: false.
+        const emptyPlan = await app.delegation.proposePlan(lead, {
+            summary: "No-request plan",
+            slots: [
+                {
+                    slot: "e1",
+                    target: "team",
+                    title: "Empty req",
+                    request: [],
+                    notes: "Unrequested follow-up.",
+                },
+            ],
+            requestedBy: me.id,
+        });
+
+        assert.equal(emptyPlan.plan.status, "pending");
+
+        // 4) Strict confirmNotes: true with notes ALWAYS stays pending.
+        await app.setExtensionSettings(me, "delegation", { confirmNotes: true });
+        const strictPlan = await app.delegation.proposePlan(lead, {
+            summary: "Strict confirmNotes plan",
+            slots: [
+                {
+                    slot: "sn1",
+                    target: "team",
+                    title: "Strict notes",
+                    request: ["m1"],
+                    notes: "Extra notes under strict mode.",
+                },
+            ],
+            requestedBy: me.id,
+        });
+
+        assert.equal(strictPlan.plan.status, "pending");
+        await app.setExtensionSettings(me, "delegation", { confirmNotes: false });
+
+        // 5) Guest-requested plan ALWAYS stays pending.
+        await app.commands.submit(lead, guest, {
+            text: "Guest asks for a plan.",
+            requestId: reqId("fp-guest"),
+        });
+        await until(() => !app.isBusy(lead), "guest msg settled");
+
+        const guestPlan = await app.delegation.proposePlan(lead, {
+            summary: "Guest requested plan",
+            slots: [
+                {
+                    slot: "g1",
+                    target: "team",
+                    title: "Guest slot",
+                    request: ["m1", "m3"],
+                    notes: "Guest task.",
+                },
+            ],
+            requestedBy: guest.id,
+        });
+
+        assert.equal(guestPlan.plan.status, "pending");
+    } finally {
         await app.close();
         rmSync(dir, { recursive: true, force: true });
     }

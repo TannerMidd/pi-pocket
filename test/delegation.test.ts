@@ -1682,6 +1682,7 @@ test("Astra Step 2 #11 & core lifecycle: truthful relay Markdown labels, mixed c
             },
         ],
         requestedBy: "u-owner",
+        requireConfirmation: true,
         readEntryText: w.readEntryText,
         now: w.now(),
     });
@@ -1821,7 +1822,7 @@ test("Astra Step 2 #11 & core lifecycle: truthful relay Markdown labels, mixed c
     );
     assert.equal(w.delegation.handoffs?.["w-100"]?.status, "running");
 
-    // 3) Retry handoff binding + follow-up wake rollback + capacity refusal at MAX_PLANS.
+    // 3) Retry handoff binding + follow-up wake rollback + active plans never refused at MAX_PLANS.
     const w2 = makeWorld();
 
     w2.say("Tanner", "owner", "Two stage work");
@@ -1834,6 +1835,7 @@ test("Astra Step 2 #11 & core lifecycle: truthful relay Markdown labels, mixed c
             { slot: "b", target: "team", title: "Stage B", request: ["m1"], dependsOn: ["a"] },
         ],
         requestedBy: "u-owner",
+        requireConfirmation: true,
         readEntryText: w2.readEntryText,
         now: w2.now(),
     });
@@ -1936,41 +1938,266 @@ test("Astra Step 2 #11 & core lifecycle: truthful relay Markdown labels, mixed c
     assert.equal(runB2.stageHandoff, "Exact stage A findings");
     assert.ok(runB2.envelope.includes("Exact stage A findings"));
 
-    // Capacity refusal at MAX_PLANS: fill remaining active approved plans, then verify 33rd is refused
-    // and p2 (with running w-b2) is never deleted.
+    // Beyond MAX_PLANS active approved plans: 33rd active plan succeeds without evicting running p2.
     for (let i = 1; i < MAX_PLANS; i++) {
-        const { plan: extra } = proposePlan(w2.refs, w2.delegation, {
+        proposePlan(w2.refs, w2.delegation, {
             summary: `Extra plan ${String(i)}`,
             slots: [{ slot: "x", target: "team", title: "X", request: ["m1"] }],
             requestedBy: "u-owner",
             readEntryText: w2.readEntryText,
             now: w2.now(),
         });
-
-        decidePlan(w2.delegation, {
-            planId: extra.id,
-            decision: "approve",
-            actorId: "u-owner",
-            actorRole: "owner",
-            via: "web",
-            now: w2.now(),
-        });
     }
 
     assert.equal(Object.keys(w2.delegation.plans!).length, MAX_PLANS);
+    const { plan: plan33 } = proposePlan(w2.refs, w2.delegation, {
+        summary: "Active plan 33",
+        slots: [{ slot: "x", target: "team", title: "X", request: ["m1"] }],
+        requestedBy: "u-owner",
+        readEntryText: w2.readEntryText,
+        now: w2.now(),
+    });
+
+    assert.equal(plan33.status, "approved");
+    assert.equal(Object.keys(w2.delegation.plans!).length, MAX_PLANS + 1);
+    assert.ok(w2.delegation.plans![p2.id] !== undefined, "running plan p2 must never be evicted");
+});
+
+test("owner-authorized formal plans: no artificial slot/brief/retry/plan quotas, immediate activation, and preserved confirmation gates", () => {
+    const w = makeWorld();
+
+    w.say("Tanner", "owner", "Coordinate full verification across all modules.");
+    w.say("Guest", "guest", "Also check the readme.", { by: "u-guest" });
+    markAssistantTurnEnded(w.refs);
+
+    // 1) 13 slots in one formal plan (exceeds old MAX_PLAN_SLOTS = 12) activates immediately for owner.
+    const thirteen = proposePlan(w.refs, w.delegation, {
+        summary: "Thirteen-slot owner plan",
+        slots: Array.from({ length: 13 }, (_, i) => ({
+            slot: `slot-${String(i + 1)}`,
+            target: "team" as const,
+            title: `Worker ${String(i + 1)}`,
+            request: ["m1"],
+            notes: `Inspect module ${String(i + 1)}`,
+            ...(i === 12 ? { dependsOn: ["slot-1"] } : {}),
+        })),
+        requestedBy: "u-owner",
+        requesterName: "Tanner",
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.equal(thirteen.plan.status, "approved");
+    assert.equal(thirteen.plan.slots.length, 13);
+    assert.equal(thirteen.plan.decidedBy, "u-owner");
+    assert.equal(thirteen.plan.decidedByName, "Tanner");
+    assert.equal(thirteen.plan.decidedVia, undefined);
+
+    // Dispatch stage 1 and stage 13 (with dependsOn) directly without routine approval.
+    const s1 = preparePlannedHandoff(w.refs, w.delegation, {
+        callKey: "auto-s1",
+        planId: thirteen.plan.id,
+        slot: "slot-1",
+        target: "team",
+        workerId: "w-auto-1",
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.equal(s1.approvedPlan?.planId, thirteen.plan.id);
+    assert.equal(s1.approvedPlan?.via, undefined);
+    markHandoffSettled(w.delegation, "w-auto-1", "finished", w.now());
+
+    // 2) >1 retries after failed/stopped succeed with unchanged stage handoff; altered handoff still refused.
+    const s13Try1 = preparePlannedHandoff(w.refs, w.delegation, {
+        callKey: "auto-s13-1",
+        planId: thirteen.plan.id,
+        slot: "slot-13",
+        target: "team",
+        handoff: "Stage 1 verified core module.",
+        workerId: "w-s13-1",
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.equal(s13Try1.stageHandoff, "Stage 1 verified core module.");
+    markHandoffSettled(w.delegation, "w-s13-1", "failed", w.now());
+
+    const s13Retry1 = preparePlannedHandoff(w.refs, w.delegation, {
+        callKey: "auto-s13-2",
+        planId: thirteen.plan.id,
+        slot: "slot-13",
+        target: "team",
+        workerId: "w-s13-2",
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.equal(s13Retry1.stageHandoff, "Stage 1 verified core module.");
+    assert.equal(w.delegation.plans![thirteen.plan.id]!.slots[12]!.retries, 1);
+    markHandoffSettled(w.delegation, "w-s13-2", "stopped", w.now());
+
+    // Altered stage handoff on 2nd retry is still refused.
     assert.throws(
         () =>
-            proposePlan(w2.refs, w2.delegation, {
-                summary: "Overflow plan 33",
-                slots: [{ slot: "x", target: "team", title: "X", request: ["m1"] }],
-                requestedBy: "u-owner",
-                readEntryText: w2.readEntryText,
-                now: w2.now(),
+            preparePlannedHandoff(w.refs, w.delegation, {
+                callKey: "auto-s13-3-bad",
+                planId: thirteen.plan.id,
+                slot: "slot-13",
+                target: "team",
+                handoff: "Tampered handoff text",
+                readEntryText: w.readEntryText,
+                now: w.now(),
             }),
-        (err: unknown) =>
-            err instanceof DelegationError &&
-            err.code === "plan_capacity_exceeded" &&
-            err.status === 409,
+        (err: unknown) => err instanceof DelegationError && err.code === "retry_handoff_mismatch",
     );
-    assert.ok(w2.delegation.plans![p2.id] !== undefined, "running plan p2 must never be evicted");
+
+    const s13Retry2 = preparePlannedHandoff(w.refs, w.delegation, {
+        callKey: "auto-s13-3",
+        planId: thirteen.plan.id,
+        slot: "slot-13",
+        target: "team",
+        workerId: "w-s13-3",
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.equal(s13Retry2.stageHandoff, "Stage 1 verified core module.");
+    assert.equal(w.delegation.plans![thirteen.plan.id]!.slots[12]!.retries, 2);
+
+    // 3) 5 identical briefs (exceeds old MAX_IDENTICAL_SLOTS = 4) succeed with informational duplicateWarning.
+    const fiveIdentical = proposePlan(w.refs, w.delegation, {
+        summary: "Five parallel identical runs",
+        slots: Array.from({ length: 5 }, (_, i) => ({
+            slot: `dup-${String(i + 1)}`,
+            target: "team" as const,
+            title: `Parallel run ${String(i + 1)}`,
+            request: ["m1"],
+            notes: "Run identical benchmark pass.",
+        })),
+        requestedBy: "u-owner",
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.equal(fiveIdentical.plan.status, "approved");
+    assert.match(fiveIdentical.plan.duplicateWarning ?? "", /5 slots/);
+
+    // 4) Preserved confirmation gates always produce status: "pending":
+    //    a) Deliberate requireConfirmation: true
+    const deliberate = proposePlan(w.refs, w.delegation, {
+        summary: "Deliberate confirmation",
+        slots: [{ slot: "c1", target: "team", title: "C1", request: ["m1"], notes: "Check." }],
+        requestedBy: "u-owner",
+        requireConfirmation: true,
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.equal(deliberate.plan.status, "pending");
+
+    //    b) request: [] ALWAYS pending even when requireConfirmation is false
+    const emptyReq = proposePlan(w.refs, w.delegation, {
+        summary: "No human request",
+        slots: [{ slot: "e1", target: "team", title: "E1", request: [], notes: "Speculative." }],
+        requestedBy: "u-owner",
+        requireConfirmation: false,
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.equal(emptyReq.plan.status, "pending");
+
+    //    c) confirmNotes: true with notes ALWAYS pending even when requireConfirmation is false
+    const strictNotes = proposePlan(w.refs, w.delegation, {
+        summary: "Strict notes gate",
+        slots: [
+            { slot: "n1", target: "team", title: "N1", request: ["m1"], notes: "Extra notes." },
+        ],
+        requestedBy: "u-owner",
+        requireConfirmation: false,
+        confirmNotes: true,
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.equal(strictNotes.plan.status, "pending");
+
+    //    d) Guest requester ALWAYS pending
+    const guestReq = proposePlan(w.refs, w.delegation, {
+        summary: "Guest requested plan",
+        slots: [{ slot: "g1", target: "team", title: "G1", request: ["m1"], notes: "Check." }],
+        requestedBy: "u-guest",
+        requireConfirmation: false,
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.equal(guestReq.plan.status, "pending");
+
+    //    e) Owner requester with guest-only slot ref ALWAYS pending
+    const guestOnlyRef = proposePlan(w.refs, w.delegation, {
+        summary: "Guest-only ref slot",
+        slots: [{ slot: "g2", target: "team", title: "G2", request: ["m2"], notes: "Check." }],
+        requestedBy: "u-owner",
+        requireConfirmation: false,
+        readEntryText: w.readEntryText,
+        now: w.now(),
+    });
+
+    assert.equal(guestOnlyRef.plan.status, "pending");
+
+    // 5) Terminal plans still reclaim at MAX_PLANS while active plans remain protected.
+    const w3 = makeWorld();
+
+    w3.say("Tanner", "owner", "Reclamation check.");
+    markAssistantTurnEnded(w3.refs);
+
+    const { plan: runningAnchor } = proposePlan(w3.refs, w3.delegation, {
+        summary: "Running anchor",
+        slots: [{ slot: "a", target: "team", title: "A", request: ["m1"] }],
+        requestedBy: "u-owner",
+        readEntryText: w3.readEntryText,
+        now: w3.now(),
+    });
+
+    preparePlannedHandoff(w3.refs, w3.delegation, {
+        callKey: "reclaim-anchor",
+        planId: runningAnchor.id,
+        slot: "a",
+        target: "team",
+        workerId: "w-reclaim-anchor",
+        readEntryText: w3.readEntryText,
+        now: w3.now(),
+    });
+
+    const cancelledIds: string[] = [];
+
+    for (let i = 0; i < MAX_PLANS + 3; i++) {
+        const { plan: p } = proposePlan(w3.refs, w3.delegation, {
+            summary: `Cancelled ${String(i)}`,
+            slots: [{ slot: "x", target: "team", title: "X", request: ["m1"] }],
+            requestedBy: "u-owner",
+            readEntryText: w3.readEntryText,
+            now: w3.now(),
+        });
+
+        decidePlan(w3.delegation, {
+            planId: p.id,
+            decision: "cancel",
+            actorId: "u-owner",
+            actorRole: "owner",
+            via: "web",
+            now: w3.now(),
+        });
+        cancelledIds.push(p.id);
+    }
+
+    assert.equal(Object.keys(w3.delegation.plans!).length, MAX_PLANS);
+    assert.ok(w3.delegation.plans![runningAnchor.id] !== undefined, "running anchor never evicted");
+    assert.equal(
+        w3.delegation.plans![cancelledIds[0]!],
+        undefined,
+        "oldest cancelled plan was reclaimed at MAX_PLANS",
+    );
 });

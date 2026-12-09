@@ -70,13 +70,13 @@ export default function createDelegation(host: PocketHost, web: ExtensionWeb) {
     const delegation = defineTool({
         name: "delegation",
         description:
-            "Propose, inspect, or cancel a delegation plan, or list authoritative human message refs ([ref: mN] / lead:mN). Use propose for handoffs with request: [], handoffs with notes when strict confirmation is on, or intentional multi-step coordination.",
+            "Propose, inspect, or cancel a delegation plan, or list authoritative human message refs ([ref: mN] / lead:mN). Propose creates a structured plan: active immediately for owner requests with refs (when confirm is false and strict confirmNotes is off), or pending confirmation for confirm: true, request: [], strict confirmNotes, or guest requests.",
         parameters: obj({
             action: union(
                 [literal("propose"), literal("status"), literal("cancel"), literal("sources")],
                 {
                     description:
-                        "propose: create a pending confirmation plan; status: inspect active handoffs and plans; cancel: cancel a pending or approved plan; sources: list authoritative refs.",
+                        "propose: create a structured plan (active immediately for owner requests with refs unless confirm: true or strict confirmNotes, otherwise pending confirmation); status: inspect active handoffs and plans; cancel: cancel a pending or approved plan; sources: list authoritative refs.",
                 },
             ),
             summary: opt(
@@ -86,7 +86,13 @@ export default function createDelegation(host: PocketHost, web: ExtensionWeb) {
             ),
             slots: opt(
                 arr(slotSchema, {
-                    description: "Ordered worker slots (1-12, required for propose)",
+                    description: "Ordered worker slots (at least 1, required for propose)",
+                }),
+            ),
+            confirm: opt(
+                bool({
+                    description:
+                        "Wait for explicit human confirmation before starting workers (automatically required for request: [], strict confirmNotes, or guest requests)",
                 }),
             ),
             plan: opt(str({ description: "Plan id (e.g. p1) for cancel or filtered status" })),
@@ -192,11 +198,19 @@ export default function createDelegation(host: PocketHost, web: ExtensionWeb) {
                     ...(slot.worktree === true ? { worktree: true } : {}),
                 })),
                 requestedBy,
+                ...(args.confirm === true ? { requireConfirmation: true } : {}),
             });
             const warning =
                 proposed.plan.duplicateWarning === undefined
                     ? ""
                     : `\n${proposed.plan.duplicateWarning}`;
+
+            if (proposed.plan.status === "approved") {
+                return reply(
+                    `Delegation plan ${proposed.plan.id} (${String(proposed.plan.slots.length)} slot(s), status: approved from attached owner request).${warning}\n` +
+                        `Dispatch slots using plan: "${proposed.plan.id}" and each slot name (the owner can cancel unstarted slots at any time).`,
+                );
+            }
 
             return reply(
                 `Proposed delegation plan ${proposed.plan.id} (${String(proposed.plan.slots.length)} slot(s), status: pending).${warning}\n` +

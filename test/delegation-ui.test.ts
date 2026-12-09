@@ -213,6 +213,7 @@ test(
                 },
             ],
             requestedBy: me.id,
+            requireConfirmation: true,
         });
 
         await page.navigate(`${base}/s/${String(lead)}`);

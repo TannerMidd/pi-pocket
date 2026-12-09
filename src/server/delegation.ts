@@ -65,8 +65,6 @@ export const INHERITED_REF_PREFIX = "lead:";
 export const MAX_HANDOFFS = 128;
 export const MAX_PLANS = 32;
 export const MAX_RETIRED_PLAN_CALLS = 1_024;
-export const MAX_PLAN_SLOTS = 12;
-export const MAX_IDENTICAL_SLOTS = 4;
 export const MAX_PLAN_TITLE = 80;
 export const MAX_PLAN_SUMMARY = 400;
 export const MAX_PLAN_SLOT_NOTES = 6_000;
@@ -74,7 +72,6 @@ export const MAX_STAGE_HANDOFF = 2_000;
 export const MAX_RELAY_INLINE_CHARS = 1_800;
 export const MAX_TELEGRAM_COVER_CHARS = 1_000;
 export const PLAN_TTL_MS = 24 * 60 * 60 * 1_000;
-export const MAX_SLOT_RETRIES = 1;
 export const PENDING_WORKER_PREFIX = "pending:";
 export const SLOT_SLUG = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
@@ -2694,6 +2691,14 @@ export type ProposePlanParams = {
     summary: string;
     slots: readonly PlanSlotInput[];
     requestedBy: string;
+    /** When true, always create a `pending` plan for deliberate human sign-off. */
+    requireConfirmation?: boolean;
+    /** When true and any slot has non-empty notes, always create a `pending` plan. */
+    confirmNotes?: boolean;
+    /** When provided by the server, indicates the requester is a live unscoped owner. */
+    requesterCanAutoApprove?: boolean;
+    /** Requester display name used as `decidedByName` when auto-authorized (default `"Owner"`). */
+    requesterName?: string;
     visibleRefs?: ReadonlySet<string>;
     readEntryText: EntryReader;
     currentRoleOf?: RoleResolver;
@@ -2702,9 +2707,12 @@ export type ProposePlanParams = {
 };
 
 /**
- * Validates and creates a new `pending` delegation plan, superseding any earlier `pending` plan.
+ * Validates and creates a new delegation plan, superseding any earlier `pending` plan.
+ * Activates immediately (`approved`) for owner-authorized plans where every slot carries a verified
+ * owner ref (when `requireConfirmation` is not set and strict `confirmNotes` does not apply);
+ * otherwise creates a `pending` plan awaiting explicit human confirmation.
  * Stores zero-copy entry pointers (`pinnedOwnRefs`) and canonical `planHash`, is idempotent by `callKey`,
- * and refuses at `MAX_PLANS` rather than evicting any active or running plan.
+ * and keeps active/running plans intact (`MAX_PLANS` bounds reclamation of terminal plans only).
  */
 export function proposePlan(
     refsState: RequestRefsState,
@@ -2745,14 +2753,6 @@ export function proposePlan(
 
     if (!Array.isArray(params.slots) || params.slots.length === 0) {
         throw new DelegationError("empty_plan", "A delegation plan needs at least one slot.", 400);
-    }
-
-    if (params.slots.length > MAX_PLAN_SLOTS) {
-        throw new DelegationError(
-            "too_many_slots",
-            `A delegation plan can have at most ${String(MAX_PLAN_SLOTS)} slots.`,
-            400,
-        );
     }
 
     const seenSlugs = new Set<string>();
@@ -3038,7 +3038,7 @@ export function proposePlan(
 
     checkAcyclic(builtSlots);
 
-    // Duplicate-broadcast check: warn >= 2 identical slots, refuse > MAX_IDENTICAL_SLOTS (4).
+    // Duplicate-broadcast check: informational, non-blocking warning when >= 2 identical slots.
     const fingerprints = new Map<string, number>();
     let maxIdentical = 0;
 
@@ -3058,14 +3058,6 @@ export function proposePlan(
         }
     }
 
-    if (maxIdentical > MAX_IDENTICAL_SLOTS) {
-        throw new DelegationError(
-            "duplicate_broadcast",
-            `Plan duplicates the same brief across ${String(maxIdentical)} slots (maximum ${String(MAX_IDENTICAL_SLOTS)}). Give each worker a distinct brief or use one capable worker.`,
-            400,
-        );
-    }
-
     const duplicateWarning =
         maxIdentical >= 2
             ? `Note: ${String(maxIdentical)} slots carry the exact same request, notes, and model.`
@@ -3083,38 +3075,30 @@ export function proposePlan(
               )
             : { messages: [], resolvedRefs: [], ownRefs: [], inheritedMessages: [] };
 
-    // Refuse at MAX_PLANS rather than evicting any active or running plan.
-    if (delegationState.plans !== undefined) {
-        const wouldBeReclaimable = (plan: DelegationPlan): boolean => {
-            if (hasRunningWorkerForPlan(delegationState, plan)) {
-                return false;
-            }
-
-            if (isTerminalPlanStatus(plan.status) || plan.status === "pending") {
-                return true;
-            }
-
-            if (plan.status === "approved") {
-                const approvedAt = plan.decidedAt ?? plan.proposedAt;
-
-                return params.now > approvedAt + PLAN_TTL_MS;
-            }
-
-            return false;
-        };
-
-        const activeCount = Object.values(delegationState.plans).filter(
-            (plan) => !wouldBeReclaimable(plan),
-        ).length;
-
-        if (activeCount >= MAX_PLANS) {
-            throw new DelegationError(
-                "plan_capacity_exceeded",
-                `Cannot propose a new plan: ${String(MAX_PLANS)} active delegation plans are already in use. Cancel or wait for an existing plan to complete first.`,
-                409,
-            );
-        }
-    }
+    const hasEmptyRequestSlot = builtSlots.some((slot) => (slot.request?.length ?? 0) === 0);
+    const hasNotesSlot = builtSlots.some((slot) => (slot.notes?.trim() ?? "") !== "");
+    const strictNotesRequired = params.confirmNotes === true && hasNotesSlot;
+    const resolvedByRef = new Map(resolvedAll.messages.map((msg) => [msg.ref, msg]));
+    const everySlotHasOwnerRef = builtSlots.every((slot) =>
+        (slot.request ?? []).some((ref) => resolvedByRef.get(ref)?.role === "owner"),
+    );
+    const requesterIsOwner =
+        params.requesterCanAutoApprove ??
+        (params.currentRoleOf !== undefined
+            ? params.currentRoleOf(params.requestedBy) === "owner"
+            : refsState.items.some(
+                  (item) => item.by === params.requestedBy && item.role === "owner",
+              ));
+    const autoApprove =
+        params.requireConfirmation !== true &&
+        !hasEmptyRequestSlot &&
+        !strictNotesRequired &&
+        requesterIsOwner &&
+        everySlotHasOwnerRef;
+    const cleanRequesterName = params.requesterName?.replace(/\s+/g, " ").trim();
+    const decidedByName = (
+        cleanRequesterName !== undefined && cleanRequesterName !== "" ? cleanRequesterName : "Owner"
+    ).slice(0, 120);
 
     expireStalePlans(delegationState, params.now);
     supersedePendingPlans(delegationState, params.now);
@@ -3128,7 +3112,7 @@ export function proposePlan(
     const plan: DelegationPlan = {
         id: planId,
         ...(params.callKey === undefined ? {} : { callKey: params.callKey }),
-        status: "pending",
+        status: autoApprove ? "approved" : "pending",
         summary,
         requestRefs: resolvedAll.resolvedRefs,
         ...(resolvedAll.ownRefs.length > 0 ? { pinnedOwnRefs: resolvedAll.ownRefs } : {}),
@@ -3143,6 +3127,13 @@ export function proposePlan(
         ...(duplicateWarning === undefined ? {} : { duplicateWarning }),
         proposedAt: params.now,
         expiresAt: params.now + PLAN_TTL_MS,
+        ...(autoApprove
+            ? {
+                  decidedAt: params.now,
+                  decidedBy: params.requestedBy,
+                  decidedByName,
+              }
+            : {}),
     };
 
     if (delegationState.plans === undefined) {
@@ -3328,7 +3319,7 @@ export type PlannedHandoffRequest = {
 /**
  * Prepares and atomically reserves a single slot from an `approved` delegation plan.
  * Enforces post-approval 24h expiry, strict `dependsOn` finished state (including follow-up wakes),
- * approved execution settings (`target`, `folder`, `model`, `worktree`), 1 retry after
+ * approved execution settings (`target`, `folder`, `model`, `worktree`), retries after
  * `failed`/`stopped` with identical approved content and first-dispatch stage handoff, and idempotent replay.
  */
 export function preparePlannedHandoff(
@@ -3539,21 +3530,13 @@ export function preparePlannedHandoff(
         }
     }
 
-    // Check dispatch / retry state: pending -> initial dispatch; failed/stopped -> at most 1 retry.
+    // Check dispatch / retry state: pending -> initial dispatch; failed/stopped -> retry with unchanged stage handoff.
     const isRetry = slot.status === "failed" || slot.status === "stopped";
 
     if (slot.status !== "pending" && !isRetry) {
         throw new DelegationError(
             "slot_already_dispatched",
             `Slot "${slot.slot}" in plan "${plan.id}" is already ${slot.status}.`,
-            409,
-        );
-    }
-
-    if (isRetry && (slot.retries ?? 0) >= MAX_SLOT_RETRIES) {
-        throw new DelegationError(
-            "slot_retry_exhausted",
-            `Slot "${slot.slot}" in plan "${plan.id}" already used its single allowed retry after failing/stopping. Propose a new plan if you need another run.`,
             409,
         );
     }

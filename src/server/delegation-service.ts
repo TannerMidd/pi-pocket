@@ -1633,7 +1633,7 @@ export class Delegation {
         return out;
     }
 
-    /** Proposes a new `pending` Step 2 delegation plan (pinning execution defaults and redacting hidden values). */
+    /** Proposes a new Step 2 delegation plan (pinning execution defaults and redacting hidden values). */
     async proposePlan(
         id: ConversationId,
         request: {
@@ -1641,6 +1641,7 @@ export class Delegation {
             summary: string;
             slots: readonly PlanSlotInput[];
             requestedBy: string;
+            requireConfirmation?: boolean;
         },
     ): Promise<{ plan: DelegationPlan; messages: ResolvedMessage[]; fullMarkdown: string }> {
         await this.reconcileAntigravityHandoffs(id);
@@ -1664,11 +1665,17 @@ export class Delegation {
                 refsDoc,
                 replayPinnedIds,
             );
+            const reqUser = this.#app.config.userById(request.requestedBy);
             const proposed = proposePlan(refsDoc, delegationDoc, {
                 ...(request.callKey === undefined ? {} : { callKey: request.callKey }),
                 summary: safeSummary,
                 slots: safeSlots,
                 requestedBy: request.requestedBy,
+                ...(request.requireConfirmation === true ? { requireConfirmation: true } : {}),
+                confirmNotes: this.confirmNotesEnabled(),
+                requesterCanAutoApprove:
+                    reqUser?.role === "owner" && reqUser.sessions === undefined,
+                ...(reqUser?.name === undefined ? {} : { requesterName: reqUser.name }),
                 visibleRefs,
                 readEntryText: (entryId) => entryTexts.get(entryId),
                 currentRoleOf: (userId) => this.#app.config.userById(userId)?.role,

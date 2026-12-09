@@ -614,11 +614,15 @@ async function approveConcurrentPeerPlan(
         requestedBy: user.id,
     });
 
-    await app.delegation.decidePlanFromWeb(lead, user, plan.id, {
-        decision: "approve",
-        planHash: plan.planHash,
-    });
-    await until(() => !app.isBusy(lead), "lead idle after plan approval");
+    if (plan.status === "pending") {
+        await app.delegation.decidePlanFromWeb(lead, user, plan.id, {
+            decision: "approve",
+            planHash: plan.planHash,
+        });
+        await until(() => !app.isBusy(lead), "lead idle after plan approval");
+    }
+
+    assert.equal(plan.status, "approved");
 
     return plan.id;
 }
