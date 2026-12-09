@@ -21,9 +21,13 @@ import {
     IDLE_HALF_LIFE_MS,
     IDLE_MIN_EXPECTED_SAVINGS,
     idleReturnProbability,
+    isDirectAnthropicUrl,
+    isIdleReplayable,
     type KeeperDeps,
     MAX_CONCURRENT_IDLE_WARMS,
     refreshDelayMs,
+    SUPPORTED_IDLE_WARM_APIS,
+    SUPPORTED_IDLE_WARM_PROVIDERS,
 } from "../src/server/cache-keeper.ts";
 import type { IdleWarmMode, SessionIdleWarmMode } from "../src/server/idle-warm-policy.ts";
 import { LimitGate } from "../src/server/limit-gate.ts";
@@ -34,6 +38,7 @@ const sonnetModel = {
     id: "claude-sonnet-4-6",
     provider: "anthropic",
     api: "anthropic-messages",
+    baseUrl: "https://api.anthropic.com",
     cost: SONNET_COST,
     promptCache: { short: 300, long: 3600 },
 } as unknown as Model<Api>;
@@ -42,6 +47,7 @@ const tieredHaikuModel = {
     id: "claude-haiku-5-5",
     provider: "anthropic",
     api: "anthropic-messages",
+    baseUrl: "https://api.anthropic.com",
     cost: {
         input: 1,
         output: 5,
@@ -184,7 +190,8 @@ function createRig(opts: RigOptions = {}) {
                 ({
                     model: model.id,
                     messages: context.messages,
-                    max_tokens: options?.maxTokens,
+                    max_tokens: options?.maxTokens ?? 1024,
+                    stream: true,
                 } as unknown);
             const payloadPromise = options?.onPayload?.(shaped, model);
 
@@ -651,43 +658,291 @@ test("unsupported eligibility reasons are surfaced clearly and never send a warm
         assert.equal(r.keeper.sessionIdleStatus(1).reason, reason);
     }
 
-    // openai-codex-responses rejected
+    // Positive idle replay contract: direct Anthropic API-key models warm cleanly, while unsupported APIs/providers/proxies fail closed
+    assert.deepEqual([...SUPPORTED_IDLE_WARM_APIS], ["anthropic-messages"]);
+    assert.deepEqual([...SUPPORTED_IDLE_WARM_PROVIDERS], ["anthropic"]);
+    assert.equal(isDirectAnthropicUrl("https://api.anthropic.com"), true);
+    assert.equal(isDirectAnthropicUrl("https://api.anthropic.com/"), true);
+    assert.equal(isDirectAnthropicUrl("https://api.anthropic.com:443/"), true);
+    assert.equal(isDirectAnthropicUrl("http://api.anthropic.com"), false);
+    assert.equal(isDirectAnthropicUrl("https://api.anthropic.com:8443"), false);
+    assert.equal(isDirectAnthropicUrl("https://api.anthropic.com/v1"), false);
+    assert.equal(isDirectAnthropicUrl("https://api.anthropic.com/?x=1"), false);
+    assert.equal(isDirectAnthropicUrl("https://api.anthropic.com/#frag"), false);
+    assert.equal(isDirectAnthropicUrl("https://proxy.example.com"), false);
+    assert.equal(isDirectAnthropicUrl(undefined), false);
+    assert.equal(isIdleReplayable(sonnetModel, { cacheRetention: "short" }), true);
+
     {
+        const seenBaseUrls: (string | undefined)[] = [];
+        const r = createRig({
+            mode: { minutes: 30 },
+            deps: {
+                idleEligibility: (input) => {
+                    seenBaseUrls.push(input.baseUrl);
+
+                    return { eligible: true };
+                },
+            },
+        });
+
+        t.after(r.close);
+        await r.runTurn({ sessionId: "s1" });
+        assert.equal(r.keeper.sessionIdleStatus(1).state, "warming");
+        await r.advance(REFRESH_5M);
+        assert.equal(r.calls.filter((c) => c.isWarm).length, 1);
+        assert.equal(r.keeper.sessionIdleStatus(1).warms, 1);
+        assert.deepEqual(seenBaseUrls, ["https://api.anthropic.com", "https://api.anthropic.com"]);
+    }
+
+    const rejectedModels: { name: string; model: Model<Api>; reason: string }[] = [
+        {
+            name: "custom-chat-api with promptCache and pricing",
+            model: {
+                ...sonnetModel,
+                provider: "custom",
+                api: "custom-chat-api",
+                baseUrl: "https://custom.example.com",
+            } as unknown as Model<Api>,
+            reason: "Idle warming is not supported for this model API",
+        },
+        {
+            name: "openai-responses",
+            model: {
+                ...sonnetModel,
+                provider: "openai",
+                api: "openai-responses",
+                baseUrl: "https://api.openai.com/v1",
+            } as unknown as Model<Api>,
+            reason: "Idle warming is not supported for this model API",
+        },
+        {
+            name: "pi-messages (Radius)",
+            model: {
+                ...sonnetModel,
+                provider: "radius",
+                api: "pi-messages",
+                baseUrl: "https://api.radius.example.com",
+            } as unknown as Model<Api>,
+            reason: "Idle warming is not supported for this model API",
+        },
+        {
+            name: "openai-codex-responses",
+            model: {
+                ...sonnetModel,
+                provider: "openai-codex",
+                api: "openai-codex-responses",
+                baseUrl: "https://chatgpt.com/backend-api",
+            } as unknown as Model<Api>,
+            reason: "Idle warming is not supported for this model API",
+        },
+        {
+            name: "github-copilot on anthropic-messages",
+            model: {
+                ...sonnetModel,
+                provider: "github-copilot",
+                api: "anthropic-messages",
+                baseUrl: "https://api.githubcopilot.com",
+            } as unknown as Model<Api>,
+            reason: "Idle warming is only supported for direct Anthropic API-key models",
+        },
+        {
+            name: "anthropic proxy baseUrl",
+            model: {
+                ...sonnetModel,
+                provider: "anthropic",
+                api: "anthropic-messages",
+                baseUrl: "https://proxy.example.com",
+            } as unknown as Model<Api>,
+            reason: "Idle warming is only supported for direct Anthropic API-key models",
+        },
+    ];
+
+    for (const { name, model, reason } of rejectedModels) {
         const r = createRig({ mode: { minutes: 30 } });
 
         t.after(r.close);
-
-        const codexModel = {
-            ...sonnetModel,
-            provider: "openai-codex",
-            api: "openai-codex-responses",
-        } as unknown as Model<Api>;
-
-        await r.runTurn({ sessionId: "s1", model: codexModel });
-        assert.equal(r.keeper.sessionIdleStatus(1).state, "ineligible");
-        assert.equal(r.keeper.sessionIdleStatus(1).reason, "Request cannot be safely replayed");
+        assert.equal(isIdleReplayable(model, { cacheRetention: "short" }), false, name);
+        await r.runTurn({ sessionId: "s1", model });
+        assert.equal(r.keeper.sessionIdleStatus(1).state, "ineligible", name);
+        assert.equal(r.keeper.sessionIdleStatus(1).reason, reason, name);
+        assert.equal(r.timers.size, 0, name);
+        await r.advance(REFRESH_5M);
+        assert.equal(r.calls.filter((c) => c.isWarm).length, 0, name);
     }
 });
 
-test("unsafe payloads (server tools, mcp_servers, previous_response_id) and payload hash mismatch are rejected", async (t) => {
-    assert.ok(hasUnsafeWarmPayload(null));
-    assert.ok(hasUnsafeWarmPayload({ previous_response_id: "resp_123" }));
-    assert.ok(hasUnsafeWarmPayload({ mcp_servers: [{ url: "https://example.com" }] }));
-    assert.ok(
-        hasUnsafeWarmPayload({
-            tools: [{ type: "web_search_20250305", name: "web_search" }],
-        }),
+test("unsafe payloads (server tools, mcp_servers, continuation, thinking, unknown params) and payload hash mismatch are rejected", async (t) => {
+    const validBase = {
+        model: sonnetModel.id,
+        messages: [
+            { role: "user", content: "hello" },
+            {
+                role: "assistant",
+                content: [
+                    { type: "thinking", thinking: "plan" },
+                    { type: "text", text: "working" },
+                    { type: "tool_use", id: "t1", name: "bash", input: {} },
+                ],
+            },
+            {
+                role: "user",
+                content: [
+                    { type: "tool_result", tool_use_id: "t1", content: "ok" },
+                    {
+                        type: "tool_addition",
+                        tool: {
+                            type: "tool_definition",
+                            definition: {
+                                type: "custom",
+                                name: "read",
+                                description: "Read a file",
+                                input_schema: { type: "object", properties: {} },
+                                cache_control: { type: "ephemeral" },
+                            },
+                        },
+                    },
+                ],
+            },
+        ],
+        max_tokens: 1024,
+        stream: true,
+        betas: ["prompt-caching-2024-07-31", "interleaved-thinking-2025-05-14"],
+        thinking: { type: "adaptive" },
+        tools: [
+            { name: "bash", input_schema: { type: "object" } },
+            { type: "custom", name: "edit", input_schema: { type: "object" }, strict: true },
+        ],
+    };
+
+    assert.equal(hasUnsafeWarmPayload(validBase, "anthropic-messages"), undefined);
+    assert.equal(
+        hasUnsafeWarmPayload(
+            { ...validBase, thinking: { type: "disabled" } },
+            "anthropic-messages",
+        ),
+        undefined,
+    );
+    assert.equal(
+        hasUnsafeWarmPayload(validBase, "openai-responses"),
+        "Idle warming is not supported for this model API",
+    );
+    assert.equal(hasUnsafeWarmPayload(null), "Request payload could not be verified");
+    assert.equal(hasUnsafeWarmPayload([]), "Request payload could not be verified");
+    assert.equal(
+        hasUnsafeWarmPayload({ ...validBase, previous_response_id: "resp_123" }),
+        "Request uses provider continuation state",
+    );
+    assert.equal(
+        hasUnsafeWarmPayload({ ...validBase, store: true }),
+        "Request uses provider continuation state",
+    );
+    assert.equal(
+        hasUnsafeWarmPayload({ ...validBase, thread: { type: "create" } }),
+        "Request uses provider continuation state",
+    );
+    assert.equal(
+        hasUnsafeWarmPayload({ ...validBase, conversation: "conv_1" }),
+        "Request uses provider continuation state",
+    );
+    assert.equal(
+        hasUnsafeWarmPayload({ ...validBase, container: { id: "ctr_1" } }),
+        "Request uses provider continuation state",
+    );
+    assert.equal(
+        hasUnsafeWarmPayload({ ...validBase, mcp_servers: [{ url: "https://example.com" }] }),
+        "Request includes provider MCP servers",
+    );
+    assert.equal(
+        hasUnsafeWarmPayload({ ...validBase, mcp_servers: [] }),
+        "Request includes provider MCP servers",
     );
     assert.equal(
         hasUnsafeWarmPayload({
-            tools: [
-                { name: "bash", input_schema: {} },
-                { type: "custom", name: "edit" },
-                { type: "function", name: "read" },
-            ],
-            mcp_servers: [],
+            ...validBase,
+            tools: [{ type: "web_search_20250305", name: "web_search" }],
         }),
-        undefined,
+        "Request includes provider-side tools",
+    );
+    assert.equal(
+        hasUnsafeWarmPayload({
+            ...validBase,
+            tools: [
+                {
+                    name: "web_search",
+                    input_schema: { type: "object" },
+                    allowed_domains: ["example.com"],
+                },
+            ],
+        }),
+        "Request includes provider-side tools",
+    );
+    assert.equal(
+        hasUnsafeWarmPayload({
+            ...validBase,
+            messages: [
+                {
+                    role: "user",
+                    content: [
+                        {
+                            type: "tool_addition",
+                            tool: {
+                                type: "tool_definition",
+                                definition: { type: "web_search_20250305", name: "web_search" },
+                            },
+                        },
+                    ],
+                },
+            ],
+        }),
+        "Request includes provider-side tools",
+    );
+    assert.equal(
+        hasUnsafeWarmPayload({
+            ...validBase,
+            messages: [
+                {
+                    role: "assistant",
+                    content: [{ type: "server_tool_use", id: "srv_1", name: "web_search" }],
+                },
+            ],
+        }),
+        "Request includes provider-side tools",
+    );
+    assert.equal(
+        hasUnsafeWarmPayload({
+            ...validBase,
+            system: [{ type: "text", text: "You are Claude Code, Anthropic's official CLI." }],
+        }),
+        "Subscription or flat-rate providers are not kept warm",
+    );
+    assert.equal(
+        hasUnsafeWarmPayload({
+            ...validBase,
+            betas: ["oauth-2025-04-20"],
+        }),
+        "Subscription or flat-rate providers are not kept warm",
+    );
+    assert.equal(
+        hasUnsafeWarmPayload({
+            ...validBase,
+            betas: ["web-search-2025-03-05"],
+        }),
+        "Request includes provider-side tools",
+    );
+    assert.equal(
+        hasUnsafeWarmPayload({
+            ...validBase,
+            thinking: { type: "enabled", budget_tokens: 2048 },
+        }),
+        "Request cannot be safely replayed",
+    );
+    assert.equal(
+        hasUnsafeWarmPayload({
+            ...validBase,
+            custom_session: "abc",
+        }),
+        "Request includes unsupported provider parameters",
     );
 
     // Server-side tool payload rejected at arm time
@@ -696,6 +951,9 @@ test("unsafe payloads (server tools, mcp_servers, previous_response_id) and payl
             mode: { minutes: 30 },
             payloadFor: () => ({
                 model: sonnetModel.id,
+                messages: [{ role: "user", content: "hello" }],
+                max_tokens: 1024,
+                stream: true,
                 tools: [{ type: "web_search_20250305", name: "web_search" }],
             }),
         });
@@ -712,6 +970,9 @@ test("unsafe payloads (server tools, mcp_servers, previous_response_id) and payl
             mode: { minutes: 30 },
             payloadFor: () => ({
                 model: sonnetModel.id,
+                messages: [{ role: "user", content: "hello" }],
+                max_tokens: 1024,
+                stream: true,
                 previous_response_id: "resp_abc",
             }),
         });
@@ -731,7 +992,9 @@ test("unsafe payloads (server tools, mcp_servers, previous_response_id) and payl
             mode: { minutes: 30 },
             payloadFor: (_m, _c, options, callIndex) => ({
                 model: sonnetModel.id,
-                max_tokens: options?.maxTokens,
+                messages: [{ role: "user", content: "hello" }],
+                max_tokens: options?.maxTokens ?? 1024,
+                stream: true,
                 system: callIndex === 0 ? "original-system" : "mutated-system",
             }),
         });
@@ -1159,7 +1422,7 @@ test("new genuine real request aborts active idle warm and provider sign-in chan
     assert.equal(r.keeper.sessionIdleStatus(1).reason, "Provider sign-in changed");
 });
 
-test("existing tool-wait path remains unchanged when idle mode is off", async (t) => {
+test("existing tool-wait path remains unchanged when idle mode is off and on non-idle-supported APIs", async (t) => {
     const r = createRig({ mode: "off" });
 
     t.after(r.close);
@@ -1176,6 +1439,29 @@ test("existing tool-wait path remains unchanged when idle mode is off", async (t
     r.keeper.runEnded(1, { clean: false });
     assert.equal(r.keeper.status().warming, 0);
     assert.equal(r.timers.size, 0);
+
+    // Non-Anthropic APIs that fail idle eligibility still warm on the separate tool-wait path.
+    const openaiResponsesModel = {
+        ...sonnetModel,
+        id: "gpt-5",
+        provider: "openai",
+        api: "openai-responses",
+        baseUrl: "https://api.openai.com/v1",
+    } as unknown as Model<Api>;
+
+    await r.runTurn({
+        sessionId: "s2",
+        model: openaiResponsesModel,
+        stopReason: "toolUse",
+        skipRunEnded: true,
+    });
+    assert.equal(r.keeper.status().warming, 1);
+    await r.advance(REFRESH_5M);
+    assert.equal(r.keeper.status().warms, 2, "tool-wait warm works on non-idle-supported API");
+    assert.equal(r.keeper.idleSummary().warms, 0);
+    r.running.delete(2);
+    r.keeper.runEnded(2, { clean: false });
+    assert.equal(r.keeper.status().warming, 0);
 });
 
 // ─── 8. Adversarial review regressions ──────────────────────────────────────
@@ -1263,27 +1549,7 @@ test("policyChanged immediately stops active warms when budget, limit gate, or e
     assert.equal(r.keeper.sessionIdleStatus(1).reason, "Spend limit reached");
 });
 
-test("pre-payload errors stop as Warm request failed without inflating warms, and unsafe OAuth/store/Gemini payloads are rejected", async (t) => {
-    assert.equal(
-        hasUnsafeWarmPayload({
-            system: [{ type: "text", text: "You are Claude Code, Anthropic's official CLI." }],
-        }),
-        "Subscription or flat-rate providers are not kept warm",
-    );
-    assert.equal(hasUnsafeWarmPayload({ store: true }), "Request uses provider continuation state");
-    assert.equal(
-        hasUnsafeWarmPayload({ thread: { type: "create" } }),
-        "Request uses provider continuation state",
-    );
-    assert.equal(
-        hasUnsafeWarmPayload({ config: { tools: [{ googleSearch: {} }] } }),
-        "Request includes provider-side tools",
-    );
-    assert.equal(
-        hasUnsafeWarmPayload({ config: { tools: [{ functionDeclarations: [] }] } }),
-        undefined,
-    );
-
+test("pre-payload errors stop as Warm request failed without inflating warms", async (t) => {
     const r = createRig({
         mode: { minutes: 30 },
         payloadFor: (model, _ctx, options, callIndex) => {
@@ -1291,7 +1557,12 @@ test("pre-payload errors stop as Warm request failed without inflating warms, an
                 throw new Error("auth failed before payload");
             }
 
-            return { model: model.id, max_tokens: options?.maxTokens };
+            return {
+                model: model.id,
+                messages: [{ role: "user", content: "hello" }],
+                max_tokens: options?.maxTokens ?? 1024,
+                stream: true,
+            };
         },
     });
 

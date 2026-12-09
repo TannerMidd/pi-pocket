@@ -149,61 +149,257 @@ export function isReplayable(model: Model<Api>, options: SimpleStreamOptions | u
     return isCacheWarmingReplayable(model, options);
 }
 
+/** APIs supported by the positive idle prompt-cache warming contract. */
+export const SUPPORTED_IDLE_WARM_APIS: ReadonlySet<Api> = new Set(["anthropic-messages"]);
+/** Providers supported by the positive idle prompt-cache warming contract. */
+export const SUPPORTED_IDLE_WARM_PROVIDERS: ReadonlySet<string> = new Set(["anthropic"]);
+
+const ALLOWED_ANTHROPIC_PAYLOAD_KEYS = new Set([
+    "model",
+    "messages",
+    "max_tokens",
+    "stream",
+    "betas",
+    "system",
+    "temperature",
+    "top_p",
+    "top_k",
+    "stop_sequences",
+    "tools",
+    "tool_choice",
+    "thinking",
+    "output_config",
+    "metadata",
+    "fallbacks",
+    "service_tier",
+    "cache_control",
+]);
+
+const ALLOWED_ANTHROPIC_TOOL_KEYS = new Set([
+    "type",
+    "name",
+    "description",
+    "input_schema",
+    "cache_control",
+    "eager_input_streaming",
+    "strict",
+    "defer_loading",
+]);
+
+const ALLOWED_ANTHROPIC_BLOCK_TYPES = new Set([
+    "text",
+    "image",
+    "thinking",
+    "redacted_thinking",
+    "tool_use",
+    "tool_result",
+    "tool_addition",
+    "tool_removal",
+]);
+
+const SUBSCRIPTION_BETA_PREFIXES = ["oauth-", "claude-code-"] as const;
+const SERVER_TOOL_BETA_PREFIXES = [
+    "mcp-client-",
+    "code-execution-",
+    "computer-use-",
+    "web-search-",
+    "web-fetch-",
+] as const;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Whether `baseUrl` points strictly at Anthropic's direct Messages API origin (`https://api.anthropic.com`). */
+export function isDirectAnthropicUrl(baseUrl: string | undefined): boolean {
+    if (baseUrl === undefined || baseUrl === "") {
+        return false;
+    }
+
+    try {
+        const url = new URL(baseUrl);
+
+        return (
+            url.protocol === "https:" &&
+            url.hostname === "api.anthropic.com" &&
+            (url.port === "" || url.port === "443") &&
+            (url.pathname === "" || url.pathname === "/") &&
+            url.search === "" &&
+            url.hash === "" &&
+            url.username === "" &&
+            url.password === ""
+        );
+    } catch {
+        return false;
+    }
+}
+
+function hasClaudeCodeSystemBlock(record: Record<string, unknown>): boolean {
+    if (isClaudeCodeRequest(record)) {
+        return true;
+    }
+
+    if (!Array.isArray(record.system)) {
+        return false;
+    }
+
+    return record.system.some((block) => {
+        if (!isPlainObject(block) || typeof block.text !== "string") {
+            return false;
+        }
+
+        return (
+            block.text.startsWith("You are Claude Code") ||
+            block.text.startsWith("x-anthropic-billing-header:")
+        );
+    });
+}
+
+function isSafeAnthropicClientTool(tool: unknown): boolean {
+    if (!isPlainObject(tool)) {
+        return false;
+    }
+
+    if (tool.type !== undefined && tool.type !== "custom") {
+        return false;
+    }
+
+    if (typeof tool.name !== "string" || tool.name.length === 0) {
+        return false;
+    }
+
+    if (!isPlainObject(tool.input_schema)) {
+        return false;
+    }
+
+    for (const [key, value] of Object.entries(tool)) {
+        if (value !== undefined && !ALLOWED_ANTHROPIC_TOOL_KEYS.has(key)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
 /**
- * Inspect the final shaped provider payload before idle replay. Returns a human-readable reason when replaying the
- * payload could mutate server continuation state or trigger provider-side tools/MCP; `undefined` when safe.
+ * Inspect the final shaped provider payload before idle replay under a strict positive Anthropic Messages contract.
+ * Returns a human-readable reason when the payload is unsupported or unsafe to replay; `undefined` when safe.
  */
-export function hasUnsafeWarmPayload(payload: unknown): string | undefined {
-    if (payload === null || typeof payload !== "object" || Array.isArray(payload)) {
+export function hasUnsafeWarmPayload(payload: unknown, api?: Api): string | undefined {
+    if (api !== undefined && !SUPPORTED_IDLE_WARM_APIS.has(api)) {
+        return "Idle warming is not supported for this model API";
+    }
+
+    if (!isPlainObject(payload)) {
         return "Request payload could not be verified";
     }
 
-    const record = payload as Record<string, unknown>;
-
     // OAuth Claude Code subscription tokens (including ANTHROPIC_OAUTH_TOKEN env) inject the Claude Code identity block.
-    if (isClaudeCodeRequest(record)) {
+    if (hasClaudeCodeSystemBlock(payload)) {
         return "Subscription or flat-rate providers are not kept warm";
     }
 
     if (
-        record.previous_response_id ||
-        record.store === true ||
-        record.thread !== undefined ||
-        record.conversation !== undefined ||
-        record.container !== undefined
+        payload.previous_response_id !== undefined ||
+        payload.store === true ||
+        payload.thread !== undefined ||
+        payload.conversation !== undefined ||
+        payload.container !== undefined
     ) {
         return "Request uses provider continuation state";
     }
 
-    if (Array.isArray(record.mcp_servers) && record.mcp_servers.length > 0) {
+    if (payload.mcp_servers !== undefined) {
         return "Request includes provider MCP servers";
     }
 
-    if (Array.isArray(record.tools)) {
-        for (const tool of record.tools) {
-            if (tool !== null && typeof tool === "object") {
-                const type = (tool as { type?: unknown }).type;
+    if (
+        typeof payload.model !== "string" ||
+        payload.model.length === 0 ||
+        !Array.isArray(payload.messages)
+    ) {
+        return "Request payload could not be verified";
+    }
 
-                if (typeof type === "string" && type !== "custom" && type !== "function") {
-                    return "Request includes provider-side tools";
-                }
+    for (const [key, value] of Object.entries(payload)) {
+        if (value !== undefined && !ALLOWED_ANTHROPIC_PAYLOAD_KEYS.has(key)) {
+            return "Request includes unsupported provider parameters";
+        }
+    }
+
+    if (payload.betas !== undefined) {
+        if (!Array.isArray(payload.betas)) {
+            return "Request payload could not be verified";
+        }
+
+        for (const beta of payload.betas) {
+            if (typeof beta !== "string") {
+                return "Request payload could not be verified";
+            }
+
+            if (SUBSCRIPTION_BETA_PREFIXES.some((prefix) => beta.startsWith(prefix))) {
+                return "Subscription or flat-rate providers are not kept warm";
+            }
+
+            if (SERVER_TOOL_BETA_PREFIXES.some((prefix) => beta.startsWith(prefix))) {
+                return "Request includes provider-side tools";
             }
         }
     }
 
-    const config = record.config;
+    if (payload.thinking !== undefined) {
+        if (
+            !isPlainObject(payload.thinking) ||
+            (payload.thinking.type !== "disabled" && payload.thinking.type !== "adaptive")
+        ) {
+            return "Request cannot be safely replayed";
+        }
+    }
 
-    if (config !== null && typeof config === "object" && !Array.isArray(config)) {
-        const configTools = (config as { tools?: unknown }).tools;
+    if (payload.tools !== undefined) {
+        if (!Array.isArray(payload.tools)) {
+            return "Request payload could not be verified";
+        }
 
-        if (Array.isArray(configTools)) {
-            for (const tool of configTools) {
-                if (tool !== null && typeof tool === "object" && !Array.isArray(tool)) {
-                    const keys = Object.keys(tool);
+        for (const tool of payload.tools) {
+            if (!isSafeAnthropicClientTool(tool)) {
+                return "Request includes provider-side tools";
+            }
+        }
+    }
 
-                    if (keys.some((key) => key !== "functionDeclarations")) {
-                        return "Request includes provider-side tools";
-                    }
+    for (const message of payload.messages) {
+        if (
+            !isPlainObject(message) ||
+            (message.role !== "user" && message.role !== "assistant" && message.role !== "system")
+        ) {
+            return "Request payload could not be verified";
+        }
+
+        if (typeof message.content === "string") {
+            continue;
+        }
+
+        if (!Array.isArray(message.content)) {
+            return "Request payload could not be verified";
+        }
+
+        for (const block of message.content) {
+            if (!isPlainObject(block) || typeof block.type !== "string") {
+                return "Request payload could not be verified";
+            }
+
+            if (!ALLOWED_ANTHROPIC_BLOCK_TYPES.has(block.type)) {
+                return "Request includes provider-side tools";
+            }
+
+            if (block.type === "tool_addition") {
+                if (
+                    !isPlainObject(block.tool) ||
+                    block.tool.type !== "tool_definition" ||
+                    !isSafeAnthropicClientTool(block.tool.definition)
+                ) {
+                    return "Request includes provider-side tools";
                 }
             }
         }
@@ -212,17 +408,39 @@ export function hasUnsafeWarmPayload(payload: unknown): string | undefined {
     return undefined;
 }
 
-function isIdleReplayable(model: Model<Api>, options: SimpleStreamOptions | undefined): boolean {
+/**
+ * Positive fail-closed eligibility check for idle replay: only direct Anthropic Messages API-key models whose request
+ * options are safely replayable may be warmed while idle.
+ */
+export function idleReplayProblem(
+    model: Model<Api>,
+    options: SimpleStreamOptions | undefined,
+): string | undefined {
+    if (!SUPPORTED_IDLE_WARM_APIS.has(model.api)) {
+        return "Idle warming is not supported for this model API";
+    }
+
+    if (!SUPPORTED_IDLE_WARM_PROVIDERS.has(model.provider)) {
+        return "Idle warming is only supported for direct Anthropic API-key models";
+    }
+
+    if (!isDirectAnthropicUrl(model.baseUrl)) {
+        return "Idle warming is only supported for direct Anthropic API-key models";
+    }
+
     if (!isCacheWarmingReplayable(model, options)) {
-        return false;
+        return "Request cannot be safely replayed";
     }
 
-    // `openai-codex-responses` maintains WS continuation state without honoring `disableContinuation`.
-    if (model.api === "openai-codex-responses") {
-        return false;
-    }
+    return undefined;
+}
 
-    return true;
+/** Whether a model and request options satisfy the positive idle warming replay contract. */
+export function isIdleReplayable(
+    model: Model<Api>,
+    options: SimpleStreamOptions | undefined,
+): boolean {
+    return idleReplayProblem(model, options) === undefined;
 }
 
 function priceTokens(
@@ -545,6 +763,7 @@ export type KeeperDeps = {
         provider: string;
         modelId: string;
         api: Api;
+        baseUrl?: string;
     }) => IdleEligibility;
     /** True when a shared provider or model limit gate is closed (idle warming yields without probing). */
     isLimited?: (provider: string, modelId: string) => boolean;
@@ -802,13 +1021,17 @@ export class CacheKeeper {
             delay !== undefined &&
             delay < MAX_AGE_MS;
         const idleObservable =
-            !this.#closed && !this.#deps.disabled() && idleEnabled && ttlMs !== undefined;
+            !this.#closed &&
+            !this.#deps.disabled() &&
+            idleEnabled &&
+            ttlMs !== undefined &&
+            idleReplayProblem(model, options) === undefined;
         let fingerprint: string | undefined;
         let unsafeReason: string | undefined;
         const observed: ObservedOptions = {
             ...options,
             [FINAL_PAYLOAD]: (payload) => {
-                unsafeReason = hasUnsafeWarmPayload(payload);
+                unsafeReason = hasUnsafeWarmPayload(payload, model.api);
 
                 try {
                     fingerprint = payloadHash(payload);
@@ -1208,6 +1431,7 @@ export class CacheKeeper {
                 provider: entry.model.provider,
                 modelId: entry.model.id,
                 api: entry.model.api,
+                baseUrl: entry.model.baseUrl,
             });
 
             if (eligibility !== undefined && !eligibility.eligible) {
@@ -1337,6 +1561,7 @@ export class CacheKeeper {
             provider: candidate.model.provider,
             modelId: candidate.model.id,
             api: candidate.model.api,
+            baseUrl: candidate.model.baseUrl,
         });
 
         if (eligibility !== undefined && !eligibility.eligible) {
@@ -1347,15 +1572,17 @@ export class CacheKeeper {
             return this.#rejectIdle(conversationId, "Prompt caching is off for this request");
         }
 
+        const replayProblem = idleReplayProblem(candidate.model, candidate.options);
+
+        if (replayProblem !== undefined) {
+            return this.#rejectIdle(conversationId, replayProblem);
+        }
+
         const delay =
             candidate.ttlMs === undefined ? undefined : getCacheWarmingDelayMs(candidate.ttlMs);
 
         if (candidate.ttlMs === undefined || delay === undefined) {
             return this.#rejectIdle(conversationId, "Cache lifetime unknown for this model");
-        }
-
-        if (!isIdleReplayable(candidate.model, candidate.options)) {
-            return this.#rejectIdle(conversationId, "Request cannot be safely replayed");
         }
 
         if (candidate.unsafeReason !== undefined) {
@@ -1601,6 +1828,7 @@ export class CacheKeeper {
             provider: entry.model.provider,
             modelId: entry.model.id,
             api: entry.model.api,
+            baseUrl: entry.model.baseUrl,
         });
 
         if (eligibility !== undefined && !eligibility.eligible) {
@@ -1731,7 +1959,7 @@ export class CacheKeeper {
                 payloadVerified = false;
                 abort.signal.throwIfAborted();
 
-                const unsafe = hasUnsafeWarmPayload(payload);
+                const unsafe = hasUnsafeWarmPayload(payload, entry.model.api);
 
                 if (unsafe !== undefined) {
                     payloadRejectReason = unsafe;
