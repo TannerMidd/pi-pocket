@@ -90,7 +90,9 @@ function sessionItems(session) {
                     run: () => store.set({ sheet: { type: "invite", session: id } }),
                 },
             !session.archived &&
-                (session.kind === undefined || session.kind === "session") && {
+                (session.kind === undefined || session.kind === "session") &&
+                session.linkedFrom === undefined &&
+                session.linkedOrigin !== true && {
                     label: "Keep cache warm",
                     opens: true,
                     run: () => store.set({ sheet: { type: "idle-warm", id } }),

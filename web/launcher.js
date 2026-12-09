@@ -24,6 +24,7 @@ import { markRead, setArchived, toggleBoard } from "./sessions.js";
 import { branchAvailable, headLabel } from "./sheets/branch.js";
 import { recentLabels } from "./sheets/folder.js";
 import { galleryAvailable } from "./sheets/gallery.js";
+import { formatIdleWarmHint } from "./sheets/idle-warm.js";
 import { memoryAvailable } from "./sheets/memory.js";
 import { piSessionsAvailable } from "./sheets/pi-sessions.js";
 import {
@@ -40,6 +41,7 @@ import {
     scoped,
     sessionUnread,
     setUnread,
+    showsPip,
     signOut,
     openId,
     store,
@@ -412,6 +414,15 @@ function actionItems() {
                 detail: "lessons Pi keeps across sessions",
                 icon: "sparkle",
                 run: () => openSheet({ type: "memory" }),
+            },
+        !showsPip() &&
+            session &&
+            view.idleWarm != null && {
+                label: "Keep cache warm",
+                detail: formatIdleWarmHint(view.idleWarm, server?.idleCacheWarm),
+                keywords: "prompt cache idle warming",
+                icon: "pulse",
+                run: () => openSheet({ type: "idle-warm", id: conversation.id }),
             },
         watchAvailable() &&
             steer &&

@@ -218,15 +218,18 @@ export function IdleWarmSheet({ id }) {
     const steer = canSteer();
     const globalMode = server?.idleCacheWarm ?? "off";
     const session = sessions.find((each) => each.id === id);
+    const forbiddenWorker = session?.linkedFrom !== undefined || session?.linkedOrigin === true;
     const [localStatus, setLocalStatus] = useState(null);
+    const [loaded, setLoaded] = useState(false);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState(null);
 
     useEffect(() => {
         setLocalStatus(null);
+        setLoaded(false);
         setError(null);
 
-        if (isOpen || id == null) {
+        if (isOpen || id == null || forbiddenWorker) {
             return;
         }
 
@@ -234,17 +237,26 @@ export function IdleWarmSheet({ id }) {
 
         api(`c/${id}/cache-warm`)
             .then((answer) => {
-                if (!cancelled && answer?.idleWarm) {
-                    setLocalStatus(answer.idleWarm);
+                if (!cancelled) {
+                    setLocalStatus(answer?.idleWarm ?? null);
+                    setLoaded(true);
                 }
             })
-            .catch(() => {});
+            .catch(() => {
+                if (!cancelled) {
+                    setLoaded(true);
+                }
+            });
 
         return () => {
             cancelled = true;
         };
-    }, [id, isOpen]);
+    }, [id, isOpen, forbiddenWorker]);
 
+    const unavailable =
+        forbiddenWorker ||
+        (isOpen && view.conversation !== null && view.idleWarm === null) ||
+        (!isOpen && loaded && localStatus === null);
     const status = isOpen ? (view.idleWarm ?? localStatus) : localStatus;
     const isWarming = status?.state === "warming";
     const now = useSecond(isWarming) + serverClockOffset();
@@ -294,6 +306,16 @@ export function IdleWarmSheet({ id }) {
 
     const warms = status?.warms ?? 0;
     const spent = status?.spent ?? 0;
+
+    if (unavailable) {
+        return html`<${Sheet} title="Keep cache warm" onClose=${closeSheet}>
+            <div class="idle-warm-sheet" data-part="idle-warm-sheet">
+                <p class="muted small" data-part="idle-warm-unavailable">
+                    Idle cache warming applies only to ordinary sessions. Background workers, subagents, and PiP are not kept warm.
+                </p>
+            </div>
+        <//>`;
+    }
 
     return html`<${Sheet} title="Keep cache warm" onClose=${closeSheet}>
         <div class="idle-warm-sheet" data-part="idle-warm-sheet">

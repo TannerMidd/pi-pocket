@@ -617,6 +617,7 @@ function contextGroups(memory) {
                 item("Memory", () => openSheet({ type: "memory" }), memoryHint(memory)),
             !showsPip() &&
                 conversation?.kind === "session" &&
+                view.idleWarm != null &&
                 item(
                     "Keep cache warm",
                     () => openSheet({ type: "idle-warm", id: conversation.id }),

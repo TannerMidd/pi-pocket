@@ -2,6 +2,7 @@
 import {
     type App,
     cleanUp,
+    context,
     newSession,
     openApp,
     owner,
@@ -27,6 +28,7 @@ import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
+import { SessionsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 
 const chromium = findBrowser();
@@ -66,7 +68,12 @@ function createWarmProvider() {
         queueMicrotask(async () => {
             try {
                 await options?.onPayload?.(
-                    { model: model.id, max_tokens: options?.maxTokens },
+                    {
+                        model: model.id,
+                        messages: [{ role: "user", content: "hi" }],
+                        max_tokens: options?.maxTokens,
+                        stream: true,
+                    },
                     model,
                 );
             } catch (error) {
@@ -90,15 +97,15 @@ function createWarmProvider() {
     };
 
     return createProvider({
-        id: "faux-warm",
-        auth: { apiKey: { name: "Faux Warm", resolve: async () => ({ auth: {} }) } },
+        id: "anthropic",
+        auth: { apiKey: { name: "Anthropic", resolve: async () => ({ auth: {} }) } },
         models: [
             {
-                id: "warm-1",
+                id: "claude-sonnet-4-6-warm",
                 name: "Warm Test Model",
                 api: "anthropic-messages",
-                provider: "faux-warm",
-                baseUrl: "http://localhost:0",
+                provider: "anthropic",
+                baseUrl: "https://api.anthropic.com",
                 reasoning: false,
                 input: ["text"],
                 cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
@@ -150,7 +157,7 @@ async function newWarmSession(): Promise<ConversationId> {
     const id = await newSession(app);
 
     await app.commands.configure(id, owner(app), {
-        model: { provider: "faux-warm", modelId: "warm-1" },
+        model: { provider: "anthropic", modelId: "claude-sonnet-4-6-warm" },
         thinkingLevel: "off",
     });
 
@@ -201,10 +208,11 @@ before(async () => {
 
     app = await openApp(scriptedModel());
     app.models.registerNativeProvider(createWarmProvider());
+    await app.models.setRuntimeApiKey("anthropic", "sk-ant-test-key");
     await until(async () => {
         await app.models.getAvailable();
 
-        return app.models.getModel("faux-warm", "warm-1") !== undefined;
+        return app.models.getModel("anthropic", "claude-sonnet-4-6-warm") !== undefined;
     }, "warm test model registered");
 
     server = createServer(
@@ -703,5 +711,115 @@ test(
             app.config.removeUser(guest.user.id);
             app.config.removeUser(viewer.user.id);
         }
+    },
+);
+
+test(
+    "Linked team worker: view.idleWarm is null, Keep cache warm is hidden in menu/launcher, and direct sheet shows no controls",
+    real,
+    async () => {
+        const lead = await newWarmSession();
+        const worker = await newWarmSession();
+
+        await app.harness.commit(async (tx) => {
+            const meta = (await tx.doc(SessionsDoc)).items[String(worker)];
+
+            if (meta !== undefined) {
+                meta.linkedFrom = { id: Number(lead) };
+            }
+        }, context);
+
+        await page.setViewport(VIEWPORTS.desktop);
+        await openSessionInPage(page, worker);
+
+        const workerIdleWarm = await inPage<unknown>(
+            page,
+            `return JSON.stringify((await import("/store.js")).store.state.view.idleWarm)`,
+        );
+
+        assert.equal(workerIdleWarm, null, "linked worker view.idleWarm is null");
+
+        // Session menu (Pi and context) hides Keep cache warm for linked workers.
+        await openSheetInPage(page, { type: "menu", section: "context" });
+        assert.ok(await page.waitFor({ selector: ".nav-menu" }));
+
+        const menuHasWarm = await inPage<boolean>(
+            page,
+            `return JSON.stringify([...document.querySelectorAll(".nav-menu button")].some((el) => /Keep cache warm/.test(el.textContent ?? "")))`,
+        );
+
+        assert.equal(menuHasWarm, false, "linked worker hides Keep cache warm in Pi and context");
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
+        await until(
+            async () =>
+                (await inPage<boolean>(
+                    page,
+                    `return JSON.stringify((await import("/store.js")).store.state.sheet === null && document.querySelector(".sheet") === null)`,
+                )) === true,
+            "context menu closed",
+        );
+
+        // Launcher (Mod+K) hides Keep cache warm for linked workers.
+        await page.evaluate(`(await import("/store.js")).store.set({ launcher: true })`);
+        assert.ok(await page.waitFor({ selector: '[data-part="launcher"]' }));
+        await setInputValue(page, '[data-part="launcher"] input', ">Keep cache warm");
+        await until(
+            async () =>
+                (await inPage<boolean>(
+                    page,
+                    `return JSON.stringify([...document.querySelectorAll('[data-part="launcher"] .launcher-item')].every((el) => !/Appearance/.test(el.textContent ?? "")))`,
+                )) === true,
+            "launcher filtered for Keep cache warm",
+        );
+
+        const launcherHasWarm = await inPage<boolean>(
+            page,
+            `return JSON.stringify([...document.querySelectorAll('[data-part="launcher"] .launcher-item')].some((el) => /Keep cache warm/.test(el.textContent ?? "")))`,
+        );
+
+        assert.equal(launcherHasWarm, false, "linked worker hides Keep cache warm in launcher");
+        await page.evaluate(`(await import("/store.js")).store.set({ launcher: false })`);
+        await until(
+            async () =>
+                (await inPage<boolean>(
+                    page,
+                    `return JSON.stringify(document.querySelector('[data-part="launcher"]') === null)`,
+                )) === true,
+            "launcher closed",
+        );
+
+        // Opening IdleWarmSheet directly for a linked worker shows no write controls.
+        await openSheetInPage(page, { type: "idle-warm", id: worker });
+        assert.ok(await page.waitFor({ selector: '[data-part="idle-warm-sheet"]' }));
+
+        const directSheet = await inPage<{
+            hasControls: boolean;
+            hasStop: boolean;
+            hasUnavailable: boolean;
+        }>(
+            page,
+            `
+                const sheet = document.querySelector('[data-part="idle-warm-sheet"]');
+
+                return JSON.stringify({
+                    hasControls: sheet.querySelector('[data-part="idle-warm-controls"]') !== null,
+                    hasStop: sheet.querySelector('[data-part="idle-warm-stop"]') !== null,
+                    hasUnavailable: sheet.querySelector('[data-part="idle-warm-unavailable"]') !== null,
+                });
+            `,
+        );
+
+        assert.equal(
+            directSheet.hasControls,
+            false,
+            "linked worker sheet shows no idle-warm-controls",
+        );
+        assert.equal(directSheet.hasStop, false, "linked worker sheet shows no Stop button");
+        assert.equal(
+            directSheet.hasUnavailable,
+            true,
+            "linked worker sheet shows unavailable notice",
+        );
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
     },
 );

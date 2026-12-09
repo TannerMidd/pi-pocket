@@ -619,7 +619,7 @@ function CacheItem() {
     const spent = idleWarm?.spent ?? 0;
     const now = serverNow();
     const sessionId = view.conversation?.kind === "session" ? view.conversation.id : null;
-    const canOpenSettings = !showsPip() && sessionId !== null;
+    const canOpenSettings = !showsPip() && sessionId !== null && idleWarm !== null;
     const canStop = warming && canSteer() && conversationId !== null;
 
     const stopWarming = async () => {
