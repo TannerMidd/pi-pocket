@@ -179,11 +179,11 @@ export function ArtifactViewer({ id, version }) {
                 </button>`
             }
             ${
-                shareable &&
                 artifact &&
+                me?.role !== undefined &&
                 html`<button
                     class="button small"
-                    title="Publish it to anyone with a link"
+                    title=${shareable ? "Download or publish a link" : "Download this artifact"}
                     onClick=${() => openSheet({ type: "artifact-share", id, version: shown })}
                 >
                     Share
@@ -298,7 +298,11 @@ export function ArtifactShareSheet({ id, version }) {
             setBase(result.base ?? null);
         });
 
-    useEffect(() => void load(), []);
+    useEffect(() => {
+        if (steer) {
+            void load();
+        }
+    }, [steer]);
 
     // One share per tap: a second tap while the first is on its way would publish another.
     const make = () => {
@@ -355,65 +359,71 @@ export function ArtifactShareSheet({ id, version }) {
                 </a>
             </div>
         </div>
-        <p class="muted small">
-            Anyone with the link can view this page without signing in. It runs sandboxed with no access to Pi Pocket.
-        </p>
         ${
             steer &&
-            html`<div class="hook-form">
-                <div class="field">
-                    <div class="label">Shows</div>
-                    <div class="segmented">
-                        <button
-                            class=${pin ? "on" : ""}
-                            aria-pressed=${pin}
-                            onClick=${() => setPin(true)}
-                        >
-                            Version ${version ?? artifact?.versions.at(-1)?.version ?? 1}
-                        </button>
-                        <button
-                            class=${pin ? "" : "on"}
-                            aria-pressed=${!pin}
-                            onClick=${() => setPin(false)}
-                        >
-                            Newest
-                        </button>
-                    </div>
-                    <div class="muted small">
-                        ${pin ? "Pinned to this version." : "Always shows the latest version."}
-                    </div>
-                </div>
-                <div class="field">
-                    <div class="label">Lasts</div>
-                    <div class="segmented">
-                        ${SHARE_LIFE.map(
-                            ([hours, label]) => html`<button
-                                class=${life === hours ? "on" : ""}
-                                aria-pressed=${life === hours}
-                                onClick=${() => setLife(hours)}
+            html`<p class="muted small">
+                    Anyone with the link can view this page without signing in. It runs sandboxed with no access to Pi Pocket.
+                </p>
+                <div class="hook-form">
+                    <div class="field">
+                        <div class="label">Shows</div>
+                        <div class="segmented">
+                            <button
+                                class=${pin ? "on" : ""}
+                                aria-pressed=${pin}
+                                onClick=${() => setPin(true)}
                             >
-                                ${label}
-                            </button>`,
-                        )}
+                                Version ${version ?? artifact?.versions.at(-1)?.version ?? 1}
+                            </button>
+                            <button
+                                class=${pin ? "" : "on"}
+                                aria-pressed=${!pin}
+                                onClick=${() => setPin(false)}
+                            >
+                                Newest
+                            </button>
+                        </div>
+                        <div class="muted small">
+                            ${pin ? "Pinned to this version." : "Always shows the latest version."}
+                        </div>
                     </div>
+                    <div class="field">
+                        <div class="label">Lasts</div>
+                        <div class="segmented">
+                            ${SHARE_LIFE.map(
+                                ([hours, label]) => html`<button
+                                    class=${life === hours ? "on" : ""}
+                                    aria-pressed=${life === hours}
+                                    onClick=${() => setLife(hours)}
+                                >
+                                    ${label}
+                                </button>`,
+                            )}
+                        </div>
+                    </div>
+                    <button class="button primary" disabled=${making} onClick=${make}>
+                        ${making ? "Publishing…" : "Publish link"}
+                    </button>
                 </div>
-                <button class="button primary" disabled=${making} onClick=${make}>
-                    ${making ? "Publishing…" : "Publish link"}
-                </button>
-            </div>`
+                ${!list && html`<${Loader} label="Reading the links" />`}
+                ${list?.length === 0 && html`<p class="muted small">No published links yet.</p>`}
+                ${list?.map((share) =>
+                    ShareRow({
+                        share,
+                        base,
+                        fresh: fresh === share.token,
+                        canEnd: steer,
+                        onRevoke: () => revoke(share),
+                    }),
+                )}
+                ${
+                    base
+                        ? ""
+                        : html`<p class="muted small">
+                              Links use ${location.origin} and require network access to this server.
+                          </p>`
+                }`
         }
-        ${!list && html`<${Loader} label="Reading the links" />`}
-        ${list?.length === 0 && html`<p class="muted small">No published links yet.</p>`}
-        ${list?.map((share) =>
-            ShareRow({
-                share,
-                base,
-                fresh: fresh === share.token,
-                canEnd: steer,
-                onRevoke: () => revoke(share),
-            }),
-        )}
-        ${base ? "" : html`<p class="muted small">Links use ${location.origin} and require network access to this server.</p>`}
     <//>`;
 }
 

@@ -19,15 +19,26 @@ let app: h.App;
 let server: Server;
 let base = "";
 let calls = 0;
+let shareRequests = 0;
 
 const tool = createArtifacts({} as PocketHost).tools![0]!;
 
 before(async () => {
     app = await h.openApp(h.scriptedModel());
     app.config.lastModel ??= { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
-    server = createServer(
-        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-    );
+    const handle = createHandler({
+        app,
+        listen: { host: "127.0.0.1", port: 0 },
+        restart: () => {},
+    });
+
+    server = createServer((req, res) => {
+        if (req.url?.includes("/shares")) {
+            shareRequests += 1;
+        }
+
+        handle(req, res);
+    });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 });
@@ -256,80 +267,122 @@ test(
         });
 
         const sharesBefore = await shareIds();
-        const dir = mkdtempSync(join(h.root, "dl-browser-"));
         const chrome = await Chromium.launch(browser!, mkdtempSync(join(h.root, "dl-prof-")), []);
 
         try {
             const cdp = chrome.connection;
-            const ctx = (await cdp.send("Target.createBrowserContext", { disposeOnDetach: false }))
-                .browserContextId as string;
 
-            await cdp.send("Browser.setDownloadBehavior", {
-                behavior: "allow",
-                downloadPath: dir,
-                browserContextId: ctx,
-            });
-            const { targetId } = await cdp.send("Target.createTarget", {
-                url: "about:blank",
-                browserContextId: ctx,
-            });
-            const sid = (await cdp.send("Target.attachToTarget", { targetId, flatten: true }))
-                .sessionId as string;
-            const run = async (expression: string) =>
-                (
-                    (await cdp.send("Runtime.evaluate", { expression, returnByValue: true }, sid))
-                        .result as { value: unknown }
-                ).value;
-            const wait = (expr: string) => h.until(async () => Boolean(await run(expr)), expr);
+            const open = async (token: string) => {
+                const dir = mkdtempSync(join(h.root, "dl-browser-"));
+                const ctx = (
+                    await cdp.send("Target.createBrowserContext", { disposeOnDetach: false })
+                ).browserContextId as string;
 
-            const save = async (ver: number, name: string) => {
-                await wait(`!!document.querySelector('.viewer-head select[aria-label="Version"]')`);
-                await run(
-                    `(() => { const s = document.querySelector('.viewer-head select[aria-label="Version"]'); s.value = "${ver}"; s.dispatchEvent(new Event("change", { bubbles: true })); })()`,
+                await cdp.send("Browser.setDownloadBehavior", {
+                    behavior: "allow",
+                    downloadPath: dir,
+                    browserContextId: ctx,
+                });
+                const { targetId } = await cdp.send("Target.createTarget", {
+                    url: "about:blank",
+                    browserContextId: ctx,
+                });
+                const sid = (await cdp.send("Target.attachToTarget", { targetId, flatten: true }))
+                    .sessionId as string;
+                const run = async (expression: string) =>
+                    (
+                        (
+                            await cdp.send(
+                                "Runtime.evaluate",
+                                { expression, returnByValue: true },
+                                sid,
+                            )
+                        ).result as { value: unknown }
+                    ).value;
+                const wait = (expr: string) => h.until(async () => Boolean(await run(expr)), expr);
+
+                await cdp.send(
+                    "Page.navigate",
+                    { url: `${base}/login?token=${encodeURIComponent(token)}` },
+                    sid,
                 );
+                await wait(`location.pathname === '/' || location.pathname.startsWith('/s/')`);
+                await cdp.send("Page.navigate", { url: `${base}/s/${session}` }, sid);
                 await wait(
-                    `document.querySelector('.viewer-title')?.textContent?.includes('version ${ver}')`,
+                    `document.querySelector('button[aria-label="Artifacts"] .badge')?.textContent?.trim() === '1'`,
                 );
-                await run(
-                    `[...document.querySelectorAll('.viewer-head button')].find((b) => b.textContent.trim() === 'Share').click()`,
-                );
-                await wait(`!!document.querySelector('[data-sheet="artifact-share"] a[download]')`);
-                await run(
-                    `document.querySelector('[data-sheet="artifact-share"] a[download]').click()`,
-                );
-                const file = join(dir, name);
+                await run(`document.querySelector('button[aria-label="Artifacts"]').click()`);
+                await wait(`!!document.querySelector('.artifact-card')`);
+                await run(`document.querySelector('.artifact-card').click()`);
 
-                await h.until(
-                    () =>
-                        existsSync(file) &&
-                        !readdirSync(dir).some((entry) => entry.endsWith(".crdownload")),
-                    name,
-                );
-                await run(
-                    `document.querySelector('[data-sheet="artifact-share"] button[aria-label="Close"]').click()`,
-                );
+                return async (ver: number, name: string, expect?: string) => {
+                    await wait(
+                        `!!document.querySelector('.viewer-head select[aria-label="Version"]')`,
+                    );
+                    await run(
+                        `(() => { const s = document.querySelector('.viewer-head select[aria-label="Version"]'); s.value = "${ver}"; s.dispatchEvent(new Event("change", { bubbles: true })); })()`,
+                    );
+                    await wait(
+                        `document.querySelector('.viewer-title')?.textContent?.includes('version ${ver}')`,
+                    );
+                    await run(
+                        `[...document.querySelectorAll('.viewer-head button')].find((b) => b.textContent.trim() === 'Share').click()`,
+                    );
+                    await wait(
+                        `!!document.querySelector('[data-sheet="artifact-share"] a[download]')`,
+                    );
 
-                return file;
+                    if (expect) {
+                        await wait(
+                            `document.querySelector('[data-sheet="artifact-share"]')?.textContent?.includes(${JSON.stringify(expect)})`,
+                        );
+                    }
+
+                    const sheet = (await run(
+                        `({ text: document.querySelector('[data-sheet="artifact-share"]').textContent, label: document.querySelector('[data-sheet="artifact-share"] a[download]').textContent.trim() })`,
+                    )) as { text: string; label: string };
+
+                    await run(
+                        `document.querySelector('[data-sheet="artifact-share"] a[download]').click()`,
+                    );
+                    const file = join(dir, name);
+
+                    await h.until(
+                        () =>
+                            existsSync(file) &&
+                            !readdirSync(dir).some((entry) => entry.endsWith(".crdownload")),
+                        name,
+                    );
+                    await run(
+                        `document.querySelector('[data-sheet="artifact-share"] button[aria-label="Close"]').click()`,
+                    );
+
+                    return { file, ...sheet };
+                };
             };
 
-            const token = encodeURIComponent(app.config.ownerToken);
+            const ownerSave = await open(app.config.ownerToken);
+            const ownerV1 = await ownerSave(1, "report-v1.html", "Publish link");
+            const ownerV2 = await ownerSave(2, "report-v2.zip", "No published links yet.");
 
-            await cdp.send("Page.navigate", { url: `${base}/login?token=${token}` }, sid);
-            await wait(`location.pathname === '/'`);
-            await cdp.send("Page.navigate", { url: `${base}/s/${session}` }, sid);
-            await wait(
-                `document.querySelector('button[aria-label="Artifacts"] .badge')?.textContent?.trim() === '1'`,
-            );
-            await run(`document.querySelector('button[aria-label="Artifacts"]').click()`);
-            await wait(`!!document.querySelector('.artifact-card')`);
-            await run(`document.querySelector('.artifact-card').click()`);
-
-            assert.equal(readFileSync(await save(1, "report-v1.html"), "utf8"), v1Html);
-            const entries = unzip(readFileSync(await save(2, "report-v2.zip")));
+            assert.equal(readFileSync(ownerV1.file, "utf8"), v1Html);
+            const entries = unzip(readFileSync(ownerV2.file));
 
             assert.deepEqual([...entries.keys()].sort(), ["index.html", "theme.css"]);
             assert.equal(entries.get("index.html")!.toString("utf8"), v2Html);
             assert.equal(entries.get("theme.css")!.toString("utf8"), css);
+
+            const viewer = app.config.addUser("SheetReader", "viewer", [String(session)]);
+            const sharesBeforeViewer = shareRequests;
+            const readerV1 = await (await open(viewer.token))(1, "report-v1.html");
+
+            assert.equal(readerV1.label, "Download v1");
+            assert.doesNotMatch(
+                readerV1.text,
+                /Publish link|No published links yet|Reading the links/,
+            );
+            assert.equal(readFileSync(readerV1.file, "utf8"), v1Html);
+            assert.equal(shareRequests, sharesBeforeViewer);
             assert.deepEqual(await shareIds(), sharesBefore);
         } finally {
             chrome.kill();
