@@ -82,6 +82,103 @@ const OUTGOING_LINK_KEYS = new Set([
     "lastUsedAt",
 ]);
 
+const INCOMING_LIMIT_KEYS = new Set([
+    "maxSpendUsd",
+    "maxRunningSessions",
+    "maxStartsPerHour",
+    "maxMessagesPerHour",
+]);
+
+/** Receiver-owned numeric limit update (never widens scopes, reach, folders, models, or opt-in modes). */
+export interface PeerLinkLimitsUpdate {
+    readonly maxSpendUsd?: number | null;
+    readonly maxRunningSessions?: number | null;
+    readonly maxStartsPerHour?: number | null;
+    readonly maxMessagesPerHour?: number | null;
+}
+
+function isLimitTightened(current: number | null, next: number | null): boolean {
+    if (next === null) {
+        return false;
+    }
+
+    return current === null || next < current;
+}
+
+/** True when any numeric limit in `next` is strictly tighter than in `current`. */
+export function arePeerLimitsTightened(current: PeerCeiling, next: PeerCeiling): boolean {
+    return (
+        isLimitTightened(current.maxSpendUsd, next.maxSpendUsd) ||
+        isLimitTightened(current.maxRunningSessions, next.maxRunningSessions) ||
+        isLimitTightened(current.maxStartsPerHour, next.maxStartsPerHour) ||
+        isLimitTightened(current.maxMessagesPerHour, next.maxMessagesPerHour)
+    );
+}
+
+/** Validate a receiver-owned numeric limit update against an existing incoming link's ceiling. */
+export function resolveIncomingLimitsCeiling(
+    existing: PeerCeiling,
+    rawLimits: unknown,
+): PeerCeiling {
+    if (!isPlainRecord(rawLimits)) {
+        throw new PeerProtocolError("INVALID_INPUT", 400, "Peer limits update must be an object.");
+    }
+
+    assertAllowedKeys(rawLimits, INCOMING_LIMIT_KEYS, "Peer limits update");
+
+    const resolvedLimits: {
+        maxSpendUsd?: unknown;
+        maxRunningSessions?: unknown;
+        maxStartsPerHour?: unknown;
+        maxMessagesPerHour?: unknown;
+    } = {};
+
+    if (Object.hasOwn(rawLimits, "maxSpendUsd")) {
+        resolvedLimits.maxSpendUsd = rawLimits.maxSpendUsd;
+    }
+
+    if (Object.hasOwn(rawLimits, "maxRunningSessions")) {
+        resolvedLimits.maxRunningSessions = rawLimits.maxRunningSessions;
+    }
+
+    if (Object.hasOwn(rawLimits, "maxStartsPerHour")) {
+        resolvedLimits.maxStartsPerHour = rawLimits.maxStartsPerHour;
+    }
+
+    if (Object.hasOwn(rawLimits, "maxMessagesPerHour")) {
+        resolvedLimits.maxMessagesPerHour = rawLimits.maxMessagesPerHour;
+    }
+
+    if (Object.keys(resolvedLimits).length === 0) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "Peer limits update must specify at least one limit.",
+        );
+    }
+
+    const nextCeiling = validatePeerCeiling({
+        ...existing,
+        ...resolvedLimits,
+    });
+    const canExecute = existing.scopes.includes("start") || existing.scopes.includes("message");
+
+    if (
+        !canExecute &&
+        (nextCeiling.maxRunningSessions !== 0 ||
+            nextCeiling.maxStartsPerHour !== 0 ||
+            nextCeiling.maxMessagesPerHour !== 0)
+    ) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            "View-only links cannot enable execution limits.",
+        );
+    }
+
+    return nextCeiling;
+}
+
 /** Remote B-owner confirmation status tracked locally on home server A (distinct from link storage). */
 export type OutgoingLinkConfirmation = "awaiting_peer_owner" | "confirmed";
 
@@ -786,6 +883,49 @@ export class PeerLinkStore {
             ceiling: narrowed,
             ...(folderBindings === undefined ? {} : { folderBindings }),
             ...(worktreeRepoRoots === undefined ? {} : { worktreeRepoRoots }),
+            confirmedAt: existing.confirmedAt,
+            lastUsedAt: existing.lastUsedAt,
+        });
+
+        const nextIncoming = new Map(this.#incoming);
+
+        nextIncoming.set(linkId, updated);
+        this.#commit(nextIncoming, this.#outgoing);
+
+        return updated;
+    }
+
+    /**
+     * Receiver-owner-only update for numeric limits (`maxSpendUsd`, `maxRunningSessions`,
+     * `maxStartsPerHour`, `maxMessagesPerHour`). Never changes scopes, reach, folders, models,
+     * `allowAgents`, `allowWorktree`, `allowTransfer`, `sandboxOnly`, or folder bindings.
+     */
+    updateIncomingLimits(linkId: string, limits: unknown, nowMs: number): StoredIncomingLink {
+        const existing = this.#incoming.get(linkId);
+
+        if (existing === undefined) {
+            throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Incoming peer link not found.");
+        }
+
+        if (isLinkIdleExpired(existing.lastUsedAt, nowMs)) {
+            throw new PeerProtocolError("LINK_EXPIRED", 401, "Incoming peer link has expired.");
+        }
+
+        const nextCeiling = resolveIncomingLimitsCeiling(existing.ceiling, limits);
+        const updated: StoredIncomingLink = Object.freeze({
+            direction: existing.direction,
+            linkId: existing.linkId,
+            peerId: existing.peerId,
+            publicKey: existing.publicKey,
+            fingerprint: existing.fingerprint,
+            peerName: existing.peerName,
+            ceiling: nextCeiling,
+            ...(existing.folderBindings === undefined
+                ? {}
+                : { folderBindings: existing.folderBindings }),
+            ...(existing.worktreeRepoRoots === undefined
+                ? {}
+                : { worktreeRepoRoots: existing.worktreeRepoRoots }),
             confirmedAt: existing.confirmedAt,
             lastUsedAt: existing.lastUsedAt,
         });

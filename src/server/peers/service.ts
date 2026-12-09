@@ -64,8 +64,10 @@ import {
     validatePeerDisplayName,
 } from "./limits.ts";
 import {
+    arePeerLimitsTightened,
     type OutgoingEndpointReview,
     PeerLinkStore,
+    resolveIncomingLimitsCeiling,
     resolveNextOutgoingTransportMode,
     reviewOutgoingEndpointChange,
     type SaveOutgoingLinkOptions,
@@ -129,6 +131,14 @@ export type PeerLifecycleEvent =
           readonly kind: "link.narrowed";
           readonly linkId: string;
           readonly peerId: PeerId;
+          readonly generation: number;
+          readonly policyGeneration: number;
+      }
+    | {
+          readonly kind: "link.limits_updated";
+          readonly linkId: string;
+          readonly peerId: PeerId;
+          readonly tightened: boolean;
           readonly generation: number;
           readonly policyGeneration: number;
       }
@@ -1527,6 +1537,67 @@ export class PeerService {
             kind: "link.narrowed",
             linkId: updated.linkId,
             peerId: updated.peerId,
+            generation: this.#generation,
+            policyGeneration: this.#policyGeneration,
+        });
+
+        return updated;
+    }
+
+    /**
+     * Receiver-owner-only update for an active incoming link's numeric limits (`maxSpendUsd`,
+     * `maxRunningSessions`, `maxStartsPerHour`, `maxMessagesPerHour`). Never widens scopes, reach,
+     * folders, models, or opt-in execution modes.
+     */
+    updateIncomingLinkLimits(linkId: string, limits: unknown): StoredIncomingLink {
+        const state = this.#requireActiveAllowFault();
+        const now = this.#now();
+
+        if (this.#storageFault === null) {
+            this.pruneExpiredLinks();
+        }
+
+        const existing = state.links.getIncoming(linkId, now);
+
+        if (existing === undefined) {
+            throw new PeerProtocolError("LINK_NOT_FOUND", 404, "Incoming peer link not found.");
+        }
+
+        // Validate before cancelling live work or bumping policy generations.
+        const nextCeiling = resolveIncomingLimitsCeiling(existing.ceiling, limits);
+        const tightened = arePeerLimitsTightened(existing.ceiling, nextCeiling);
+
+        if (tightened) {
+            this.#cancelLinkWork(linkId, "link_limits_updated");
+        }
+
+        this.#policyGeneration += 1;
+        this.#bumpLinkPolicyGeneration(linkId);
+
+        let updated: StoredIncomingLink;
+
+        try {
+            updated = state.links.updateIncomingLimits(linkId, limits, now);
+        } catch (error) {
+            if (isStorageFailure(error)) {
+                this.#latchFault("Failed to persist updated peer link limits.");
+            }
+
+            throw error;
+        }
+
+        this.#auditOrFault(state, {
+            event: "link.limits_updated",
+            direction: "incoming",
+            linkId: updated.linkId,
+            peerId: updated.peerId,
+            peerName: updated.peerName,
+        });
+        this.#emitLifecycle({
+            kind: "link.limits_updated",
+            linkId: updated.linkId,
+            peerId: updated.peerId,
+            tightened,
             generation: this.#generation,
             policyGeneration: this.#policyGeneration,
         });

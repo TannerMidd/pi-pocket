@@ -25,6 +25,46 @@ import {
 import { notify, store } from "../store.js";
 import { copyText, formatWhen, html, Icon, Loader, timeAgo } from "../ui.js";
 
+const MAX_OPTIONAL_LIMIT = 1_000_000;
+
+function parseOptionalSpendInput(raw) {
+    const trimmed = String(raw ?? "").trim();
+
+    if (trimmed === "") {
+        return { ok: true, value: null };
+    }
+
+    const num = Number(trimmed);
+
+    if (!Number.isFinite(num) || num < 0 || num > MAX_OPTIONAL_LIMIT) {
+        return {
+            ok: false,
+            error: `Spend limit must be blank (no limit) or a non-negative USD number up to ${MAX_OPTIONAL_LIMIT}.`,
+        };
+    }
+
+    return { ok: true, value: num };
+}
+
+function parseOptionalIntLimitInput(raw, label) {
+    const trimmed = String(raw ?? "").trim();
+
+    if (trimmed === "") {
+        return { ok: true, value: null };
+    }
+
+    const num = Number(trimmed);
+
+    if (!Number.isSafeInteger(num) || num < 0 || num > MAX_OPTIONAL_LIMIT) {
+        return {
+            ok: false,
+            error: `${label} must be blank (no limit) or an integer between 0 and ${MAX_OPTIONAL_LIMIT}.`,
+        };
+    }
+
+    return { ok: true, value: num };
+}
+
 const PRESETS = [
     {
         id: "drive",
@@ -237,9 +277,9 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     const [selectedModels, setSelectedModels] = useState(() => [...policyModels]);
     const [modelsCustomized, setModelsCustomized] = useState(false);
     const [maxSpendUsd, setMaxSpendUsd] = useState("");
-    const [maxRunning, setMaxRunning] = useState("4");
-    const [maxStarts, setMaxStarts] = useState("20");
-    const [maxMessages, setMaxMessages] = useState("120");
+    const [maxRunning, setMaxRunning] = useState("");
+    const [maxStarts, setMaxStarts] = useState("");
+    const [maxMessages, setMaxMessages] = useState("");
     const [ttlMinutes, setTtlMinutes] = useState("10");
     const [advancedOpen, setAdvancedOpen] = useState(false);
     const [submitting, setSubmitting] = useState(false);
@@ -356,6 +396,16 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
         setSandboxOnly(false);
         setReach(chosen.reach);
         setAllowAgents(chosen.allowAgents === true);
+
+        if (chosen.id === "watch") {
+            setMaxRunning("0");
+            setMaxStarts("0");
+            setMaxMessages("0");
+        } else if (preset === "watch") {
+            setMaxRunning((prev) => (prev.trim() === "0" ? "" : prev));
+            setMaxStarts((prev) => (prev.trim() === "0" ? "" : prev));
+            setMaxMessages((prev) => (prev.trim() === "0" ? "" : prev));
+        }
     }
 
     function toggleScope(scope) {
@@ -432,43 +482,46 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
             return;
         }
 
-        const spendTrimmed = maxSpendUsd.trim();
-        let parsedSpend = null;
+        const parsedSpendResult = parseOptionalSpendInput(maxSpendUsd);
 
-        if (spendTrimmed !== "") {
-            const num = Number(spendTrimmed);
+        if (!parsedSpendResult.ok) {
+            setError(parsedSpendResult.error);
 
-            if (!Number.isFinite(num) || num < 0) {
-                setError("Spend limit must be a non-negative USD number, or blank for no cap.");
-
-                return;
-            }
-
-            parsedSpend = num;
+            return;
         }
 
-        const parsedRunning = Number(maxRunning);
-        const parsedStarts = Number(maxStarts);
-        const parsedMessages = Number(maxMessages);
+        const parsedRunningResult = parseOptionalIntLimitInput(maxRunning, "Max running sessions");
+
+        if (!parsedRunningResult.ok) {
+            setError(parsedRunningResult.error);
+
+            return;
+        }
+
+        const parsedStartsResult = parseOptionalIntLimitInput(maxStarts, "Max starts per hour");
+
+        if (!parsedStartsResult.ok) {
+            setError(parsedStartsResult.error);
+
+            return;
+        }
+
+        const parsedMessagesResult = parseOptionalIntLimitInput(
+            maxMessages,
+            "Max messages per hour",
+        );
+
+        if (!parsedMessagesResult.ok) {
+            setError(parsedMessagesResult.error);
+
+            return;
+        }
+
+        const parsedSpend = parsedSpendResult.value;
+        const parsedRunning = parsedRunningResult.value;
+        const parsedStarts = parsedStartsResult.value;
+        const parsedMessages = parsedMessagesResult.value;
         const parsedTtl = Number(ttlMinutes);
-
-        if (!Number.isInteger(parsedRunning) || parsedRunning < 1) {
-            setError("Max running sessions must be an integer of at least 1.");
-
-            return;
-        }
-
-        if (!Number.isInteger(parsedStarts) || parsedStarts < 0) {
-            setError("Max starts per hour must be a non-negative integer.");
-
-            return;
-        }
-
-        if (!Number.isInteger(parsedMessages) || parsedMessages < 0) {
-            setError("Max messages per hour must be a non-negative integer.");
-
-            return;
-        }
 
         if (!Number.isFinite(parsedTtl) || parsedTtl <= 0 || parsedTtl > 15) {
             setError("Code lifetime must be between 1 and 15 minutes.");
@@ -1316,40 +1369,43 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                                 class="peer-input mono"
                                 type="text"
                                 inputmode="decimal"
-                                placeholder="No cap"
+                                placeholder="No limit"
                                 value=${maxSpendUsd}
                                 onInput=${(event) => setMaxSpendUsd(event.currentTarget.value)}
                             />
                         </label>
                         <label class="peer-field">
-                            <span class="small">Max running sessions</span>
+                            <span class="small">Max running sessions (optional)</span>
                             <input
                                 class="peer-input mono"
                                 type="number"
-                                min="1"
-                                max="50"
+                                min="0"
+                                max=${MAX_OPTIONAL_LIMIT}
+                                placeholder="No limit"
                                 value=${maxRunning}
                                 onInput=${(event) => setMaxRunning(event.currentTarget.value)}
                             />
                         </label>
                         <label class="peer-field">
-                            <span class="small">Starts / hour</span>
+                            <span class="small">Starts / hour (optional)</span>
                             <input
                                 class="peer-input mono"
                                 type="number"
                                 min="0"
-                                max="1000"
+                                max=${MAX_OPTIONAL_LIMIT}
+                                placeholder="No limit"
                                 value=${maxStarts}
                                 onInput=${(event) => setMaxStarts(event.currentTarget.value)}
                             />
                         </label>
                         <label class="peer-field">
-                            <span class="small">Messages / hour</span>
+                            <span class="small">Messages / hour (optional)</span>
                             <input
                                 class="peer-input mono"
                                 type="number"
                                 min="0"
-                                max="10000"
+                                max=${MAX_OPTIONAL_LIMIT}
+                                placeholder="No limit"
                                 value=${maxMessages}
                                 onInput=${(event) => setMaxMessages(event.currentTarget.value)}
                             />
@@ -2091,9 +2147,15 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
     const [maxSpendUsd, setMaxSpendUsd] = useState(
         c.maxSpendUsd === null ? "" : String(c.maxSpendUsd),
     );
-    const [maxRunning, setMaxRunning] = useState(String(c.maxRunningSessions));
-    const [maxStarts, setMaxStarts] = useState(String(c.maxStartsPerHour));
-    const [maxMessages, setMaxMessages] = useState(String(c.maxMessagesPerHour));
+    const [maxRunning, setMaxRunning] = useState(
+        c.maxRunningSessions === null ? "" : String(c.maxRunningSessions),
+    );
+    const [maxStarts, setMaxStarts] = useState(
+        c.maxStartsPerHour === null ? "" : String(c.maxStartsPerHour),
+    );
+    const [maxMessages, setMaxMessages] = useState(
+        c.maxMessagesPerHour === null ? "" : String(c.maxMessagesPerHour),
+    );
     const [allowAgents, setAllowAgents] = useState(c.allowAgents === true);
     const [allowWorktree, setAllowWorktree] = useState(c.allowWorktree === true);
     const [allowTransfer, setAllowTransfer] = useState(c.allowTransfer === true);
@@ -2121,20 +2183,42 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
             return;
         }
 
-        const spendStr = maxSpendUsd.trim();
-        let nextSpend = null;
+        const parsedSpendResult = parseOptionalSpendInput(maxSpendUsd);
 
-        if (spendStr !== "") {
-            const num = Number(spendStr);
+        if (!parsedSpendResult.ok) {
+            setError(parsedSpendResult.error);
 
-            if (!Number.isFinite(num) || num < 0) {
-                setError("Spend cap must be a non-negative number.");
-
-                return;
-            }
-
-            nextSpend = num;
+            return;
         }
+
+        const parsedRunningResult = parseOptionalIntLimitInput(maxRunning, "Max running sessions");
+
+        if (!parsedRunningResult.ok) {
+            setError(parsedRunningResult.error);
+
+            return;
+        }
+
+        const parsedStartsResult = parseOptionalIntLimitInput(maxStarts, "Starts / hr");
+
+        if (!parsedStartsResult.ok) {
+            setError(parsedStartsResult.error);
+
+            return;
+        }
+
+        const parsedMessagesResult = parseOptionalIntLimitInput(maxMessages, "Messages / hr");
+
+        if (!parsedMessagesResult.ok) {
+            setError(parsedMessagesResult.error);
+
+            return;
+        }
+
+        const nextSpend = parsedSpendResult.value;
+        const nextRunning = parsedRunningResult.value;
+        const nextStarts = parsedStartsResult.value;
+        const nextMessages = parsedMessagesResult.value;
 
         setSaving(true);
         setError("");
@@ -2146,9 +2230,9 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
                   folders: [],
                   models,
                   maxSpendUsd: nextSpend,
-                  maxRunningSessions: Number(maxRunning),
-                  maxStartsPerHour: Number(maxStarts),
-                  maxMessagesPerHour: Number(maxMessages),
+                  maxRunningSessions: nextRunning,
+                  maxStartsPerHour: nextStarts,
+                  maxMessagesPerHour: nextMessages,
                   allowAgents: c.allowAgents === true && allowAgents,
                   allowWorktree: false,
                   allowTransfer: false,
@@ -2160,9 +2244,9 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
                   folders: effectiveFolders,
                   models,
                   maxSpendUsd: nextSpend,
-                  maxRunningSessions: Number(maxRunning),
-                  maxStartsPerHour: Number(maxStarts),
-                  maxMessagesPerHour: Number(maxMessages),
+                  maxRunningSessions: nextRunning,
+                  maxStartsPerHour: nextStarts,
+                  maxMessagesPerHour: nextMessages,
                   allowAgents: c.allowAgents === true && allowAgents,
                   ...(effectiveAllowWorktree ? { allowWorktree: true } : {}),
                   ...(effectiveAllowTransfer ? { allowTransfer: true } : {}),
@@ -2469,7 +2553,7 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
                     <span class="small">
                         Spend cap USD (${
                             c.maxSpendUsd === null
-                                ? "currently no cap"
+                                ? "currently no limit"
                                 : `max ${formatUsd(c.maxSpendUsd)}`
                         })
                     </span>
@@ -2477,40 +2561,79 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
                         class="peer-input mono"
                         type="text"
                         inputmode="decimal"
-                        placeholder=${c.maxSpendUsd === null ? "No cap" : String(c.maxSpendUsd)}
+                        placeholder=${c.maxSpendUsd === null ? "No limit" : String(c.maxSpendUsd)}
                         value=${maxSpendUsd}
                         onInput=${(event) => setMaxSpendUsd(event.currentTarget.value)}
                     />
                 </label>
                 <label class="peer-field">
-                    <span class="small">Max running (≤ ${c.maxRunningSessions})</span>
+                    <span class="small">
+                        Max running (${
+                            c.maxRunningSessions === null
+                                ? "currently no limit"
+                                : `≤ ${c.maxRunningSessions}`
+                        })
+                    </span>
                     <input
                         class="peer-input mono"
                         type="number"
-                        min="1"
-                        max=${c.maxRunningSessions}
+                        min="0"
+                        max=${
+                            c.maxRunningSessions === null
+                                ? MAX_OPTIONAL_LIMIT
+                                : c.maxRunningSessions
+                        }
+                        placeholder=${
+                            c.maxRunningSessions === null
+                                ? "No limit"
+                                : String(c.maxRunningSessions)
+                        }
                         value=${maxRunning}
                         onInput=${(event) => setMaxRunning(event.currentTarget.value)}
                     />
                 </label>
                 <label class="peer-field">
-                    <span class="small">Starts / hr (≤ ${c.maxStartsPerHour})</span>
+                    <span class="small">
+                        Starts / hr (${
+                            c.maxStartsPerHour === null
+                                ? "currently no limit"
+                                : `≤ ${c.maxStartsPerHour}`
+                        })
+                    </span>
                     <input
                         class="peer-input mono"
                         type="number"
                         min="0"
-                        max=${c.maxStartsPerHour}
+                        max=${c.maxStartsPerHour === null ? MAX_OPTIONAL_LIMIT : c.maxStartsPerHour}
+                        placeholder=${
+                            c.maxStartsPerHour === null ? "No limit" : String(c.maxStartsPerHour)
+                        }
                         value=${maxStarts}
                         onInput=${(event) => setMaxStarts(event.currentTarget.value)}
                     />
                 </label>
                 <label class="peer-field">
-                    <span class="small">Messages / hr (≤ ${c.maxMessagesPerHour})</span>
+                    <span class="small">
+                        Messages / hr (${
+                            c.maxMessagesPerHour === null
+                                ? "currently no limit"
+                                : `≤ ${c.maxMessagesPerHour}`
+                        })
+                    </span>
                     <input
                         class="peer-input mono"
                         type="number"
                         min="0"
-                        max=${c.maxMessagesPerHour}
+                        max=${
+                            c.maxMessagesPerHour === null
+                                ? MAX_OPTIONAL_LIMIT
+                                : c.maxMessagesPerHour
+                        }
+                        placeholder=${
+                            c.maxMessagesPerHour === null
+                                ? "No limit"
+                                : String(c.maxMessagesPerHour)
+                        }
                         value=${maxMessages}
                         onInput=${(event) => setMaxMessages(event.currentTarget.value)}
                     />
@@ -2520,6 +2643,191 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
             <div class="peer-actions-row">
                 <button type="submit" class="button primary" disabled=${saving}>
                     ${saving ? "Saving…" : "Apply narrowed ceiling"}
+                </button>
+                <button type="button" class="button" disabled=${saving} onClick=${onBack}>
+                    Cancel
+                </button>
+            </div>
+        </form>
+    </div>`;
+}
+
+// ─── 4b. Server B: Receiver-owned numeric limits editor ─────────────────────────
+
+export function PeerLimitsView({ link, onBack, onChanged }) {
+    const c = link.ceiling;
+    const hasSavedCaps =
+        c.maxRunningSessions !== null ||
+        c.maxStartsPerHour !== null ||
+        c.maxMessagesPerHour !== null ||
+        c.maxSpendUsd !== null;
+
+    const [maxSpendUsd, setMaxSpendUsd] = useState(
+        c.maxSpendUsd === null ? "" : String(c.maxSpendUsd),
+    );
+    const [maxRunning, setMaxRunning] = useState(
+        c.maxRunningSessions === null ? "" : String(c.maxRunningSessions),
+    );
+    const [maxStarts, setMaxStarts] = useState(
+        c.maxStartsPerHour === null ? "" : String(c.maxStartsPerHour),
+    );
+    const [maxMessages, setMaxMessages] = useState(
+        c.maxMessagesPerHour === null ? "" : String(c.maxMessagesPerHour),
+    );
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState("");
+
+    function handleClearAll() {
+        setMaxSpendUsd("");
+        setMaxRunning("");
+        setMaxStarts("");
+        setMaxMessages("");
+        setError("");
+    }
+
+    async function handleSave(event) {
+        event.preventDefault();
+
+        if (saving) {
+            return;
+        }
+
+        const spendRes = parseOptionalSpendInput(maxSpendUsd);
+
+        if (!spendRes.ok) {
+            setError(spendRes.error);
+
+            return;
+        }
+
+        const runningRes = parseOptionalIntLimitInput(maxRunning, "Max running sessions");
+
+        if (!runningRes.ok) {
+            setError(runningRes.error);
+
+            return;
+        }
+
+        const startsRes = parseOptionalIntLimitInput(maxStarts, "Starts / hour");
+
+        if (!startsRes.ok) {
+            setError(startsRes.error);
+
+            return;
+        }
+
+        const messagesRes = parseOptionalIntLimitInput(maxMessages, "Messages / hour");
+
+        if (!messagesRes.ok) {
+            setError(messagesRes.error);
+
+            return;
+        }
+
+        setSaving(true);
+        setError("");
+
+        try {
+            const res = await peersApi.updateIncomingLimits(link.linkId, {
+                maxSpendUsd: spendRes.value,
+                maxRunningSessions: runningRes.value,
+                maxStartsPerHour: startsRes.value,
+                maxMessagesPerHour: messagesRes.value,
+            });
+
+            notify(
+                res?.cleanupComplete === false ? "warning" : "info",
+                res?.cleanupComplete === false
+                    ? `Limits updated for ${link.peerName}, but background queue cleanup reported a warning.`
+                    : `Limits updated for ${link.peerName}.`,
+            );
+            onChanged?.();
+            onBack();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+        } finally {
+            setSaving(false);
+        }
+    }
+
+    return html`<div class="peer-subview" data-peer-limits-view=${link.linkId}>
+        <${SubviewHeader} title=${`Limits for ${link.peerName}`} onBack=${onBack} />
+        <p class="muted small">
+            ${"Leave any field blank for no limit, or enter a non-negative cap (including "}<code>0</code>${"). Only numeric limits change here — scopes, reach, folders, models, and agent access stay unchanged."}
+        </p>
+        ${
+            hasSavedCaps &&
+            html`<div class="peer-info-box small" role="note" data-peer-limits-legacy-note="true">
+                Existing saved links keep their stored caps until you update or clear them here.
+            </div>`
+        }
+        <form class="peer-form" onSubmit=${handleSave} novalidate>
+            <div class="peer-limits-grid">
+                <label class="peer-field">
+                    <span class="small">Spend limit (USD, optional)</span>
+                    <input
+                        class="peer-input mono"
+                        type="text"
+                        inputmode="decimal"
+                        data-peer-limit-spend="true"
+                        placeholder="No limit"
+                        value=${maxSpendUsd}
+                        onInput=${(event) => setMaxSpendUsd(event.currentTarget.value)}
+                    />
+                </label>
+                <label class="peer-field">
+                    <span class="small">Max running sessions (optional)</span>
+                    <input
+                        class="peer-input mono"
+                        type="number"
+                        min="0"
+                        max=${MAX_OPTIONAL_LIMIT}
+                        data-peer-limit-running="true"
+                        placeholder="No limit"
+                        value=${maxRunning}
+                        onInput=${(event) => setMaxRunning(event.currentTarget.value)}
+                    />
+                </label>
+                <label class="peer-field">
+                    <span class="small">Starts / hour (optional)</span>
+                    <input
+                        class="peer-input mono"
+                        type="number"
+                        min="0"
+                        max=${MAX_OPTIONAL_LIMIT}
+                        data-peer-limit-starts="true"
+                        placeholder="No limit"
+                        value=${maxStarts}
+                        onInput=${(event) => setMaxStarts(event.currentTarget.value)}
+                    />
+                </label>
+                <label class="peer-field">
+                    <span class="small">Messages / hour (optional)</span>
+                    <input
+                        class="peer-input mono"
+                        type="number"
+                        min="0"
+                        max=${MAX_OPTIONAL_LIMIT}
+                        data-peer-limit-messages="true"
+                        placeholder="No limit"
+                        value=${maxMessages}
+                        onInput=${(event) => setMaxMessages(event.currentTarget.value)}
+                    />
+                </label>
+            </div>
+            ${error !== "" && html`<div class="error-box">${error}</div>`}
+            <div class="peer-actions-row">
+                <button type="submit" class="button primary" disabled=${saving}>
+                    ${saving ? "Saving…" : "Save limits"}
+                </button>
+                <button
+                    type="button"
+                    class="button"
+                    data-peer-limits-clear="true"
+                    disabled=${saving}
+                    onClick=${handleClearAll}
+                >
+                    Clear all limits
                 </button>
                 <button type="button" class="button" disabled=${saving} onClick=${onBack}>
                     Cancel

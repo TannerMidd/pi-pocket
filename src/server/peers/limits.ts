@@ -124,7 +124,7 @@ export const MAX_STARTS_PER_HOUR_LIMIT = 1000;
 export const MAX_MESSAGES_PER_HOUR_LIMIT = 10_000;
 export const MAX_SPEND_USD_LIMIT = 1_000_000;
 
-/** Default P1 ceiling rate and concurrency limits (§D, OPEN-5). */
+/** Legacy P1 ceiling rate and concurrency defaults (preserved on existing stored links; new links default to `null`). */
 export const DEFAULT_MAX_RUNNING_SESSIONS = 4;
 export const DEFAULT_MAX_STARTS_PER_HOUR = 20;
 export const DEFAULT_MAX_MESSAGES_PER_HOUR = 120;
@@ -447,6 +447,26 @@ export function assertSafeNonNegativeInt(
             "INVALID_INPUT",
             400,
             `${label} must be an integer between 0 and ${max}.`,
+        );
+    }
+
+    return value;
+}
+
+export function assertOptionalSafeNonNegativeInt(
+    value: unknown,
+    label: string,
+    max = Number.MAX_SAFE_INTEGER,
+): number | null {
+    if (value === null) {
+        return null;
+    }
+
+    if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > max) {
+        throw new PeerProtocolError(
+            "INVALID_INPUT",
+            400,
+            `${label} must be null or an integer between 0 and ${max}.`,
         );
     }
 

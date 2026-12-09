@@ -844,6 +844,66 @@ test(
         await pA.evaluate(`(await import("/store.js")).closeSheet()`);
         await pA.setViewport(DESKTOP);
 
+        // 10b. Receiver-owned Edit limits on B: set explicit cap (2), then Clear all limits back to null.
+        await clickButtonIn(pB, "[data-incoming-link]", "Edit limits");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pB,
+                    `return JSON.stringify(document.querySelector('[data-peer-limits-view]') !== null)`,
+                ),
+            "PeerLimitsView opened on B",
+            10_000,
+        );
+        await pB.evaluate(`
+            const input = document.querySelector('[data-peer-limit-running="true"]');
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+            setter.call(input, "2");
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+        `);
+        await clickButtonIn(pB, "[data-peer-limits-view]", "Save limits");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pB,
+                    `return JSON.stringify(document.querySelector('[data-peer-limits-view]') === null && document.querySelector('[data-incoming-link]') !== null)`,
+                ),
+            "returned to incoming link card after saving cap",
+            10_000,
+        );
+        assert.equal(
+            b.app.peerService()?.listIncomingLinks()[0]?.ceiling.maxRunningSessions,
+            2,
+            "Edit limits persisted explicit maxRunningSessions = 2 on B",
+        );
+
+        await clickButtonIn(pB, "[data-incoming-link]", "Edit limits");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pB,
+                    `return JSON.stringify(document.querySelector('[data-peer-limits-legacy-note="true"]') !== null)`,
+                ),
+            "PeerLimitsView shows saved-cap note",
+            10_000,
+        );
+        await pB.click({ selector: '[data-peer-limits-clear="true"]' });
+        await clickButtonIn(pB, "[data-peer-limits-view]", "Save limits");
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    pB,
+                    `return JSON.stringify(document.querySelector('[data-peer-limits-view]') === null)`,
+                ),
+            "returned to incoming link card after clearing limits",
+            10_000,
+        );
+        assert.equal(
+            b.app.peerService()?.listIncomingLinks()[0]?.ceiling.maxRunningSessions,
+            null,
+            "Clear all limits persisted maxRunningSessions = null on B",
+        );
+
         // 11. Offline/revoked resilience: revoke on B (verifying stop-runs checkbox defaults to checked!),
         //     then verify A's local session stays completely interactive and unaffected!
         await clickButtonIn(pB, "[data-incoming-link]", "Revoke");

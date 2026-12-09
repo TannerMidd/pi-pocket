@@ -30,6 +30,7 @@ const OUTGOING_AGENTS_KEYS = new Set(["agentsEnabled"]);
 const OUTGOING_REPORTS_KEYS = new Set(["enabled"]);
 const INCOMING_REVOKE_KEYS = new Set(["stopPeerOriginRuns"]);
 const INCOMING_NARROW_KEYS = new Set(["ceiling"]);
+const INCOMING_LIMITS_WRAPPER_KEYS = new Set(["limits"]);
 const INCOMING_REPORTS_KEYS = new Set(["enabled", "endpoint", "allowTlsTerminatingTunnel"]);
 const PENDING_CONFIRM_KEYS = new Set(["fingerprint", "folderBindings"]);
 const FOLDERS_SET_KEYS = new Set(["folders"]);
@@ -589,6 +590,44 @@ export async function peerManagementRoutes(
                 ownerScope.assertLiveOwner();
 
                 const result = await app.narrowIncomingPeerLinkDetailed(linkId, body.ceiling, {
+                    signal: ownerScope.signal,
+                });
+
+                ownerScope.assertLiveOwner();
+
+                if (ownerScope.isClientGone()) {
+                    return;
+                }
+
+                json(response, 200, {
+                    link: result.link,
+                    cleanupComplete: result.cleanupComplete,
+                    cleanupFailures: result.cleanupFailures,
+                });
+            });
+
+            return;
+        }
+
+        // POST /api/peers/links/:linkId/limits — receiver-owner-only update for numeric limits
+        if (section === "links" && action === "limits" && parts.length === 3 && method === "POST") {
+            const linkId = requireHex32(id, "link id");
+
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                const body = await readJson<Record<string, unknown>>(request);
+
+                ownerScope.assertLiveOwner();
+
+                let rawLimits: unknown;
+
+                if (Object.hasOwn(body, "limits")) {
+                    requireOnlyKeys(body, INCOMING_LIMITS_WRAPPER_KEYS, "Limits update request");
+                    rawLimits = body.limits;
+                } else {
+                    rawLimits = body;
+                }
+
+                const result = await app.updateIncomingPeerLinkLimits(linkId, rawLimits, {
                     signal: ownerScope.signal,
                 });
 

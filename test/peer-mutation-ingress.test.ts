@@ -42,6 +42,7 @@ import {
     PEER_CAPABILITY_APPROVE_V1,
     PEER_CAPABILITY_EVENTS_V1,
     PEER_CAPABILITY_FENCE_V1,
+    PEER_CAPABILITY_OPTIONAL_LIMITS_V1,
     PEER_CAPABILITY_PAIR_V1,
     PEER_CAPABILITY_READ_V1,
     PEER_CAPABILITY_SESSIONS_V1,
@@ -1116,6 +1117,7 @@ describe("M3 slice 3b.3b: B folder-grant binding and typed signed P1 session mut
                 PEER_CAPABILITY_APPROVE_V1,
                 PEER_CAPABILITY_EVENTS_V1,
                 PEER_CAPABILITY_FENCE_V1,
+                PEER_CAPABILITY_OPTIONAL_LIMITS_V1,
                 PEER_CAPABILITY_PAIR_V1,
                 PEER_CAPABILITY_READ_V1,
                 PEER_CAPABILITY_SESSIONS_V1,
@@ -2855,6 +2857,134 @@ describe("M3 slice 3b.3b: B folder-grant binding and typed signed P1 session mut
             holdBusy.release();
             await appA.close().catch(() => {});
             await appB.close().catch(() => {});
+        }
+    });
+
+    test("POST /api/peers/links/:linkId/limits: receiver-owned limit editor clears legacy caps without widening permissions and blocks watch links", async () => {
+        const clock = fakeClock();
+        const b = await openDisposableApp({ name: "limits-route-b", clock });
+        const folderApp = join(root, `limits-route-app-${Math.random().toString(36).slice(2, 8)}`);
+
+        mkdirSync(folderApp, { recursive: true });
+
+        try {
+            const enableRes = await apiCall(b.base, b.ownerToken, "/api/peers/enable", {
+                method: "POST",
+                body: {},
+            });
+
+            assert.equal(enableRes.status, 200);
+
+            // Pair a legacy-capped drive link (4/20/120) and a watch link (0/0/0).
+            const drivePaired = await pairViaHttp({
+                baseB: b.base,
+                portB: b.port,
+                ownerTokenB: b.ownerToken,
+                clock,
+                preset: "drive",
+                overrides: {
+                    models: [ALLOWED_MODEL],
+                    maxRunningSessions: 4,
+                    maxStartsPerHour: 20,
+                    maxMessagesPerHour: 120,
+                },
+                offerFolderBindings: { App: folderApp },
+                callerName: "LegacyCaller",
+            });
+            const watchPaired = await pairViaHttp({
+                baseB: b.base,
+                portB: b.port,
+                ownerTokenB: b.ownerToken,
+                clock,
+                preset: "watch",
+                overrides: {},
+                callerName: "WatchCaller",
+            });
+
+            // Reject permission keys on /limits endpoint.
+            const badPermRes = await apiCall<{ code: string }>(
+                b.base,
+                b.ownerToken,
+                `/api/peers/links/${drivePaired.link.linkId}/limits`,
+                {
+                    method: "POST",
+                    body: {
+                        limits: {
+                            maxRunningSessions: null,
+                            allowTransfer: true,
+                        },
+                    },
+                },
+            );
+
+            assert.equal(badPermRes.status, 400);
+            assert.equal(badPermRes.data.code, "INVALID_INPUT");
+
+            // Reject enabling execution limits on a view-only watch link.
+            const badWatchRes = await apiCall<{ code: string }>(
+                b.base,
+                b.ownerToken,
+                `/api/peers/links/${watchPaired.link.linkId}/limits`,
+                {
+                    method: "POST",
+                    body: {
+                        limits: {
+                            maxRunningSessions: null,
+                        },
+                    },
+                },
+            );
+
+            assert.equal(badWatchRes.status, 400);
+            assert.equal(badWatchRes.data.code, "INVALID_INPUT");
+
+            // Clear legacy caps on drive link via POST /api/peers/links/:linkId/limits.
+            const before = b.app.peerService()!.getIncomingLink(drivePaired.link.linkId)!;
+            const updateRes = await apiCall<{
+                link: StoredIncomingLink;
+                cleanupComplete: boolean;
+            }>(b.base, b.ownerToken, `/api/peers/links/${drivePaired.link.linkId}/limits`, {
+                method: "POST",
+                body: {
+                    limits: {
+                        maxSpendUsd: null,
+                        maxRunningSessions: null,
+                        maxStartsPerHour: null,
+                        maxMessagesPerHour: null,
+                    },
+                },
+            });
+
+            assert.equal(updateRes.status, 200);
+            assert.equal(updateRes.data.cleanupComplete, true);
+            assert.equal(updateRes.data.link.ceiling.maxRunningSessions, null);
+            assert.equal(updateRes.data.link.ceiling.maxStartsPerHour, null);
+            assert.equal(updateRes.data.link.ceiling.maxMessagesPerHour, null);
+            assert.equal(updateRes.data.link.ceiling.maxSpendUsd, null);
+
+            // Non-limit ceiling dimensions and folderBindings remain strictly untouched.
+            assert.deepEqual(updateRes.data.link.ceiling.scopes, before.ceiling.scopes);
+            assert.equal(updateRes.data.link.ceiling.reach, before.ceiling.reach);
+            assert.deepEqual(updateRes.data.link.ceiling.folders, before.ceiling.folders);
+            assert.deepEqual(updateRes.data.link.ceiling.models, before.ceiling.models);
+            assert.equal(updateRes.data.link.ceiling.allowAgents, before.ceiling.allowAgents);
+            assert.deepEqual(updateRes.data.link.folderBindings, before.folderBindings);
+
+            // Audit log records link.limits_updated.
+            const auditLines = readFileSync(peerAuditPath(b.dataDir), "utf8")
+                .trim()
+                .split("\n")
+                .map((line) => JSON.parse(line) as { event: string; linkId?: string });
+
+            assert.ok(
+                auditLines.some(
+                    (entry) =>
+                        entry.event === "link.limits_updated" &&
+                        entry.linkId === drivePaired.link.linkId,
+                ),
+            );
+        } finally {
+            await b.close().catch(() => {});
         }
     });
 });

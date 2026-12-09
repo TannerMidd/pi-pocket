@@ -17,21 +17,16 @@ import {
 } from "./identity.ts";
 import {
     assertAllowedKeys,
+    assertOptionalSafeNonNegativeInt,
     assertSafeNonNegativeInt,
     type Clock,
-    DEFAULT_MAX_MESSAGES_PER_HOUR,
-    DEFAULT_MAX_RUNNING_SESSIONS,
-    DEFAULT_MAX_STARTS_PER_HOUR,
     isPlainRecord,
     MAX_CAPABILITIES,
     MAX_CAPABILITY_LENGTH,
     MAX_DESCRIPTOR_BYTES,
     MAX_FOLDERS,
-    MAX_MESSAGES_PER_HOUR_LIMIT,
     MAX_MODELS,
-    MAX_RUNNING_SESSIONS_LIMIT,
     MAX_SPEND_USD_LIMIT,
-    MAX_STARTS_PER_HOUR_LIMIT,
     parseBoundedJson,
     PEER_PROTOCOL_VERSION,
     PeerProtocolError,
@@ -54,6 +49,7 @@ export { PEER_CAPABILITY_SANDBOX_ONLY_V1 };
 
 /** Capability names; each is advertised ONLY once the running server actually implements it. */
 export const PEER_CAPABILITY_FENCE_V1 = "peer.fence.v1";
+export const PEER_CAPABILITY_OPTIONAL_LIMITS_V1 = "peer.limits.optional.v1";
 export const PEER_CAPABILITY_PAIR_V1 = "peer.pair.v1";
 export const PEER_CAPABILITY_READ_V1 = "peer.read.v1";
 export const PEER_CAPABILITY_SESSIONS_V1 = "peer.sessions.v1";
@@ -78,6 +74,7 @@ export const DEFAULT_LOCAL_PEER_CAPABILITIES: readonly string[] = Object.freeze(
     PEER_CAPABILITY_APPROVE_V1,
     PEER_CAPABILITY_EVENTS_V1,
     PEER_CAPABILITY_FENCE_V1,
+    PEER_CAPABILITY_OPTIONAL_LIMITS_V1,
     PEER_CAPABILITY_PAIR_V1,
     PEER_CAPABILITY_READ_V1,
     PEER_CAPABILITY_SESSIONS_V1,
@@ -144,9 +141,9 @@ export interface PeerCeiling {
     readonly folders: readonly string[];
     readonly models: readonly string[];
     readonly maxSpendUsd: number | null;
-    readonly maxRunningSessions: number;
-    readonly maxStartsPerHour: number;
-    readonly maxMessagesPerHour: number;
+    readonly maxRunningSessions: number | null;
+    readonly maxStartsPerHour: number | null;
+    readonly maxMessagesPerHour: number | null;
     readonly allowAgents: boolean;
     /** Explicit B-owner opt-in for B-local git worktree starts in pinned repo roots (off by default). */
     readonly allowWorktree?: boolean;
@@ -440,20 +437,20 @@ export function validatePeerCeiling(input: unknown): PeerCeiling {
         );
     }
 
-    const maxRunningSessions = assertSafeNonNegativeInt(
+    const maxRunningSessions = assertOptionalSafeNonNegativeInt(
         input.maxRunningSessions,
         "maxRunningSessions",
-        MAX_RUNNING_SESSIONS_LIMIT,
+        MAX_SPEND_USD_LIMIT,
     );
-    const maxStartsPerHour = assertSafeNonNegativeInt(
+    const maxStartsPerHour = assertOptionalSafeNonNegativeInt(
         input.maxStartsPerHour,
         "maxStartsPerHour",
-        MAX_STARTS_PER_HOUR_LIMIT,
+        MAX_SPEND_USD_LIMIT,
     );
-    const maxMessagesPerHour = assertSafeNonNegativeInt(
+    const maxMessagesPerHour = assertOptionalSafeNonNegativeInt(
         input.maxMessagesPerHour,
         "maxMessagesPerHour",
-        MAX_MESSAGES_PER_HOUR_LIMIT,
+        MAX_SPEND_USD_LIMIT,
     );
 
     if (typeof input.allowAgents !== "boolean") {
@@ -514,9 +511,9 @@ export interface PresetCeilingOverrides {
     readonly folders?: readonly string[];
     readonly models?: readonly string[];
     readonly maxSpendUsd?: number | null;
-    readonly maxRunningSessions?: number;
-    readonly maxStartsPerHour?: number;
-    readonly maxMessagesPerHour?: number;
+    readonly maxRunningSessions?: number | null;
+    readonly maxStartsPerHour?: number | null;
+    readonly maxMessagesPerHour?: number | null;
     readonly allowAgents?: boolean;
     /** Explicit opt-in for remote human owner Lancet Guard approval; ALWAYS false by default in every preset. */
     readonly allowApprove?: boolean;
@@ -576,12 +573,25 @@ export function ceilingFromPreset(
         reach: preset === "orchestrate" ? "own" : "all",
         folders: overrides.folders ?? [],
         models,
-        maxSpendUsd: overrides.maxSpendUsd ?? null,
+        maxSpendUsd: overrides.maxSpendUsd !== undefined ? overrides.maxSpendUsd : null,
         maxRunningSessions:
-            overrides.maxRunningSessions ?? (isWatch ? 0 : DEFAULT_MAX_RUNNING_SESSIONS),
-        maxStartsPerHour: overrides.maxStartsPerHour ?? (isWatch ? 0 : DEFAULT_MAX_STARTS_PER_HOUR),
+            overrides.maxRunningSessions !== undefined
+                ? overrides.maxRunningSessions
+                : isWatch
+                  ? 0
+                  : null,
+        maxStartsPerHour:
+            overrides.maxStartsPerHour !== undefined
+                ? overrides.maxStartsPerHour
+                : isWatch
+                  ? 0
+                  : null,
         maxMessagesPerHour:
-            overrides.maxMessagesPerHour ?? (isWatch ? 0 : DEFAULT_MAX_MESSAGES_PER_HOUR),
+            overrides.maxMessagesPerHour !== undefined
+                ? overrides.maxMessagesPerHour
+                : isWatch
+                  ? 0
+                  : null,
         allowAgents,
         ...(overrides.allowWorktree === true ? { allowWorktree: true } : {}),
         ...(overrides.allowTransfer === true ? { allowTransfer: true } : {}),
@@ -593,6 +603,14 @@ function isSubset(items: readonly string[], allowed: readonly string[]): boolean
     const allowedSet = new Set(allowed);
 
     return items.every((item) => allowedSet.has(item));
+}
+
+function isNarrowerLimit(current: number | null, next: number | null): boolean {
+    if (current === null) {
+        return true;
+    }
+
+    return next !== null && next <= current;
 }
 
 function narrowerOrEqualValidated(current: PeerCeiling, next: PeerCeiling): boolean {
@@ -609,17 +627,11 @@ function narrowerOrEqualValidated(current: PeerCeiling, next: PeerCeiling): bool
         return false;
     }
 
-    if (
-        current.maxSpendUsd !== null &&
-        (next.maxSpendUsd === null || next.maxSpendUsd > current.maxSpendUsd)
-    ) {
-        return false;
-    }
-
     return (
-        next.maxRunningSessions <= current.maxRunningSessions &&
-        next.maxStartsPerHour <= current.maxStartsPerHour &&
-        next.maxMessagesPerHour <= current.maxMessagesPerHour
+        isNarrowerLimit(current.maxSpendUsd, next.maxSpendUsd) &&
+        isNarrowerLimit(current.maxRunningSessions, next.maxRunningSessions) &&
+        isNarrowerLimit(current.maxStartsPerHour, next.maxStartsPerHour) &&
+        isNarrowerLimit(current.maxMessagesPerHour, next.maxMessagesPerHour)
     );
 }
 

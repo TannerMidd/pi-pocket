@@ -22,7 +22,9 @@ import {
     type PairResponsePayload,
     parsePairingString,
     parseUntrustedDescriptor,
+    parseVerifiedSpendReply,
     PEER_CAPABILITY_FENCE_V1,
+    PEER_CAPABILITY_OPTIONAL_LIMITS_V1,
     PEER_CAPABILITY_PAIR_V1,
     PEER_PROTOCOL_VERSION,
     type PeerCeiling,
@@ -149,8 +151,17 @@ describe("untrusted vs locally pinned descriptors and P1 ceilings", () => {
 
         assert.deepEqual(watch.scopes, ["list", "read"]);
         assert.equal(watch.scopes.includes("approve"), false);
+        assert.equal(watch.maxRunningSessions, 0);
+        assert.equal(watch.maxStartsPerHour, 0);
+        assert.equal(watch.maxMessagesPerHour, 0);
         assert.equal(orchestrate.scopes.includes("approve"), false);
+        assert.equal(orchestrate.maxRunningSessions, null);
+        assert.equal(orchestrate.maxStartsPerHour, null);
+        assert.equal(orchestrate.maxMessagesPerHour, null);
         assert.equal(drive.scopes.includes("approve"), false);
+        assert.equal(drive.maxRunningSessions, null);
+        assert.equal(drive.maxStartsPerHour, null);
+        assert.equal(drive.maxMessagesPerHour, null);
         assert.equal(driveWithApprove.scopes.includes("approve"), true);
         assert.equal(watch.reach, "all");
         assert.equal(watch.allowAgents, false);
@@ -159,6 +170,41 @@ describe("untrusted vs locally pinned descriptors and P1 ceilings", () => {
         assert.equal(drive.reach, "all");
         assert.equal(drive.allowAgents, true);
         assert.equal(driveNoAgents.allowAgents, false);
+
+        // Explicit 0 and null are valid; negative, float, NaN, Infinity, string, undefined, and >1_000_000 fail closed.
+        const zeroCapped = validatePeerCeiling({
+            ...orchestrate,
+            maxRunningSessions: 0,
+            maxStartsPerHour: 0,
+            maxMessagesPerHour: 0,
+        });
+
+        assert.equal(zeroCapped.maxRunningSessions, 0);
+        assert.equal(zeroCapped.maxStartsPerHour, 0);
+        assert.equal(zeroCapped.maxMessagesPerHour, 0);
+
+        for (const bad of [
+            -1,
+            1.5,
+            Number.NaN,
+            Number.POSITIVE_INFINITY,
+            "4",
+            undefined,
+            1_000_001,
+        ]) {
+            assert.throws(
+                () => validatePeerCeiling({ ...orchestrate, maxRunningSessions: bad }),
+                (err: unknown) => err instanceof PeerProtocolError && err.code === "INVALID_INPUT",
+            );
+            assert.throws(
+                () => validatePeerCeiling({ ...orchestrate, maxStartsPerHour: bad }),
+                (err: unknown) => err instanceof PeerProtocolError && err.code === "INVALID_INPUT",
+            );
+            assert.throws(
+                () => validatePeerCeiling({ ...orchestrate, maxMessagesPerHour: bad }),
+                (err: unknown) => err instanceof PeerProtocolError && err.code === "INVALID_INPUT",
+            );
+        }
 
         // Existing links without `approve` cannot widen to add `approve`; links WITH `approve` can narrow it off.
         assert.throws(
@@ -197,10 +243,33 @@ describe("untrusted vs locally pinned descriptors and P1 ceilings", () => {
         assert.equal(narrowed.maxSpendUsd, 10);
         assert.equal(narrowed.allowAgents, false);
 
+        const numericOrchestrate = ceilingFromPreset("orchestrate", {
+            folders: ["repo"],
+            models: ["anthropic/claude-sonnet-4-5"],
+            maxSpendUsd: 25,
+            maxRunningSessions: 4,
+            maxStartsPerHour: 20,
+            maxMessagesPerHour: 120,
+        });
+
+        // Narrowing from null -> explicit cap (including 0) is allowed.
+        const narrowedFromNull = assertNarrowedCeiling(orchestrate, {
+            ...orchestrate,
+            maxRunningSessions: 4,
+            maxStartsPerHour: 0,
+            maxMessagesPerHour: 30,
+        });
+
+        assert.equal(narrowedFromNull.maxRunningSessions, 4);
+        assert.equal(narrowedFromNull.maxStartsPerHour, 0);
+        assert.equal(narrowedFromNull.maxMessagesPerHour, 30);
+
         const wideningCases: [typeof orchestrate, Record<string, unknown>][] = [
             [orchestrate, { ...orchestrate, reach: "all" }],
             [watch, { ...watch, scopes: ["list", "read", "stop"] }],
             [watch, { ...watch, allowAgents: true }],
+            [watch, { ...watch, maxRunningSessions: null }],
+            [watch, { ...watch, maxRunningSessions: 1 }],
             [driveNoAgents, { ...driveNoAgents, allowAgents: true }],
             [orchestrate, { ...orchestrate, folders: ["repo", "extra"] }],
             [
@@ -209,9 +278,12 @@ describe("untrusted vs locally pinned descriptors and P1 ceilings", () => {
             ],
             [orchestrate, { ...orchestrate, maxSpendUsd: 30 }],
             [orchestrate, { ...orchestrate, maxSpendUsd: null }],
-            [orchestrate, { ...orchestrate, maxRunningSessions: 5 }],
-            [orchestrate, { ...orchestrate, maxStartsPerHour: 21 }],
-            [orchestrate, { ...orchestrate, maxMessagesPerHour: 121 }],
+            [numericOrchestrate, { ...numericOrchestrate, maxRunningSessions: 5 }],
+            [numericOrchestrate, { ...numericOrchestrate, maxRunningSessions: null }],
+            [numericOrchestrate, { ...numericOrchestrate, maxStartsPerHour: 21 }],
+            [numericOrchestrate, { ...numericOrchestrate, maxStartsPerHour: null }],
+            [numericOrchestrate, { ...numericOrchestrate, maxMessagesPerHour: 121 }],
+            [numericOrchestrate, { ...numericOrchestrate, maxMessagesPerHour: null }],
         ];
 
         for (const [base, widened] of wideningCases) {
@@ -897,5 +969,210 @@ describe("human-only two-Pi-Pocket pairing state machine (rules 34 and 35)", () 
                     err instanceof PeerProtocolError && err.code === "INVALID_SIGNATURE",
             );
         }
+    });
+
+    test("optional limits backward compatibility: numeric legacy B, null new B, old strict fail-closed validator, and spend reply parsing", () => {
+        const clock = fakeClock();
+        const peerA = generateEphemeralPeerIdentity(clock);
+        const peerB = generateEphemeralPeerIdentity(clock);
+        const authorityB = new PairingAuthority({
+            identity: peerB,
+            displayName: "CompatPeer",
+            clock,
+        });
+
+        // 1. New A pairs cleanly with an Old-style numeric B ceiling (4/20/120); sigB matches legacy frame.
+        const legacyNumericCeiling = ceilingFromPreset("drive", {
+            folders: ["App"],
+            models: ["anthropic/claude-sonnet-4-5"],
+            maxRunningSessions: 4,
+            maxStartsPerHour: 20,
+            maxMessagesPerHour: 120,
+        });
+        const legacyDescB = pinPeerDescriptor(
+            parseUntrustedDescriptor(
+                buildPeerDescriptor(peerB, [PEER_CAPABILITY_FENCE_V1, PEER_CAPABILITY_PAIR_V1]),
+            ),
+            peerB.fingerprint,
+            clock,
+        );
+        const legacyOffer = authorityB.createOffer({
+            endpoint: "https://legacy-b.example.ts.net",
+            ceiling: legacyNumericCeiling,
+        });
+        const legacyParsed = parsePairingString(legacyOffer.pairingString);
+        const legacyCreated = createPairRequest({
+            identityA: peerA,
+            callerName: "HomeA",
+            parsedPairing: legacyParsed,
+            pinnedDescriptorB: legacyDescB,
+            clock,
+        });
+        const legacyRedeemed = authorityB.redeemOffer(legacyCreated.rawBody);
+        const legacyVerified = legacyCreated.exchange.verifyResponse(legacyRedeemed.rawResponse, {
+            clock,
+        });
+
+        assert.equal(legacyVerified.ceiling.maxRunningSessions, 4);
+        assert.equal(legacyVerified.ceiling.maxStartsPerHour, 20);
+        assert.equal(legacyVerified.ceiling.maxMessagesPerHour, 120);
+        legacyParsed.dispose();
+
+        // 2. New A pairs cleanly with New B optional null limits; sigB binds null distinctly from 0.
+        const optionalNullCeiling = ceilingFromPreset("drive", {
+            folders: ["App"],
+            models: ["anthropic/claude-sonnet-4-5"],
+        });
+        const newDescB = pinPeerDescriptor(
+            parseUntrustedDescriptor(
+                buildPeerDescriptor(peerB, [
+                    PEER_CAPABILITY_FENCE_V1,
+                    PEER_CAPABILITY_OPTIONAL_LIMITS_V1,
+                    PEER_CAPABILITY_PAIR_V1,
+                ]),
+            ),
+            peerB.fingerprint,
+            clock,
+        );
+        const newOffer = authorityB.createOffer({
+            endpoint: "https://new-b.example.ts.net",
+            ceiling: optionalNullCeiling,
+        });
+        const newParsed = parsePairingString(newOffer.pairingString);
+        const newCreated = createPairRequest({
+            identityA: peerA,
+            callerName: "HomeA",
+            parsedPairing: newParsed,
+            pinnedDescriptorB: newDescB,
+            clock,
+        });
+        const newRedeemed = authorityB.redeemOffer(newCreated.rawBody);
+        const newVerified = newCreated.exchange.verifyResponse(newRedeemed.rawResponse, { clock });
+
+        assert.equal(newVerified.ceiling.maxRunningSessions, null);
+        assert.equal(newVerified.ceiling.maxStartsPerHour, null);
+        assert.equal(newVerified.ceiling.maxMessagesPerHour, null);
+
+        // Tampering null -> 0 in signed response fails closed with INVALID_SIGNATURE.
+        const tamperOffer = authorityB.createOffer({
+            endpoint: "https://new-b.example.ts.net",
+            ceiling: optionalNullCeiling,
+        });
+        const tamperParsed = parsePairingString(tamperOffer.pairingString);
+        const tamperCreated = createPairRequest({
+            identityA: peerA,
+            callerName: "HomeA",
+            parsedPairing: tamperParsed,
+            pinnedDescriptorB: newDescB,
+            clock,
+        });
+        const tamperRedeemed = authorityB.redeemOffer(tamperCreated.rawBody);
+        const tamperedNullToZero = Buffer.from(
+            JSON.stringify({
+                ...tamperRedeemed.response,
+                ceiling: {
+                    ...tamperRedeemed.response.ceiling,
+                    maxRunningSessions: 0,
+                },
+            }),
+            "utf8",
+        );
+
+        assert.throws(
+            () => tamperCreated.exchange.verifyResponse(tamperedNullToZero, { clock }),
+            (err: unknown) => err instanceof PeerProtocolError && err.code === "INVALID_SIGNATURE",
+        );
+        tamperParsed.dispose();
+        newParsed.dispose();
+
+        // 3. Old-style strict numeric validator rejects null ceilings fail-closed (never grants permission).
+        function oldStrictNumericValidator(ceiling: Record<string, unknown>): void {
+            for (const key of ["maxRunningSessions", "maxStartsPerHour", "maxMessagesPerHour"]) {
+                const v = ceiling[key];
+
+                if (typeof v !== "number" || !Number.isSafeInteger(v) || v < 0) {
+                    throw new PeerProtocolError("INVALID_INPUT", 400, `${key} must be an integer.`);
+                }
+            }
+        }
+
+        assert.doesNotThrow(() =>
+            oldStrictNumericValidator(legacyNumericCeiling as unknown as Record<string, unknown>),
+        );
+        assert.throws(
+            () =>
+                oldStrictNumericValidator(
+                    optionalNullCeiling as unknown as Record<string, unknown>,
+                ),
+            (err: unknown) => err instanceof PeerProtocolError && err.code === "INVALID_INPUT",
+        );
+
+        // 4. GET /peer/v1/spend codec parses BOTH legacy numeric caps and new null caps cleanly.
+        const parsedLegacySpend = parseVerifiedSpendReply(
+            Buffer.from(
+                JSON.stringify({
+                    observedSpendUsd: 1.25,
+                    maxSpendUsd: 10,
+                    runningSessions: 2,
+                    maxRunningSessions: 4,
+                    startsInHour: 5,
+                    maxStartsPerHour: 20,
+                    messagesInHour: 12,
+                    maxMessagesPerHour: 120,
+                    observedAt: clock.now(),
+                }),
+                "utf8",
+            ),
+        );
+
+        assert.equal(parsedLegacySpend.maxRunningSessions, 4);
+        assert.equal(parsedLegacySpend.maxStartsPerHour, 20);
+        assert.equal(parsedLegacySpend.maxMessagesPerHour, 120);
+
+        const parsedNullSpend = parseVerifiedSpendReply(
+            Buffer.from(
+                JSON.stringify({
+                    observedSpendUsd: 0.5,
+                    maxSpendUsd: null,
+                    runningSessions: 7,
+                    maxRunningSessions: null,
+                    startsInHour: 25,
+                    maxStartsPerHour: null,
+                    messagesInHour: 150,
+                    maxMessagesPerHour: null,
+                    observedAt: clock.now(),
+                }),
+                "utf8",
+            ),
+        );
+
+        assert.equal(parsedNullSpend.runningSessions, 7);
+        assert.equal(parsedNullSpend.maxRunningSessions, null);
+        assert.equal(parsedNullSpend.startsInHour, 25);
+        assert.equal(parsedNullSpend.maxStartsPerHour, null);
+        assert.equal(parsedNullSpend.messagesInHour, 150);
+        assert.equal(parsedNullSpend.maxMessagesPerHour, null);
+
+        // Invalid spend caps (negative or string) still fail closed.
+        assert.throws(
+            () =>
+                parseVerifiedSpendReply(
+                    Buffer.from(
+                        JSON.stringify({
+                            observedSpendUsd: 0,
+                            maxSpendUsd: null,
+                            runningSessions: 0,
+                            maxRunningSessions: -1,
+                            startsInHour: 0,
+                            maxStartsPerHour: null,
+                            messagesInHour: 0,
+                            maxMessagesPerHour: null,
+                            observedAt: clock.now(),
+                        }),
+                        "utf8",
+                    ),
+                ),
+            (err: unknown) => err instanceof PeerProtocolError && err.code === "INVALID_INPUT",
+        );
     });
 });

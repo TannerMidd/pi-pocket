@@ -290,6 +290,8 @@ export const peersApi = {
     rejectPending: (linkId) => api(`peers/pending/${encodeURIComponent(linkId)}/reject`, {}),
     narrowIncoming: (linkId, ceiling) =>
         api(`peers/links/${encodeURIComponent(linkId)}/narrow`, { ceiling }),
+    updateIncomingLimits: (linkId, limits) =>
+        api(`peers/links/${encodeURIComponent(linkId)}/limits`, { limits }),
     revokeIncoming: (linkId, stopPeerOriginRuns) =>
         api(`peers/links/${encodeURIComponent(linkId)}/revoke`, { stopPeerOriginRuns }),
     pairOutgoing: (pairingString, allowTlsTerminatingTunnel = false, agentsEnabled) =>

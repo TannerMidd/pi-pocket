@@ -3237,4 +3237,312 @@ describe("M3 slice 3b.1: B-side human admission and receipt foundation", () => {
 
         await fixture.close();
     });
+
+    test("optional null execution limits, explicit small/zero caps, watch denial, and legacy cap preservation + receiver-owned removal", async () => {
+        const fixture = await createAdmissionFixture("optional-limits-regression", {
+            startMs: 1_700_060_000_000,
+        });
+        const t0 = fixture.clock.now();
+
+        // 1. Default new execution link (drive) has null limits -> allows 5th concurrent AND 21st start in an hour!
+        const defaultDrive = ceilingFromPreset("drive", {
+            folders: ["Project A"],
+            models: [ALLOWED_MODEL],
+        });
+
+        assert.equal(defaultDrive.maxRunningSessions, null);
+        assert.equal(defaultDrive.maxStartsPerHour, null);
+        assert.equal(defaultDrive.maxMessagesPerHour, null);
+
+        const defaultPeer = fixture.pairIncoming(defaultDrive, "Laptop Unlimited");
+        const startedIds: number[] = [];
+
+        for (let i = 1; i <= 21; i += 1) {
+            const outcome = await fixture.admission.admit(
+                defaultPeer.caller(),
+                {
+                    op: "start",
+                    operationKey: makeOpKey(
+                        `default-null-start-${String(i).padStart(2, "0")}`,
+                        t0 + i,
+                    ),
+                    payload: {
+                        folder: "Project A",
+                        model: ALLOWED_MODEL,
+                        message: `start #${i}`,
+                        worktree: false,
+                    },
+                },
+                async (tx, ctx) => ({
+                    op: "start",
+                    sessionId: await fixture.createPeerSessionInTx(tx, ctx, `Null #${i}`),
+                }),
+            );
+
+            startedIds.push(outcome.result.sessionId);
+        }
+
+        assert.equal(startedIds.length, 21);
+
+        const defaultAcct = await fixture.admission.getLinkAccounting(defaultPeer.link.linkId);
+
+        assert.equal(defaultAcct.recentStartsInHour, 21);
+        assert.ok(defaultAcct.activeSessionIds.length >= 5);
+
+        // 2. Explicit small limits (maxRunningSessions: 2, maxStartsPerHour: 2) AND explicit zero (0) remain strictly binding!
+        const smallPeer = fixture.pairIncoming(
+            ceilingFromPreset("orchestrate", {
+                folders: ["Project A"],
+                models: [ALLOWED_MODEL],
+                maxRunningSessions: 2,
+                maxStartsPerHour: 2,
+                maxMessagesPerHour: 2,
+            }),
+            "Laptop SmallCap",
+        );
+
+        for (let i = 1; i <= 2; i += 1) {
+            await fixture.admission.admit(
+                smallPeer.caller(),
+                {
+                    op: "start",
+                    operationKey: makeOpKey(`small-cap-start-${i}`, t0 + 100 + i),
+                    payload: {
+                        folder: "Project A",
+                        model: ALLOWED_MODEL,
+                        message: `small #${i}`,
+                        worktree: false,
+                    },
+                },
+                async (tx, ctx) => ({
+                    op: "start",
+                    sessionId: await fixture.createPeerSessionInTx(tx, ctx, `Small #${i}`),
+                }),
+            );
+        }
+
+        await assertPeerError(
+            fixture.admission.admit(
+                smallPeer.caller(),
+                {
+                    op: "start",
+                    operationKey: makeOpKey("small-cap-start-3", t0 + 103),
+                    payload: {
+                        folder: "Project A",
+                        model: ALLOWED_MODEL,
+                        message: "small #3",
+                        worktree: false,
+                    },
+                },
+                async () => ({ op: "start", sessionId: 999 }),
+            ),
+            "RATE_LIMITED",
+            429,
+        );
+
+        // Explicit zero caps strictly refuse even the 1st start!
+        const zeroStartsPeer = fixture.pairIncoming(
+            ceilingFromPreset("orchestrate", {
+                folders: ["Project A"],
+                models: [ALLOWED_MODEL],
+                maxRunningSessions: null,
+                maxStartsPerHour: 0,
+                maxMessagesPerHour: null,
+            }),
+            "Laptop ZeroStarts",
+        );
+
+        await assertPeerError(
+            fixture.admission.admit(
+                zeroStartsPeer.caller(),
+                {
+                    op: "start",
+                    operationKey: makeOpKey("zero-starts-1", t0 + 200),
+                    payload: {
+                        folder: "Project A",
+                        model: ALLOWED_MODEL,
+                        message: "blocked by 0 starts/hr",
+                        worktree: false,
+                    },
+                },
+                async () => ({ op: "start", sessionId: 999 }),
+            ),
+            "RATE_LIMITED",
+            429,
+        );
+
+        const zeroRunningPeer = fixture.pairIncoming(
+            ceilingFromPreset("orchestrate", {
+                folders: ["Project A"],
+                models: [ALLOWED_MODEL],
+                maxRunningSessions: 0,
+                maxStartsPerHour: null,
+                maxMessagesPerHour: null,
+            }),
+            "Laptop ZeroRunning",
+        );
+
+        await assertPeerError(
+            fixture.admission.admit(
+                zeroRunningPeer.caller(),
+                {
+                    op: "start",
+                    operationKey: makeOpKey("zero-running-1", t0 + 201),
+                    payload: {
+                        folder: "Project A",
+                        model: ALLOWED_MODEL,
+                        message: "blocked by 0 running",
+                        worktree: false,
+                    },
+                },
+                async () => ({ op: "start", sessionId: 999 }),
+            ),
+            "RUNNING_SESSION_LIMIT",
+            429,
+        );
+
+        // Watch view-only links continue to deny starts with 403 SCOPE_FORBIDDEN.
+        const watchPeer = fixture.pairIncoming(ceilingFromPreset("watch"), "Laptop Watch");
+
+        await assertPeerError(
+            fixture.admission.admit(
+                watchPeer.caller(),
+                {
+                    op: "start",
+                    operationKey: makeOpKey("watch-start-denied", t0 + 202),
+                    payload: {
+                        folder: "Project A",
+                        model: ALLOWED_MODEL,
+                        message: "watch denied",
+                        worktree: false,
+                    },
+                },
+                async () => ({ op: "start", sessionId: 999 }),
+            ),
+            "SCOPE_FORBIDDEN",
+            403,
+        );
+
+        // 3. Legacy agreement preservation (4 / 20 / 120) across reopen + receiver-owned cap removal!
+        const legacyPeer = fixture.pairIncoming(
+            ceilingFromPreset("drive", {
+                folders: ["Project A"],
+                models: [ALLOWED_MODEL],
+                maxRunningSessions: 4,
+                maxStartsPerHour: 20,
+                maxMessagesPerHour: 120,
+            }),
+            "Laptop Legacy4",
+        );
+
+        // Reopen app to verify legacy 4/20/120 caps are preserved verbatim on disk (never silently raised!).
+        await fixture.reopen();
+
+        const loadedLegacy = fixture.app.peerService()!.getIncomingLink(legacyPeer.link.linkId)!;
+
+        assert.equal(loadedLegacy.ceiling.maxRunningSessions, 4);
+        assert.equal(loadedLegacy.ceiling.maxStartsPerHour, 20);
+        assert.equal(loadedLegacy.ceiling.maxMessagesPerHour, 120);
+
+        for (let i = 1; i <= 4; i += 1) {
+            await fixture.admission.admit(
+                legacyPeer.caller(),
+                {
+                    op: "start",
+                    operationKey: makeOpKey(`legacy-concurrent-${i}`, t0 + 300 + i),
+                    payload: {
+                        folder: "Project A",
+                        model: ALLOWED_MODEL,
+                        message: `legacy busy #${i}`,
+                        worktree: false,
+                    },
+                },
+                async (tx, ctx) => ({
+                    op: "start",
+                    sessionId: await fixture.createPeerSessionInTx(tx, ctx, `Legacy #${i}`),
+                }),
+            );
+        }
+
+        // 5th concurrent is refused until B's owner explicitly acts!
+        await assertPeerError(
+            fixture.admission.admit(
+                legacyPeer.caller(),
+                {
+                    op: "start",
+                    operationKey: makeOpKey("legacy-concurrent-5-refused", t0 + 305),
+                    payload: {
+                        folder: "Project A",
+                        model: ALLOWED_MODEL,
+                        message: "legacy 5th refused",
+                        worktree: false,
+                    },
+                },
+                async () => ({ op: "start", sessionId: 999 }),
+            ),
+            "RUNNING_SESSION_LIMIT",
+            429,
+        );
+
+        // Receiver-owned limit editor rejects permission keys and watch execution limits!
+        await assertPeerError(
+            fixture.app.updateIncomingPeerLinkLimits(legacyPeer.link.linkId, {
+                maxRunningSessions: null,
+                allowWorktree: true,
+            }),
+            "INVALID_INPUT",
+            400,
+        );
+        await assertPeerError(
+            fixture.app.updateIncomingPeerLinkLimits(watchPeer.link.linkId, {
+                maxRunningSessions: null,
+            }),
+            "INVALID_INPUT",
+            400,
+        );
+
+        // B's owner explicitly clears the saved numeric caps.
+        const updatedResult = await fixture.app.updateIncomingPeerLinkLimits(
+            legacyPeer.link.linkId,
+            {
+                maxRunningSessions: null,
+                maxStartsPerHour: null,
+                maxMessagesPerHour: null,
+            },
+        );
+
+        assert.equal(updatedResult.cleanupComplete, true);
+        assert.equal(updatedResult.link.ceiling.maxRunningSessions, null);
+        assert.equal(updatedResult.link.ceiling.maxStartsPerHour, null);
+        assert.equal(updatedResult.link.ceiling.maxMessagesPerHour, null);
+        assert.deepEqual(updatedResult.link.ceiling.scopes, loadedLegacy.ceiling.scopes);
+        assert.equal(updatedResult.link.ceiling.reach, loadedLegacy.ceiling.reach);
+        assert.deepEqual(updatedResult.link.ceiling.folders, loadedLegacy.ceiling.folders);
+        assert.deepEqual(updatedResult.link.ceiling.models, loadedLegacy.ceiling.models);
+        assert.equal(updatedResult.link.ceiling.allowAgents, loadedLegacy.ceiling.allowAgents);
+
+        // 5th concurrent now succeeds cleanly!
+        const fifthOutcome = await fixture.admission.admit(
+            legacyPeer.caller(),
+            {
+                op: "start",
+                operationKey: makeOpKey("legacy-concurrent-5-allowed", t0 + 306),
+                payload: {
+                    folder: "Project A",
+                    model: ALLOWED_MODEL,
+                    message: "legacy 5th allowed after owner cleared caps",
+                    worktree: false,
+                },
+            },
+            async (tx, ctx) => ({
+                op: "start",
+                sessionId: await fixture.createPeerSessionInTx(tx, ctx, "Legacy #5"),
+            }),
+        );
+
+        assert.equal(fifthOutcome.status, "executed");
+        assert.ok(fifthOutcome.result.sessionId > 0);
+
+        await fixture.close();
+    });
 });

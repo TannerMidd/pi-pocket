@@ -35,6 +35,7 @@ import {
     PeerConnectView,
     PeerEndpointView,
     PeerFoldersView,
+    PeerLimitsView,
     PeerNarrowView,
     PeerOfferView,
 } from "./peers-forms.js";
@@ -86,10 +87,31 @@ function capSummary(ceiling) {
         return "";
     }
 
-    const cap =
-        ceiling.maxSpendUsd === null ? "no spend cap" : `cap ${formatUsd(ceiling.maxSpendUsd)}`;
+    const parts = [];
 
-    return `${cap} · max ${ceiling.maxRunningSessions} running · ${ceiling.maxStartsPerHour} starts/hr · ${ceiling.maxMessagesPerHour} msgs/hr`;
+    if (ceiling.maxSpendUsd !== null && ceiling.maxSpendUsd !== undefined) {
+        parts.push(`cap ${formatUsd(ceiling.maxSpendUsd)}`);
+    }
+
+    if (ceiling.maxRunningSessions !== null && ceiling.maxRunningSessions !== undefined) {
+        parts.push(`max ${ceiling.maxRunningSessions} running`);
+    }
+
+    if (ceiling.maxStartsPerHour !== null && ceiling.maxStartsPerHour !== undefined) {
+        parts.push(`${ceiling.maxStartsPerHour} starts/hr`);
+    }
+
+    if (ceiling.maxMessagesPerHour !== null && ceiling.maxMessagesPerHour !== undefined) {
+        parts.push(`${ceiling.maxMessagesPerHour} msgs/hr`);
+    }
+
+    return parts.length > 0 ? parts.join(" · ") : "No limit";
+}
+
+function formatRunningUsage(spend) {
+    return spend.maxRunningSessions === null || spend.maxRunningSessions === undefined
+        ? `${spend.runningSessions} running`
+        : `${spend.runningSessions}/${spend.maxRunningSessions} running`;
 }
 
 function OutgoingPeerCard({
@@ -238,7 +260,7 @@ function OutgoingPeerCard({
                         spend !== null
                             ? html`<strong>${formatUsd(spend.observedSpendUsd)}</strong>
                                   <span class="muted">
-                                      ${` · ${spend.runningSessions}/${spend.maxRunningSessions} running`}
+                                      ${` · ${formatRunningUsage(spend)}`}
                                   </span>`
                             : spendState === "loading"
                               ? html`<span class="muted">Checking…</span>`
@@ -531,7 +553,15 @@ function OutgoingPeerCard({
     </li>`;
 }
 
-function IncomingPeerCard({ link, reportSend, onSaveSendReports, onNarrow, onRevoke, busyKey }) {
+function IncomingPeerCard({
+    link,
+    reportSend,
+    onSaveSendReports,
+    onEditLimits,
+    onNarrow,
+    onRevoke,
+    busyKey,
+}) {
     const [confirmRevoke, setConfirmRevoke] = useState(false);
     const [stopRuns, setStopRuns] = useState(true);
     const [showDetails, setShowDetails] = useState(false);
@@ -551,6 +581,9 @@ function IncomingPeerCard({ link, reportSend, onSaveSendReports, onNarrow, onRev
     const isBusy = busyKey !== null;
     const ceiling = link.ceiling;
     const isSandboxOnly = ceiling?.sandboxOnly === true;
+    const canEditLimits =
+        Array.isArray(ceiling?.scopes) &&
+        (ceiling.scopes.includes("start") || ceiling.scopes.includes("message"));
     const spend = link.observedSpend ?? null;
     const folderBindings = link.folderBindings ?? {};
     const worktreeRoots = link.worktreeRepoRoots ?? {};
@@ -605,7 +638,7 @@ function IncomingPeerCard({ link, reportSend, onSaveSendReports, onNarrow, onRev
                     <span class="muted">Observed spend here: </span>
                     <strong>${formatUsd(spend.observedSpendUsd)}</strong>
                     <span class="muted">
-                        ${` · ${spend.runningSessions}/${spend.maxRunningSessions} running`}
+                        ${` · ${formatRunningUsage(spend)}`}
                     </span>
                 </div>`
             }
@@ -816,6 +849,18 @@ function IncomingPeerCard({ link, reportSend, onSaveSendReports, onNarrow, onRev
                       </div>
                   </div>`
                 : html`<div class="peer-actions-row">
+                      ${
+                          canEditLimits &&
+                          html`<button
+                              type="button"
+                              class="button"
+                              data-incoming-edit-limits=${link.linkId}
+                              disabled=${isBusy}
+                              onClick=${() => onEditLimits(link)}
+                          >
+                              Edit limits
+                          </button>`
+                      }
                       <button
                           type="button"
                           class="button"
@@ -1531,6 +1576,16 @@ export function PeersSection({ onSubviewChange }) {
         </section>`;
     }
 
+    if (subview?.type === "limits") {
+        return html`<section class="peers-section">
+            <${PeerLimitsView}
+                link=${subview.link}
+                onBack=${closeSubview}
+                onChanged=${() => void loadOverview()}
+            />
+        </section>`;
+    }
+
     if (subview?.type === "narrow") {
         return html`<section class="peers-section">
             <${PeerNarrowView}
@@ -1816,6 +1871,11 @@ export function PeersSection({ onSubviewChange }) {
                                                       busyKey=${busyKey}
                                                       onSaveSendReports=${(id, payload) =>
                                                           void handleSaveSendReports(id, payload)}
+                                                      onEditLimits=${(target) =>
+                                                          openSubview({
+                                                              type: "limits",
+                                                              link: target,
+                                                          })}
                                                       onNarrow=${(target) =>
                                                           openSubview({
                                                               type: "narrow",

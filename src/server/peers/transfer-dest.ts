@@ -1537,7 +1537,10 @@ export class PeerTransferDestination {
                 preflightNowMs,
             );
 
-            if (recentStarts.length >= verifiedGrants.principal.ceiling.maxStartsPerHour) {
+            if (
+                verifiedGrants.principal.ceiling.maxStartsPerHour !== null &&
+                recentStarts.length >= verifiedGrants.principal.ceiling.maxStartsPerHour
+            ) {
                 fail("RATE_LIMITED", 429, "Peer link exceeded its hourly session start limit.");
             }
 
@@ -1882,8 +1885,9 @@ export class PeerTransferDestination {
                 );
 
                 if (
+                    liveGrants.principal.ceiling.maxStartsPerHour !== null &&
                     linkState.startTimestampsMs.length >=
-                    liveGrants.principal.ceiling.maxStartsPerHour
+                        liveGrants.principal.ceiling.maxStartsPerHour
                 ) {
                     fail("RATE_LIMITED", 429, "Peer link exceeded its hourly session start limit.");
                 }

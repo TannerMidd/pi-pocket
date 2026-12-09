@@ -1530,7 +1530,10 @@ export class PeerMutationAdmission {
                 effectiveNowMs,
             );
 
-            if (recentStarts.length >= principal.ceiling.maxStartsPerHour) {
+            if (
+                principal.ceiling.maxStartsPerHour !== null &&
+                recentStarts.length >= principal.ceiling.maxStartsPerHour
+            ) {
                 fail("RATE_LIMITED", 429, "Peer link exceeded its hourly session start limit.");
             }
 
@@ -1691,7 +1694,10 @@ export class PeerMutationAdmission {
                 effectiveNowMs,
             );
 
-            if (recentStarts.length >= principal.ceiling.maxStartsPerHour) {
+            if (
+                principal.ceiling.maxStartsPerHour !== null &&
+                recentStarts.length >= principal.ceiling.maxStartsPerHour
+            ) {
                 fail("RATE_LIMITED", 429, "Peer link exceeded its hourly session start limit.");
             }
 
@@ -3167,7 +3173,10 @@ export class PeerMutationAdmission {
                 effectiveNowMs,
             );
 
-            if (linkState.startTimestampsMs.length >= principal.ceiling.maxStartsPerHour) {
+            if (
+                principal.ceiling.maxStartsPerHour !== null &&
+                linkState.startTimestampsMs.length >= principal.ceiling.maxStartsPerHour
+            ) {
                 fail("RATE_LIMITED", 429, "Peer link exceeded its hourly session start limit.");
             }
 
@@ -3180,7 +3189,10 @@ export class PeerMutationAdmission {
                 deletedDoc.items,
             );
 
-            if (activeCount >= principal.ceiling.maxRunningSessions) {
+            if (
+                principal.ceiling.maxRunningSessions !== null &&
+                activeCount >= principal.ceiling.maxRunningSessions
+            ) {
                 fail(
                     "RUNNING_SESSION_LIMIT",
                     429,
@@ -3204,7 +3216,10 @@ export class PeerMutationAdmission {
                 effectiveNowMs,
             );
 
-            if (linkState.messageTimestampsMs.length >= principal.ceiling.maxMessagesPerHour) {
+            if (
+                principal.ceiling.maxMessagesPerHour !== null &&
+                linkState.messageTimestampsMs.length >= principal.ceiling.maxMessagesPerHour
+            ) {
                 fail("RATE_LIMITED", 429, "Peer link exceeded its hourly message limit.");
             }
 
@@ -3218,6 +3233,7 @@ export class PeerMutationAdmission {
             );
 
             if (
+                principal.ceiling.maxRunningSessions !== null &&
                 !Object.hasOwn(linkState.activeSlots, String(request.sessionId)) &&
                 activeCount >= principal.ceiling.maxRunningSessions
             ) {

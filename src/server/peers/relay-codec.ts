@@ -58,6 +58,7 @@ import type { PeerId } from "./identity.ts";
 import type { PeerSandboxNegotiationDenialCode } from "./sandbox-policy.ts";
 import {
     assertAllowedKeys,
+    assertOptionalSafeNonNegativeInt,
     assertSafeNonNegativeInt,
     FORBIDDEN_PEER_TEXT,
     isLowerHex64,
@@ -80,10 +81,7 @@ import {
     MAX_PEER_SPEND_RESPONSE_BYTES,
     MAX_PEER_TRANSFER_RESPONSE_BYTES,
     MAX_RESPONSE_BYTES,
-    MAX_RUNNING_SESSIONS_LIMIT,
     MAX_SPEND_USD_LIMIT,
-    MAX_STARTS_PER_HOUR_LIMIT,
-    MAX_MESSAGES_PER_HOUR_LIMIT,
     parseBoundedJson,
     type PeerHttpStatus,
     PeerProtocolError,
@@ -294,11 +292,11 @@ export interface PeerObservedSpend {
     readonly observedSpendUsd: number;
     readonly maxSpendUsd: number | null;
     readonly runningSessions: number;
-    readonly maxRunningSessions: number;
+    readonly maxRunningSessions: number | null;
     readonly startsInHour: number;
-    readonly maxStartsPerHour: number;
+    readonly maxStartsPerHour: number | null;
     readonly messagesInHour: number;
-    readonly maxMessagesPerHour: number;
+    readonly maxMessagesPerHour: number | null;
     readonly observedAt: number;
 }
 
@@ -2172,32 +2170,32 @@ export function parseVerifiedSpendReply(
     const runningSessions = assertSafeNonNegativeInt(
         parsed.runningSessions,
         "runningSessions",
-        MAX_RUNNING_SESSIONS_LIMIT * 10,
+        MAX_SPEND_USD_LIMIT * 10,
     );
-    const maxRunningSessions = assertSafeNonNegativeInt(
+    const maxRunningSessions = assertOptionalSafeNonNegativeInt(
         parsed.maxRunningSessions,
         "maxRunningSessions",
-        MAX_RUNNING_SESSIONS_LIMIT,
+        MAX_SPEND_USD_LIMIT,
     );
     const startsInHour = assertSafeNonNegativeInt(
         parsed.startsInHour,
         "startsInHour",
-        MAX_STARTS_PER_HOUR_LIMIT * 10,
+        MAX_SPEND_USD_LIMIT * 10,
     );
-    const maxStartsPerHour = assertSafeNonNegativeInt(
+    const maxStartsPerHour = assertOptionalSafeNonNegativeInt(
         parsed.maxStartsPerHour,
         "maxStartsPerHour",
-        MAX_STARTS_PER_HOUR_LIMIT,
+        MAX_SPEND_USD_LIMIT,
     );
     const messagesInHour = assertSafeNonNegativeInt(
         parsed.messagesInHour,
         "messagesInHour",
-        MAX_MESSAGES_PER_HOUR_LIMIT * 10,
+        MAX_SPEND_USD_LIMIT * 10,
     );
-    const maxMessagesPerHour = assertSafeNonNegativeInt(
+    const maxMessagesPerHour = assertOptionalSafeNonNegativeInt(
         parsed.maxMessagesPerHour,
         "maxMessagesPerHour",
-        MAX_MESSAGES_PER_HOUR_LIMIT,
+        MAX_SPEND_USD_LIMIT,
     );
     const observedAt = assertSafeNonNegativeInt(parsed.observedAt, "observedAt");
 

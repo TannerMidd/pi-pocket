@@ -843,7 +843,10 @@ describe("Peer one-way opt-in reports E2E (isolated loopback)", () => {
             {
                 ceiling: {
                     ...currentLinkB.ceiling,
-                    maxRunningSessions: Math.max(1, currentLinkB.ceiling.maxRunningSessions - 1),
+                    maxRunningSessions:
+                        currentLinkB.ceiling.maxRunningSessions === null
+                            ? 1
+                            : Math.max(1, currentLinkB.ceiling.maxRunningSessions - 1),
                 },
             },
         );

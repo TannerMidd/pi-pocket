@@ -92,6 +92,7 @@ import {
     PeerEventFeed,
     type PeerId,
     peerIdsEqual,
+    arePeerLimitsTightened,
     type PeerLifecycleEvent,
     PeerMutationDelivery,
     PeerTransferDestination,
@@ -8686,6 +8687,97 @@ export class PocketApp {
     }
 
     /**
+     * Receiver-owner-only update for an incoming link's numeric limits (`maxSpendUsd`,
+     * `maxRunningSessions`, `maxStartsPerHour`, `maxMessagesPerHour`). Never widens scopes, reach,
+     * folders, models, or opt-in modes. Runs post-tightening queue/mutation cleanup when any limit
+     * was lowered or added.
+     */
+    async updateIncomingPeerLinkLimits(
+        linkId: string,
+        limits: unknown,
+        options: { readonly signal?: AbortSignal } = {},
+    ): Promise<{
+        readonly link: StoredIncomingLink;
+        readonly cleanupComplete: boolean;
+        readonly cleanupFailures: readonly ("queue_prune" | "pending_recovery")[];
+    }> {
+        if (options.signal?.aborted) {
+            throw new PeerProtocolError(
+                "TRANSPORT_ABORTED",
+                503,
+                "Peer link limit update was cancelled.",
+            );
+        }
+
+        const service = this.peerService();
+
+        if (service === undefined) {
+            throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+        }
+
+        const existingLink = service.listIncomingLinks().find((link) => link.linkId === linkId);
+        let updated: StoredIncomingLink;
+
+        this.#explicitPeerLifecycleLinks.add(linkId);
+
+        try {
+            updated = service.updateIncomingLinkLimits(linkId, limits);
+        } finally {
+            this.#explicitPeerLifecycleLinks.delete(linkId);
+        }
+
+        const tightened =
+            existingLink !== undefined &&
+            arePeerLimitsTightened(existingLink.ceiling, updated.ceiling);
+
+        if (!tightened) {
+            return {
+                link: updated,
+                cleanupComplete: true,
+                cleanupFailures: [],
+            };
+        }
+
+        this.#peerEvents?.abortLinkPollers(updated.linkId);
+        this.#peerApprovals?.invalidateLink(updated.linkId);
+        this.#peerRunOutcomes?.abortLinkPollers(updated.linkId);
+
+        const cleanupFailures: ("queue_prune" | "pending_recovery")[] = [];
+
+        if (this.#closing !== undefined || this.#closingStarted || this.harness === undefined) {
+            cleanupFailures.push("queue_prune", "pending_recovery");
+        } else {
+            await this.#trackPeerLifecycleOp(async () => {
+                try {
+                    await pruneInvalidPeerQueues(this, { linkId: updated.linkId });
+                } catch (error) {
+                    cleanupFailures.push("queue_prune");
+
+                    if (!this.isClosingError(error)) {
+                        this.#log(
+                            `Peer queue prune failed after updating limits for ${updated.linkId}: ${describe(error)}`,
+                        );
+                    }
+                }
+
+                const recovered = await this.#recoverPendingPeerMutationsIfAny(updated.linkId, {
+                    waitForTask: false,
+                });
+
+                if (!recovered) {
+                    cleanupFailures.push("pending_recovery");
+                }
+            });
+        }
+
+        return {
+            link: updated,
+            cleanupComplete: cleanupFailures.length === 0,
+            cleanupFailures,
+        };
+    }
+
+    /**
      * Live B-side incoming-link revocation (rule 50): immediately revokes the key, aborts open
      * requests/polls for the link, prunes ONLY this link's queued items from `PeerQueueDoc`,
      * promptly retires/repairs pending mutations for the link, and optionally stops currently active
@@ -9109,6 +9201,28 @@ export class PocketApp {
                     repairOrExpireOnly: true,
                 });
             });
+
+            return;
+        }
+
+        if (event.kind === "link.limits_updated") {
+            if (!event.tightened) {
+                return;
+            }
+
+            this.#peerEvents?.abortLinkPollers(event.linkId);
+            this.#peerApprovals?.invalidateLink(event.linkId);
+            this.#peerRunOutcomes?.abortLinkPollers(event.linkId);
+
+            if (!this.#explicitPeerLifecycleLinks.has(event.linkId)) {
+                void this.#trackPeerLifecycleOp(async () => {
+                    if (this.#peers?.generation !== event.generation) {
+                        return;
+                    }
+
+                    await pruneInvalidPeerQueues(this, { linkId: event.linkId });
+                });
+            }
 
             return;
         }

@@ -66,6 +66,7 @@ export type PeerAuditEvent =
     | "pairing.failed"
     | "link.outgoing_added"
     | "link.narrowed"
+    | "link.limits_updated"
     | "link.agents_updated"
     | "link.endpoint_updated"
     | "link.revoked"
@@ -89,6 +90,7 @@ const ALLOWED_EVENTS = new Set<string>([
     "pairing.failed",
     "link.outgoing_added",
     "link.narrowed",
+    "link.limits_updated",
     "link.agents_updated",
     "link.endpoint_updated",
     "link.revoked",
