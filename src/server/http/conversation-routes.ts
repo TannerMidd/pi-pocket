@@ -619,17 +619,14 @@ export async function conversationRoutes(
         parts.length === 5 &&
         (method === "GET" || method === "HEAD")
     ) {
-        const rawVersion = url.searchParams.get("version");
-        let version: number | undefined;
+        const raw = url.searchParams.get("version");
+        const version = raw === null || raw === "latest" ? undefined : Number(raw);
 
-        if (rawVersion !== null && rawVersion !== "latest") {
-            const parsed = /^[1-9][0-9]*$/.test(rawVersion) ? Number(rawVersion) : NaN;
-
-            if (!Number.isSafeInteger(parsed)) {
-                throw new HttpError(400, "Version must be a positive integer.");
-            }
-
-            version = parsed;
+        if (
+            version !== undefined &&
+            (!/^[1-9][0-9]*$/.test(raw!) || !Number.isSafeInteger(version))
+        ) {
+            throw new HttpError(400, "Version must be a positive integer.");
         }
 
         const file = await artifactDownload(app, id, fourth, version);

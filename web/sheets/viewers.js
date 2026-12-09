@@ -278,6 +278,17 @@ export function ArtifactShareSheet({ id, version }) {
     const makingNow = useRef(false);
     // As the server checks: only people who steer and see every session publish or end a link.
     const steer = me?.role !== undefined && me.role !== "viewer" && me.sessions === undefined;
+    const selectedVersion = version ?? artifact?.versions.at(-1)?.version;
+    const assets = artifact?.versions.find((each) => each.version === selectedVersion)?.assets ?? 0;
+    const downloadHref = `/api/c/${view.conversation.id}/artifacts/${encodeURIComponent(id)}/download${selectedVersion !== undefined ? `?version=${selectedVersion}` : ""}`;
+    const format =
+        assets > 0
+            ? `ZIP (${assets} ${assets === 1 ? "asset" : "assets"})`
+            : artifact?.type === "markdown"
+              ? "Markdown (.md)"
+              : artifact?.type === "svg"
+                ? "SVG (.svg)"
+                : "HTML (.html)";
 
     const load = () =>
         attempt(async () => {
@@ -330,6 +341,20 @@ export function ArtifactShareSheet({ id, version }) {
         onClose=${() => (fromDesign ? closeSheet() : openSheet({ type: "viewer", id, version }))}
         wide=${true}
     >
+        <div class="hook">
+            <div class="hook-head">
+                <strong class="grow">Download</strong>
+                <span class="muted small">${format}</span>
+            </div>
+            <div class="hook-actions">
+                <span class="muted small grow">
+                    Saves locally without publishing a link.
+                </span>
+                <a class="button" href=${downloadHref} download>
+                    ${selectedVersion !== undefined ? `Download v${selectedVersion}` : "Download"}
+                </a>
+            </div>
+        </div>
         <p class="muted small">
             Anyone with the link can view this page without signing in. It runs sandboxed with no access to Pi Pocket.
         </p>
