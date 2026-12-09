@@ -139,6 +139,16 @@ import type { PromptTemplate, SkillCommand } from "./prompts.ts";
 import { Themes } from "./themes.ts";
 import { LimitGate, type LimitTuning } from "./limit-gate.ts";
 import {
+    formatIdleWarmMode,
+    type GlobalIdleWarmStatus,
+    type IdleWarmMode,
+    normalizeSessionIdleWarmMode,
+    parseSessionIdleWarmMode,
+    resolveIdleWarmMode,
+    sameIdleWarmMode,
+    type SessionIdleWarmStatus,
+} from "./idle-warm-policy.ts";
+import {
     canRefreshUsage,
     UsageRefresher,
     UsageStore,
@@ -211,6 +221,7 @@ import {
     setDefaultModel,
     setExtensionEnabled,
     setExtensionSettings,
+    setIdleCacheWarm,
     setLimitWaitHours,
     setModelAutoCompactAt,
     setPipCompactAt,
@@ -218,6 +229,7 @@ import {
     setThemeDefault,
     setupGuardModel,
     setupLocalClassifier,
+    stopAllIdleCacheWarms,
     themeDefaultStillHere,
 } from "./app/owner-settings.ts";
 import { SkillsContext } from "./app/skills-context.ts";
@@ -644,6 +656,7 @@ export class PocketApp {
     #removedForks = new Map<string, SessionMeta["forkedFrom"]>();
     #sessionsTimer: NodeJS.Timeout | undefined;
     #usageTimer: NodeJS.Timeout | undefined;
+    #idleWarmTimer: NodeJS.Timeout | undefined;
     #pipTuneTimer: NodeJS.Timeout | undefined;
     #seenPruneTimer: NodeJS.Timeout | undefined;
     #moveUpTimer: NodeJS.Timeout | undefined;
@@ -655,6 +668,8 @@ export class PocketApp {
     #unsubscribeRunEnds: (() => void) | undefined;
     #unsubscribeApprovals: (() => void) | undefined;
     #unsubscribeBrowsers: (() => void) | undefined;
+    #unsubscribeSpendLimits: (() => void) | undefined;
+    readonly #providerEpochs = new Map<string, number>();
     #lockFile: string;
     #releaseLock: (() => void) | undefined;
     #db: NodeSqliteDatabase | undefined;
@@ -720,18 +735,49 @@ export class PocketApp {
         this.#log = options.log ?? ((line) => console.log(line));
         this.cacheKeeper = new CacheKeeper({
             log: (line) => this.#log(line),
-            conversationOf: (sessionId) => this.#conversationOfSession(sessionId),
+            globalIdleMode: () => this.config.idleCacheWarm,
+            conversationOf: (sessionId) =>
+                this.#conversationOfSession(sessionId, { includeIdle: true }),
             isRunning: (conversationId) => this.#busy.has(conversationId as ConversationId),
             accountFor: (conversationId) => {
                 const id = conversationId as ConversationId;
                 const payer = this.spend.payer(id);
 
                 return {
-                    check: () => {
+                    check: (phase = "toolWait") => {
                         const person = this.config.userById(payer);
 
-                        if (person === undefined || !this.#busy.has(id)) {
+                        if (person === undefined) {
                             return false;
+                        }
+
+                        if (phase === "toolWait") {
+                            if (!this.#busy.has(id)) {
+                                return false;
+                            }
+                        } else {
+                            if (this.#busy.has(id) || this.#compacting.has(id)) {
+                                return false;
+                            }
+
+                            if (
+                                person.role !== "owner" ||
+                                this.steeringUser(id, payer) === undefined
+                            ) {
+                                return false;
+                            }
+
+                            const meta = this.sessionMeta(id);
+
+                            if (
+                                meta === undefined ||
+                                this.rootOf(id) !== id ||
+                                meta.archived === true ||
+                                meta.pip !== undefined ||
+                                this.#removed.has(String(id))
+                            ) {
+                                return false;
+                            }
                         }
 
                         try {
@@ -742,9 +788,67 @@ export class PocketApp {
                             return false;
                         }
                     },
+                    reserve: (amount) => this.spend.reserve(id, payer, amount),
                     recordUsage: (message) => this.spend.recordModelUsage(id, payer, message),
                 };
             },
+            idlePolicyOf: (conversationId) => {
+                const id = conversationId as ConversationId;
+                const override = normalizeSessionIdleWarmMode(this.sessionMeta(id)?.idleCacheWarm);
+                const globalMode = this.config.idleCacheWarm;
+
+                return { override, effective: resolveIdleWarmMode(override, globalMode) };
+            },
+            idleEligibility: ({ conversationId, provider }) => {
+                const id = conversationId as ConversationId;
+
+                if (this.rootOf(id) !== id) {
+                    return {
+                        eligible: false,
+                        reason: "Background subagents are not kept warm",
+                    };
+                }
+
+                const meta = this.sessionMeta(id);
+
+                if (meta === undefined || this.#removed.has(String(id))) {
+                    return { eligible: false, reason: "Session is no longer active" };
+                }
+
+                if (meta.pip !== undefined) {
+                    return { eligible: false, reason: "PiP is not kept warm automatically" };
+                }
+
+                if (meta.archived === true) {
+                    return { eligible: false, reason: "Archived sessions are not kept warm" };
+                }
+
+                const payer = this.spend.payer(id);
+                const person = this.config.userById(payer);
+
+                if (
+                    person === undefined ||
+                    person.role !== "owner" ||
+                    this.steeringUser(id, payer) === undefined
+                ) {
+                    return {
+                        eligible: false,
+                        reason: "Only owner-paid sessions are kept warm",
+                    };
+                }
+
+                if (this.models.isUsingOAuth(provider)) {
+                    return {
+                        eligible: false,
+                        reason: "Subscription or flat-rate providers are not kept warm",
+                    };
+                }
+
+                return { eligible: true };
+            },
+            isLimited: (provider, modelId) => this.limits.isLimited(provider, modelId),
+            signInEpoch: (provider) => this.providers.signInEpoch(provider),
+            onIdleChanged: (conversationId) => this.#idleWarmChanged(conversationId),
         });
         this.usage = new UsageStore({
             changed: () => this.#usageChanged(),
@@ -943,6 +1047,7 @@ export class PocketApp {
     /** Pi refreshes a provider locally once it changes: tabs get the models it has then, and sessions their state. */
     #modelProviderChanged(provider: string): void {
         this.#modelCache = undefined;
+        this.cacheKeeper.invalidateProvider(provider, "Provider configuration changed");
 
         if (this.#closing !== undefined) {
             return;
@@ -1282,6 +1387,9 @@ export class PocketApp {
 
         this.background.startSweeping();
         await this.spend.load(conversations);
+        this.#unsubscribeSpendLimits = this.spend.onLimitsChanged(() =>
+            this.cacheKeeper.policyChanged(),
+        );
 
         // An observer that throws is detached for good: one commit's error must not stop the app hearing of the rest.
         const commits = this.harness.observeCommits({
@@ -1723,8 +1831,14 @@ export class PocketApp {
             }
 
             // A compaction asks the model too (an idle session's manual one has no run): it may wait for a limit.
+            const wasCompacting = this.#compacting.has(id);
+
             if (((value as LiveState | null)?.compactions?.length ?? 0) > 0) {
                 this.#compacting.add(id);
+
+                if (!wasCompacting) {
+                    this.cacheKeeper.invalidate(Number(id), "Context compacted");
+                }
             } else {
                 this.#compacting.delete(id);
             }
@@ -1778,6 +1892,7 @@ export class PocketApp {
                     this.#failed.delete(id);
                     this.#stopped.delete(id);
                     this.#storeRunFailure(id, undefined, this.now());
+                    this.cacheKeeper.runStarted(Number(id));
 
                     if (this.#sessions[String(id)] !== undefined) {
                         this.#movedUp(id, Date.now());
@@ -1790,8 +1905,10 @@ export class PocketApp {
                 if (!busy) {
                     this.surfacePending.free(id);
                     this.spend.runEnded(id);
-                    // No request follows the last tool call of a run that ended or was stopped (PiP's runs too).
-                    this.cacheKeeper.runEnded(Number(id));
+                    // End tool-wait warming; eligible clean completions may transition to idle cache warming.
+                    this.cacheKeeper.runEnded(Number(id), {
+                        clean: outcome !== "aborted" && failure === undefined,
+                    });
                     this.pipCompaction.runEnded(id);
                 }
 
@@ -1809,8 +1926,23 @@ export class PocketApp {
                 }
             }
         } else if (kind === "pi.agent" && id !== undefined) {
+            const previous = this.#agents.get(id);
+
             if (value !== null) {
-                this.#agents.set(id, value as AgentState);
+                const next = value as AgentState;
+
+                this.#agents.set(id, next);
+
+                if (
+                    previous !== undefined &&
+                    (previous.model?.provider !== next.model?.provider ||
+                        previous.model?.modelId !== next.model?.modelId ||
+                        previous.thinkingLevel !== next.thinkingLevel ||
+                        previous.instructions !== next.instructions ||
+                        previous.cwd !== next.cwd)
+                ) {
+                    this.cacheKeeper.invalidate(Number(id), "Session settings changed");
+                }
             }
 
             const parent = this.#parents.get(id);
@@ -1837,6 +1969,32 @@ export class PocketApp {
 
                     this.#steps.delete(num as unknown as ConversationId);
                     this.seen.forgetSession(num);
+                    this.cacheKeeper.forgetConversation(num);
+
+                    for (const [providerSession, convId] of [...this.#providerSessions]) {
+                        if (convId === num) {
+                            this.#providerSessions.delete(providerSession);
+                        }
+                    }
+                }
+            }
+
+            for (const [key, meta] of Object.entries(this.#sessions)) {
+                const was = before[key];
+                const num = Number(key);
+
+                if (meta.archived === true && was?.archived !== true) {
+                    this.cacheKeeper.invalidate(num, "Session archived");
+                }
+
+                if (
+                    was !== undefined &&
+                    !sameIdleWarmMode(
+                        normalizeSessionIdleWarmMode(was.idleCacheWarm),
+                        normalizeSessionIdleWarmMode(meta.idleCacheWarm),
+                    )
+                ) {
+                    this.cacheKeeper.policyChanged(num);
                 }
             }
 
@@ -1852,7 +2010,19 @@ export class PocketApp {
                 );
             }
         } else if (kind === DeletedDoc.definition.kind) {
+            const beforeRemoved = this.#removed;
+
             this.#noteRemoved((value as { items?: Record<string, RemovedSession> } | null)?.items);
+
+            for (const key of this.#removed.keys()) {
+                if (!beforeRemoved.has(key)) {
+                    const num = Number(key);
+
+                    if (Number.isSafeInteger(num)) {
+                        this.cacheKeeper.invalidate(num, "Session deleted");
+                    }
+                }
+            }
 
             for (const client of [...this.#clients]) {
                 if (
@@ -2329,16 +2499,65 @@ export class PocketApp {
 
     /** Conversations with a compaction going: its request may wait for a limit too. */
     readonly #compacting = new Set<ConversationId>();
+    /** Cached provider sessionId -> conversationId reverse index to avoid scanning SQLite on subagent misses. */
+    readonly #providerSessions = new Map<string, number>();
 
     /** The conversation whose generation or compaction sends requests under a provider session id: only those wait. */
-    async #conversationOfSession(sessionId: string): Promise<number | undefined> {
+    async #conversationOfSession(
+        sessionId: string,
+        options?: { includeIdle?: boolean },
+    ): Promise<number | undefined> {
+        const cached = this.#providerSessions.get(sessionId);
+
+        if (cached !== undefined) {
+            const cachedId = cached as unknown as ConversationId;
+
+            if (
+                !this.#removed.has(String(cached)) &&
+                (options?.includeIdle === true ||
+                    this.#busy.has(cachedId) ||
+                    this.#compacting.has(cachedId))
+            ) {
+                return cached;
+            }
+        }
+
+        const checked = new Set<ConversationId>();
+
         for (const id of new Set([...this.#busy.keys(), ...this.#compacting])) {
+            checked.add(id);
             const mine = await this.harness
                 .snapshot(ProviderDoc, id, context)
                 .catch(() => undefined);
 
+            if (mine?.sessionId !== undefined) {
+                this.#providerSessions.set(mine.sessionId, Number(id));
+            }
+
             if (mine?.sessionId === sessionId) {
                 return Number(id);
+            }
+        }
+
+        if (options?.includeIdle === true) {
+            for (const key of Object.keys(this.#sessions)) {
+                const id = Number(key) as unknown as ConversationId;
+
+                if (checked.has(id) || this.#removed.has(key)) {
+                    continue;
+                }
+
+                const mine = await this.harness
+                    .snapshot(ProviderDoc, id, context)
+                    .catch(() => undefined);
+
+                if (mine?.sessionId !== undefined) {
+                    this.#providerSessions.set(mine.sessionId, Number(id));
+                }
+
+                if (mine?.sessionId === sessionId) {
+                    return Number(id);
+                }
             }
         }
 
@@ -2350,6 +2569,7 @@ export class PocketApp {
 
     #limitsChanged(): void {
         this.#usageChanged();
+        this.cacheKeeper.policyChanged();
 
         const now = new Set(this.limits.waits().map((wait) => wait.conversationId));
         const changed = new Set([...this.#limitWaiting, ...now]);
@@ -2386,6 +2606,53 @@ export class PocketApp {
     /** A provider came or went, or its sign-in changed: the owner's tabs get the usage list again. */
     providersChanged(): void {
         this.#usageChanged();
+        const ids = new Set([
+            ...this.models.getProviders().map((provider) => provider.id),
+            ...this.#providerEpochs.keys(),
+        ]);
+
+        for (const providerId of ids) {
+            const epoch = this.providers.signInEpoch(providerId);
+            const seen = this.#providerEpochs.get(providerId) ?? 0;
+
+            if (epoch !== seen) {
+                this.#providerEpochs.set(providerId, epoch);
+                this.cacheKeeper.invalidateProvider(providerId, "Provider sign-in changed");
+            }
+        }
+
+        this.cacheKeeper.policyChanged();
+    }
+
+    /** Idle cache warming state changed: update affected session room(s) and debounce owner summary updates. */
+    #idleWarmChanged(conversationId?: number): void {
+        if (this.#closing !== undefined) {
+            return;
+        }
+
+        if (conversationId === undefined) {
+            this.refreshViews();
+        } else {
+            void this.#rooms.get(conversationId as unknown as ConversationId)?.then(
+                (room) => room.schedule(),
+                () => {},
+            );
+        }
+
+        if (this.#idleWarmTimer !== undefined) {
+            return;
+        }
+
+        this.#idleWarmTimer = setTimeout(() => {
+            this.#idleWarmTimer = undefined;
+
+            if (this.#closing !== undefined) {
+                return;
+            }
+
+            void this.#refreshClients((user) => user.role === "owner").catch(() => {});
+        }, 100);
+        this.#idleWarmTimer.unref();
     }
 
     /** Every connected tab. */
@@ -3723,8 +3990,11 @@ export class PocketApp {
                           subagentModels: [...this.config.subagentModels],
                           classifierModel: this.config.classifierModel ?? null,
                           localClassifier: this.localClassifier.status(),
+                          idleCacheWarmStatus: this.cacheKeeper.idleSummary(),
                       }
                     : {}),
+                // Global default for idle prompt-cache warming ("off", "auto", or { minutes }).
+                idleCacheWarm: this.config.idleCacheWarm,
                 // This person may have a PiP, the assistant over every screen (`pip.ts`).
                 pip: this.pip.available(user),
                 // Tokens of context above which PiP compacts itself once idle; 0: only as sessions do.
@@ -4521,6 +4791,14 @@ export class PocketApp {
         const denied = [...this.#agents.keys()].filter(
             (id) => this.steeringUser(id, personId) === undefined,
         );
+
+        for (const id of denied) {
+            if (this.spend.payer(id) === personId) {
+                this.cacheKeeper.invalidate(Number(id), "Access changed");
+            }
+        }
+
+        this.cacheKeeper.policyChanged();
         const cleanup = this.#cancelRevoked(denied, personId);
 
         void cleanup.catch((error: unknown) =>
@@ -4778,6 +5056,123 @@ export class PocketApp {
         return setLimitWaitHours(this, this.#owner, user, hours);
     }
 
+    setIdleCacheWarm(
+        user: User,
+        mode: unknown,
+    ): Promise<{ idleCacheWarm: IdleWarmMode; idleCacheWarmStatus: GlobalIdleWarmStatus }> {
+        return setIdleCacheWarm(this, this.#owner, user, mode);
+    }
+
+    stopAllIdleCacheWarms(
+        user: User,
+    ): Promise<{ stopped: number; idleCacheWarmStatus: GlobalIdleWarmStatus }> {
+        return stopAllIdleCacheWarms(this, this.#owner, user);
+    }
+
+    sessionIdleWarmStatus(id: ConversationId): SessionIdleWarmStatus | null {
+        const meta = this.sessionMeta(id);
+
+        if (this.rootOf(id) !== id || meta === undefined || meta.pip !== undefined) {
+            return null;
+        }
+
+        return this.cacheKeeper.sessionIdleStatus(Number(id));
+    }
+
+    async setSessionIdleCacheWarm(
+        user: User,
+        id: ConversationId,
+        rawMode: unknown,
+    ): Promise<SessionIdleWarmStatus> {
+        this.requireSee(user, id);
+        this.requireSteer(user);
+
+        if (this.rootOf(id) !== id) {
+            throw new HttpError(400, "Idle cache warming applies only to ordinary sessions");
+        }
+
+        const meta = this.sessionMeta(id);
+
+        if (meta === undefined) {
+            throw new HttpError(404, "No such session");
+        }
+
+        if (meta.pip !== undefined) {
+            throw new HttpError(400, "Idle cache warming applies only to ordinary sessions");
+        }
+
+        const mode = parseSessionIdleWarmMode(rawMode);
+
+        if (user.role !== "owner" && mode !== "off") {
+            throw new HttpError(403, "Only the owner can enable or raise idle cache warming");
+        }
+
+        let changed = false;
+
+        await this.harness.commit(async (tx) => {
+            const entry = (await tx.doc(SessionsDoc)).items[String(id)];
+
+            if (entry === undefined || entry.pip !== undefined) {
+                throw new HttpError(404, "No such session");
+            }
+
+            const before = normalizeSessionIdleWarmMode(entry.idleCacheWarm);
+
+            if (sameIdleWarmMode(before, mode)) {
+                return;
+            }
+
+            changed = true;
+
+            if (mode === "inherit") {
+                delete entry.idleCacheWarm;
+            } else {
+                entry.idleCacheWarm = mode;
+            }
+        }, context);
+
+        if (mode === "off") {
+            this.cacheKeeper.stopIdle(Number(id), `Turned off by ${user.name}`);
+        } else {
+            this.cacheKeeper.policyChanged(Number(id));
+        }
+
+        if (changed) {
+            const line =
+                mode === "off"
+                    ? "turned off idle cache warming"
+                    : mode === "inherit"
+                      ? "reset idle cache warming to default"
+                      : `set idle cache warming to ${formatIdleWarmMode(mode)}`;
+
+            await this.collab.activity(id, user, line);
+        }
+
+        void this.#rooms.get(id)?.then(
+            (room) => room.schedule(),
+            () => {},
+        );
+
+        return this.cacheKeeper.sessionIdleStatus(Number(id));
+    }
+
+    stopSessionIdleCacheWarm(
+        user: User,
+        id: ConversationId,
+    ): { stopped: boolean; idleWarm: SessionIdleWarmStatus } {
+        this.requireSee(user, id);
+        this.requireSteer(user);
+        const meta = this.sessionMeta(id);
+
+        if (meta === undefined || this.rootOf(id) !== id || meta.pip !== undefined) {
+            throw new HttpError(404, "No such session");
+        }
+
+        const stopped = this.cacheKeeper.stopIdle(Number(id), `Stopped by ${user.name}`);
+
+        return { stopped, idleWarm: this.cacheKeeper.sessionIdleStatus(Number(id)) };
+    }
+
     extensionSettings(user: User, module: string) {
         return extensionSettings(this, user, module);
     }
@@ -4871,6 +5266,7 @@ export class PocketApp {
         this.#closing ??= (async () => {
             clearTimeout(this.#sessionsTimer);
             clearTimeout(this.#usageTimer);
+            clearTimeout(this.#idleWarmTimer);
             clearTimeout(this.#pipTuneTimer);
             clearTimeout(this.#moveUpTimer);
             this.#pendingMoveUp.clear();
@@ -4881,6 +5277,7 @@ export class PocketApp {
             this.surfacePending.close();
             this.themes.close();
             await this.cacheKeeper.close();
+            this.#unsubscribeSpendLimits?.();
             this.spend.close();
             this.limits.close();
             this.background.close();

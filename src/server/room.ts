@@ -981,6 +981,7 @@ export class Room {
                           // Only the owner's comments count: gh cannot push to the repository.
                           ...(this.watch.unchecked === true ? { unchecked: true } : {}),
                       },
+            idleWarm: this.#app.sessionIdleWarmStatus(this.id),
         };
 
         for (const [key, value] of Object.entries(fields)) {

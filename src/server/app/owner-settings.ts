@@ -11,6 +11,12 @@ import type { User } from "../config.ts";
 import { describe, HttpError } from "../errors.ts";
 import { changeSettings, shownSettings } from "../extension-settings.ts";
 import { mayUse } from "../extension-web.ts";
+import {
+    type GlobalIdleWarmStatus,
+    type IdleWarmMode,
+    parseIdleWarmMode,
+    sameIdleWarmMode,
+} from "../idle-warm-policy.ts";
 import type { GuardStatus } from "../lancet.ts";
 import { LOCAL_CLASSIFIER_SPEC, type LocalClassifierStatus } from "../local-classifier.ts";
 import { isThinkingLevel, THINKING_LEVELS } from "../models.ts";
@@ -272,6 +278,55 @@ export async function setLimitWaitHours(
     }
 
     await internal.refreshClients();
+}
+
+/**
+ * The owner sets the global default for idle prompt-cache warming (`"off"`, `"auto"`, or `{ minutes }`). Turning it on
+ * is forward-only for already-idle sessions; turning it off or shortening it updates active warm-ups immediately.
+ */
+export async function setIdleCacheWarm(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+    raw: unknown,
+): Promise<{ idleCacheWarm: IdleWarmMode; idleCacheWarmStatus: GlobalIdleWarmStatus }> {
+    if (user.role !== "owner") {
+        throw new HttpError(403, "Only the owner can do that");
+    }
+
+    const mode = parseIdleWarmMode(raw);
+
+    if (!sameIdleWarmMode(mode, app.config.idleCacheWarm)) {
+        app.config.idleCacheWarm = mode;
+        app.cacheKeeper.policyChanged();
+        app.refreshViews();
+        await internal.refreshClients();
+    }
+
+    return {
+        idleCacheWarm: app.config.idleCacheWarm,
+        idleCacheWarmStatus: app.cacheKeeper.idleSummary(),
+    };
+}
+
+/** The owner stops every active idle cache warm-up across all sessions, including per-session overrides. */
+export async function stopAllIdleCacheWarms(
+    app: PocketApp,
+    internal: OwnerSettingsAccess,
+    user: User,
+): Promise<{ stopped: number; idleCacheWarmStatus: GlobalIdleWarmStatus }> {
+    if (user.role !== "owner") {
+        throw new HttpError(403, "Only the owner can do that");
+    }
+
+    const stopped = app.cacheKeeper.stopAllIdle("Stopped by owner");
+
+    await internal.refreshClients();
+
+    return {
+        stopped,
+        idleCacheWarmStatus: app.cacheKeeper.idleSummary(),
+    };
 }
 
 /**

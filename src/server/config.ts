@@ -3,6 +3,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSy
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { type IdleWarmMode, normalizeIdleWarmMode } from "./idle-warm-policy.ts";
 
 /** The repository root: `web/` and `src/` live here, and `node_modules/` too, except in an npx or local install. */
 export const APP_ROOT = fileURLToPath(new URL("../..", import.meta.url));
@@ -127,6 +128,8 @@ interface PocketConfig {
     classifierModel?: string;
     /** The most hours a run waits for a model's limit to clear (`limit-gate.ts`); 0: it does not wait. Absent: 6. */
     limitWaitHours?: number;
+    /** Global default for idle prompt-cache warming (`idle-warm-policy.ts`). Absent: `"off"`. */
+    idleCacheWarm?: IdleWarmMode;
     /**
      * The owner's values for the settings extension modules declare (`web.settings`), by module and setting name. A
      * setting with no value here has its default. Since 0.22.0; an older Pi Pocket ignores it.
@@ -387,6 +390,21 @@ export class ConfigStore {
             delete this.#config.limitWaitHours;
         } else {
             this.#config.limitWaitHours = Math.min(Math.max(hours, 0), 24);
+        }
+
+        this.save();
+    }
+
+    /** Global default for idle prompt-cache warming (`"off"`, `"auto"`, or `{ minutes }`); defaults to `"off"`. */
+    get idleCacheWarm(): IdleWarmMode {
+        return normalizeIdleWarmMode(this.#config.idleCacheWarm);
+    }
+
+    set idleCacheWarm(mode: IdleWarmMode) {
+        if (mode === "off") {
+            delete this.#config.idleCacheWarm;
+        } else {
+            this.#config.idleCacheWarm = mode;
         }
 
         this.save();

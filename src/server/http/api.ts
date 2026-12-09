@@ -923,6 +923,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 subagentModels?: unknown;
                 limitWaitHours?: unknown;
                 classifierModel?: unknown;
+                idleCacheWarm?: unknown;
             }>(request);
 
             // One at a time: a second that fails must not leave the first changed.
@@ -934,6 +935,7 @@ export function createApi(options: HttpOptions, auth: Auth) {
                     body.subagentModels,
                     body.limitWaitHours,
                     body.classifierModel,
+                    body.idleCacheWarm,
                 ].filter((value) => value !== undefined).length > 1
             ) {
                 throw new HttpError(400, "Change one setting at a time.");
@@ -967,7 +969,22 @@ export function createApi(options: HttpOptions, auth: Auth) {
                 await app.setDefaultModel(user, body.defaultModel);
             }
 
+            if (body.idleCacheWarm !== undefined) {
+                const result = await app.setIdleCacheWarm(user, body.idleCacheWarm);
+
+                return json(response, 200, { ok: true, ...result });
+            }
+
             return json(response, 200, { ok: true });
+        }
+
+        if (
+            first === "cache-warm" &&
+            second === "stop-all" &&
+            third === undefined &&
+            method === "POST"
+        ) {
+            return json(response, 200, { ok: true, ...(await app.stopAllIdleCacheWarms(user)) });
         }
 
         // The classifier models the owner may choose, from providers they signed in to (plus installed Pulse Nano).

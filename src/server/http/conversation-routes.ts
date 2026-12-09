@@ -450,6 +450,30 @@ export async function conversationRoutes(
         return json(response, 200, { ok: true });
     }
 
+    if (third === "cache-warm" && fourth === undefined && method === "GET") {
+        app.requireSee(user, id);
+
+        return json(response, 200, { idleWarm: app.sessionIdleWarmStatus(id) });
+    }
+
+    if (third === "cache-warm" && fourth === undefined && method === "POST") {
+        const body = await readJson<{ mode?: unknown }>(request);
+
+        return json(response, 200, {
+            ok: true,
+            idleWarm: await app.setSessionIdleCacheWarm(user, id, body.mode),
+        });
+    }
+
+    if (
+        third === "cache-warm" &&
+        fourth === "stop" &&
+        parts[4] === undefined &&
+        method === "POST"
+    ) {
+        return json(response, 200, { ok: true, ...app.stopSessionIdleCacheWarm(user, id) });
+    }
+
     if (third === "image" && fourth !== undefined && method === "GET") {
         const image = await app.transcripts.entryImage(id, Number(fourth), Number(parts[4] ?? 0));
 

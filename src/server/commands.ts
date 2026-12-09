@@ -558,12 +558,16 @@ export class Commands {
      * Stop the run. Anyone who can steer may, even while someone else drives: stopping is the safe direction. With
      * `cause`, its lead session or the stall watch stops it (`RunQueue.abort`).
      */
-    abort(
+    async abort(
         id: ConversationId,
         user: User,
         cause?: { by: "lead" | "deadline"; note?: string },
     ): Promise<{ withdrawn: number }> {
-        return this.#queue.abort(id, user, cause);
+        const result = await this.#queue.abort(id, user, cause);
+
+        this.#app.cacheKeeper.invalidate(Number(id), "Stopped");
+
+        return result;
     }
 
     /** Drop revoked people's queued and held inputs before recovery resumes or revoked runs stop. */
@@ -753,20 +757,25 @@ export class Commands {
             request.model !== undefined &&
             (request.model.provider !== current?.model?.provider ||
                 request.model.modelId !== current?.model?.modelId);
+        const thinkingChanged =
+            request.thinkingLevel !== undefined &&
+            thinkingLevel !== (current?.thinkingLevel ?? "off");
+        const cwdChanged = cwd !== undefined && cwd !== current?.cwd;
 
         if (modelChanged) {
             changes.push(`switched the model to ${model?.name ?? request.model!.modelId}`);
         }
 
-        if (
-            request.thinkingLevel !== undefined &&
-            thinkingLevel !== (current?.thinkingLevel ?? "off")
-        ) {
+        if (thinkingChanged) {
             changes.push(`set thinking to ${thinkingLevel}`);
         }
 
-        if (cwd !== undefined && cwd !== current?.cwd) {
-            changes.push(`moved the session to ${homePath(cwd)}`);
+        if (cwdChanged) {
+            changes.push(`moved the session to ${homePath(cwd!)}`);
+        }
+
+        if (modelChanged || thinkingChanged || cwdChanged) {
+            app.cacheKeeper.invalidate(Number(id), "Model or session settings changed");
         }
 
         if (changes.length > 0) {
@@ -787,6 +796,7 @@ export class Commands {
         }
 
         await (await app.conversation(id)).reset(handoff, context);
+        app.cacheKeeper.invalidate(Number(id), "Started a new context");
         await app.collab.activity(
             id,
             user,
@@ -825,6 +835,7 @@ export class Commands {
         await (
             await app.conversation(id)
         ).configure({ instructions: instructions === "" ? null : instructions }, context);
+        app.cacheKeeper.invalidate(Number(id), "Instructions changed");
         await app.collab.activity(
             id,
             user,
@@ -1045,6 +1056,7 @@ export class Commands {
         const pip = app.pip.ownerOf(id) !== undefined;
         const done = pip ? "PiP's context compacted." : "Compacted.";
 
+        app.cacheKeeper.invalidate(Number(id), "Context compacted");
         app.notice("info", pip ? "Compacting PiP's context…" : "Compacting…", id);
         await app.collab.activity(id, user, activity, false);
         void app.harness.waitForTask(taskId, context).then(

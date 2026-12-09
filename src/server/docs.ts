@@ -13,6 +13,7 @@ import {
     type EntryId,
     type TaskId,
 } from "@earendil-works/pi-durable";
+import type { SessionIdleWarmMode } from "./idle-warm-policy.ts";
 import type { ManagedFolderProof } from "./managed-storage.ts";
 import type { SurfacesState } from "./surfaces/types.ts";
 import type { Repeat } from "./when.ts";
@@ -76,6 +77,8 @@ export type SessionMeta = {
      * kept out of the session list; an older Pi Pocket, which does not know this field, lists it as a session.
      */
     pip?: string;
+    /** Per-session idle prompt-cache warming override; absent means inherit global default. */
+    idleCacheWarm?: SessionIdleWarmMode;
 };
 
 /**
