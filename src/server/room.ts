@@ -26,6 +26,8 @@ import {
     type ChatMessage,
     type Decision,
     DecisionsDoc,
+    DelegationDoc,
+    type DelegationState,
     type Goal,
     GoalDoc,
     HeldDoc,
@@ -48,7 +50,7 @@ import {
     TurnsDoc,
     WatchDoc,
 } from "./docs.ts";
-import { COMMAND_ENTRY, SHELL_ENTRY } from "./entry-format.ts";
+import { COMMAND_ENTRY, extractUserHeader, readInputStamp, SHELL_ENTRY } from "./entry-format.ts";
 import { describe } from "./errors.ts";
 import { presentationOptions, queuePresentation } from "./entry-presentation.ts";
 import { agentInfo } from "./models.ts";
@@ -95,6 +97,7 @@ export const ROOM_DOCS = new Set(
         LinkedSessionPeersDoc,
         HeldDoc,
         SurfacesDoc,
+        DelegationDoc,
     ].map((doc) => doc.definition.kind),
 );
 /** A typing indicator lasts this long unless the browser renews it. */
@@ -412,6 +415,10 @@ export class Room {
     watch: PrWatch | undefined;
     /** The sessions this one knows by an address (`linked-sessions.ts`): whom each linked session's message is from. */
     peers: Record<string, number> = {};
+    /** Step 2 delegation state (plans and handoffs) kept in sync from `DelegationDoc`. */
+    delegation: DelegationState | undefined;
+    /** Cached resolved request blocks per active delegation plan for synchronous `Room.push`. */
+    #planRequests = new Map<string, import("./entry-format.ts").DelegationCardRequest[]>();
     /** Who is typing where, by user id. Memory only: it means nothing after a restart. */
     readonly #typing = new Map<string, { where: TypingPlace; timer: NodeJS.Timeout }>();
     parent: { id: ConversationId; title: string } | undefined;
@@ -498,6 +505,8 @@ export class Room {
         this.peers = {
             ...((await harness.snapshot(LinkedSessionPeersDoc, this.id, context))?.peers ?? {}),
         };
+        this.delegation = await harness.snapshot(DelegationDoc, this.id, context);
+        this.#planRequests = await this.#app.delegation.loadPlanRequests(this.id, this.delegation);
 
         if (owner !== undefined) {
             const siblings =
@@ -575,6 +584,15 @@ export class Room {
             this.peers = { ...((value?.peers as Record<string, number>) ?? {}) };
         } else if (kind === SurfacesDoc.definition.kind) {
             this.surfaces = { ...((value?.items as Record<string, Surface>) ?? {}) };
+        } else if (kind === DelegationDoc.definition.kind) {
+            this.delegation = (value as DelegationState | null) ?? undefined;
+            void this.#app.delegation
+                .loadPlanRequests(this.id, this.delegation)
+                .then((loaded) => {
+                    this.#planRequests = loaded;
+                    this.schedule();
+                })
+                .catch(() => {});
         }
 
         if (kind === AuthorsDoc.definition.kind) {
@@ -899,6 +917,11 @@ export class Room {
             turns: this.turns,
             decisions: this.decisions,
             plan: this.plan,
+            delegationPlans: this.#app.delegation.projectPlansSync(
+                this.delegation,
+                this.#planRequests,
+                client.user,
+            ),
             schedules: Object.values(this.schedules)
                 .sort((a, b) => a.next - b.next)
                 // `every` and `zone` as data too, for the Schedules sheet's editor, and `version`, which each edit
@@ -941,12 +964,17 @@ export class Room {
                     };
                 }),
             // What a Stop held: each message's start and who wrote it, as the queue shows them.
-            held: this.held.map((item) => ({
-                key: item.key,
-                mode: item.mode,
-                ...(item.by === undefined ? {} : { by: item.by }),
-                text: cutQueued(queuedText(item.content)),
-            })),
+            held: this.held.map((item) => {
+                const stamp = readInputStamp(item.entry);
+                const text = extractUserHeader(queuedText(item.content), { stamp }).text;
+
+                return {
+                    key: item.key,
+                    mode: item.mode,
+                    ...(item.by === undefined ? {} : { by: item.by }),
+                    text: cutQueued(text),
+                };
+            }),
             // The branch is read from the repository each time, so one Pi or a person switched to shows on the next update.
             branch: this.#readHead(),
             workspaceUnavailable:
@@ -1252,7 +1280,9 @@ export class Room {
             let queued = this.#queued.get(id);
 
             if (queued === undefined) {
-                const text = queuedText(item.content);
+                const raw = queuedText(item.content);
+                const stamp = readInputStamp(item.entry);
+                const text = extractUserHeader(raw, { stamp }).text;
 
                 queued = { text: cutQueued(text), reports: reportNames(text) };
                 this.#queued.set(id, queued);

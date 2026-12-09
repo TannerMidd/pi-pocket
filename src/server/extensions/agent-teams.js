@@ -19,6 +19,8 @@ const SUMMARIES = {
 
 const text = (value) => (typeof value === "string" ? value : "");
 
+const refsText = (value) => (Array.isArray(value) && value.length > 0 ? value.join(", ") : "");
+
 export default function setup(pocket) {
     pocket.toolCall({
         tool: "team",
@@ -29,7 +31,8 @@ export default function setup(pocket) {
                 args.action === "start" ? text(args.title) : "",
                 args.action === "stop" ? text(args.reason) : "",
                 args.action === "stop" && args.keepJobs === true ? "keep jobs" : "",
-                text(args.message),
+                refsText(args.request),
+                text(args.notes) || text(args.message),
             ]
                 .filter((part) => part !== "")
                 .join(" · "),

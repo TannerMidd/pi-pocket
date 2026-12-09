@@ -220,6 +220,7 @@ function eventOf(event: MatrixEvent, room: string, user: string): RelayEvent {
         thread: relation?.rel_type === "m.thread" ? relation.event_id : undefined,
         ...(typeof answered?.event_id === "string" ? { replyTo: answered.event_id } : {}),
         text: text.split(user).join("").trim(),
+        ...(text.split(user).join("").trim() !== text ? { normalized: true } : {}),
         author: { id: event.sender, name: event.sender, bot: event.sender === user },
         mentioned: content["m.mentions"]?.user_ids?.includes(user) === true || text.includes(user),
         at: event.origin_server_ts,

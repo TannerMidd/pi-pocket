@@ -87,6 +87,7 @@ export const emptyView = () => ({
     turns: { on: false, asks: [] },
     decisions: {},
     plan: { on: false },
+    delegationPlans: [],
     schedules: [],
     goal: null,
     watch: null,

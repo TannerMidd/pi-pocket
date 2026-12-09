@@ -1073,6 +1073,8 @@ export type Hook = {
     name: string;
     /** What Pi should do with each post: the message's first part. */
     instructions: string;
+    /** User id of who authored the current `instructions` (distinct from creator `by` after an edit). */
+    instructionsBy?: string;
     /** The session (or PiP) it messages. */
     target: number;
     /**
@@ -1220,4 +1222,321 @@ export const SurfacesDoc = defineDoc<SurfacesState>({
     history: "latest",
     fork: "initial",
     initial: () => ({ seq: 0, items: {} }),
+});
+
+/** Real Pi Pocket steering roles (`config.ts`: viewers never steer). */
+export type DelegationRole = "owner" | "guest";
+
+/** Where a referenced human request came from. Step 1 writes only `"web"` and `"relay"`. */
+export type RequestChannel = "web" | "relay" | "schedule" | "watch" | "webhook";
+
+/**
+ * Zero-copy pointer to one authoritative person message in this conversation (`delegation.ts`).
+ * Never copies message body text into `RequestRefsDoc`: text is sliced from the immutable entry.
+ */
+export type RequestRef = {
+    ref: string;
+    submissionId: number;
+    entryId?: number;
+    by: string;
+    name: string;
+    role: DelegationRole;
+    channel: RequestChannel;
+    connector?: string;
+    at: number;
+    textStart: number;
+    textEnd: number;
+    attachmentCount: number;
+    cut?: true;
+    expanded?: true;
+    redacted?: true;
+    trimmed?: true;
+    normalized?: true;
+    omittedContext?: true;
+    /** Set while a queued message is held or moving through an Interrupt task before re-admission. */
+    requeuing?: true;
+};
+
+/** Unanswered ref dropped when the active batch exceeded `MAX_REQUEST_REFS`; tracked until settled/answered. */
+export type DroppedActiveRef = {
+    submissionId: number;
+    role: DelegationRole;
+    entryId?: number;
+    /** Original ref id (`mN`) so Hold/Interrupt requeue, rebind, and genuine discard track this marker. */
+    ref?: string;
+    /** Set while a dropped queued ref is moving through Hold or Interrupt before re-admission. */
+    requeuing?: true;
+};
+
+/** Per-conversation index of message refs (`m1`, `m2`, …) and the answered-entry watermark. */
+export type RequestRefsState = {
+    next: number;
+    lastAnsweredEntryId?: number;
+    droppedActiveCount?: number;
+    droppedActiveOwnerCount?: number;
+    /** Exact dropped unanswered submissions tracked through placement/answer/abort. */
+    droppedActive?: DroppedActiveRef[];
+    /** Overflow counts if more than `MAX_DROPPED_ACTIVE` unanswered refs are evicted at once. */
+    droppedActiveOverflow?: { count: number; ownerCount: number };
+    items: RequestRef[];
+};
+
+/**
+ * Index of human-authored messages in a conversation (`delegation.ts`), with character offsets
+ * into the immutable stored entries. `fork: "current"` copies the ref index on fork; entries past
+ * the fork point are filtered when reading through `Transcripts.visibleEntry`. Stored data: never
+ * rename the kind or change these settings.
+ */
+export const RequestRefsDoc = defineDoc<RequestRefsState>({
+    kind: "pocket.request-refs",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "current",
+    initial: () => ({ next: 1, items: [] }),
+});
+
+/** Resolved verbatim message read from a stored entry or inherited from a lead session. */
+export type ResolvedMessage = {
+    ref: string;
+    from: string;
+    role: DelegationRole;
+    channel: RequestChannel;
+    connector?: string;
+    at: number;
+    text: string;
+    attachmentCount: number;
+    cut?: true;
+    expanded?: true;
+    redacted?: true;
+    trimmed?: true;
+    normalized?: true;
+    omittedContext?: true;
+    /** Internal Pocket user ID of the original author for consistent cross-hop role checks (never rendered). */
+    by?: string;
+    /** Internal opaque source identity for cross-sender deduplication (never rendered in envelopes). */
+    origin?: string;
+    /** Source-local ref before target-local aliasing (never rendered in envelopes). */
+    originRef?: string;
+};
+
+/** Read-only provenance passed from a lead session to a delegated worker session. */
+export type InheritedProvenance = {
+    messages: ResolvedMessage[];
+    at: number;
+    omitted?: number;
+    omittedChars?: number;
+    /** Maps internal opaque source identities to non-colliding local aliases (`lead`, `lead2`, …). */
+    sourceAliases?: Record<string, string>;
+};
+
+/** Supported delegated handoff targets gated by Step 2. */
+export type HandoffTarget = "team" | "antigravity" | "session";
+
+/** Lifecycle state of a tracked handoff worker. */
+export type HandoffStatus = "running" | "finished" | "failed" | "stopped";
+
+/** Lifecycle state of a Step 2 delegation plan. */
+export type PlanStatus =
+    "pending" | "approved" | "cancelled" | "superseded" | "completed" | "expired";
+
+/** Durable record of a single active or settled delegated handoff in this conversation. */
+export type HandoffRecord = {
+    workerId: string;
+    callKey: string;
+    target: HandoffTarget;
+    requestRefs: string[];
+    notes?: string;
+    planId?: string;
+    slot?: string;
+    /** Set when an unconfirmed follow-up wakes a previously settled planned worker. */
+    activeWake?: true;
+    status: HandoffStatus;
+    startedAt: number;
+    endedAt?: number;
+};
+
+/** Input specification for one worker slot inside a proposed delegation plan. */
+export type PlanSlotInput = {
+    slot: string;
+    target: HandoffTarget;
+    title: string;
+    request?: string[];
+    notes?: string;
+    dependsOn?: string[];
+    model?: string;
+    folder?: string;
+    worktree?: boolean;
+};
+
+/** Approved execution settings pinned on a plan slot and stored on planned call receipts. */
+export type ApprovedSlotConfig = {
+    target: HandoffTarget;
+    folder?: string;
+    model?: string;
+    worktree: boolean;
+};
+
+export type SlotStatus = "pending" | HandoffStatus;
+
+/** Durable state for one worker slot inside a delegation plan. */
+export type PlanSlot = PlanSlotInput & {
+    status: SlotStatus;
+    dispatchedKey?: string;
+    workerId?: string;
+    startedAt?: number;
+    endedAt?: number;
+    /** Number of retries used after `failed` or `stopped` (at most 1 retry). */
+    retries?: number;
+    /** Previous status before the latest retry reservation, so a failed spawn can roll back cleanly. */
+    priorStatus?: "pending" | HandoffStatus;
+    /** Set once the slot's first real dispatch was recorded, so retry cannot alter stage handoff. */
+    firstDispatched?: true;
+    /** Exact stage handoff text pinned by the slot's first dispatch for its single retry. */
+    firstStageHandoff?: string;
+};
+
+/** Verified relay delivery receipt binding a plan to the exact outbound message that carried it. */
+export type PlanRelayState = {
+    connector: string;
+    routeRevision: string;
+    channel: string;
+    thread?: string;
+    msgId?: string;
+    deliveryMode: "inline" | "attachment" | "web_only";
+    deliveredFull: boolean;
+    sentAt: number;
+};
+
+/** Durable Step 2 delegation plan awaiting or holding explicit human confirmation. */
+export type DelegationPlan = {
+    id: string;
+    /** Tool call key (`${taskId}:${callId}`) for idempotent `delegation(action: "propose")` replay. */
+    callKey?: string;
+    status: PlanStatus;
+    summary: string;
+    requestRefs: string[];
+    planHash: string;
+    slots: PlanSlot[];
+    requestedBy: string;
+    ownerOnly?: true;
+    duplicateWarning?: string;
+    proposedAt: number;
+    expiresAt: number;
+    decidedAt?: number;
+    decidedBy?: string;
+    decidedByName?: string;
+    decidedVia?: "web" | "relay";
+    /** Optional client operation id recorded on web approval for idempotent retries after commit. */
+    approveRequestId?: string;
+    /** Optional client operation id recorded on web cancellation for idempotent retries after commit. */
+    cancelRequestId?: string;
+    relay?: PlanRelayState;
+    /** Zero-copy own-ref entry pointers pinned at proposal time so approved slots survive >200 newer refs. */
+    pinnedOwnRefs?: RequestRef[];
+    /** Inherited message metadata pinned at proposal time so approved slots survive inherited rotation. */
+    pinnedInherited?: ResolvedMessage[];
+    /** Source conversation origin pinned at proposal time for resolving pinnedOwnRefs. */
+    sourceOrigin?: string;
+};
+
+/** Stored replay receipt for a handoff call keyed by `${taskId}:${callId}`. */
+export type DelegationCallRecord = {
+    refs: string[];
+    /** Zero-copy ref pointers captured at dispatch so replay survives >200 newer messages. */
+    ownRefs?: RequestRef[];
+    /** Inherited messages captured at dispatch so replay stays stable if inherited rotates. */
+    inheritedMessages?: ResolvedMessage[];
+    sourceOrigin?: string;
+    notes?: string;
+    workerId?: string;
+    target?: HandoffTarget;
+    planId?: string;
+    slot?: string;
+    planIndex?: string;
+    planSummary?: string;
+    planTitle?: string;
+    approvedBy?: string;
+    approvedVia?: "web" | "relay";
+    approvedSlot?: ApprovedSlotConfig;
+    stageHandoff?: string;
+    ownerOnly?: true;
+    omittedGuestCount?: number;
+    omittedInherited?: { messages: number; chars: number };
+    droppedActiveCount?: number;
+    at: number;
+};
+
+/** Per-conversation delegation provenance, call receipts, active handoffs, and plans (`delegation.ts`). */
+export type DelegationState = {
+    inherited?: InheritedProvenance;
+    calls: Record<string, DelegationCallRecord>;
+    /** Evicted call keys that must fail closed rather than dispatch altered retries. */
+    retiredCalls?: string[];
+    /**
+     * Highest durable `taskId` evicted from `retiredCalls`: any uncached `<taskId>:<callId>` at or
+     * below this floor fails closed in O(1) storage.
+     */
+    retiredTaskFloor?: number;
+    /**
+     * Set if a non-monotonic (opaque) call key overflowed `retiredCalls`: uncached opaque keys fail
+     * closed because prior dispatch can no longer be ruled out.
+     */
+    retiredOpaqueOverflow?: true;
+    /** Monotonic counter for Step 2 plan IDs (`p1`, `p2`, …). */
+    nextPlan?: number;
+    /** Tracked active and recently settled handoffs in this conversation (bounded to 128). */
+    handoffs?: Record<string, HandoffRecord>;
+    /** Proposed, approved, and terminal delegation plans (bounded to 32). */
+    plans?: Record<string, DelegationPlan>;
+    /** Evicted plan proposal call keys that must fail closed rather than create a duplicate plan or supersede a pending one. */
+    retiredPlanCalls?: string[];
+    /**
+     * Highest durable `taskId` evicted from `retiredPlanCalls`: any uncached `<taskId>:<callId>`
+     * proposal key at or below this floor fails closed in O(1) storage.
+     */
+    retiredPlanTaskFloor?: number;
+    /**
+     * Set if a non-monotonic (opaque) plan proposal call key overflowed `retiredPlanCalls`:
+     * uncached opaque proposal keys fail closed because prior proposal can no longer be ruled out.
+     */
+    retiredPlanOpaqueOverflow?: true;
+    /** Idempotency records for typed web approve/cancel decisions keyed by client `requestId` (bounded to 32). */
+    typedDecisions?: Record<
+        string,
+        {
+            planId: string;
+            decision: "approve" | "cancel";
+            wakeText: string;
+            at: number;
+        }
+    >;
+    /** Idempotency records for relay approve/cancel decisions keyed by relay `eventId` (bounded to 32). */
+    relayDecisions?: Record<
+        string,
+        {
+            planId: string;
+            decision: "approve" | "cancel";
+            reply: string;
+            wakeMessage: string;
+            at: number;
+        }
+    >;
+};
+
+/**
+ * Per-conversation delegation state (`delegation.ts`): inherited request provenance on delegated
+ * sessions and idempotent handoff call receipts (extended additively in step 2). `fork: "initial"`:
+ * a fork starts with no handoff or plan state. Stored data: never rename the kind or change these
+ * settings.
+ */
+export const DelegationDoc = defineDoc<DelegationState>({
+    kind: "pocket.delegation",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ calls: {} }),
 });

@@ -353,12 +353,49 @@ export class Schedules {
                     return { status: "running", checkpoint: { phase: "wait" } };
                 }
 
-                await conversation.admit(tx, {
-                    type: "input",
-                    content: item.content,
-                    whenBusy: "followUp",
-                    requestId,
-                });
+                const liveAuthor =
+                    item.by === undefined ? undefined : this.#app.config.userById(item.by);
+
+                if (
+                    liveAuthor !== undefined &&
+                    (liveAuthor.role === "owner" || liveAuthor.role === "guest") &&
+                    item.text.trim() !== ""
+                ) {
+                    const fromPrefix = this.#app.commands.messageText(liveAuthor, "");
+                    const safeText = this.#app.hidden.replace(item.text, conversationId);
+
+                    await this.#app.delegation.admitInTx(
+                        tx,
+                        conversation,
+                        {
+                            type: "input",
+                            content: `${fromPrefix}${SCHEDULED_PREFIX}${safeText}`,
+                            whenBusy: "followUp",
+                            requestId,
+                        },
+                        {
+                            kind: "standing",
+                            channel: "schedule",
+                            by: liveAuthor.id,
+                            name: liveAuthor.name,
+                            role: liveAuthor.role,
+                            serverFromPrefixLength: fromPrefix.length,
+                            beforeRef: fromPrefix,
+                            afterRefBeforeBody: SCHEDULED_PREFIX,
+                            body: safeText,
+                            afterBody: "",
+                            ...(safeText !== item.text ? { redacted: true } : {}),
+                        },
+                    );
+                } else {
+                    await conversation.admit(tx, {
+                        type: "input",
+                        content: item.content,
+                        whenBusy: "followUp",
+                        requestId,
+                    });
+                }
+
                 doc.delivered = true;
             } else if (refusal.transient && item.every !== undefined) {
                 // A repeating schedule survives a transient spend limit: skip this occurrence and keep waiting.

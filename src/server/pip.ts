@@ -38,15 +38,16 @@ import {
 import type { PocketApp } from "./app.ts";
 import { normalCompactionReserve } from "./compaction.ts";
 import type { User } from "./config.ts";
+import { DelegationError, type InheritedProvenance, type ResolvedMessage } from "./delegation.ts";
 import { AuthorsDoc, FollowsDoc, PipAskedDoc, SessionsDoc } from "./docs.ts";
 import { presentationOptions, presentationPip } from "./entry-presentation.ts";
-import { NOTE_ENTRY } from "./entry-format.ts";
+import { type DelegationCardData, NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
 import { clip, defang, quoted } from "./fence.ts";
 import { git } from "./git.ts";
 import { originRepo, parseRepo, requirePush, sameRepo } from "./github.ts";
 import { indexed, modelsNamed, personNamed, sharePhrase, words } from "./model-names.ts";
-import { findModel } from "./models.ts";
+import { findModel, resolveModel } from "./models.ts";
 import { homePath } from "./paths.ts";
 import { type ClientEntry, projectEntry, snippet } from "./projection.ts";
 import type { RepoWatchRequest, RepoWatchView } from "./repo-watches.ts";
@@ -76,6 +77,7 @@ export const PIP_EXTENSIONS = [
     "pocket-guard",
     "pocket-codemode",
     "pocket-memory",
+    "pocket-delegation",
 ];
 /**
  * The tools PiP goes without: Pi Durable's coding tools (it reads files, and changes nothing itself). Its `artifact`
@@ -553,6 +555,11 @@ export class Pip {
         key: string,
         steer: boolean,
         checks: () => Promise<void> = async () => {},
+        submitOptions?: {
+            delegationCard?: DelegationCardData;
+            inheritedAdditions?: readonly ResolvedMessage[];
+        },
+        checkPolicy?: (tx: Tx) => Promise<void>,
     ): Promise<string> {
         const app = this.#app;
         const asked = requestKey(key);
@@ -577,6 +584,10 @@ export class Pip {
                 user,
                 { text, requestId: asked, ...(steer ? { mode: "steer" as const } : {}) },
                 PIP_NAME,
+                undefined,
+                undefined,
+                checkPolicy,
+                submitOptions,
             )
         ).requestId;
     }
@@ -1102,6 +1113,11 @@ export class Pip {
             worktree?: boolean;
             model?: string;
             message?: string;
+            notes?: string;
+            inherited?: InheritedProvenance;
+            approvedByPlan?: boolean;
+            plannedCallKey?: string;
+            expectedPlanId?: string;
         },
     ): Promise<ConversationId> {
         const app = this.#app;
@@ -1110,13 +1126,17 @@ export class Pip {
         const model =
             request.model === undefined
                 ? undefined
-                : await this.#personsModel(pipId, user, request.model);
+                : request.approvedByPlan === true
+                  ? resolveModel(app.models, request.model, app.signInNeeded)
+                  : await this.#personsModel(pipId, user, request.model);
 
-        await this.#requireNoModelChoice(
-            pipId,
-            user,
-            `${request.title ?? ""}\n${request.message ?? ""}`,
-        );
+        if (request.approvedByPlan !== true) {
+            await this.#requireNoModelChoice(
+                pipId,
+                user,
+                `${request.title ?? ""}\n${request.notes ?? request.message ?? ""}`,
+            );
+        }
 
         if (request.folder !== undefined && request.repo !== undefined) {
             throw new Error("Give a folder or a repository, not both.");
@@ -1125,18 +1145,46 @@ export class Pip {
         this.#count(user, "start", STARTS_PER_HOUR);
         const folder =
             request.repo === undefined ? request.folder : await this.checkout(pipId, request.repo);
-        const { id } = await app.commands.createSession(
-            user,
-            {
-                ...(folder === undefined ? {} : { cwd: folder }),
-                ...(request.title === undefined ? {} : { title: request.title }),
-                worktree: request.worktree === true,
-            },
-            { projectDefaults: model === undefined },
-        );
+        let id: ConversationId;
+
+        try {
+            ({ id } = await app.commands.createSession(
+                user,
+                {
+                    ...(folder === undefined ? {} : { cwd: folder }),
+                    ...(request.title === undefined ? {} : { title: request.title }),
+                    worktree: request.worktree === true,
+                },
+                {
+                    projectDefaults: model === undefined,
+                    ...(request.plannedCallKey === undefined
+                        ? {}
+                        : {
+                              init: async (tx) => {
+                                  await app.delegation.assertPlannedHandoffStillActiveInTx(
+                                      tx,
+                                      pipId,
+                                      request.plannedCallKey!,
+                                      request.expectedPlanId,
+                                  );
+                              },
+                          }),
+                },
+            ));
+        } catch (error) {
+            if (error instanceof DelegationError && error.code === "plan_expired") {
+                await app.delegation.expirePlans(pipId).catch(() => {});
+            }
+
+            throw error;
+        }
 
         if (model !== undefined) {
             await app.commands.configure(id, user, { model });
+        }
+
+        if (request.inherited !== undefined) {
+            await app.delegation.setInherited(id, request.inherited);
         }
 
         // PiP made it, and knows what it is doing: nothing yet.
@@ -1155,21 +1203,72 @@ export class Pip {
         message: string,
         steer: boolean,
         key: string,
-        options: { started?: boolean } = {},
+        options: {
+            started?: boolean;
+            delegationCard?: DelegationCardData;
+            inheritedAdditions?: readonly ResolvedMessage[];
+            notesForModelCheck?: string;
+            handoffGuard?: { callKey: string; planId?: string };
+        } = {},
     ): Promise<{ requestId: string }> {
         const user = this.#person(pipId);
         const id = this.#session(pipId, user, sessionId);
+        const submitOptions =
+            options.delegationCard === undefined && options.inheritedAdditions === undefined
+                ? undefined
+                : {
+                      ...(options.delegationCard === undefined
+                          ? {}
+                          : { delegationCard: options.delegationCard }),
+                      ...(options.inheritedAdditions === undefined
+                          ? {}
+                          : { inheritedAdditions: options.inheritedAdditions }),
+                  };
 
-        return {
-            requestId: await this.#submit(id, user, message, key, steer, async () => {
-                // The first message of a session the same call started (`started`) needs no look, there being nothing to
-                // see, and was checked for model names as the session started.
-                if (options.started !== true) {
-                    this.#requireLooked(pipId, sessionId, "message");
-                    await this.#requireNoModelChoice(pipId, user, message);
-                }
-            }),
-        };
+        const checkPolicy =
+            options.handoffGuard === undefined
+                ? undefined
+                : async (tx: Tx) => {
+                      await this.#app.delegation.assertAndBindHandoffInTx(
+                          tx,
+                          pipId,
+                          options.handoffGuard!.callKey,
+                          String(id),
+                          options.handoffGuard!.planId,
+                      );
+                  };
+
+        try {
+            return {
+                requestId: await this.#submit(
+                    id,
+                    user,
+                    message,
+                    key,
+                    steer,
+                    async () => {
+                        // The first message of a session the same call started (`started`) needs no look, there being nothing to
+                        // see, and was checked for model names as the session started.
+                        if (options.started !== true) {
+                            this.#requireLooked(pipId, sessionId, "message");
+                            await this.#requireNoModelChoice(
+                                pipId,
+                                user,
+                                options.notesForModelCheck ?? message,
+                            );
+                        }
+                    },
+                    submitOptions,
+                    checkPolicy,
+                ),
+            };
+        } catch (error) {
+            if (error instanceof DelegationError && error.code === "plan_expired") {
+                await this.#app.delegation.expirePlans(pipId).catch(() => {});
+            }
+
+            throw error;
+        }
     }
 
     // ─── GitHub ─────────────────────────────────────────────────────────────

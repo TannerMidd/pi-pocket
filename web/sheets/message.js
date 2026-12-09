@@ -253,12 +253,13 @@ export function MessageSheet({ entryId }) {
     // What an agent or the app sent shows as a card; here is the exact text Pi received.
     const fromAgent =
         toPi &&
-        parseAgentMessage({
-            text: entry.text,
-            written: writtenText(entry),
-            named: entry.from !== undefined,
-            authored: view.authors?.[entry.id] !== undefined,
-        }) !== null;
+        (entry.delegation !== undefined ||
+            parseAgentMessage({
+                text: entry.text,
+                written: writtenText(entry),
+                named: entry.from !== undefined,
+                authored: view.authors?.[entry.id] !== undefined,
+            }) !== null);
     // The exact text for a card's Show raw: nothing cut, not even after a heading that looks like an attachment list.
     const text = !toPi
         ? replyText(entry)

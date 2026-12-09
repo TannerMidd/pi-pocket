@@ -41,6 +41,36 @@ const tool = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
 /** The newest request that PiP and a session sent the model, as JSON: what each prompt says. */
 const lastRequest = { pip: "", session: "" };
 
+function activeRef(request: {
+    messages?: { role?: string; content?: unknown }[];
+}): string | undefined {
+    const messages = request.messages ?? [];
+
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const msg = messages[i];
+
+        if (msg?.role !== "user") {
+            continue;
+        }
+
+        const raw =
+            typeof msg.content === "string"
+                ? msg.content
+                : Array.isArray(msg.content)
+                  ? (msg.content as { type?: string; text?: string }[])
+                        .map((part) => (part.type === "text" ? (part.text ?? "") : ""))
+                        .join("")
+                  : "";
+        const match = /\[ref: (m\d+)\]/.exec(raw);
+
+        if (match !== null) {
+            return match[1];
+        }
+    }
+
+    return undefined;
+}
+
 const route: FauxResponseStep = (request) => {
     // PiP's requests carry its prompt; the prompt and the tools come as the transcript's system messages.
     const all = JSON.stringify((request as { messages: unknown[] }).messages);
@@ -50,6 +80,7 @@ const route: FauxResponseStep = (request) => {
     const { role, text: written } = lastText(request as never);
     // With more than one person on the server, a message starts with who sent it.
     const text = written.replace(/^\[from: [^\]]+\] /, "");
+    const ref = activeRef(request as never);
 
     // A session's Pi: a "sleepy" task sleeps first, so a restart can come while it works.
     if (!isPip) {
@@ -74,9 +105,17 @@ const route: FauxResponseStep = (request) => {
 
     switch (verb) {
         case "start":
-            return tool("session_start", { message: [first, ...rest].join(" "), folder: work });
+            return tool("session_start", {
+                request: ref === undefined ? [] : [ref],
+                notes: [first, ...rest].join(" "),
+                folder: work,
+            });
         case "send":
-            return tool("session_send", { session: Number(first), message: rest.join(" ") });
+            return tool("session_send", {
+                session: Number(first),
+                request: ref === undefined ? [] : [ref],
+                notes: rest.join(" "),
+            });
         case "list":
             return tool("sessions", {});
         case "read":
@@ -85,9 +124,22 @@ const route: FauxResponseStep = (request) => {
             return tool("approvals", { action: "list" });
         case "deny":
             return tool("approvals", { action: "deny", id: first });
+
         // Any tool, with its arguments as JSON.
-        case "call":
-            return tool(first, JSON.parse(rest.join(" ")) as Parameters<typeof fauxToolCall>[1]);
+        case "call": {
+            const parsed = JSON.parse(rest.join(" ")) as Record<string, unknown>;
+
+            if (
+                (first === "session_start" || first === "session_send") &&
+                parsed.request === undefined &&
+                parsed.message === undefined
+            ) {
+                parsed.request = ref === undefined ? [] : [ref];
+            }
+
+            return tool(first, parsed as Parameters<typeof fauxToolCall>[1]);
+        }
+
         default:
             return fauxAssistantMessage([fauxText(`pip: ${text}`)]);
     }
@@ -227,13 +279,15 @@ test("PiP starts a session for its person, and hears back when Pi there answers"
     assert.match(lines.join("\n"), /done: Started session \/s\/\d+ and sent the message/);
     assert.match(
         lines.join("\n"),
-        /noted \[report\] “fix the flaky test” \(\/s\/\d+\) answered your message:\n<session-output>\necho: \[via PiP\] fix the flaky test\n<\/session-output>/,
+        /noted \[report\] “fix the flaky test” \(\/s\/\d+\) answered your message:\n<session-output>\necho: \[via PiP\][\s\S]*fix the flaky test[\s\S]*<\/session-output>/,
     );
 
     // The session's message is marked as sent through PiP, and is the owner's work but not their own words.
     const sessionLines = await said(started.id as unknown as ConversationId);
 
-    assert.equal(sessionLines[0], "> [via PiP] fix the flaky test");
+    assert.match(sessionLines[0] ?? "", /^> \[via PiP\] /);
+    assert.match(sessionLines[0] ?? "", /<human-request /);
+    assert.match(sessionLines[0] ?? "", /fix the flaky test/);
     assert.equal(
         app.attribution.requesterOf(started.id as unknown as ConversationId),
         owner(app).id,
@@ -291,7 +345,7 @@ test("PiP writes what agents read in its person's language, ASD-STE100 in Englis
     // In the person's language, with no pip.md: in English, ASD-STE100.
     assert.match(
         lastRequest.pip,
-        /Write what agents read in your person's language: the language they write to you in \(not the language of reports, webhook posts, or GitHub events\)/,
+        /Write your own agent-to-agent text in your person's language: the language they write to you in \(not the language of reports, webhook posts, or GitHub events\)/,
     );
     assert.match(lastRequest.pip, /In English, write ASD-STE100 \(Simplified Technical English\)/);
     assert.match(lastRequest.pip, /It does not cover your answers to your person/);
@@ -299,12 +353,15 @@ test("PiP writes what agents read in its person's language, ASD-STE100 in Englis
         lastRequest.pip,
         /In each task, ask the session to answer you in the same language and style/,
     );
-    assert.doesNotMatch(lastRequest.session, /Write what agents read/);
-    // The session sees the marker that its rule names.
-    assert.match(lastRequest.session, /\[via PiP\] write the release notes/);
+    assert.doesNotMatch(
+        lastRequest.session,
+        /Write your own agent-to-agent text in your person's language/,
+    );
+    // The session sees the marker that its rule names, with the verbatim request envelope.
+    assert.match(lastRequest.session, /\[via PiP\][\s\S]*write the release notes/);
     assert.match(
         lastRequest.session,
-        /A message with the marker \\"\[via PiP\]\\" or \\"\[via linked session …\]\\" at its start .* comes from another agent\. Write your answer to it, and what you send back to that agent, in the language that agent wrote in \(for a linked session, the text between the <linked-session-message> tags\), not the language of the marker or the notes around it\. In English, use ASD-STE100/,
+        /A message starting with \\"\[via PiP\]\\" or \\"\[via linked session …\]\\" .* is from another agent\. Write your own agent-to-agent text \(notes, replies, reports\) in its language \(in English, ~80% ASD-STE100/,
     );
 });
 

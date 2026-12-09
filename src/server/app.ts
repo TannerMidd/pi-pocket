@@ -60,6 +60,7 @@ import { Alerts } from "./alerts.ts";
 import { AssistantTurns } from "./assistant-turns.ts";
 import { sweepAssets } from "./artifacts.ts";
 import { Attribution, type Missing } from "./attribution.ts";
+import { Delegation, type RecoveredRefChanges } from "./delegation-service.ts";
 import { Browsers } from "./browser.ts";
 import type { BrowserState } from "./browser/page.ts";
 import { Collab, REACTIONS } from "./collab.ts";
@@ -79,9 +80,12 @@ import {
     ChatDoc,
     type ChatMessage,
     DecisionsDoc,
+    DelegationDoc,
+    type DelegationState,
     DeletedDoc,
     FolderFavoritesDoc,
     MemoryDoc,
+    RequestRefsDoc,
     RunFailureDoc,
     type RunStop,
     type RemovedSession,
@@ -527,6 +531,8 @@ export class PocketApp {
     readonly spend = new Spend(this);
     /** Who Pi works for in each conversation, and who wrote and queued each message. */
     readonly attribution = new Attribution(this);
+    /** Authoritative human message refs and delegation provenance (`delegation-service.ts`). */
+    readonly delegation = new Delegation(this);
     /** The conversation's folder: files, the viewer, changes, and uploads. */
     readonly workspace = new Workspace(this);
     /** The conversation's stored history, as people read it. */
@@ -612,6 +618,14 @@ export class PocketApp {
     readonly #stopped = new Map<ConversationId, RunStop>();
     /** How many commands each session runs in the background now (`background.ts`): the list and status line show it. */
     readonly #background = new Map<ConversationId, number>();
+    /** Notify-enabled background tasks that exited but have not yet delivered `[background]` (`untold`). */
+    readonly #backgroundUntold = new Map<ConversationId, number>();
+    /** Pending Step 2 delegation plan expiry deadlines per conversation, sorted ascending. */
+    readonly #pendingPlanDeadlines = new Map<ConversationId, number[]>();
+    /** Next timer to durably expire overdue pending delegation plans without owner action. */
+    #planExpiryTimer: ReturnType<typeof setTimeout> | undefined;
+    /** Conversations whose `SubagentsDoc` currently has active reporters, courier, or queued outbox reports. */
+    readonly #subagentActivity = new Set<ConversationId>();
     /** When each busy conversation's run started: its first entry's time, so a restart keeps it. The Team bar shows it. */
     readonly #runAt = new Map<ConversationId, number>();
     /** The first entry of each busy conversation's run whose time `#runAt` holds, or is being read. */
@@ -1265,6 +1279,8 @@ export class PocketApp {
                     await tx.doc(AuthorsDoc, conversation.id);
                     await tx.doc(ArtifactsDoc, conversation.id);
                     await tx.doc(SubagentsDoc, conversation.id);
+                    await tx.doc(RequestRefsDoc, conversation.id);
+                    await tx.doc(DelegationDoc, conversation.id);
                 },
                 onReport: (report) => {
                     if (this.isClosingError(report.error)) {
@@ -1326,6 +1342,11 @@ export class PocketApp {
             this.assistantTurns.notify(id);
             this.#scheduleSessions();
             this.alerts.announceApprovals();
+            this.delegation.scheduleSettledCheck(id);
+
+            if (root !== id) {
+                this.delegation.scheduleSettledCheck(root);
+            }
         });
         // A browser page's address, title, and loading go to the tabs watching its conversation, as they change.
         this.#unsubscribeBrowsers = this.browsers.subscribe((id, state) => {
@@ -1387,6 +1408,7 @@ export class PocketApp {
         this.#rebuildLinkedChildren();
         const conversations: ConversationId[] = [];
         const unrecorded = new Map<ConversationId, Missing[]>();
+        const pendingRefs = new Map<ConversationId, RecoveredRefChanges>();
         let cursor: Cursor | undefined;
 
         do {
@@ -1441,8 +1463,31 @@ export class PocketApp {
                     unrecorded.set(id, missing);
                 }
 
+                const refChanges = await this.delegation.recover(
+                    storage,
+                    id,
+                    await this.harness.snapshot(RequestRefsDoc, id, context),
+                );
+
+                if (refChanges !== undefined) {
+                    pendingRefs.set(id, refChanges);
+                }
+
                 this.#noteSubagents(id, await this.harness.snapshot(SubagentsDoc, id, context));
                 this.#noteBackground(id, await this.harness.snapshot(BackgroundDoc, id, context));
+                const delegationSnap = await this.harness.snapshot(DelegationDoc, id, context);
+
+                this.delegation.seedRecovery(id, delegationSnap);
+                this.#noteDelegation(id, delegationSnap);
+
+                if (
+                    Object.values(delegationSnap?.handoffs ?? {}).some(
+                        (record) => record.target === "antigravity" && record.status === "running",
+                    )
+                ) {
+                    void this.delegation.reconcileAntigravityHandoffs(id).catch(() => {});
+                }
+
                 const surfaces = (await this.harness.snapshot(SurfacesDoc, id, context))?.items;
 
                 // An action a restart cut off between its record and its delivery.
@@ -1455,6 +1500,11 @@ export class PocketApp {
         } while (cursor !== undefined);
 
         await this.attribution.repair(unrecorded);
+        await this.delegation.repair(pendingRefs);
+
+        for (const id of conversations) {
+            this.delegation.scheduleSettledCheck(id);
+        }
 
         return conversations;
     }
@@ -1555,6 +1605,7 @@ export class PocketApp {
                 }
             } else if (change.type === "submission") {
                 this.attribution.submissionCommitted(change.value);
+                this.delegation.submissionCommitted(change.value);
 
                 // A run that failed because its provider's sign-in could not be renewed marks that provider; one that
                 // was answered shows its provider works, and a mark it had (signed in again in Pi's terminal app, say)
@@ -1676,20 +1727,44 @@ export class PocketApp {
         const value = change.kind === "change" ? change.value : null;
         let sessionsChanged = false;
 
-        if (
-            kind === BackgroundDoc.definition.kind &&
-            id !== undefined &&
-            this.#noteBackground(id, value as { items: Record<string, BackgroundTask> } | null)
-        ) {
-            sessionsChanged = true;
+        if (kind === BackgroundDoc.definition.kind && id !== undefined) {
+            const bgValue = value as { items: Record<string, BackgroundTask> } | null;
+
+            if (this.#noteBackground(id, bgValue)) {
+                sessionsChanged = true;
+            }
+
+            if (
+                bgValue !== null &&
+                Object.values(bgValue.items).some(
+                    (item) =>
+                        item.key?.startsWith("antigravity:") === true &&
+                        item.status !== "running" &&
+                        item.status !== "starting",
+                )
+            ) {
+                void this.delegation.reconcileAntigravityHandoffs(id).catch(() => {});
+            }
+
+            this.delegation.scheduleSettledCheck(id);
+            const root = this.rootOf(id);
+
+            if (root !== id) {
+                this.delegation.scheduleSettledCheck(root);
+            }
         }
 
-        if (
-            kind === InboxDoc.definition.kind &&
-            id !== undefined &&
-            this.#noteInbox(id, value as InboxState | null)
-        ) {
-            sessionsChanged = true;
+        if (kind === InboxDoc.definition.kind && id !== undefined) {
+            if (this.#noteInbox(id, value as InboxState | null)) {
+                sessionsChanged = true;
+            }
+
+            this.delegation.scheduleSettledCheck(id);
+            const root = this.rootOf(id);
+
+            if (root !== id) {
+                this.delegation.scheduleSettledCheck(root);
+            }
         }
 
         // Why a run stops is stored before the stop, so the run's end below finds it here.
@@ -1782,6 +1857,8 @@ export class PocketApp {
                     if (this.#sessions[String(id)] !== undefined) {
                         this.#movedUp(id, Date.now());
                     }
+
+                    this.delegation.noteWorkerRunning(String(id));
                 }
 
                 sessionsChanged = true;
@@ -1793,6 +1870,12 @@ export class PocketApp {
                     // No request follows the last tool call of a run that ended or was stopped (PiP's runs too).
                     this.cacheKeeper.runEnded(Number(id));
                     this.pipCompaction.runEnded(id);
+                    this.delegation.scheduleSettledCheck(id);
+                    const root = this.rootOf(id);
+
+                    if (root !== id) {
+                        this.delegation.scheduleSettledCheck(root);
+                    }
                 }
 
                 // A parent shows its subagents' busy state.
@@ -1888,10 +1971,34 @@ export class PocketApp {
                 if (this.#noteCards(id, items)) {
                     sessionsChanged = true;
                 }
+
+                this.delegation.scheduleSettledCheck(id);
+                const root = this.rootOf(id);
+
+                if (root !== id) {
+                    this.delegation.scheduleSettledCheck(root);
+                }
             } else if (kind === SubagentsDoc.definition.kind) {
                 this.#noteSubagents(id, value as SubagentsValue | null);
                 // The list counts each session's subagents, and the board lists them.
                 sessionsChanged = true;
+                this.delegation.scheduleSettledCheck(id);
+                const root = this.rootOf(id);
+
+                if (root !== id) {
+                    this.delegation.scheduleSettledCheck(root);
+                }
+            } else if (kind === DelegationDoc.definition.kind) {
+                if (this.#noteDelegation(id, value as DelegationState | null)) {
+                    sessionsChanged = true;
+                }
+
+                this.delegation.scheduleSettledCheck(id);
+                const root = this.rootOf(id);
+
+                if (root !== id) {
+                    this.delegation.scheduleSettledCheck(root);
+                }
             }
 
             void this.#rooms.get(id)?.then(
@@ -3210,11 +3317,21 @@ export class PocketApp {
         doc: { items: Record<string, BackgroundTask> } | null | undefined,
     ): boolean {
         const watched = this.background.running;
-        const running = Object.values(doc?.items ?? {}).filter(
+        const items = Object.values(doc?.items ?? {});
+        const running = items.filter(
             (item) =>
                 (item.status === "running" || item.status === "starting") &&
                 (watched || this.background.alive(id, item)),
         ).length;
+        const untold = items.filter(
+            (item) => item.notify !== false && item.untold === true && item.toldAt === undefined,
+        ).length;
+
+        if (untold === 0) {
+            this.#backgroundUntold.delete(id);
+        } else {
+            this.#backgroundUntold.set(id, untold);
+        }
 
         if (running === (this.#background.get(id) ?? 0)) {
             return false;
@@ -3227,6 +3344,112 @@ export class PocketApp {
         }
 
         return true;
+    }
+
+    /** Track pending delegation plan deadlines in a conversation and schedule auto-expiry. */
+    #noteDelegation(id: ConversationId, doc: DelegationState | null | undefined): boolean {
+        const deadlines = Object.values(doc?.plans ?? {})
+            .filter((plan) => plan.status === "pending")
+            .map((plan) => plan.expiresAt)
+            .sort((a, b) => a - b);
+        const prev = this.#pendingPlanDeadlines.get(id);
+        const same =
+            prev !== undefined &&
+            prev.length === deadlines.length &&
+            prev.every((value, idx) => value === deadlines[idx]);
+
+        if (deadlines.length === 0) {
+            this.#pendingPlanDeadlines.delete(id);
+        } else {
+            this.#pendingPlanDeadlines.set(id, deadlines);
+        }
+
+        this.#schedulePlanExpiry();
+
+        if (same) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /** Whether `id` has at least one unexpired `pending` delegation plan right now. */
+    #hasLivePendingPlan(id: ConversationId): boolean {
+        const deadlines = this.#pendingPlanDeadlines.get(id);
+
+        if (deadlines === undefined || deadlines.length === 0) {
+            return false;
+        }
+
+        const now = this.now();
+
+        return deadlines.some((expiresAt) => now <= expiresAt);
+    }
+
+    #schedulePlanExpiry(): void {
+        clearTimeout(this.#planExpiryTimer);
+        this.#planExpiryTimer = undefined;
+
+        if (this.#closing !== undefined || this.#pendingPlanDeadlines.size === 0) {
+            return;
+        }
+
+        let earliest: number | undefined;
+
+        for (const deadlines of this.#pendingPlanDeadlines.values()) {
+            const first = deadlines[0];
+
+            if (first !== undefined && (earliest === undefined || first < earliest)) {
+                earliest = first;
+            }
+        }
+
+        if (earliest === undefined) {
+            return;
+        }
+
+        const delay = Math.max(1, Math.min(earliest - this.now() + 1, 2_147_483_647));
+
+        this.#planExpiryTimer = setTimeout(() => {
+            this.#planExpiryTimer = undefined;
+            void this.#expireOverduePlans();
+        }, delay);
+        this.#planExpiryTimer.unref();
+    }
+
+    async #expireOverduePlans(): Promise<void> {
+        if (this.#closing !== undefined) {
+            return;
+        }
+
+        const now = this.now();
+        const overdue: ConversationId[] = [];
+
+        for (const [id, deadlines] of this.#pendingPlanDeadlines) {
+            if (deadlines.some((expiresAt) => now > expiresAt)) {
+                overdue.push(id);
+            }
+        }
+
+        for (const id of overdue) {
+            if (this.#closing !== undefined) {
+                return;
+            }
+
+            try {
+                const expired = await this.delegation.expirePlans(id);
+
+                if (expired.length > 0) {
+                    this.delegation.scheduleSettledCheck(id);
+                }
+            } catch (error) {
+                if (!this.isClosingError(error)) {
+                    this.log(`delegation plan auto-expiry failed: ${describe(error)}`);
+                }
+            }
+        }
+
+        this.#schedulePlanExpiry();
     }
 
     /** Keep the oldest card Pi waits on in a conversation. True when what the list shows changed. */
@@ -3341,8 +3564,12 @@ export class PocketApp {
         return this.#background.get(id) ?? 0;
     }
 
-    /** Whether a session (or any of its subagents) currently waits on a tool approval or an open waiting card. */
+    /** Whether a session (or any of its subagents) currently waits on a tool approval, an open waiting card, or a pending delegation plan. */
     waitingForPerson(id: ConversationId): boolean {
+        if (this.#hasLivePendingPlan(id)) {
+            return true;
+        }
+
         for (const approval of this.approvals.all()) {
             if (this.rootOf(approval.conversationId) === id) {
                 return true;
@@ -3356,6 +3583,86 @@ export class PocketApp {
         }
 
         return false;
+    }
+
+    /** Whether a conversation's last run ended with a recorded failure. */
+    runFailed(id: ConversationId): boolean {
+        return this.#failed.has(id);
+    }
+
+    /** Whether a conversation's last run was stopped (by lead, person, interrupt, spend, deadline, or access). */
+    runStopped(id: ConversationId): boolean {
+        return this.#stopped.has(id);
+    }
+
+    /**
+     * Step 2 settled-idle predicate (B8): true ONLY when a conversation is not running a turn,
+     * has no queued inbox items, no running or untold background tasks, no busy/queued/reporting/
+     * active-reporter/courier subagents anywhere in its tree, and is not waiting for a person.
+     */
+    isSettledIdle(id: ConversationId): boolean {
+        if (this.#busy.has(id)) {
+            return false;
+        }
+
+        if (this.inboxCount(id) > 0) {
+            return false;
+        }
+
+        if (this.backgroundCount(id) > 0 || (this.#backgroundUntold.get(id) ?? 0) > 0) {
+            return false;
+        }
+
+        if (this.waitingForPerson(id)) {
+            return false;
+        }
+
+        // Walk the conversation's subagent tree to ensure no helper is running, queued, reporting,
+        // or still between Reporter conclusion and Courier delivery.
+        const stack: ConversationId[] = [id];
+        const visited = new Set<ConversationId>();
+
+        while (stack.length > 0) {
+            const current = stack.pop()!;
+
+            if (visited.has(current)) {
+                continue;
+            }
+
+            visited.add(current);
+
+            if (this.#subagentActivity.has(current)) {
+                return false;
+            }
+
+            const sub = this.#subagents.get(current);
+
+            if (sub === undefined) {
+                continue;
+            }
+
+            if (sub.reporting.size > 0) {
+                return false;
+            }
+
+            for (const record of Object.values(sub.agents)) {
+                const child = record.conversationId;
+
+                if (
+                    this.#busy.has(child) ||
+                    this.inboxCount(child) > 0 ||
+                    this.backgroundCount(child) > 0 ||
+                    (this.#backgroundUntold.get(child) ?? 0) > 0 ||
+                    this.#hasLivePendingPlan(child)
+                ) {
+                    return false;
+                }
+
+                stack.push(child);
+            }
+        }
+
+        return true;
     }
 
     /** A subagent's name and stall record from the in-memory subagents index, in O(1) without reading storage. */
@@ -3494,6 +3801,21 @@ export class PocketApp {
             this.#subagents.delete(id);
         } else {
             this.#subagents.set(id, { agents: { ...agents }, reporting: reportingOf(doc) });
+        }
+
+        const rawDoc = doc as
+            | (SubagentsValue & { reporters?: Record<string, unknown>; courier?: unknown })
+            | null
+            | undefined;
+        const hasReporters =
+            rawDoc?.reporters !== undefined && Object.keys(rawDoc.reporters).length > 0;
+        const hasCourier = rawDoc?.courier !== undefined;
+        const hasReporting = reportingOf(doc).size > 0;
+
+        if (hasReporters || hasCourier || hasReporting) {
+            this.#subagentActivity.add(id);
+        } else {
+            this.#subagentActivity.delete(id);
         }
     }
 
@@ -4873,6 +5195,7 @@ export class PocketApp {
             clearTimeout(this.#usageTimer);
             clearTimeout(this.#pipTuneTimer);
             clearTimeout(this.#moveUpTimer);
+            clearTimeout(this.#planExpiryTimer);
             this.#pendingMoveUp.clear();
             clearInterval(this.#seenPruneTimer);
             this.#stopWebWatch?.();

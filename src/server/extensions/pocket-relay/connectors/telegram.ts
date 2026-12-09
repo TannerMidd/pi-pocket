@@ -281,6 +281,7 @@ function eventOf(message: Message, bot: TelegramUser): RelayEvent {
             ? { replyTo: `${message.chat.id}:${message.reply_to_message.message_id}` }
             : {}),
         text: stripped.trim(),
+        ...(stripped.trim() !== text ? { normalized: true } : {}),
         author: {
             id: String(author?.id ?? message.sender_chat?.id ?? "unknown"),
             name: author?.username ?? author?.first_name ?? message.sender_chat?.title ?? "Unknown",

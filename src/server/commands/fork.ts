@@ -16,6 +16,8 @@ import type {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
+import { type DelegationRole, pruneForkRequestRefs, rawEntryText } from "../delegation.ts";
+import type { StampPlan } from "../delegation-service.ts";
 import {
     AuthorsDoc,
     ChatDoc,
@@ -24,13 +26,17 @@ import {
     NotesDoc,
     PinsDoc,
     PlanDoc,
+    RequestRefsDoc,
     SessionsDoc,
 } from "../docs.ts";
 import {
     ATTACHMENTS_HEADING,
-    FROM_PREFIX,
+    CONTEXT_BLOCK,
+    extractUserHeader,
+    FILE_BLOCK,
+    isUserEntryKind,
+    readInputStamp,
     splitAttachments,
-    UPLOAD_INPUT,
 } from "../entry-format.ts";
 import { HttpError, optionalText } from "../errors.ts";
 import { type Resend, resendDraft, type resendTask, userContent } from "../resend.ts";
@@ -97,9 +103,12 @@ export class Forks {
         this.#requireForkable(id, user);
 
         if (request.entryId === undefined) {
+            const latest = await this.#latestReply(id);
+
             return {
                 id: await this.#branch(id, user, {
-                    at: await this.#latestReply(id),
+                    at: latest,
+                    atIsAssistant: latest !== undefined,
                     label: "fork",
                     worktree: request.worktree === true,
                 }),
@@ -126,6 +135,7 @@ export class Forks {
         return {
             id: await this.#branch(id, user, {
                 at: entryId,
+                atIsAssistant: true,
                 label: "fork",
                 worktree: request.worktree === true,
             }),
@@ -145,14 +155,15 @@ export class Forks {
 
         this.#requireForkable(id, user);
         const entryId = entryIdOf(request.entryId);
-        const edited = optionalText(request.text, "text")?.trim();
+        const rawEdited = optionalText(request.text, "text");
+        const edited = rawEdited?.trim();
         const asked = request.model as { provider?: unknown; modelId?: unknown } | undefined;
 
         checkModel(asked);
 
         const entry = await app.transcripts.visibleEntry(id, entryId);
 
-        if (entry?.kind !== "pi.user" && entry?.kind !== UPLOAD_INPUT) {
+        if (entry === undefined || !isUserEntryKind(entry.kind)) {
             throw new HttpError(404, "No such message to Pi");
         }
 
@@ -175,8 +186,11 @@ export class Forks {
         }
 
         const original = userContent(entry.model?.[0]);
+        const originalStamp = readInputStamp(entry);
+        const originalHeader = extractUserHeader(original.text, { stamp: originalStamp });
+        const strippedOriginal = originalHeader.text;
         // Who sent it comes first, then the heading, whole or (from before 0.14.0) without its blank line.
-        const [written, files] = splitAttachments(original.text.replace(FROM_PREFIX, ""));
+        const [written, files] = splitAttachments(strippedOriginal);
         // An edit that changes nothing is the same as sending the message again.
         const edit =
             edited !== undefined && edited !== written.trim()
@@ -187,17 +201,33 @@ export class Forks {
             throw new HttpError(400, "Nothing to send");
         }
 
-        // Sent again, edited or not, the message is from whoever sent it again, with the original's files attached: what
-        // Pi does next is on them.
-        const body = edit ?? written.trim();
-        const text = this.#prep.messageText(
-            user,
-            files === undefined ? body : `${body}${ATTACHMENTS_HEADING}${files}`,
+        const authoredId = (await app.harness.snapshot(AuthorsDoc, id, context))?.entries[
+            String(entryId)
+        ];
+        const originalRef = (await app.harness.snapshot(RequestRefsDoc, id, context))?.items.find(
+            (item) => item.entryId === entryId,
         );
-        const author =
-            (await app.harness.snapshot(AuthorsDoc, id, context))?.entries[String(entryId)] ??
-            user.id;
+        const author = originalRef?.by ?? authoredId ?? user.id;
         const images = model.input.includes("image") ? original.images : [];
+        const droppedImages = !model.input.includes("image") ? original.images.length : 0;
+        const rawParts = (entry.model?.[0] as { content?: unknown } | undefined)?.content;
+        const strippedExtraParts = Array.isArray(rawParts)
+            ? (rawParts as { type?: unknown; text?: unknown }[]).filter(
+                  (part, index) =>
+                      index > 0 &&
+                      part?.type === "text" &&
+                      typeof part.text === "string" &&
+                      (part.text.startsWith(FILE_BLOCK) || part.text.startsWith(CONTEXT_BLOCK)),
+              )
+            : [];
+        const strippedFiles = strippedExtraParts.filter((part) =>
+            String(part.text).startsWith(FILE_BLOCK),
+        ).length;
+        const strippedContext = strippedExtraParts.some((part) =>
+            String(part.text).startsWith(CONTEXT_BLOCK),
+        );
+        const fileLineCount =
+            files === undefined ? 0 : files.split("\n").filter((line) => line.trim() !== "").length;
         const allows = await this.#approvedUploads(id);
         const contentByRef: Record<string, UploadContent> = {};
 
@@ -210,11 +240,200 @@ export class Forks {
         }
 
         const refs = Object.keys(contentByRef);
+        const attachmentCount =
+            Math.max(refs.length, fileLineCount) +
+            (edit === undefined ? strippedFiles + droppedImages : droppedImages);
+        let text: string;
+        let stampPlan: StampPlan;
+
+        if (edit !== undefined) {
+            // A genuine edit is new human text authored by the person submitting the edit.
+            const fromPrefix = this.#prep.fromPrefix(user);
+            const trimmed = rawEdited !== undefined && edited !== rawEdited;
+            const redacted = edit !== edited;
+
+            text = `${fromPrefix}${files === undefined ? edit : `${edit}${ATTACHMENTS_HEADING}${files}`}`;
+            stampPlan =
+                user.role === "owner" || user.role === "guest"
+                    ? {
+                          kind: "web",
+                          by: user.id,
+                          name: user.name,
+                          role: user.role as DelegationRole,
+                          serverFromPrefixLength: fromPrefix.length,
+                          textLength: edit.length,
+                          attachmentCount,
+                          ...(redacted ? { redacted: true } : {}),
+                          ...(trimmed ? { trimmed: true } : {}),
+                          ...(strippedContext ? { omittedContext: true } : {}),
+                      }
+                    : { kind: "unstamped", serverFromPrefixLength: fromPrefix.length };
+        } else {
+            // Unchanged retry: separate permission to retry (`user.id`) from original authorship.
+            // Only an entry with a verified `RequestRef` retains provenance; unverifiable historical
+            // or extension inputs fail closed as unstamped.
+            const rawFull = rawEntryText(entry) ?? original.text;
+
+            if (originalRef !== undefined && originalRef.channel === "relay") {
+                const origFromLen = originalStamp?.fromLen ?? 0;
+                const rawAfterFrom = rawFull.slice(origFromLen);
+                const relStart = originalRef.textStart - origFromLen;
+                const relEnd = originalRef.textEnd - origFromLen;
+                const origRefToken = `[ref: ${originalRef.ref}]`;
+                const prefixBeforeBody =
+                    relStart >= 0 && relStart <= rawAfterFrom.length
+                        ? rawAfterFrom.slice(0, relStart)
+                        : "";
+                const refIdx = prefixBeforeBody.indexOf(origRefToken);
+
+                if (
+                    relStart >= 0 &&
+                    relEnd >= relStart &&
+                    relEnd <= rawAfterFrom.length &&
+                    refIdx >= 0
+                ) {
+                    const origFromPrefix =
+                        origFromLen > 0
+                            ? rawFull.slice(0, origFromLen)
+                            : this.#prep.fromPrefix({ name: originalRef.name });
+                    const exactBody = rawAfterFrom.slice(relStart, relEnd);
+                    const beforeRef = `${origFromPrefix}${prefixBeforeBody.slice(0, refIdx)}`;
+                    const afterRefBeforeBody = prefixBeforeBody.slice(refIdx + origRefToken.length);
+                    const afterBody = rawAfterFrom.slice(relEnd);
+
+                    text = `${beforeRef}${afterRefBeforeBody}${exactBody}${afterBody}`;
+                    stampPlan = {
+                        kind: "relay",
+                        actorBy: user.id,
+                        by: originalRef.by,
+                        name: originalRef.name,
+                        role: originalRef.role,
+                        connector: originalRef.connector ?? "relay",
+                        serverFromPrefixLength: origFromPrefix.length,
+                        beforeRef,
+                        afterRefBeforeBody,
+                        body: exactBody,
+                        afterBody,
+                        attachmentCount: originalRef.attachmentCount + droppedImages,
+                        authoredAt: originalRef.at,
+                        ...(originalRef.cut === true ? { cut: true } : {}),
+                        ...(originalRef.redacted === true ? { redacted: true } : {}),
+                        ...(originalRef.trimmed === true ? { trimmed: true } : {}),
+                        ...(originalRef.normalized === true ? { normalized: true } : {}),
+                    };
+                } else {
+                    const origFromPrefix =
+                        originalHeader.from === undefined ? "" : `[from: ${originalHeader.from}] `;
+
+                    text = `${origFromPrefix}${strippedOriginal}`;
+                    stampPlan = {
+                        kind: "unstamped",
+                        serverFromPrefixLength: origFromPrefix.length,
+                    };
+                }
+            } else if (
+                originalRef !== undefined &&
+                (originalRef.channel === "schedule" ||
+                    originalRef.channel === "webhook" ||
+                    originalRef.channel === "watch")
+            ) {
+                const origFromLen = originalStamp?.fromLen ?? 0;
+                const rawAfterFrom = rawFull.slice(origFromLen);
+                const relStart = originalRef.textStart - origFromLen;
+                const relEnd = originalRef.textEnd - origFromLen;
+                const origRefTag = `[ref: ${originalRef.ref}] `;
+                const prefixBeforeBody =
+                    relStart >= 0 && relStart <= rawAfterFrom.length
+                        ? rawAfterFrom.slice(0, relStart)
+                        : "";
+                const refIdx = prefixBeforeBody.indexOf(origRefTag);
+
+                if (
+                    relStart >= 0 &&
+                    relEnd >= relStart &&
+                    relEnd <= rawAfterFrom.length &&
+                    refIdx >= 0
+                ) {
+                    const origFromPrefix = origFromLen > 0 ? rawFull.slice(0, origFromLen) : "";
+                    const exactBody = rawAfterFrom.slice(relStart, relEnd);
+                    const beforeRef = `${origFromPrefix}${prefixBeforeBody.slice(0, refIdx)}`;
+                    const afterRefBeforeBody = prefixBeforeBody.slice(refIdx + origRefTag.length);
+                    const afterBody = rawAfterFrom.slice(relEnd);
+
+                    text = `${beforeRef}${afterRefBeforeBody}${exactBody}${afterBody}`;
+                    stampPlan = {
+                        kind: "standing",
+                        actorBy: user.id,
+                        channel: originalRef.channel,
+                        by: originalRef.by,
+                        name: originalRef.name,
+                        role: originalRef.role,
+                        serverFromPrefixLength: origFromPrefix.length,
+                        beforeRef,
+                        afterRefBeforeBody,
+                        body: exactBody,
+                        afterBody,
+                        authoredAt: originalRef.at,
+                        ...(originalRef.redacted === true ? { redacted: true } : {}),
+                        ...(originalRef.trimmed === true ? { trimmed: true } : {}),
+                    };
+                } else {
+                    const origFromPrefix =
+                        originalHeader.from === undefined ? "" : `[from: ${originalHeader.from}] `;
+
+                    text = `${origFromPrefix}${strippedOriginal}`;
+                    stampPlan = {
+                        kind: "unstamped",
+                        serverFromPrefixLength: origFromPrefix.length,
+                    };
+                }
+            } else if (
+                originalRef !== undefined &&
+                originalRef.channel === "web" &&
+                originalRef.textStart >= 0 &&
+                originalRef.textEnd >= originalRef.textStart &&
+                originalRef.textEnd <= rawFull.length
+            ) {
+                const exactBody = rawFull.slice(originalRef.textStart, originalRef.textEnd);
+                const origFromPrefix = this.#prep.fromPrefix({ name: originalRef.name });
+                const omittedContext = strippedContext || originalRef.omittedContext === true;
+
+                text = `${origFromPrefix}${files === undefined ? exactBody : `${exactBody}${ATTACHMENTS_HEADING}${files}`}`;
+                stampPlan = {
+                    kind: "web",
+                    actorBy: user.id,
+                    by: originalRef.by,
+                    name: originalRef.name,
+                    role: originalRef.role,
+                    serverFromPrefixLength: origFromPrefix.length,
+                    textLength: exactBody.length,
+                    attachmentCount: Math.max(originalRef.attachmentCount, attachmentCount),
+                    authoredAt: originalRef.at,
+                    ...(originalRef.cut === true ? { cut: true } : {}),
+                    ...(originalRef.expanded === true ? { expanded: true } : {}),
+                    ...(originalRef.redacted === true ? { redacted: true } : {}),
+                    ...(originalRef.trimmed === true ? { trimmed: true } : {}),
+                    ...(originalRef.normalized === true ? { normalized: true } : {}),
+                    ...(omittedContext ? { omittedContext: true } : {}),
+                };
+            } else {
+                // Fail closed: unverifiable historical or non-authoritative inputs never gain a ref
+                // or inherit the resender's identity.
+                const origFromPrefix =
+                    originalHeader.from === undefined ? "" : `[from: ${originalHeader.from}] `;
+                const body = written.trim();
+
+                text = `${origFromPrefix}${files === undefined ? body : `${body}${ATTACHMENTS_HEADING}${files}`}`;
+                stampPlan = { kind: "unstamped", serverFromPrefixLength: origFromPrefix.length };
+            }
+        }
+
         const resend: Resend = {
             text,
             ...(refs.length === 0 ? {} : { uploads: refs, uploadsApproved: true, contentByRef }),
             by: user.id,
             ...(images.length === 0 ? {} : { images: { entry: entryId as unknown as EntryId } }),
+            stampPlan,
         };
 
         const previous = (
@@ -232,6 +451,7 @@ export class Forks {
         const label = edit !== undefined ? "edit" : asked !== undefined ? model.name : "retry";
         const forked = await this.#branch(id, user, {
             at: previous?.id as unknown as number | undefined,
+            atIsAssistant: previous?.kind === "pi.assistant",
             label,
             agent,
             worktree: request.worktree === true,
@@ -241,9 +461,29 @@ export class Forks {
         const grants = await this.resendGrants(forked, resend);
         const submissionId = await app.harness.commit(async (tx) => {
             const fork = (await tx.doc(SessionsDoc)).items[String(forked)];
+            const draft = resendDraft(resend, images, grants, fork);
+
+            if (app.delegation !== undefined) {
+                const admitted = await app.delegation.admitInTx(
+                    tx,
+                    conversation,
+                    draft,
+                    stampPlan,
+                    {
+                        beforeAdmit: () => {
+                            this.#queue.requireRequester(forked, user.id);
+                        },
+                        afterAdmit: () => {
+                            this.#queue.requireRequester(forked, user.id);
+                        },
+                    },
+                );
+
+                return admitted.submissionId;
+            }
 
             this.#queue.requireRequester(forked, user.id);
-            const placed = await conversation.admit(tx, resendDraft(resend, images, grants, fork));
+            const placed = await conversation.admit(tx, draft);
 
             this.#queue.requireRequester(forked, user.id);
 
@@ -326,6 +566,7 @@ export class Forks {
         user: User,
         branch: {
             at: number | undefined;
+            atIsAssistant?: boolean;
             label: string;
             agent?: AgentChange;
             worktree: boolean;
@@ -450,6 +691,7 @@ export class Forks {
         user: User,
         fork: {
             at: number | undefined;
+            atIsAssistant?: boolean;
             title: string;
             sourceTitle: string;
             agent?: AgentChange;
@@ -536,6 +778,11 @@ export class Forks {
                     delete authors.entries[entryId];
                 }
             }
+
+            // Prune copied RequestRefsDoc to entries at or before the fork point.
+            const requestRefs = await tx.doc(RequestRefsDoc, forked);
+
+            pruneForkRequestRefs(requestRefs, at, fork.atIsAssistant === true);
         };
 
         const ownership = { kind: "ownerless" } as const;

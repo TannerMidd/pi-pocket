@@ -27,6 +27,7 @@ import { createServer, type Server } from "node:http";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { isUserEntryKind } from "../src/server/entry-format.ts";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -54,6 +55,36 @@ import { createHandler } from "../src/server/http.ts";
 
 const skip = existsSync("/proc/self/stat") ? false : "no /proc on this machine";
 
+function activeRef(request: {
+    messages?: { role?: string; content?: unknown }[];
+}): string | undefined {
+    const messages = request.messages ?? [];
+
+    for (let i = messages.length - 1; i >= 0; i--) {
+        const msg = messages[i];
+
+        if (msg?.role !== "user") {
+            continue;
+        }
+
+        const raw =
+            typeof msg.content === "string"
+                ? msg.content
+                : Array.isArray(msg.content)
+                  ? (msg.content as { type?: string; text?: string }[])
+                        .map((part) => (part.type === "text" ? (part.text ?? "") : ""))
+                        .join("")
+                  : "";
+        const match = /\[ref: (m\d+)\]/.exec(raw);
+
+        if (match !== null) {
+            return match[1];
+        }
+    }
+
+    return undefined;
+}
+
 /** Pi calls the antigravity tool as the last message asks: `ag <json args>`. */
 const route: FauxResponseStep = async (request) => {
     const { role, text } = lastText(request as never);
@@ -62,14 +93,32 @@ const route: FauxResponseStep = async (request) => {
         return fauxAssistantMessage([fauxText(`tool said: ${text}`)]);
     }
 
-    const args = /^(?:\[from: [^\]]+\] )?ag (\{.*\})$/s.exec(text)?.[1];
+    const args = /^(?:\[from: [^\]]+\] )?(?:\[ref: m\d+\] )?ag (\{.*\})$/s.exec(text)?.[1];
     const fenced = /<outside-data[^>]*>\s*ag (\{.*\})\s*<\/outside-data>/s.exec(text)?.[1];
-    const matched = args ?? fenced;
+    const verified = /<verified-owner-message>\s*ag (\{.*\})\s*<\/verified-owner-message>/s.exec(
+        text,
+    )?.[1];
+    const matched = args ?? fenced ?? verified;
 
     if (matched !== undefined) {
-        return fauxAssistantMessage([fauxToolCall("antigravity", JSON.parse(matched))], {
-            stopReason: "toolUse",
-        });
+        const parsed = JSON.parse(matched) as Record<string, unknown>;
+        const ref = activeRef(request as never);
+
+        if (
+            (parsed.action === "start" || parsed.action === "steer") &&
+            parsed.request === undefined &&
+            parsed.task === undefined &&
+            parsed.message === undefined
+        ) {
+            parsed.request = ref === undefined ? [] : [ref];
+        }
+
+        return fauxAssistantMessage(
+            [fauxToolCall("antigravity", parsed as Parameters<typeof fauxToolCall>[1])],
+            {
+                stopReason: "toolUse",
+            },
+        );
     }
 
     return fauxAssistantMessage([fauxText(`echo: ${text.slice(0, 2000)}`)]);
@@ -213,7 +262,7 @@ async function userTexts(id: ConversationId): Promise<string> {
     );
 
     return page.items
-        .filter((entry) => entry.kind === "pi.user")
+        .filter((entry) => isUserEntryKind(entry.kind))
         .map((entry) => JSON.stringify(entry.model))
         .join("\n");
 }
@@ -448,7 +497,7 @@ test("Antigravity is off until the owner turns it on", async () => {
 test("only the owner may hand Antigravity a task", { skip }, async () => {
     const id = await session();
 
-    await say(id, `ag ${JSON.stringify({ action: "start", task: "do it" })}`, guest);
+    await say(id, `ag ${JSON.stringify({ action: "start", notes: "do it" })}`, guest);
     assert.match(await answers(id), /Only the owner can use Antigravity/);
     assert.equal((await runs(id)).length, 0);
     await say(id, `ag ${JSON.stringify({ action: "list" })}`, guest);
@@ -463,13 +512,15 @@ test(
         const task = `Fix it: $(touch ${join(fakeDir, "pwned")}) \`id\` 'quoted' "double" ; rm -rf x\nline two`;
 
         mkdirSync(join(work, "sub"), { recursive: true });
-        await say(id, `ag ${JSON.stringify({ action: "start", task, folder: "sub" })}`);
+        await say(id, `ag ${JSON.stringify({ action: "start", notes: task, folder: "sub" })}`);
         assert.match(await answers(id), /Started Antigravity run/);
         await until(async () => (await runs(id))[0]?.status === "exited", "the run to end");
 
         const args = argv();
 
-        assert.equal(args.at(-1), task, "the task arrives whole, as one argument");
+        assert.ok(args.at(-1)?.includes("<human-request "), "request block arrives in envelope");
+        assert.ok(args.at(-1)?.includes("<agent-notes>"), "notes block arrives in envelope");
+        assert.ok(args.at(-1)?.includes(task), "the task arrives whole, as one argument");
         assert.equal(args.at(-2), "-p");
         assert.deepEqual(args.slice(0, 7), [
             "--output-format",
@@ -504,7 +555,7 @@ test(
 test("a folder outside the session's folder is refused", { skip }, async () => {
     const id = await session();
 
-    await say(id, `ag ${JSON.stringify({ action: "start", task: "x", folder: "../.." })}`);
+    await say(id, `ag ${JSON.stringify({ action: "start", notes: "x", folder: "../.." })}`);
     assert.match(await answers(id), /inside the session's folder/);
     assert.equal((await runs(id)).length, 0);
 });
@@ -512,7 +563,7 @@ test("a folder outside the session's folder is refused", { skip }, async () => {
 test("Pi reads a running run's output and stops it", { skip }, async () => {
     const id = await session();
 
-    await say(id, `ag ${JSON.stringify({ action: "start", task: "WAIT for it" })}`);
+    await say(id, `ag ${JSON.stringify({ action: "start", notes: "WAIT for it" })}`);
     await until(async () => (await runs(id))[0]?.status === "running", "the run to start");
 
     const run = (await runs(id))[0]!;
@@ -533,7 +584,7 @@ test("a missing binary is told to Pi, and nothing starts", { skip }, async () =>
     const id = await session();
 
     await settings({ binary: "/nonexistent/agy" });
-    await say(id, `ag ${JSON.stringify({ action: "start", task: "x" })}`);
+    await say(id, `ag ${JSON.stringify({ action: "start", notes: "x" })}`);
     assert.match(await answers(id), /The Antigravity CLI is not at \/nonexistent\/agy/);
     assert.equal((await runs(id)).length, 0);
     await settings({ binary: fake });
@@ -549,7 +600,7 @@ test(
 
         const asked = async (allow: boolean) => {
             const { submissionId } = await app.commands.submit(id, owner(app), {
-                text: `ag ${JSON.stringify({ action: "start", task: `approve me ${allow}` })}`,
+                text: `ag ${JSON.stringify({ action: "start", notes: `approve me ${allow}` })}`,
                 requestId: crypto.randomUUID(),
             });
 
@@ -583,14 +634,27 @@ test(
     async () => {
         const id = await session();
 
+        const relayPayload = `ag ${JSON.stringify({ action: "start", notes: "from chained turn" })}`;
+
         await settings({ approve: false });
-        await app.inbox.deliver(id, {
-            by: owner(app).id,
-            via: "relay-test",
-            payload: `ag ${JSON.stringify({ action: "start", task: "from chained turn" })}`,
-            key: `relay-${crypto.randomUUID()}`,
-            sender: { name: "Automated", id: "ext-1", trusted: true },
-        });
+        await app.inbox.deliver(
+            id,
+            {
+                by: owner(app).id,
+                via: "relay-test",
+                payload: relayPayload,
+                key: `relay-${crypto.randomUUID()}`,
+                sender: { name: "Automated", id: "ext-1", trusted: true },
+            },
+            undefined,
+            {
+                connector: "relay-test",
+                textOffset: 0,
+                textLength: relayPayload.length,
+                cut: false,
+                attachmentCount: 0,
+            },
+        );
 
         await until(
             async () => (await runs(id)).some((item) => item.status === "exited"),
@@ -737,7 +801,7 @@ test(
 test("start with resume continues an earlier run's conversation", { skip }, async () => {
     const id = await session();
 
-    await say(id, `ag ${JSON.stringify({ action: "start", task: "first round" })}`);
+    await say(id, `ag ${JSON.stringify({ action: "start", notes: "first round" })}`);
     await until(async () => (await runs(id))[0]?.status === "exited", "the first run to end");
 
     const first = (await runs(id))[0]!;
@@ -755,7 +819,7 @@ test("start with resume continues an earlier run's conversation", { skip }, asyn
 
     await say(
         id,
-        `ag ${JSON.stringify({ action: "start", task: "second round", resume: first.id })}`,
+        `ag ${JSON.stringify({ action: "start", notes: "second round", resume: first.id })}`,
     );
     assert.match(await answers(id), new RegExp(`continuing conversation ${uuid}`));
     await until(async () => (await runs(id)).every((run) => run.status === "exited"), "run two");
@@ -765,14 +829,14 @@ test("start with resume continues an earlier run's conversation", { skip }, asyn
 
     assert.ok(at >= 0 && at < args.indexOf("-p"), "--conversation comes before -p");
     assert.equal(args[at + 1], uuid);
-    assert.equal(args.at(-1), "second round");
+    assert.ok(args.at(-1)?.includes("second round"));
     assert.equal(readFileSync(convCountFile, "utf8"), conversation, "no new conversation");
 });
 
 test("a run keeps its conversation id after its first log segment is gone", { skip }, async () => {
     const id = await session();
 
-    await say(id, `ag ${JSON.stringify({ action: "start", task: "long run" })}`);
+    await say(id, `ag ${JSON.stringify({ action: "start", notes: "long run" })}`);
     await until(async () => (await runs(id))[0]?.status === "exited", "the run to end");
 
     const first = (await runs(id))[0]!;
@@ -809,7 +873,7 @@ test("a run keeps its conversation id after its first log segment is gone", { sk
 
         await say(
             id,
-            `ag ${JSON.stringify({ action: "start", task: "after the loss", resume: first.id })}`,
+            `ag ${JSON.stringify({ action: "start", notes: "after the loss", resume: first.id })}`,
         );
         assert.match(await answers(id), new RegExp(`continuing conversation ${uuid}`));
         await until(
@@ -829,7 +893,7 @@ test("start with resume takes a conversation id, and refuses anything else", { s
     const id = await session();
     const uuid = "8e1ad00b-415d-4e4e-908a-4a716af02342";
 
-    await say(id, `ag ${JSON.stringify({ action: "start", task: "by uuid", resume: uuid })}`);
+    await say(id, `ag ${JSON.stringify({ action: "start", notes: "by uuid", resume: uuid })}`);
     await until(async () => (await runs(id))[0]?.status === "exited", "the run to end");
 
     const args = argv();
@@ -848,7 +912,7 @@ test("start with resume takes a conversation id, and refuses anything else", { s
         "8e1ad00b-415d-4e4e-908a-4a716af0234",
         "zzzzzz",
     ]) {
-        await say(id, `ag ${JSON.stringify({ action: "start", task: "bad", resume: bad })}`);
+        await say(id, `ag ${JSON.stringify({ action: "start", notes: "bad", resume: bad })}`);
         assert.match(await answers(id), /resume must be a run id of this session/);
     }
 
@@ -865,15 +929,23 @@ test(
         const id = await session();
 
         // Two runs there, so that the second has an id this session has no task of.
-        for (const task of ["elsewhere", "elsewhere again"]) {
-            await say(other, `ag ${JSON.stringify({ action: "start", task })}`);
+        let expectedRuns = 0;
+
+        for (const notes of ["elsewhere", "elsewhere again"]) {
+            expectedRuns++;
+            await say(other, `ag ${JSON.stringify({ action: "start", notes })}`);
+            await until(
+                async () => {
+                    const there = await runs(other);
+
+                    return (
+                        there.length === expectedRuns &&
+                        there.every((run) => run.status === "exited")
+                    );
+                },
+                `other run ${String(expectedRuns)} to end`,
+            );
         }
-
-        await until(async () => {
-            const there = await runs(other);
-
-            return there.length === 2 && there.every((run) => run.status === "exited");
-        }, "the other runs to end");
 
         const foreign = (await runs(other)).find((run) => run.id !== "000001")!;
         const plain = await app.background.start(id, {
@@ -887,7 +959,7 @@ test(
         const before = readFileSync(argvFile);
 
         for (const run of [foreign.id, plain.id, "ffffff"]) {
-            await say(id, `ag ${JSON.stringify({ action: "start", task: "no", resume: run })}`);
+            await say(id, `ag ${JSON.stringify({ action: "start", notes: "no", resume: run })}`);
             assert.match(await answers(id), new RegExp(`There is no Antigravity run ${run}`));
         }
 
@@ -918,7 +990,7 @@ test(
         const ownerCookie = await cookieFor(app.config.ownerToken);
         const guestCookie = await cookieFor(guestToken);
 
-        await say(id, `ag ${JSON.stringify({ action: "start", task: "WAIT live run" })}`);
+        await say(id, `ag ${JSON.stringify({ action: "start", notes: "WAIT live run" })}`);
         await until(async () => (await runs(id))[0]?.status === "running", "run to start");
 
         const run = (await runs(id))[0]!;
@@ -1062,20 +1134,20 @@ test("steer queues an update for a running pi-worker run, and only for one", { s
     const id = await session();
 
     await settings({ approve: false });
-    await say(id, `ag ${JSON.stringify({ action: "start", task: "WAIT plain" })}`);
+    await say(id, `ag ${JSON.stringify({ action: "start", notes: "WAIT plain" })}`);
     await until(async () => (await runs(id))[0]?.status === "running", "the plain run to start");
 
     const plain = (await runs(id))[0]!;
 
     await until(async () => {
-        await say(id, `ag ${JSON.stringify({ action: "steer", id: plain.id, message: "hello" })}`);
+        await say(id, `ag ${JSON.stringify({ action: "steer", id: plain.id, notes: "hello" })}`);
 
         return /does not run the pi-worker agent/.test(await answers(id));
     }, "a refusal for a run without pi-worker");
     await say(id, `ag ${JSON.stringify({ action: "stop", id: plain.id })}`);
 
     await settings({ agent: "pi-worker" });
-    await say(id, `ag ${JSON.stringify({ action: "start", task: "WAIT worker" })}`);
+    await say(id, `ag ${JSON.stringify({ action: "start", notes: "WAIT worker" })}`);
     await until(
         async () => (await runs(id)).some((run) => run.status === "running"),
         "the pi-worker run to start",
@@ -1088,14 +1160,14 @@ test("steer queues an update for a running pi-worker run, and only for one", { s
 
     await say(
         id,
-        `ag ${JSON.stringify({ action: "steer", id: worker.id, message: `key hf_${"z".repeat(34)}` })}`,
+        `ag ${JSON.stringify({ action: "steer", id: worker.id, notes: `key hf_${"z".repeat(34)}` })}`,
     );
     assert.match(await answers(id), /seems to hold a Hugging Face token/);
 
     await until(async () => {
         await say(
             id,
-            `ag ${JSON.stringify({ action: "steer", id: worker.id, message: "Use public names." })}`,
+            `ag ${JSON.stringify({ action: "steer", id: worker.id, notes: "Use public names." })}`,
         );
 
         return /Queued for Antigravity run/.test(await answers(id));
@@ -1106,10 +1178,10 @@ test("steer queues an update for a running pi-worker run, and only for one", { s
     const queued = readdirSync(dir).filter((name) => name.endsWith(".json"));
 
     assert.equal(queued.length, 1);
-    assert.equal(
-        JSON.parse(readFileSync(join(dir, queued[0]!), "utf8")).message,
-        "Use public names.",
-    );
+    const queuedBody = JSON.parse(readFileSync(join(dir, queued[0]!), "utf8")).message as string;
+
+    assert.ok(queuedBody.includes("<human-update "));
+    assert.ok(queuedBody.includes("<agent-notes>\nUse public names.\n</agent-notes>"));
 
     // A long run's first log lines are gone: its agent and conversation still come from what was kept.
     const head = app.background.head;
@@ -1117,10 +1189,7 @@ test("steer queues an update for a running pi-worker run, and only for one", { s
     app.background.head = async () => undefined;
 
     try {
-        await say(
-            id,
-            `ag ${JSON.stringify({ action: "steer", id: worker.id, message: "Second." })}`,
-        );
+        await say(id, `ag ${JSON.stringify({ action: "steer", id: worker.id, notes: "Second." })}`);
         assert.equal(readdirSync(dir).filter((name) => name.endsWith(".json")).length, 2);
     } finally {
         app.background.head = head;
@@ -1440,7 +1509,7 @@ test(
 
         const id = await session();
 
-        await say(id, `ag ${JSON.stringify({ action: "start", task: "WAIT split read" })}`);
+        await say(id, `ag ${JSON.stringify({ action: "start", notes: "WAIT split read" })}`);
         await until(async () => (await runs(id))[0]?.status === "running", "the run to start");
 
         const run = (await runs(id))[0]!;
@@ -1501,7 +1570,7 @@ test("the live runs list reads a long run's recent output for its progress", { s
     const id = await session();
     const ownerCookie = await cookieFor(app.config.ownerToken);
 
-    await say(id, `ag ${JSON.stringify({ action: "start", task: "WAIT long progress" })}`);
+    await say(id, `ag ${JSON.stringify({ action: "start", notes: "WAIT long progress" })}`);
     await until(async () => (await runs(id))[0]?.status === "running", "the run to start");
 
     const run = (await runs(id))[0]!;

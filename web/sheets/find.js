@@ -85,6 +85,14 @@ function speaker(entry) {
         return entry.presentation.label;
     }
 
+    if (entry.delegation !== undefined) {
+        return entry.delegation.sender?.kind === "pip"
+            ? (entry.delegation.sender.name ?? "PiP")
+            : entry.delegation.sender?.kind === "linked"
+              ? "Linked session"
+              : "Main agent";
+    }
+
     const userId = view.authors?.[entry.id];
 
     if (userId === me?.id) {

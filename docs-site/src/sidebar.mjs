@@ -85,6 +85,7 @@ export const SIDEBAR = [
             ["docs/self-editing.md", "Changing the code"],
             ["docs/map.md", "Project map"],
             ["docs/architecture.md", "Architecture"],
+            ["docs/delegation.md", "How a request reaches another agent"],
             ["docs/features.md", "Features"],
             ["docs/releases.md", "Releases and betas"],
             ["docs/release-notes.md", "Release notes"],
