@@ -38,6 +38,12 @@ export class Spend {
     readonly #costs = new Map<ConversationId, number>();
     /** Spend added to people but not stored yet, per conversation and person. */
     readonly #owed = new Map<ConversationId, Map<string, number>>();
+    /** Spend currently being committed to `SpendDoc` per person, avoiding gaps during `#count`. */
+    readonly #countingOwed = new Map<string, number>();
+    /** In-flight worst-case spend reservations per root session, team root, and payer. */
+    readonly #reservedSession = new Map<ConversationId, number>();
+    readonly #reservedTeam = new Map<ConversationId, number>();
+    readonly #reservedPerson = new Map<string, number>();
     /** What `SpendDoc` says each person spent, as of the last count. */
     #people: Record<string, number> = {};
     /** Runs being stopped for a limit, until they end: each is stopped, and announced, once. */
@@ -203,6 +209,12 @@ export class Spend {
             return;
         }
 
+        for (const [, payers] of owed) {
+            for (const [payer, added] of payers) {
+                this.#addReserved(this.#countingOwed, payer, added);
+            }
+        }
+
         try {
             await this.#app.harness.commit(async (tx) => {
                 const doc = await tx.doc(SpendDoc);
@@ -223,6 +235,12 @@ export class Spend {
             }
 
             throw error;
+        } finally {
+            for (const [, payers] of owed) {
+                for (const [payer, added] of payers) {
+                    this.#subReserved(this.#countingOwed, payer, added);
+                }
+            }
         }
 
         this.#stopOverLimit();
@@ -289,6 +307,104 @@ export class Spend {
 
     personSpent(userId: string): number {
         return this.#people[userId] ?? 0;
+    }
+
+    #owedForPerson(userId: string): number {
+        let total = this.#countingOwed.get(userId) ?? 0;
+
+        for (const payers of this.#owed.values()) {
+            total += payers.get(userId) ?? 0;
+        }
+
+        return total;
+    }
+
+    #addReserved<K>(map: Map<K, number>, key: K, amount: number): void {
+        map.set(key, (map.get(key) ?? 0) + amount);
+    }
+
+    #subReserved<K>(map: Map<K, number>, key: K, amount: number): void {
+        const next = (map.get(key) ?? 0) - amount;
+
+        if (next <= 1e-12) {
+            map.delete(key);
+        } else {
+            map.set(key, next);
+        }
+    }
+
+    /**
+     * Atomically reserve `amount` dollars against session, team-root, and payer spend limits (including in-flight
+     * reservations and pending uncounted spend). Returns an idempotent release function, or `undefined` when any
+     * applicable limit would be exceeded.
+     * Residual limitation: genuine concurrent runs do not pre-reserve worst-case output before calling a model, so a
+     * simultaneous genuine request can exceed a tight budget by at most one in-flight request.
+     */
+    reserve(id: ConversationId, payer: string, amount: number): (() => void) | undefined {
+        if (!Number.isFinite(amount) || amount < 0) {
+            return undefined;
+        }
+
+        const app = this.#app;
+        const person = app.config.userById(payer);
+
+        if (person === undefined) {
+            return undefined;
+        }
+
+        const root = app.rootOf(id);
+        const sessionBudget = app.sessionMeta(root)?.budget;
+
+        if (sessionBudget !== undefined) {
+            const used = this.sessionSpent(root) + (this.#reservedSession.get(root) ?? 0);
+
+            if (used >= sessionBudget || used + amount > sessionBudget) {
+                return undefined;
+            }
+        }
+
+        const top = this.teamRoot(root);
+        const teamBudget = app.sessionMeta(top)?.budget;
+
+        if (teamBudget !== undefined) {
+            const used = this.#teamSpent(top) + (this.#reservedTeam.get(top) ?? 0);
+
+            if (used >= teamBudget || used + amount > teamBudget) {
+                return undefined;
+            }
+        }
+
+        if (person.role !== "owner" && person.budget !== undefined) {
+            const used =
+                this.personSpent(payer) +
+                this.#owedForPerson(payer) +
+                (this.#reservedPerson.get(payer) ?? 0);
+
+            if (used >= person.budget || used + amount > person.budget) {
+                return undefined;
+            }
+        }
+
+        if (amount === 0) {
+            return () => {};
+        }
+
+        this.#addReserved(this.#reservedSession, root, amount);
+        this.#addReserved(this.#reservedTeam, top, amount);
+        this.#addReserved(this.#reservedPerson, payer, amount);
+
+        let released = false;
+
+        return () => {
+            if (released) {
+                return;
+            }
+
+            released = true;
+            this.#subReserved(this.#reservedSession, root, amount);
+            this.#subReserved(this.#reservedTeam, top, amount);
+            this.#subReserved(this.#reservedPerson, payer, amount);
+        };
     }
 
     /** The limit work in a conversation reached when `userId` pays for it: the session's, or theirs. */

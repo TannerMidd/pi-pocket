@@ -594,6 +594,31 @@ export class LimitGate {
         return [...this.#gates.values()].map((gate) => this.#view(gate));
     }
 
+    /** True when any active (waiting, probing, or refusing) gate blocks `provider` or `provider/modelId`. */
+    isLimited(provider: string, modelId?: string): boolean {
+        const now = this.#now();
+
+        for (const gate of this.#gates.values()) {
+            if (gate.scope === "request") {
+                continue;
+            }
+
+            if (gate.state === "refusing" && now >= gate.until) {
+                continue;
+            }
+
+            if (gate.provider !== provider) {
+                continue;
+            }
+
+            if (gate.modelId === undefined || modelId === undefined || gate.modelId === modelId) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /** Stop every timer. */
     close(): void {
         for (const gate of this.#gates.values()) {
