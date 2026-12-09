@@ -47,6 +47,7 @@ import {
     PEER_CAPABILITY_AGENT_ORCHESTRATE_V1,
     PEER_CAPABILITY_APPROVE_V1,
     PEER_CAPABILITY_WORKTREE_V1,
+    PeerAgentSessionsService,
     PeerProtocolError,
     type PeerPreset,
     type PeerReportDeliveryHookInfo,
@@ -1326,6 +1327,256 @@ describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, 
 
             assert.equal(replay1Again.replayed, true);
             assert.equal(replay1Again.address, replay1.address);
+        } finally {
+            await disposeBag(bag);
+        }
+    });
+
+    test("default source admission allows 65th proxy and 33rd pending call without implicit quotas while honoring explicit caps above 32/64", async () => {
+        const bag = makeBag();
+        const clock = fakeClock();
+        const driverA = makeToolDriverModel();
+        const modelB = scriptedModel(() => fauxAssistantMessage([fauxText("PAST_OLD_CAPS_OK")]));
+
+        try {
+            const appA = await openDisposableApp(
+                bag,
+                join(root, "s3-no-implicit-caps-a"),
+                driverA.model.provider,
+                {
+                    now: clock.now,
+                    peerDisplayName: "Home A",
+                    peerWorkerFollowOptions: { pollWaitMs: 300, backoffBaseMs: 25, holdMs: 50 },
+                },
+            );
+            const appB = await openDisposableApp(
+                bag,
+                join(root, "s3-no-implicit-caps-b"),
+                modelB.provider,
+                {
+                    now: clock.now,
+                    peerDisplayName: "Open Box",
+                    peerFolderBindings: { Workspace: work },
+                },
+            );
+
+            appA.config.subagentModels = [ALLOWED_MODEL];
+            appB.config.subagentModels = [ALLOWED_MODEL];
+            appA.enablePeers();
+            appB.enablePeers();
+
+            const { base: baseA } = await startDisposableServer(bag, appA);
+            const { base: baseB } = await startDisposableServer(bag, appB);
+
+            await pairApps({ appA, baseA, appB, baseB }, "drive");
+            const ownerA = ownerOf(appA);
+            const lead = await createAttributedSession(appA, ownerA, "Unbounded Lead");
+            const link = appA.peerService()!.listOutgoingLinks()[0]!;
+            const seededAddresses = new Set<string>();
+            const now = clock.now();
+
+            // Seed 64 completed proxies and 32 unresolved pending call records without spawning 64 real workers.
+            await appA.harness.commit(async (tx) => {
+                const proxiesDoc = await tx.doc(PeerWorkerProxiesDoc, lead);
+                const callsDoc = await tx.doc(PeerWorkerCallsDoc, lead);
+
+                for (let i = 1; i <= 64; i += 1) {
+                    const address = `peerw:${i.toString(16).padStart(16, "0")}`;
+
+                    seededAddresses.add(address);
+                    proxiesDoc.items[address] = {
+                        address,
+                        sourceClass: "linked_session",
+                        requesterId: ownerA.id,
+                        linkId: link.linkId,
+                        peerId: link.peerId,
+                        peerName: link.peerName,
+                        remoteSessionId: 1000 + i,
+                        folder: "Workspace",
+                        model: ALLOWED_MODEL,
+                        title: `Completed Worker ${i}`,
+                        createdAt: now - 60_000,
+                        updatedAt: now - 1_000,
+                        lastStatus: "idle",
+                    };
+                }
+
+                for (let i = 1; i <= 32; i += 1) {
+                    const token = `seeded-pending-call-${i}`;
+
+                    callsDoc.items[token] = {
+                        op: "message",
+                        surface: "team",
+                        requesterId: ownerA.id,
+                        linkId: link.linkId,
+                        peerId: link.peerId,
+                        operationKey: formatPeerOperationKey(
+                            now - 5_000,
+                            `seeded-pending-op-key-${String(i).padStart(4, "0")}`,
+                        ),
+                        intentHash: i.toString(16).padStart(64, "0"),
+                        proxyAddress: "peerw:0000000000000001",
+                        remoteSessionId: 1001,
+                        status: "pending",
+                        createdAt: now - 5_000,
+                        updatedAt: now - 5_000,
+                    };
+                }
+            }, context);
+
+            // Default service has no implicit 64-proxy or 32-pending quota: 65th proxy / 33rd pending succeeds.
+            const started65 = await appA.peerAgentSessions.start(
+                lead,
+                {
+                    on: "Open Box",
+                    folder: "Workspace",
+                    message: "worker-65-past-old-caps",
+                    surface: "team",
+                    report: false,
+                },
+                "past-old-caps-start-65",
+            );
+
+            assert.equal(isPeerWorkerAddress(started65.address), true);
+            assert.equal(started65.replayed, false);
+            assert.equal(
+                seededAddresses.has(started65.address),
+                false,
+                "new proxy address must be uniquely allocated past 64 existing proxies",
+            );
+
+            const proxiesAfter65 = await appA.harness.snapshot(PeerWorkerProxiesDoc, lead, context);
+
+            assert.equal(
+                Object.keys(proxiesAfter65?.items ?? {}).length,
+                65,
+                "all 64 prior proxies must remain intact alongside the 65th proxy",
+            );
+
+            // Replay of the 65th start returns the recorded proxy without double launching.
+            const replayed65 = await appA.peerAgentSessions.start(
+                lead,
+                {
+                    on: "Open Box",
+                    folder: "Workspace",
+                    message: "worker-65-past-old-caps",
+                    surface: "team",
+                    report: false,
+                },
+                "past-old-caps-start-65",
+            );
+
+            assert.equal(replayed65.replayed, true);
+            assert.equal(replayed65.address, started65.address);
+
+            // Targeted action (send) also crosses the old 32-pending boundary without 429.
+            const sentPast32 = await appA.peerAgentSessions.send(
+                lead,
+                {
+                    to: started65.address,
+                    message: "send-past-32-pending",
+                    surface: "team",
+                    report: false,
+                },
+                "past-old-caps-send-33",
+            );
+
+            assert.equal(sentPast32.address, started65.address);
+            assert.equal(sentPast32.replayed, false);
+
+            // Explicit configured capacities above the old 32/64 defaults are honored without clamping.
+            const explicitHigh = new PeerAgentSessionsService(appA, {
+                maxPendingCallsPerSource: 34,
+                maxProxiesPerSource: 66,
+            });
+            const started66 = await explicitHigh.start(
+                lead,
+                {
+                    on: "Open Box",
+                    folder: "Workspace",
+                    message: "worker-66-within-explicit-cap",
+                    surface: "team",
+                    report: false,
+                },
+                "explicit-high-start-66",
+            );
+
+            assert.equal(isPeerWorkerAddress(started66.address), true);
+            assert.notEqual(started66.address, started65.address);
+
+            // 67th proxy is refused at explicit maxProxiesPerSource = 66.
+            await assert.rejects(
+                () =>
+                    explicitHigh.start(
+                        lead,
+                        {
+                            on: "Open Box",
+                            folder: "Workspace",
+                            message: "worker-67-over-explicit-cap",
+                            surface: "team",
+                            report: false,
+                        },
+                        "explicit-high-start-67",
+                    ),
+                (e: unknown) =>
+                    e instanceof PeerProtocolError &&
+                    e.code === "RECEIPT_CAPACITY" &&
+                    e.status === 429,
+            );
+
+            // Seed 2 more pending calls (total 34): non-stop send refuses at explicit 34, while stop keeps headroom.
+            await appA.harness.commit(async (tx) => {
+                const callsDoc = await tx.doc(PeerWorkerCallsDoc, lead);
+
+                for (let i = 33; i <= 34; i += 1) {
+                    callsDoc.items[`seeded-pending-call-${i}`] = {
+                        op: "message",
+                        surface: "team",
+                        requesterId: ownerA.id,
+                        linkId: link.linkId,
+                        peerId: link.peerId,
+                        operationKey: formatPeerOperationKey(
+                            now - 5_000,
+                            `seeded-pending-op-key-${String(i).padStart(4, "0")}`,
+                        ),
+                        intentHash: i.toString(16).padStart(64, "0"),
+                        proxyAddress: "peerw:0000000000000001",
+                        remoteSessionId: 1001,
+                        status: "pending",
+                        createdAt: now - 5_000,
+                        updatedAt: now - 5_000,
+                    };
+                }
+            }, context);
+
+            await assert.rejects(
+                () =>
+                    explicitHigh.send(
+                        lead,
+                        {
+                            to: started65.address,
+                            message: "send-over-explicit-34",
+                            surface: "team",
+                            report: false,
+                        },
+                        "explicit-high-send-35",
+                    ),
+                (e: unknown) =>
+                    e instanceof PeerProtocolError &&
+                    e.code === "RECEIPT_CAPACITY" &&
+                    e.status === 429,
+            );
+
+            const stopWithHeadroom = await explicitHigh.stop(
+                lead,
+                {
+                    to: started65.address,
+                    surface: "team",
+                },
+                "explicit-high-stop-35",
+            );
+
+            assert.equal(stopWithHeadroom.address, started65.address);
         } finally {
             await disposeBag(bag);
         }

@@ -60,8 +60,6 @@ export {
     type PeerAgentReadSurface,
 } from "./agent-read.ts";
 export {
-    DEFAULT_MAX_PENDING_CALLS_PER_SOURCE,
-    DEFAULT_MAX_PROXIES_PER_SOURCE,
     formatOwnedPeerWorkerLine,
     PeerAgentSessionsService,
     type PeerAgentArchiveRequest,

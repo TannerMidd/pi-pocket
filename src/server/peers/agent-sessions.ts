@@ -102,13 +102,18 @@ const BUDGET_STOP_RETRY_BASE_MS = 2_000;
 const BUDGET_STOP_RETRY_MAX_MS = 30_000;
 const MAX_BUDGET_STOP_RETRY_ENTRIES = 256;
 
-/** Default real admission caps on unresolved calls and proxy records per source conversation. */
-export const DEFAULT_MAX_PENDING_CALLS_PER_SOURCE = 32;
-export const DEFAULT_MAX_PROXIES_PER_SOURCE = 64;
-
+/** Optional explicit per-source admission caps (unset/null means no implicit source quota). */
 export interface PeerAgentSessionsLimits {
-    readonly maxPendingCallsPerSource?: number;
-    readonly maxProxiesPerSource?: number;
+    readonly maxPendingCallsPerSource?: number | null;
+    readonly maxProxiesPerSource?: number | null;
+}
+
+function normalizeOptionalSourceCap(value: number | null | undefined): number | undefined {
+    if (value === undefined || value === null || !Number.isFinite(value)) {
+        return undefined;
+    }
+
+    return Math.max(1, Math.floor(value));
 }
 
 /** Verified pre-effect rejection codes where clearing a freshly-created pending call record is safe. */
@@ -146,7 +151,7 @@ export interface PeerAgentStartRequest {
     readonly report?: boolean;
     readonly surface: PeerAgentReadSurface;
     readonly signal?: AbortSignal;
-    /** Optional hook invoked ONLY for a genuinely fresh non-replay call (e.g. PiP hourly cap). */
+    /** Optional hook invoked ONLY for a genuinely fresh non-replay call. */
     readonly onBeforeFreshCall?: () => void;
     /** Optional transactional guard invoked inside Commit 1 BEFORE dispatching any non-completed start (fresh reservation or pending retry; skipped on completed replays). */
     readonly onBeforeReserveInTx?: (tx: Tx) => Promise<void>;
@@ -535,10 +540,23 @@ function pruneSettledCallReceipts(items: Record<string, PeerWorkerCallRecord>, n
     }
 }
 
-function allocateProxyAddress(existing: Readonly<Record<string, PeerWorkerProxy>>): string {
+function allocateProxyAddress(
+    existing: Readonly<Record<string, PeerWorkerProxy>>,
+    calls?: Readonly<Record<string, PeerWorkerCallRecord>>,
+): string {
+    const reserved = new Set<string>(Object.keys(existing));
+
+    if (calls !== undefined) {
+        for (const record of Object.values(calls)) {
+            if (record.status === "pending" && record.op === "start") {
+                reserved.add(record.proxyAddress);
+            }
+        }
+    }
+
     let address = `${PEER_WORKER_ADDRESS_PREFIX}${randomBytes(8).toString("hex")}`;
 
-    while (Object.hasOwn(existing, address)) {
+    while (reserved.has(address)) {
         address = `${PEER_WORKER_ADDRESS_PREFIX}${randomBytes(8).toString("hex")}`;
     }
 
@@ -852,8 +870,8 @@ async function isFollowTaskAliveInTx(tx: Tx, taskId: number | undefined): Promis
 
 export class PeerAgentSessionsService {
     readonly #app: PocketApp;
-    readonly #maxPendingCallsPerSource: number;
-    readonly #maxProxiesPerSource: number;
+    readonly #maxPendingCallsPerSource: number | undefined;
+    readonly #maxProxiesPerSource: number | undefined;
     readonly #activeBudgetStops = new Set<string>();
     readonly #budgetStopRetryState = new Map<
         string,
@@ -862,20 +880,10 @@ export class PeerAgentSessionsService {
 
     constructor(app: PocketApp, limits: PeerAgentSessionsLimits = {}) {
         this.#app = app;
-        this.#maxPendingCallsPerSource = Math.max(
-            1,
-            Math.min(
-                limits.maxPendingCallsPerSource ?? DEFAULT_MAX_PENDING_CALLS_PER_SOURCE,
-                DEFAULT_MAX_PENDING_CALLS_PER_SOURCE,
-            ),
+        this.#maxPendingCallsPerSource = normalizeOptionalSourceCap(
+            limits.maxPendingCallsPerSource,
         );
-        this.#maxProxiesPerSource = Math.max(
-            1,
-            Math.min(
-                limits.maxProxiesPerSource ?? DEFAULT_MAX_PROXIES_PER_SOURCE,
-                DEFAULT_MAX_PROXIES_PER_SOURCE,
-            ),
-        );
+        this.#maxProxiesPerSource = normalizeOptionalSourceCap(limits.maxProxiesPerSource);
     }
 
     /** Whether a link currently negotiates worktree creation (`allowWorktree` + `peer.worktree.v1`). */
@@ -1634,35 +1642,41 @@ export class PeerAgentSessionsService {
                 };
             }
 
-            // Real admission caps BEFORE accepting fresh work (never evicts live/pending records;
-            // replays of an existing `callToken` were already handled above to preserve replay safety).
-            const pendingCount = Object.values(callsDoc.items).filter(
-                (record) => record.status === "pending",
-            ).length;
-
-            if (pendingCount >= this.#maxPendingCallsPerSource) {
-                throw new PeerProtocolError(
-                    "RECEIPT_CAPACITY",
-                    429,
-                    "Too many unresolved remote worker calls are pending for this session; retry an existing call or wait for recovery.",
-                );
-            }
-
-            const reservedProxyCount =
-                Object.keys(proxiesDoc.items).length +
-                Object.values(callsDoc.items).filter(
-                    (record) =>
-                        record.status === "pending" &&
-                        record.op === "start" &&
-                        !Object.hasOwn(proxiesDoc.items, record.proxyAddress),
+            // Enforce optional explicit admission caps BEFORE accepting fresh work (never evicts
+            // live/pending records; replays of an existing `callToken` were already handled above
+            // to preserve replay safety). By default, authorized local sources have no implicit
+            // pending-call or proxy count quotas.
+            if (this.#maxPendingCallsPerSource !== undefined) {
+                const pendingCount = Object.values(callsDoc.items).filter(
+                    (record) => record.status === "pending",
                 ).length;
 
-            if (reservedProxyCount >= this.#maxProxiesPerSource) {
-                throw new PeerProtocolError(
-                    "RECEIPT_CAPACITY",
-                    429,
-                    "This session has reached its maximum number of remote worker proxies.",
-                );
+                if (pendingCount >= this.#maxPendingCallsPerSource) {
+                    throw new PeerProtocolError(
+                        "RECEIPT_CAPACITY",
+                        429,
+                        "Too many unresolved remote worker calls are pending for this session; retry an existing call or wait for recovery.",
+                    );
+                }
+            }
+
+            if (this.#maxProxiesPerSource !== undefined) {
+                const reservedProxyCount =
+                    Object.keys(proxiesDoc.items).length +
+                    Object.values(callsDoc.items).filter(
+                        (record) =>
+                            record.status === "pending" &&
+                            record.op === "start" &&
+                            !Object.hasOwn(proxiesDoc.items, record.proxyAddress),
+                    ).length;
+
+                if (reservedProxyCount >= this.#maxProxiesPerSource) {
+                    throw new PeerProtocolError(
+                        "RECEIPT_CAPACITY",
+                        429,
+                        "This session has reached its maximum number of remote worker proxies.",
+                    );
+                }
             }
 
             await request.onBeforeReserveInTx?.(tx);
@@ -1680,7 +1694,7 @@ export class PeerAgentSessionsService {
                 validKey,
             );
             const operationKey = formatPeerOperationKey(now, opKeyId);
-            const proxyAddress = allocateProxyAddress(proxiesDoc.items);
+            const proxyAddress = allocateProxyAddress(proxiesDoc.items, callsDoc.items);
 
             callsDoc.items[callToken] = {
                 op: "start",
@@ -3271,20 +3285,24 @@ export class PeerAgentSessionsService {
                 };
             }
 
-            // Real admission cap on pending call records before accepting fresh work (preserving
-            // replays above and giving emergency stops small dedicated headroom).
-            const pendingCount = Object.values(callsDoc.items).filter(
-                (record) => record.status === "pending",
-            ).length;
-            const pendingLimit =
-                this.#maxPendingCallsPerSource + (input.op === "stop" ? STOP_PENDING_HEADROOM : 0);
+            // Enforce optional explicit pending-call cap before accepting fresh work (preserving
+            // replays above and giving emergency stops small dedicated headroom). By default,
+            // authorized local sources have no implicit pending-call quota.
+            if (this.#maxPendingCallsPerSource !== undefined) {
+                const pendingCount = Object.values(callsDoc.items).filter(
+                    (record) => record.status === "pending",
+                ).length;
+                const pendingLimit =
+                    this.#maxPendingCallsPerSource +
+                    (input.op === "stop" ? STOP_PENDING_HEADROOM : 0);
 
-            if (pendingCount >= pendingLimit) {
-                throw new PeerProtocolError(
-                    "RECEIPT_CAPACITY",
-                    429,
-                    "Too many unresolved remote worker calls are pending for this session; retry an existing call or wait for recovery.",
-                );
+                if (pendingCount >= pendingLimit) {
+                    throw new PeerProtocolError(
+                        "RECEIPT_CAPACITY",
+                        429,
+                        "Too many unresolved remote worker calls are pending for this session; retry an existing call or wait for recovery.",
+                    );
+                }
             }
 
             onBeforeFreshCall?.();
