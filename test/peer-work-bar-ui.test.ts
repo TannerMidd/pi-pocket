@@ -20,6 +20,7 @@ import { cleanUp, home, root, scriptedModel, until, work } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
+import type { Socket } from "node:net";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -367,16 +368,33 @@ async function startDisposableServer(
     app: PocketApp,
 ): Promise<{ server: HttpServer; base: string; setPeerBlocked(blocked: boolean): void }> {
     let peerBlocked = false;
+    const peerSockets = new Set<Socket>();
     const handler = createHandler({
         app,
         listen: { host: "127.0.0.1", port: 0 },
         restart: () => {},
     });
     const server = createHttpServer((req, res) => {
-        if (peerBlocked && (req.url ?? "").startsWith("/peer/v1/")) {
-            req.socket.destroy();
+        if ((req.url ?? "").startsWith("/peer/v1/")) {
+            if (peerBlocked) {
+                req.socket.destroy();
 
-            return;
+                return;
+            }
+
+            const socket = req.socket;
+
+            peerSockets.add(socket);
+
+            const cleanup = () => {
+                peerSockets.delete(socket);
+            };
+
+            socket.once("close", cleanup);
+            res.once("finish", () => {
+                socket.off("close", cleanup);
+                cleanup();
+            });
         }
 
         handler(req, res);
@@ -391,6 +409,14 @@ async function startDisposableServer(
         base: `http://127.0.0.1:${port}`,
         setPeerBlocked(blocked: boolean) {
             peerBlocked = blocked;
+
+            if (blocked) {
+                for (const socket of [...peerSockets]) {
+                    socket.destroy();
+                }
+
+                peerSockets.clear();
+            }
         },
     };
 }
@@ -754,7 +780,7 @@ async function setupMultiPocketFixture(
     const appA = await openDisposableApp(bag, `${prefix}-a`, driverA.model.provider, {
         peerDisplayName: "Home A",
         peerWorkerFollowOptions: {
-            pollWaitMs: 300,
+            pollWaitMs: 3_000,
             backoffBaseMs: 25,
             backoffMaxMs: 200,
             holdMs: 50,

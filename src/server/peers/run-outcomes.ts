@@ -256,6 +256,8 @@ export class PeerRunOutcomesJournal {
     >();
     /** Sessions with fresh live peer spend awaiting delivery in an agent events response. */
     readonly #pendingLiveSpend = new Map<string, Map<number, number>>();
+    /** Monotonic per-link event version incremented on each committed terminal run outcome. */
+    readonly #linkEventVersion = new Map<string, number>();
     readonly #inFlightWrites = new Set<Promise<void>>();
     #disposed = false;
 
@@ -310,6 +312,7 @@ export class PeerRunOutcomesJournal {
         this.#spendDeliverySeq.clear();
         this.#deliveredSpend.clear();
         this.#pendingLiveSpend.clear();
+        this.#linkEventVersion.clear();
     }
 
     /**
@@ -322,6 +325,7 @@ export class PeerRunOutcomesJournal {
         this.#spendDeliverySeq.delete(linkId);
         this.#deliveredSpend.delete(linkId);
         this.#pendingLiveSpend.delete(linkId);
+        this.#linkEventVersion.delete(linkId);
 
         if (!isLowerHex32(linkId)) {
             return;
@@ -909,6 +913,11 @@ export class PeerRunOutcomesJournal {
         }, context);
 
         if (recorded !== undefined) {
+            this.#linkEventVersion.set(
+                input.linkId,
+                (this.#linkEventVersion.get(input.linkId) ?? 0) + 1,
+            );
+
             for (const poller of [...this.#pollers]) {
                 if (poller.linkId === input.linkId) {
                     poller.wake("event");
@@ -1110,6 +1119,7 @@ export class PeerRunOutcomesJournal {
         },
     ): Promise<PeerEventsResponse> {
         const spendBefore = this.#snapshotLiveSpend(principal.linkId);
+        const eventVersionBefore = this.#linkEventVersion.get(principal.linkId) ?? 0;
         const { response: initial, deliveredPendingLive } = await this.#readAgentEventsInternal(
             principal,
             options,
@@ -1184,7 +1194,14 @@ export class PeerRunOutcomesJournal {
                 return;
             }
 
-            // Re-check pending and live spend immediately after registering poller to close the await window.
+            // Re-check run-end events, pending spend, and live spend immediately after registering
+            // poller to close the await window.
+            if ((this.#linkEventVersion.get(principal.linkId) ?? 0) !== eventVersionBefore) {
+                finish("event");
+
+                return;
+            }
+
             if ((this.#pendingLiveSpend.get(principal.linkId)?.size ?? 0) > 0) {
                 finish("spend");
 

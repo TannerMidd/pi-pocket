@@ -517,7 +517,7 @@ interface PartitionedLinkState {
     backoffUntil: number | null;
     rateLimitUntil: number | null;
     lastAgentPollEmptyAt: number | null;
-    recentAgentOutboundAt: number[];
+    recentOutboundAt: number[];
     lastError: PeerLinkStatusError | null;
 }
 
@@ -1008,6 +1008,14 @@ export class PeerClient {
 
             this.#assertServiceGeneration(service, serviceGeneration, work.signal);
 
+            if (combined.signal.aborted) {
+                throw new PeerProtocolError(
+                    "TRANSPORT_ABORTED",
+                    503,
+                    "Peer pairing was cancelled.",
+                );
+            }
+
             // Step 2: Build proof only AFTER fingerprint pin succeeded, then immediately drop pairing copy.
             stage = "peer.pair";
 
@@ -1045,6 +1053,14 @@ export class PeerClient {
                 // Revalidate generation BEFORE persisting so disable/restart while pending cannot save trust.
                 this.#assertServiceGeneration(service, serviceGeneration, work.signal);
 
+                if (combined.signal.aborted) {
+                    throw new PeerProtocolError(
+                        "TRANSPORT_ABORTED",
+                        503,
+                        "Peer pairing was cancelled.",
+                    );
+                }
+
                 const saved = service.saveOutgoingLink(verified, {
                     allowTlsTerminatingTunnel: allowTunnel,
                     ...(input.agentsEnabled === undefined
@@ -1068,6 +1084,7 @@ export class PeerClient {
                     list: pinnedB.capabilities,
                     fetchedAt: this.#clock.now(),
                 };
+                this.#recordOutboundRequest(localPeerId, serviceGeneration, saved, 2);
                 this.#notifyLinkStateChange(saved.linkId);
 
                 return Object.freeze({
@@ -1082,7 +1099,8 @@ export class PeerClient {
             if (
                 this.#getService() === service &&
                 service.generation === serviceGeneration &&
-                !service.storageFaulted
+                !service.storageFaulted &&
+                !work.signal.aborted
             ) {
                 service.recordOutgoingAudit({
                     event: "pairing.failed",
@@ -1090,6 +1108,12 @@ export class PeerClient {
                     method: stage === "peer.descriptor" ? "GET" : "POST",
                     code: protocolCodeOf(error, "TRANSPORT_ERROR"),
                 });
+
+                throw error;
+            }
+
+            if (error instanceof PeerProtocolError && error.code === "TRANSPORT_ABORTED") {
+                this.#assertServiceGeneration(service, serviceGeneration, work.signal);
             }
 
             throw error;
@@ -1198,6 +1222,8 @@ export class PeerClient {
         try {
             let res: PeerTransportResponse;
 
+            this.#recordOutboundRequest(localPeerId, serviceGeneration, link);
+
             try {
                 res = await this.#sendBounded(service, {
                     operation: "probe",
@@ -1214,7 +1240,7 @@ export class PeerClient {
                 const current = revalidateCurrentLink();
 
                 // Caller cancelled (e.g. browser disconnected) while link remained valid.
-                if (options.signal?.aborted) {
+                if (options.signal?.aborted || combined.signal.aborted) {
                     throw error instanceof PeerProtocolError
                         ? error
                         : new PeerProtocolError("TRANSPORT_ABORTED", 503, "Peer probe cancelled.");
@@ -1260,6 +1286,10 @@ export class PeerClient {
             }
 
             const current = revalidateCurrentLink();
+
+            if (combined.signal.aborted) {
+                throw new PeerProtocolError("TRANSPORT_ABORTED", 503, "Peer probe cancelled.");
+            }
 
             if (res.status === 200) {
                 let verifiedPeerId: PeerId;
@@ -1324,7 +1354,7 @@ export class PeerClient {
                 this.#recordHealthy(localPeerId, serviceGeneration, updated);
                 this.#notifyLinkStateChange(updated.linkId);
 
-                if (wasAlreadyProbed) {
+                if (wasAlreadyProbed && !combined.signal.aborted) {
                     await this.#refreshCapabilitiesAfterProbe({
                         service,
                         serviceGeneration,
@@ -1551,6 +1581,10 @@ export class PeerClient {
         linkId: string,
         options: PeerClientCallOptions = {},
     ): Promise<OutboundUnlinkResult> {
+        if (options.signal?.aborted) {
+            throw new PeerProtocolError("TRANSPORT_ABORTED", 503, "Peer unlink was cancelled.");
+        }
+
         const service = this.#getService();
 
         if (service === undefined) {
@@ -4089,6 +4123,10 @@ export class PeerClient {
         readonly status: number;
         readonly rawBody: Uint8Array;
     }> {
+        if (input.signal?.aborted) {
+            throw new PeerProtocolError("TRANSPORT_ABORTED", 503, "Peer request was cancelled.");
+        }
+
         const callerRole: PeerCallerRole = input.role ?? "person";
         const requiredCapabilities =
             input.requiredCapabilities ??
@@ -4249,6 +4287,14 @@ export class PeerClient {
             });
             const postCapView = revalidateLink();
 
+            if (combined.signal.aborted) {
+                throw new PeerProtocolError(
+                    "TRANSPORT_ABORTED",
+                    503,
+                    "Peer request was cancelled.",
+                );
+            }
+
             const missingCapability = !capabilities.includes(PEER_CAPABILITY_FENCE_V1)
                 ? PEER_CAPABILITY_FENCE_V1
                 : requiredCapabilities.find((cap) => !capabilities.includes(cap));
@@ -4290,9 +4336,7 @@ export class PeerClient {
                     : { ...signed.headers };
             let res: PeerTransportResponse;
 
-            if (callerRole === "agent") {
-                this.#recordAgentOutbound(localPeerId, serviceGeneration, postCapView);
-            }
+            this.#recordOutboundRequest(localPeerId, serviceGeneration, postCapView);
 
             try {
                 res = await this.#sendBounded(service, {
@@ -4310,7 +4354,7 @@ export class PeerClient {
             } catch (error) {
                 const current = revalidateLink();
 
-                if (input.signal?.aborted) {
+                if (input.signal?.aborted || combined.signal.aborted) {
                     throw error instanceof PeerProtocolError
                         ? error
                         : new PeerProtocolError(
@@ -4348,6 +4392,15 @@ export class PeerClient {
             }
 
             const current = revalidateLink();
+
+            if (combined.signal.aborted) {
+                throw new PeerProtocolError(
+                    "TRANSPORT_ABORTED",
+                    503,
+                    "Peer request was cancelled.",
+                );
+            }
+
             const okStatuses = input.acceptStatuses ?? new Set([200]);
 
             if (okStatuses.has(res.status)) {
@@ -4613,6 +4666,8 @@ export class PeerClient {
     }): Promise<readonly string[]> {
         let descRes: PeerTransportResponse;
 
+        this.#recordOutboundRequest(input.localPeerId, input.serviceGeneration, input.view);
+
         try {
             descRes = await this.#sendBounded(input.service, {
                 operation: "descriptor",
@@ -4628,7 +4683,7 @@ export class PeerClient {
         } catch (error) {
             const current = input.revalidateLink();
 
-            if (input.callerSignal?.aborted) {
+            if (input.callerSignal?.aborted || input.signal.aborted) {
                 throw error instanceof PeerProtocolError
                     ? error
                     : new PeerProtocolError(
@@ -4678,6 +4733,10 @@ export class PeerClient {
         }
 
         const current = input.revalidateLink();
+
+        if (input.signal.aborted) {
+            throw new PeerProtocolError("TRANSPORT_ABORTED", 503, "Peer request was cancelled.");
+        }
 
         if (descRes.status !== 200) {
             const retryAfterMs = parsePeerRetryAfterMs(descRes.headers, this.#clock.now());
@@ -4801,6 +4860,8 @@ export class PeerClient {
         readonly revalidateLink: () => OutgoingLinkView;
     }): Promise<void> {
         try {
+            this.#recordOutboundRequest(input.localPeerId, input.serviceGeneration, input.view);
+
             const descRes = await this.#sendBounded(input.service, {
                 operation: "descriptor",
                 endpoint: input.endpoint,
@@ -4813,7 +4874,7 @@ export class PeerClient {
                 signal: input.signal,
             });
 
-            if (descRes.status !== 200) {
+            if (input.signal.aborted || descRes.status !== 200) {
                 return;
             }
 
@@ -4821,11 +4882,16 @@ export class PeerClient {
             const untrusted = parseUntrustedDescriptor(descRes.rawBody);
             const pinned = pinPeerDescriptor(untrusted, current.fingerprint, this.#clock);
 
-            if (!peerIdsEqual(pinned.peerId, current.peerId)) {
+            if (input.signal.aborted || !peerIdsEqual(pinned.peerId, current.peerId)) {
                 return;
             }
 
             const finalView = input.revalidateLink();
+
+            if (input.signal.aborted) {
+                return;
+            }
+
             const part = this.#getOrCreatePartition(
                 input.localPeerId,
                 input.serviceGeneration,
@@ -5151,7 +5217,7 @@ export class PeerClient {
             backoffUntil: null,
             rateLimitUntil: null,
             lastAgentPollEmptyAt: null,
-            recentAgentOutboundAt: [],
+            recentOutboundAt: [],
             lastError: null,
         };
         this.#partitions.set(key, existing);
@@ -5250,20 +5316,24 @@ export class PeerClient {
         return remaining;
     }
 
-    #recordAgentOutbound(
+    #recordOutboundRequest(
         localPeerId: PeerId,
         serviceGeneration: number,
         link: Pick<StoredOutgoingLink, "linkId" | "peerId" | "endpointGeneration" | "endpoint">,
+        count = 1,
     ): void {
         const part = this.#getOrCreatePartition(localPeerId, serviceGeneration, link);
         const now = this.#clock.now();
         const cutoff = now - AGENT_PACER_WINDOW_MS;
 
-        part.recentAgentOutboundAt = part.recentAgentOutboundAt.filter((ts) => ts > cutoff);
-        part.recentAgentOutboundAt.push(now);
+        part.recentOutboundAt = part.recentOutboundAt.filter((ts) => ts > cutoff);
 
-        if (part.recentAgentOutboundAt.length > 64) {
-            part.recentAgentOutboundAt.splice(0, part.recentAgentOutboundAt.length - 64);
+        for (let i = 0; i < count; i += 1) {
+            part.recentOutboundAt.push(now);
+        }
+
+        if (part.recentOutboundAt.length > 64) {
+            part.recentOutboundAt.splice(0, part.recentOutboundAt.length - 64);
         }
     }
 
@@ -5283,7 +5353,7 @@ export class PeerClient {
         const now = this.#clock.now();
         const cutoff = now - AGENT_PACER_WINDOW_MS;
 
-        part.recentAgentOutboundAt = part.recentAgentOutboundAt.filter((ts) => ts > cutoff);
+        part.recentOutboundAt = part.recentOutboundAt.filter((ts) => ts > cutoff);
 
         let delayMs = Math.min(20, Math.max(5, Math.floor(waitMs / 6)));
 
@@ -5296,15 +5366,23 @@ export class PeerClient {
             }
         }
 
-        const recentCount = part.recentAgentOutboundAt.length;
+        const recentCount = part.recentOutboundAt.length;
 
         if (recentCount >= AGENT_PACER_SOFT_LIMIT) {
-            const oldest = part.recentAgentOutboundAt[0]!;
-            const windowRemaining = Math.max(100, oldest + AGENT_PACER_WINDOW_MS - now);
-
             if (recentCount >= AGENT_PACER_HARD_LIMIT) {
-                delayMs = Math.max(delayMs, Math.min(5_000, windowRemaining));
+                const slotToExpire = part.recentOutboundAt[recentCount - AGENT_PACER_HARD_LIMIT]!;
+                const windowRemaining = Math.min(
+                    AGENT_PACER_WINDOW_MS,
+                    Math.max(100, slotToExpire + AGENT_PACER_WINDOW_MS - now),
+                );
+
+                delayMs = Math.max(delayMs, windowRemaining);
             } else {
+                const oldest = part.recentOutboundAt[0]!;
+                const windowRemaining = Math.min(
+                    AGENT_PACER_WINDOW_MS,
+                    Math.max(100, oldest + AGENT_PACER_WINDOW_MS - now),
+                );
                 const slotsLeft = Math.max(1, AGENT_PACER_HARD_LIMIT - recentCount);
 
                 delayMs = Math.max(
@@ -5966,7 +6044,16 @@ export class PeerClient {
         request: PeerTransportRequest,
     ): Promise<PeerTransportResponse> {
         const validated = validateTransportRequest(request, service.allowLoopbackHttp);
+
+        if (request.signal?.aborted) {
+            throw new PeerProtocolError("TRANSPORT_ABORTED", 503, "Peer request was cancelled.");
+        }
+
         const response = await this.#transport.send(request);
+
+        if (request.signal?.aborted) {
+            throw new PeerProtocolError("TRANSPORT_ABORTED", 503, "Peer request was cancelled.");
+        }
 
         return validateTransportResponseBounds(response, validated.maxResponseBytes);
     }

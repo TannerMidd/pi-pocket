@@ -7696,7 +7696,9 @@ export class PocketApp {
      * configured Tailscale Serve HTTPS endpoint when no configured HTTPS reach URL exists and
      * Peers is owner-enabled.
      */
-    async resolvePeerPairingDefaults(options: { readonly forceRefresh?: boolean } = {}): Promise<{
+    async resolvePeerPairingDefaults(
+        options: { readonly forceRefresh?: boolean; readonly signal?: AbortSignal } = {},
+    ): Promise<{
         readonly machineName: string;
         readonly endpoint: DefaultPeerEndpoint | null;
         readonly accessMode: string | null;
@@ -7713,6 +7715,14 @@ export class PocketApp {
 
         if (active === undefined || active.storageFaulted) {
             return this.#buildPeerPairingDefaults(null);
+        }
+
+        if (options.signal?.aborted) {
+            throw new PeerProtocolError(
+                "TRANSPORT_ABORTED",
+                503,
+                "Pairing defaults lookup was cancelled.",
+            );
         }
 
         const expectedIdentity = active.publicIdentity();
@@ -8411,11 +8421,20 @@ export class PocketApp {
     async narrowIncomingPeerLinkDetailed(
         linkId: string,
         nextCeiling: unknown,
+        options: { readonly signal?: AbortSignal } = {},
     ): Promise<{
         readonly link: StoredIncomingLink;
         readonly cleanupComplete: boolean;
         readonly cleanupFailures: readonly ("queue_prune" | "pending_recovery")[];
     }> {
+        if (options.signal?.aborted) {
+            throw new PeerProtocolError(
+                "TRANSPORT_ABORTED",
+                503,
+                "Peer link narrowing was cancelled.",
+            );
+        }
+
         const service = this.peerService();
 
         if (service === undefined) {
@@ -8436,6 +8455,14 @@ export class PocketApp {
         ) {
             const availability = await this.refreshPeerSandboxAvailability();
 
+            if (options.signal?.aborted) {
+                throw new PeerProtocolError(
+                    "TRANSPORT_ABORTED",
+                    503,
+                    "Peer link narrowing was cancelled.",
+                );
+            }
+
             if (!availability.available) {
                 throw new PeerProtocolError(
                     "SANDBOX_UNAVAILABLE",
@@ -8443,6 +8470,14 @@ export class PocketApp {
                     availability.reason ?? "Gondolin sandboxes are unavailable on this server.",
                 );
             }
+        }
+
+        if (options.signal?.aborted) {
+            throw new PeerProtocolError(
+                "TRANSPORT_ABORTED",
+                503,
+                "Peer link narrowing was cancelled.",
+            );
         }
 
         let updated: StoredIncomingLink;

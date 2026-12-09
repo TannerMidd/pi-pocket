@@ -15,8 +15,6 @@
  */
 import { timingSafeEqual } from "node:crypto";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { PocketApp } from "../app.ts";
-import type { User } from "../config.ts";
 import { HttpError } from "../errors.ts";
 import { isThinkingLevel } from "../models.ts";
 import {
@@ -37,7 +35,8 @@ import {
     validatePeerModelId,
     validatePositiveSessionId,
 } from "../peers/index.ts";
-import { type ApiRequest, disconnectSignal, json, readJson } from "./io.ts";
+import { type ApiRequest, json, readJson } from "./io.ts";
+import { admitLiveOwner, withOwnerRequestScope } from "./peer-owner-scope.ts";
 
 const HEX_32_RE = /^[a-f0-9]{32}$/;
 const HEX_64_RE = /^[a-f0-9]{64}$/;
@@ -216,96 +215,6 @@ function parseOptionalRefresh(url: URL): boolean {
     throw new HttpError(400, "refresh must be '1', '0', 'true', or 'false'.");
 }
 
-function isClientGone(route: ApiRequest, signal: AbortSignal): boolean {
-    return signal.aborted && (route.response.destroyed || route.response.writableEnded);
-}
-
-interface TransferRequestScope {
-    readonly disconnectSignal: AbortSignal;
-    readonly signal: AbortSignal;
-    readonly isOwnerRevoked: () => boolean;
-    readonly assertLiveOwner: () => void;
-    readonly dispose: () => void;
-}
-
-function ownerRevokedHttpError(): HttpError {
-    return new HttpError(401, "Sign in again.");
-}
-
-function isLiveAdmittedOwner(app: PocketApp, admitted: User): boolean {
-    if (
-        admitted.role !== "owner" ||
-        admitted.sessions !== undefined ||
-        typeof admitted.tokenHash !== "string" ||
-        admitted.tokenHash === ""
-    ) {
-        return false;
-    }
-
-    const live = app.config.userById(admitted.id);
-
-    return (
-        live !== undefined &&
-        live.role === "owner" &&
-        live.sessions === undefined &&
-        live.tokenHash === admitted.tokenHash
-    );
-}
-
-function createTransferRequestScope(route: ApiRequest, admittedOwner: User): TransferRequestScope {
-    const disconnect = disconnectSignal(route.request, route.response);
-    const controller = new AbortController();
-    let ownerRevoked = false;
-    let disposed = false;
-
-    const abortForDisconnect = (): void => {
-        if (!controller.signal.aborted) {
-            controller.abort(disconnect.signal.reason);
-        }
-    };
-
-    const abortForOwnerChange = (): void => {
-        ownerRevoked = true;
-
-        if (!controller.signal.aborted) {
-            controller.abort(ownerRevokedHttpError());
-        }
-    };
-
-    if (disconnect.signal.aborted) {
-        abortForDisconnect();
-    } else {
-        disconnect.signal.addEventListener("abort", abortForDisconnect, { once: true });
-    }
-
-    const unsubOwner = route.app.config.onOwnerChange(abortForOwnerChange);
-
-    if (!isLiveAdmittedOwner(route.app, admittedOwner)) {
-        abortForOwnerChange();
-    }
-
-    return {
-        disconnectSignal: disconnect.signal,
-        signal: controller.signal,
-        isOwnerRevoked: () => ownerRevoked || !isLiveAdmittedOwner(route.app, admittedOwner),
-        assertLiveOwner: () => {
-            if (ownerRevoked || !isLiveAdmittedOwner(route.app, admittedOwner)) {
-                throw ownerRevokedHttpError();
-            }
-        },
-        dispose: () => {
-            if (disposed) {
-                return;
-            }
-
-            disposed = true;
-            unsubOwner();
-            disconnect.signal.removeEventListener("abort", abortForDisconnect);
-            disconnect.dispose();
-        },
-    };
-}
-
 /**
  * Handle `/api/peers/outgoing/*` human relay routes for the owner.
  * Returns `true` when matched and handled, or `false` to let management routes check remaining paths.
@@ -315,27 +224,7 @@ export async function peerRelayRoutes(
     method: string,
     outgoingParts: readonly string[],
 ): Promise<boolean> {
-    const liveOwner = route.app.config.userById(route.user.id);
-
-    if (
-        route.user.role !== "owner" ||
-        route.user.sessions !== undefined ||
-        typeof route.user.tokenHash !== "string" ||
-        route.user.tokenHash === "" ||
-        liveOwner === undefined ||
-        liveOwner.role !== "owner" ||
-        liveOwner.sessions !== undefined ||
-        liveOwner.tokenHash !== route.user.tokenHash
-    ) {
-        throw new HttpError(403, "Only the owner can do that");
-    }
-
-    // Snapshot admitted owner credentials synchronously before any await so in-place tokenHash
-    // rotation on the live config User record cannot mask an authority change.
-    const admittedOwner: User = Object.freeze({
-        ...route.user,
-        tokenHash: route.user.tokenHash,
-    });
+    const admittedOwner = admitLiveOwner(route);
 
     const { app, request, response, url } = route;
     const [first, second, third, fourth] = outgoingParts;
@@ -355,13 +244,13 @@ export async function peerRelayRoutes(
     if (first === "sessions" && outgoingParts.length === 1 && method === "GET") {
         assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
 
-        const disconnect = disconnectSignal(request, response);
+        await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+            const result = await app.peerClient().listAllSessions({ signal: ownerScope.signal });
 
-        try {
-            const result = await app.peerClient().listAllSessions({ signal: disconnect.signal });
+            ownerScope.assertLiveOwner();
 
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
+            if (ownerScope.isClientGone()) {
+                return;
             }
 
             const inbox = app.peerReportsInbox();
@@ -380,17 +269,9 @@ export async function peerRelayRoutes(
             });
 
             json(response, 200, { ...result, peers });
+        });
 
-            return true;
-        } catch (error) {
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
-            }
-
-            throw error;
-        } finally {
-            disconnect.dispose();
-        }
+        return true;
     }
 
     // Per-link relay routes require a 32-hex linkId in `first`.
@@ -415,59 +296,46 @@ export async function peerRelayRoutes(
     if (second === "sessions" && outgoingParts.length === 2 && method === "GET") {
         assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
 
-        const disconnect = disconnectSignal(request, response);
-
-        try {
+        await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
             const result = await app.peerClient().listSessions(linkId, {
-                signal: disconnect.signal,
+                signal: ownerScope.signal,
             });
 
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
+            ownerScope.assertLiveOwner();
+
+            if (ownerScope.isClientGone()) {
+                return;
             }
 
             json(response, 200, result);
+        });
 
-            return true;
-        } catch (error) {
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
-            }
-
-            throw error;
-        } finally {
-            disconnect.dispose();
-        }
+        return true;
     }
 
     // POST /api/peers/outgoing/:linkId/sessions — start a remote session with caller operationKey
     if (second === "sessions" && outgoingParts.length === 2 && method === "POST") {
         assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
 
-        const body = await readJson<Record<string, unknown>>(request);
-        const disconnect = disconnectSignal(request, response);
+        await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+            const body = await readJson<Record<string, unknown>>(request);
 
-        try {
+            ownerScope.assertLiveOwner();
+
             const result = await app.peerClient().startSession(linkId, body, {
-                signal: disconnect.signal,
+                signal: ownerScope.signal,
             });
 
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
+            ownerScope.assertLiveOwner();
+
+            if (ownerScope.isClientGone()) {
+                return;
             }
 
             json(response, result.status === "replayed" ? 200 : 201, result);
+        });
 
-            return true;
-        } catch (error) {
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
-            }
-
-            throw error;
-        } finally {
-            disconnect.dispose();
-        }
+        return true;
     }
 
     // GET /api/peers/outgoing/:linkId/events?cursor=&limit=&waitMs= — bounded event long-poll
@@ -489,119 +357,91 @@ export async function peerRelayRoutes(
             "waitMs",
             MAX_PEER_EVENT_POLL_WAIT_MS,
         );
-        const disconnect = disconnectSignal(request, response);
 
-        try {
+        await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
             const result = await app.peerClient().pollEvents(linkId, {
                 ...(rawCursor === null || rawCursor === "" ? {} : { cursor: rawCursor }),
                 ...(limit === undefined ? {} : { limit }),
                 ...(waitMs === undefined ? {} : { waitMs }),
-                signal: disconnect.signal,
+                signal: ownerScope.signal,
             });
 
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
+            ownerScope.assertLiveOwner();
+
+            if (ownerScope.isClientGone()) {
+                return;
             }
 
             json(response, 200, result);
+        });
 
-            return true;
-        } catch (error) {
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
-            }
-
-            throw error;
-        } finally {
-            disconnect.dispose();
-        }
+        return true;
     }
 
     // GET /api/peers/outgoing/:linkId/folders?refresh=1 — discovered folder labels (never local paths)
     if (second === "folders" && outgoingParts.length === 2 && method === "GET") {
         const refresh = parseOptionalRefresh(url);
-        const disconnect = disconnectSignal(request, response);
 
-        try {
+        await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
             const result = await app.peerClient().listFolders(linkId, {
                 refresh,
-                signal: disconnect.signal,
+                signal: ownerScope.signal,
             });
 
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
+            ownerScope.assertLiveOwner();
+
+            if (ownerScope.isClientGone()) {
+                return;
             }
 
             json(response, 200, result);
+        });
 
-            return true;
-        } catch (error) {
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
-            }
-
-            throw error;
-        } finally {
-            disconnect.dispose();
-        }
+        return true;
     }
 
     // GET /api/peers/outgoing/:linkId/models?refresh=1 — discovered models allowed on this link
     if (second === "models" && outgoingParts.length === 2 && method === "GET") {
         const refresh = parseOptionalRefresh(url);
-        const disconnect = disconnectSignal(request, response);
 
-        try {
+        await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
             const result = await app.peerClient().listModels(linkId, {
                 refresh,
-                signal: disconnect.signal,
+                signal: ownerScope.signal,
             });
 
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
+            ownerScope.assertLiveOwner();
+
+            if (ownerScope.isClientGone()) {
+                return;
             }
 
             json(response, 200, result);
+        });
 
-            return true;
-        } catch (error) {
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
-            }
-
-            throw error;
-        } finally {
-            disconnect.dispose();
-        }
+        return true;
     }
 
     // GET /api/peers/outgoing/:linkId/spend?refresh=1 — actual B-observed per-link spend and limit usage
     if (second === "spend" && outgoingParts.length === 2 && method === "GET") {
         const refresh = parseOptionalRefresh(url);
-        const disconnect = disconnectSignal(request, response);
 
-        try {
+        await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
             const result = await app.peerClient().getLinkSpend(linkId, {
                 refresh,
-                signal: disconnect.signal,
+                signal: ownerScope.signal,
             });
 
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
+            ownerScope.assertLiveOwner();
+
+            if (ownerScope.isClientGone()) {
+                return;
             }
 
             json(response, 200, result);
+        });
 
-            return true;
-        } catch (error) {
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
-            }
-
-            throw error;
-        } finally {
-            disconnect.dispose();
-        }
+        return true;
     }
 
     // GET /api/peers/outgoing/:linkId/approvals?sessionId= — owner-only human Lancet Guard approvals
@@ -617,30 +457,23 @@ export async function peerRelayRoutes(
             rawSessionId === null || rawSessionId === ""
                 ? undefined
                 : requirePositiveSessionIdParam(rawSessionId);
-        const disconnect = disconnectSignal(request, response);
 
-        try {
+        await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
             const result = await app.peerClient().listApprovals(linkId, {
                 ...(sessionId === undefined ? {} : { sessionId }),
-                signal: disconnect.signal,
+                signal: ownerScope.signal,
             });
 
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
+            ownerScope.assertLiveOwner();
+
+            if (ownerScope.isClientGone()) {
+                return;
             }
 
             json(response, 200, result);
+        });
 
-            return true;
-        } catch (error) {
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
-            }
-
-            throw error;
-        } finally {
-            disconnect.dispose();
-        }
+        return true;
     }
 
     // POST /api/peers/outgoing/:linkId/approvals/:challenge — owner-only explicit human approval answer
@@ -655,30 +488,26 @@ export async function peerRelayRoutes(
         assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
 
         const challenge = requireHex64(third, "approval challenge");
-        const body = await readJson<Record<string, unknown>>(request);
-        const disconnect = disconnectSignal(request, response);
 
-        try {
+        await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+            const body = await readJson<Record<string, unknown>>(request);
+
+            ownerScope.assertLiveOwner();
+
             const result = await app.peerClient().decideApproval(linkId, challenge, body, {
-                signal: disconnect.signal,
+                signal: ownerScope.signal,
             });
 
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
+            ownerScope.assertLiveOwner();
+
+            if (ownerScope.isClientGone()) {
+                return;
             }
 
             json(response, 200, result);
+        });
 
-            return true;
-        } catch (error) {
-            if (isClientGone(route, disconnect.signal)) {
-                return true;
-            }
-
-            throw error;
-        } finally {
-            disconnect.dispose();
-        }
+        return true;
     }
 
     // Per-session routes: /api/peers/outgoing/:linkId/sessions/:sessionId/{entries,messages,stop,archive}
@@ -694,121 +523,99 @@ export async function peerRelayRoutes(
                 url.searchParams.get("limit"),
                 MAX_PEER_ENTRIES_PAGE,
             );
-            const disconnect = disconnectSignal(request, response);
 
-            try {
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
                 const result = await app.peerClient().listSessionEntries(linkId, sessionId, {
                     ...(after === undefined ? {} : { after }),
                     ...(limit === undefined ? {} : { limit }),
-                    signal: disconnect.signal,
+                    signal: ownerScope.signal,
                 });
 
-                if (isClientGone(route, disconnect.signal)) {
-                    return true;
+                ownerScope.assertLiveOwner();
+
+                if (ownerScope.isClientGone()) {
+                    return;
                 }
 
                 json(response, 200, result);
+            });
 
-                return true;
-            } catch (error) {
-                if (isClientGone(route, disconnect.signal)) {
-                    return true;
-                }
-
-                throw error;
-            } finally {
-                disconnect.dispose();
-            }
+            return true;
         }
 
         // POST /api/peers/outgoing/:linkId/sessions/:sessionId/messages
         if (fourth === "messages" && method === "POST") {
             assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
 
-            const body = await readJson<Record<string, unknown>>(request);
-            const disconnect = disconnectSignal(request, response);
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                const body = await readJson<Record<string, unknown>>(request);
 
-            try {
+                ownerScope.assertLiveOwner();
+
                 const result = await app.peerClient().sendMessage(linkId, sessionId, body, {
-                    signal: disconnect.signal,
+                    signal: ownerScope.signal,
                 });
 
-                if (isClientGone(route, disconnect.signal)) {
-                    return true;
+                ownerScope.assertLiveOwner();
+
+                if (ownerScope.isClientGone()) {
+                    return;
                 }
 
                 json(response, 200, result);
+            });
 
-                return true;
-            } catch (error) {
-                if (isClientGone(route, disconnect.signal)) {
-                    return true;
-                }
-
-                throw error;
-            } finally {
-                disconnect.dispose();
-            }
+            return true;
         }
 
         // POST /api/peers/outgoing/:linkId/sessions/:sessionId/stop
         if (fourth === "stop" && method === "POST") {
             assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
 
-            const body = await readJson<Record<string, unknown>>(request);
-            const disconnect = disconnectSignal(request, response);
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                const body = await readJson<Record<string, unknown>>(request);
 
-            try {
+                ownerScope.assertLiveOwner();
+
                 const result = await app.peerClient().stopSession(linkId, sessionId, body, {
-                    signal: disconnect.signal,
+                    signal: ownerScope.signal,
                 });
 
-                if (isClientGone(route, disconnect.signal)) {
-                    return true;
+                ownerScope.assertLiveOwner();
+
+                if (ownerScope.isClientGone()) {
+                    return;
                 }
 
                 json(response, 200, result);
+            });
 
-                return true;
-            } catch (error) {
-                if (isClientGone(route, disconnect.signal)) {
-                    return true;
-                }
-
-                throw error;
-            } finally {
-                disconnect.dispose();
-            }
+            return true;
         }
 
         // POST /api/peers/outgoing/:linkId/sessions/:sessionId/archive
         if (fourth === "archive" && method === "POST") {
             assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
 
-            const body = await readJson<Record<string, unknown>>(request);
-            const disconnect = disconnectSignal(request, response);
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                const body = await readJson<Record<string, unknown>>(request);
 
-            try {
+                ownerScope.assertLiveOwner();
+
                 const result = await app.peerClient().archiveSession(linkId, sessionId, body, {
-                    signal: disconnect.signal,
+                    signal: ownerScope.signal,
                 });
 
-                if (isClientGone(route, disconnect.signal)) {
-                    return true;
+                ownerScope.assertLiveOwner();
+
+                if (ownerScope.isClientGone()) {
+                    return;
                 }
 
                 json(response, 200, result);
+            });
 
-                return true;
-            } catch (error) {
-                if (isClientGone(route, disconnect.signal)) {
-                    return true;
-                }
-
-                throw error;
-            } finally {
-                disconnect.dispose();
-            }
+            return true;
         }
     }
 
@@ -822,11 +629,7 @@ export async function peerRelayRoutes(
 
         // POST /api/peers/outgoing/:linkId/transfer/preview — read-only source preview & confirmationHash
         if (third === "preview") {
-            const transferScope = createTransferRequestScope(route, admittedOwner);
-
-            try {
-                transferScope.assertLiveOwner();
-
+            await withOwnerRequestScope(route, admittedOwner, async (transferScope) => {
                 const body = await readJson<Record<string, unknown>>(request);
 
                 transferScope.assertLiveOwner();
@@ -866,8 +669,8 @@ export async function peerRelayRoutes(
                     );
                 }
 
-                if (isClientGone(route, transferScope.disconnectSignal)) {
-                    return true;
+                if (transferScope.isClientGone()) {
+                    return;
                 }
 
                 transferScope.assertLiveOwner();
@@ -882,30 +685,14 @@ export async function peerRelayRoutes(
                     included: preview.included,
                     excluded: preview.excluded,
                 });
+            });
 
-                return true;
-            } catch (error) {
-                if (isClientGone(route, transferScope.disconnectSignal)) {
-                    return true;
-                }
-
-                if (transferScope.isOwnerRevoked()) {
-                    throw ownerRevokedHttpError();
-                }
-
-                throw error;
-            } finally {
-                transferScope.dispose();
-            }
+            return true;
         }
 
         // POST /api/peers/outgoing/:linkId/transfer/confirm — fresh drift check, signed send, optional drift-safe archive
         if (third === "confirm") {
-            const transferScope = createTransferRequestScope(route, admittedOwner);
-
-            try {
-                transferScope.assertLiveOwner();
-
+            await withOwnerRequestScope(route, admittedOwner, async (transferScope) => {
                 const body = await readJson<Record<string, unknown>>(request);
 
                 transferScope.assertLiveOwner();
@@ -1012,8 +799,8 @@ export async function peerRelayRoutes(
                     }
                 }
 
-                if (isClientGone(route, transferScope.disconnectSignal)) {
-                    return true;
+                if (transferScope.isClientGone()) {
+                    return;
                 }
 
                 transferScope.assertLiveOwner();
@@ -1032,31 +819,15 @@ export async function peerRelayRoutes(
                     ...(nextAction === undefined ? {} : { nextAction }),
                     openOnMachine: transferred.openOnMachine,
                 });
+            });
 
-                return true;
-            } catch (error) {
-                if (isClientGone(route, transferScope.disconnectSignal)) {
-                    return true;
-                }
-
-                if (transferScope.isOwnerRevoked()) {
-                    throw ownerRevokedHttpError();
-                }
-
-                throw error;
-            } finally {
-                transferScope.dispose();
-            }
+            return true;
         }
 
         // POST /api/peers/outgoing/:linkId/transfer/reconcile — strictly read-only signed receipt lookup
         // (never rebuilds/copies source payloads, never creates a destination session, never auto-archives A)
         if (third === "reconcile") {
-            const transferScope = createTransferRequestScope(route, admittedOwner);
-
-            try {
-                transferScope.assertLiveOwner();
-
+            await withOwnerRequestScope(route, admittedOwner, async (transferScope) => {
                 const body = await readJson<Record<string, unknown>>(request);
 
                 transferScope.assertLiveOwner();
@@ -1175,8 +946,8 @@ export async function peerRelayRoutes(
 
                 transferScope.assertLiveOwner();
 
-                if (isClientGone(route, transferScope.disconnectSignal)) {
-                    return true;
+                if (transferScope.isClientGone()) {
+                    return;
                 }
 
                 if (!reconciled.found) {
@@ -1189,7 +960,7 @@ export async function peerRelayRoutes(
                         error: `No completed move receipt was found on ${reconciled.peerName} for this operation key. No remote session was created.`,
                     });
 
-                    return true;
+                    return;
                 }
 
                 json(response, 200, {
@@ -1208,21 +979,9 @@ export async function peerRelayRoutes(
                     nextAction: `Reconciled an existing move receipt on ${reconciled.peerName}. The local source session was preserved unarchived so no local changes are lost; review both sessions before archiving locally.`,
                     openOnMachine: reconciled.openOnMachine,
                 });
+            });
 
-                return true;
-            } catch (error) {
-                if (isClientGone(route, transferScope.disconnectSignal)) {
-                    return true;
-                }
-
-                if (transferScope.isOwnerRevoked()) {
-                    throw ownerRevokedHttpError();
-                }
-
-                throw error;
-            } finally {
-                transferScope.dispose();
-            }
+            return true;
         }
     }
 

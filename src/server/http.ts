@@ -271,8 +271,10 @@ export function createHandler(options: HttpOptions) {
                 console.error(error);
             }
 
-            if (response.headersSent) {
-                response.end();
+            if (response.headersSent || response.destroyed || response.writableEnded) {
+                if (!response.destroyed && !response.writableEnded) {
+                    response.end();
+                }
 
                 return;
             }

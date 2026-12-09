@@ -6,8 +6,6 @@
  * enforcement on every non-GET call. Strictly gated to `user.role === "owner"`; responses are
  * `cache-control: no-store` and never leak pairing strings or peer management state to guests.
  */
-import type { PocketApp } from "../app.ts";
-import type { User } from "../config.ts";
 import { HttpError } from "../errors.ts";
 import {
     ceilingFromPreset,
@@ -18,7 +16,8 @@ import {
     type PresetCeilingOverrides,
     snapshotDefaultPeerModels,
 } from "../peers/index.ts";
-import { type ApiRequest, disconnectSignal, json, readJson } from "./io.ts";
+import { type ApiRequest, json, readJson } from "./io.ts";
+import { admitLiveOwner, withOwnerRequestScope } from "./peer-owner-scope.ts";
 import { peerRelayRoutes } from "./peer-relay-routes.ts";
 
 const HEX_32_RE = /^[a-f0-9]{32}$/;
@@ -76,96 +75,18 @@ function requireHex32(value: string | undefined, label: string): string {
 
 function sendProtocolError(route: ApiRequest, error: unknown): void {
     if (error instanceof PeerProtocolError || error instanceof PeerTransferSourceError) {
+        if (
+            route.response.headersSent ||
+            route.response.destroyed ||
+            route.response.writableEnded
+        ) {
+            return;
+        }
+
         return json(route.response, error.status, { error: error.message, code: error.code });
     }
 
     throw error;
-}
-
-interface OwnerRequestScope {
-    readonly disconnectSignal: AbortSignal;
-    readonly signal: AbortSignal;
-    readonly isOwnerRevoked: () => boolean;
-    readonly assertLiveOwner: () => void;
-    readonly dispose: () => void;
-}
-
-function ownerRevokedHttpError(): HttpError {
-    return new HttpError(401, "Sign in again.");
-}
-
-function isLiveAdmittedOwner(app: PocketApp, admitted: User): boolean {
-    if (
-        admitted.role !== "owner" ||
-        admitted.sessions !== undefined ||
-        typeof admitted.tokenHash !== "string" ||
-        admitted.tokenHash === ""
-    ) {
-        return false;
-    }
-
-    const live = app.config.userById(admitted.id);
-
-    return (
-        live !== undefined &&
-        live.role === "owner" &&
-        live.sessions === undefined &&
-        live.tokenHash === admitted.tokenHash
-    );
-}
-
-function createOwnerRequestScope(route: ApiRequest, admittedOwner: User): OwnerRequestScope {
-    const disconnect = disconnectSignal(route.request, route.response);
-    const controller = new AbortController();
-    let ownerRevoked = false;
-    let disposed = false;
-
-    const abortForDisconnect = (): void => {
-        if (!controller.signal.aborted) {
-            controller.abort(disconnect.signal.reason);
-        }
-    };
-
-    const abortForOwnerChange = (): void => {
-        ownerRevoked = true;
-
-        if (!controller.signal.aborted) {
-            controller.abort(ownerRevokedHttpError());
-        }
-    };
-
-    if (disconnect.signal.aborted) {
-        abortForDisconnect();
-    } else {
-        disconnect.signal.addEventListener("abort", abortForDisconnect, { once: true });
-    }
-
-    const unsubOwner = route.app.config.onOwnerChange(abortForOwnerChange);
-
-    if (!isLiveAdmittedOwner(route.app, admittedOwner)) {
-        abortForOwnerChange();
-    }
-
-    return {
-        disconnectSignal: disconnect.signal,
-        signal: controller.signal,
-        isOwnerRevoked: () => ownerRevoked || !isLiveAdmittedOwner(route.app, admittedOwner),
-        assertLiveOwner: () => {
-            if (ownerRevoked || !isLiveAdmittedOwner(route.app, admittedOwner)) {
-                throw ownerRevokedHttpError();
-            }
-        },
-        dispose: () => {
-            if (disposed) {
-                return;
-            }
-
-            disposed = true;
-            unsubOwner();
-            disconnect.signal.removeEventListener("abort", abortForDisconnect);
-            disconnect.dispose();
-        },
-    };
 }
 
 async function enrichIncomingLinks(
@@ -211,27 +132,7 @@ export async function peerManagementRoutes(
     method: string,
     parts: readonly string[],
 ): Promise<void> {
-    const liveOwner = route.app.config.userById(route.user.id);
-
-    if (
-        route.user.role !== "owner" ||
-        route.user.sessions !== undefined ||
-        typeof route.user.tokenHash !== "string" ||
-        route.user.tokenHash === "" ||
-        liveOwner === undefined ||
-        liveOwner.role !== "owner" ||
-        liveOwner.sessions !== undefined ||
-        liveOwner.tokenHash !== route.user.tokenHash
-    ) {
-        throw new HttpError(403, "Only the owner can do that");
-    }
-
-    // Snapshot admitted owner credentials synchronously before any await so in-place tokenHash
-    // rotation on the live config User record cannot mask an authority change.
-    const admittedOwner: User = Object.freeze({
-        ...route.user,
-        tokenHash: route.user.tokenHash,
-    });
+    const admittedOwner = admitLiveOwner(route);
 
     const { app, request, response, url } = route;
     const [section, id, action, subAction] = parts;
@@ -239,10 +140,9 @@ export async function peerManagementRoutes(
     try {
         // GET /api/peers — state, identity, open offer summaries (no secrets), pending, incoming & outgoing links
         if (section === undefined && method === "GET") {
-            const ownerScope = createOwnerRequestScope(route, admittedOwner);
             const forceRefresh = url.searchParams.get("refresh") === "1";
 
-            try {
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
                 ownerScope.assertLiveOwner();
 
                 const state = app.peerState();
@@ -259,11 +159,18 @@ export async function peerManagementRoutes(
 
                 ownerScope.assertLiveOwner();
 
-                const pairingDefaults = await app.resolvePeerPairingDefaults({ forceRefresh });
+                const pairingDefaults = await app.resolvePeerPairingDefaults({
+                    forceRefresh,
+                    signal: ownerScope.signal,
+                });
 
                 ownerScope.assertLiveOwner();
 
-                return json(response, 200, {
+                if (ownerScope.isClientGone()) {
+                    return;
+                }
+
+                json(response, 200, {
                     ...state,
                     offers: healthy ? service.listOpenPairingOffers() : [],
                     pendingConfirmations: healthy ? service.listPendingConfirmations() : [],
@@ -284,32 +191,50 @@ export async function peerManagementRoutes(
                     worktreeSafety: app.peerWorktreeDestinationSafety(),
                     sandboxAvailability,
                 });
-            } catch (error) {
-                if (ownerScope.isOwnerRevoked()) {
-                    throw ownerRevokedHttpError();
-                }
+            });
 
-                throw error;
-            } finally {
-                ownerScope.dispose();
-            }
+            return;
         }
 
         // POST /api/peers/enable
         if (section === "enable" && id === undefined && method === "POST") {
-            const identity = app.enablePeers();
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                ownerScope.assertLiveOwner();
 
-            await app.recoverPendingPeerMutations({ waitForTask: true });
+                const identity = app.enablePeers();
 
-            return json(response, 200, { enabled: true, identity });
+                await app.recoverPendingPeerMutations({ waitForTask: true });
+
+                ownerScope.assertLiveOwner();
+
+                if (ownerScope.isClientGone()) {
+                    return;
+                }
+
+                json(response, 200, { enabled: true, identity });
+            });
+
+            return;
         }
 
         // POST /api/peers/disable
         if (section === "disable" && id === undefined && method === "POST") {
-            app.disablePeers();
-            await app.flushPeerLifecycle();
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                ownerScope.assertLiveOwner();
 
-            return json(response, 200, { enabled: false });
+                app.disablePeers();
+                await app.flushPeerLifecycle();
+
+                ownerScope.assertLiveOwner();
+
+                if (ownerScope.isClientGone()) {
+                    return;
+                }
+
+                json(response, 200, { enabled: false });
+            });
+
+            return;
         }
 
         // GET /api/peers/audit?limit=
@@ -338,102 +263,134 @@ export async function peerManagementRoutes(
 
         // POST /api/peers/folders — owner-only opt-in B canonical folder bindings for future grants
         if (section === "folders" && id === undefined && method === "POST") {
-            const body = await readJson<Record<string, unknown>>(request);
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                const body = await readJson<Record<string, unknown>>(request);
 
-            requireOnlyKeys(body, FOLDERS_SET_KEYS, "Peer folders request");
+                ownerScope.assertLiveOwner();
 
-            const bindings = requireFolderBindingsRecord(body.folders, "folders");
-            const saved = app.setPeerFolderBindings(bindings);
+                requireOnlyKeys(body, FOLDERS_SET_KEYS, "Peer folders request");
 
-            return json(response, 200, { folders: saved });
+                const bindings = requireFolderBindingsRecord(body.folders, "folders");
+
+                ownerScope.assertLiveOwner();
+
+                const saved = app.setPeerFolderBindings(bindings);
+
+                if (ownerScope.isClientGone()) {
+                    return;
+                }
+
+                json(response, 200, { folders: saved });
+            });
+
+            return;
         }
 
         // POST /api/peers/offers — owner-only one-time pairing string (cache-control: no-store)
         if (section === "offers" && id === undefined && method === "POST") {
-            const body = (await readJson(request)) as {
-                endpoint?: unknown;
-                preset?: unknown;
-                ceiling?: unknown;
-                overrides?: unknown;
-                folderBindings?: unknown;
-                ttlMs?: unknown;
-                allowTlsTerminatingTunnel?: unknown;
-                allowLoopbackHttp?: unknown;
-            };
-            const folderBindings =
-                body.folderBindings === undefined
-                    ? undefined
-                    : requireFolderBindingsRecord(body.folderBindings, "folderBindings");
-            let ceiling: unknown = body.ceiling;
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                const body = (await readJson(request)) as {
+                    endpoint?: unknown;
+                    preset?: unknown;
+                    ceiling?: unknown;
+                    overrides?: unknown;
+                    folderBindings?: unknown;
+                    ttlMs?: unknown;
+                    allowTlsTerminatingTunnel?: unknown;
+                    allowLoopbackHttp?: unknown;
+                };
 
-            if (body.preset !== undefined) {
-                if (typeof body.preset !== "string" || !PRESETS.has(body.preset)) {
-                    throw new HttpError(400, "Preset must be 'watch', 'orchestrate', or 'drive'.");
+                ownerScope.assertLiveOwner();
+
+                const folderBindings =
+                    body.folderBindings === undefined
+                        ? undefined
+                        : requireFolderBindingsRecord(body.folderBindings, "folderBindings");
+                let ceiling: unknown = body.ceiling;
+
+                if (body.preset !== undefined) {
+                    if (typeof body.preset !== "string" || !PRESETS.has(body.preset)) {
+                        throw new HttpError(
+                            400,
+                            "Preset must be 'watch', 'orchestrate', or 'drive'.",
+                        );
+                    }
+
+                    if (body.ceiling !== undefined) {
+                        throw new HttpError(400, "Specify either preset or ceiling, not both.");
+                    }
+
+                    if (
+                        body.overrides !== undefined &&
+                        (body.overrides === null ||
+                            typeof body.overrides !== "object" ||
+                            Array.isArray(body.overrides))
+                    ) {
+                        throw new HttpError(400, "Ceiling overrides must be an object.");
+                    }
+
+                    const baseOverrides = (body.overrides ?? {}) as PresetCeilingOverrides;
+                    const overrides: PresetCeilingOverrides =
+                        baseOverrides.folders === undefined && folderBindings !== undefined
+                            ? { ...baseOverrides, folders: Object.keys(folderBindings) }
+                            : baseOverrides;
+
+                    ceiling = ceilingFromPreset(
+                        body.preset as PeerPreset,
+                        overrides,
+                        snapshotDefaultPeerModels(app.config.subagentModels),
+                    );
                 }
 
-                if (body.ceiling !== undefined) {
-                    throw new HttpError(400, "Specify either preset or ceiling, not both.");
+                if (body.ttlMs !== undefined && typeof body.ttlMs !== "number") {
+                    throw new HttpError(400, "ttlMs must be a number.");
                 }
 
                 if (
-                    body.overrides !== undefined &&
-                    (body.overrides === null ||
-                        typeof body.overrides !== "object" ||
-                        Array.isArray(body.overrides))
+                    ceiling !== null &&
+                    typeof ceiling === "object" &&
+                    !Array.isArray(ceiling) &&
+                    (ceiling as { sandboxOnly?: unknown }).sandboxOnly === true
                 ) {
-                    throw new HttpError(400, "Ceiling overrides must be an object.");
+                    const availability = await app.refreshPeerSandboxAvailability();
+
+                    ownerScope.assertLiveOwner();
+
+                    if (!availability.available) {
+                        throw new PeerProtocolError(
+                            "SANDBOX_UNAVAILABLE",
+                            503,
+                            availability.reason ??
+                                "Gondolin sandboxes are unavailable on this server.",
+                        );
+                    }
                 }
 
-                const baseOverrides = (body.overrides ?? {}) as PresetCeilingOverrides;
-                const overrides: PresetCeilingOverrides =
-                    baseOverrides.folders === undefined && folderBindings !== undefined
-                        ? { ...baseOverrides, folders: Object.keys(folderBindings) }
-                        : baseOverrides;
+                ownerScope.assertLiveOwner();
 
-                ceiling = ceilingFromPreset(
-                    body.preset as PeerPreset,
-                    overrides,
-                    snapshotDefaultPeerModels(app.config.subagentModels),
-                );
-            }
+                const offer = service.createPairingOffer({
+                    endpoint: body.endpoint,
+                    endpointOptions: {
+                        ...(typeof body.allowTlsTerminatingTunnel === "boolean"
+                            ? { allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel }
+                            : {}),
+                        ...(typeof body.allowLoopbackHttp === "boolean"
+                            ? { allowLoopbackHttp: body.allowLoopbackHttp }
+                            : {}),
+                    },
+                    ceiling,
+                    ...(folderBindings === undefined ? {} : { folderBindings }),
+                    ttlMs: body.ttlMs,
+                });
 
-            if (body.ttlMs !== undefined && typeof body.ttlMs !== "number") {
-                throw new HttpError(400, "ttlMs must be a number.");
-            }
-
-            if (
-                ceiling !== null &&
-                typeof ceiling === "object" &&
-                !Array.isArray(ceiling) &&
-                (ceiling as { sandboxOnly?: unknown }).sandboxOnly === true
-            ) {
-                const availability = await app.refreshPeerSandboxAvailability();
-
-                if (!availability.available) {
-                    throw new PeerProtocolError(
-                        "SANDBOX_UNAVAILABLE",
-                        503,
-                        availability.reason ?? "Gondolin sandboxes are unavailable on this server.",
-                    );
+                if (ownerScope.isClientGone()) {
+                    return;
                 }
-            }
 
-            const offer = service.createPairingOffer({
-                endpoint: body.endpoint,
-                endpointOptions: {
-                    ...(typeof body.allowTlsTerminatingTunnel === "boolean"
-                        ? { allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel }
-                        : {}),
-                    ...(typeof body.allowLoopbackHttp === "boolean"
-                        ? { allowLoopbackHttp: body.allowLoopbackHttp }
-                        : {}),
-                },
-                ceiling,
-                ...(folderBindings === undefined ? {} : { folderBindings }),
-                ttlMs: body.ttlMs,
+                json(response, 201, offer);
             });
 
-            return json(response, 201, offer);
+            return;
         }
 
         // POST /api/peers/offers/:offerId/revoke
@@ -457,26 +414,46 @@ export async function peerManagementRoutes(
             method === "POST"
         ) {
             const linkId = requireHex32(id, "link id");
-            const body = await readJson<Record<string, unknown>>(request);
 
-            requireOnlyKeys(body, PENDING_CONFIRM_KEYS, "Confirm request");
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                const body = await readJson<Record<string, unknown>>(request);
 
-            if (typeof body.fingerprint !== "string") {
-                throw new HttpError(400, "Confirming a peer requires its expected fingerprint.");
-            }
+                ownerScope.assertLiveOwner();
 
-            const fingerprint = parseFingerprint(body.fingerprint, "Expected caller fingerprint");
-            const folderBindings =
-                body.folderBindings === undefined
-                    ? undefined
-                    : requireFolderBindingsRecord(body.folderBindings, "folderBindings");
-            const link = service.confirmPendingPairing(
-                linkId,
-                fingerprint,
-                folderBindings === undefined ? undefined : { folderBindings },
-            );
+                requireOnlyKeys(body, PENDING_CONFIRM_KEYS, "Confirm request");
 
-            return json(response, 200, { link });
+                if (typeof body.fingerprint !== "string") {
+                    throw new HttpError(
+                        400,
+                        "Confirming a peer requires its expected fingerprint.",
+                    );
+                }
+
+                const fingerprint = parseFingerprint(
+                    body.fingerprint,
+                    "Expected caller fingerprint",
+                );
+                const folderBindings =
+                    body.folderBindings === undefined
+                        ? undefined
+                        : requireFolderBindingsRecord(body.folderBindings, "folderBindings");
+
+                ownerScope.assertLiveOwner();
+
+                const link = service.confirmPendingPairing(
+                    linkId,
+                    fingerprint,
+                    folderBindings === undefined ? undefined : { folderBindings },
+                );
+
+                if (ownerScope.isClientGone()) {
+                    return;
+                }
+
+                json(response, 200, { link });
+            });
+
+            return;
         }
 
         // POST /api/peers/pending/:linkId/reject
@@ -494,83 +471,131 @@ export async function peerManagementRoutes(
 
         // GET /api/peers/links — explicitly separated incoming (B) vs outgoing (A) links
         if (section === "links" && id === undefined && method === "GET") {
-            const incoming = await enrichIncomingLinks(
-                route,
-                service.listIncomingLinks(),
-                !service.storageFaulted,
-            );
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                const incoming = await enrichIncomingLinks(
+                    route,
+                    service.listIncomingLinks(),
+                    !service.storageFaulted,
+                );
 
-            return json(response, 200, {
-                incoming,
-                outgoing: service.listOutgoingLinkViews(),
+                ownerScope.assertLiveOwner();
+
+                if (ownerScope.isClientGone()) {
+                    return;
+                }
+
+                json(response, 200, {
+                    incoming,
+                    outgoing: service.listOutgoingLinkViews(),
+                });
             });
+
+            return;
         }
 
         // POST /api/peers/links/:linkId/narrow
         if (section === "links" && action === "narrow" && parts.length === 3 && method === "POST") {
             const linkId = requireHex32(id, "link id");
-            const body = await readJson<Record<string, unknown>>(request);
 
-            requireOnlyKeys(body, INCOMING_NARROW_KEYS, "Narrow request");
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                const body = await readJson<Record<string, unknown>>(request);
 
-            const currentLink = service.listIncomingLinks().find((link) => link.linkId === linkId);
-            const requestsSandboxOnly =
-                body.ceiling !== null &&
-                typeof body.ceiling === "object" &&
-                !Array.isArray(body.ceiling) &&
-                (body.ceiling as { sandboxOnly?: unknown }).sandboxOnly === true;
+                ownerScope.assertLiveOwner();
 
-            if (
-                currentLink !== undefined &&
-                currentLink.ceiling.sandboxOnly !== true &&
-                requestsSandboxOnly
-            ) {
-                const availability = await app.refreshPeerSandboxAvailability();
+                requireOnlyKeys(body, INCOMING_NARROW_KEYS, "Narrow request");
 
-                if (!availability.available) {
-                    throw new PeerProtocolError(
-                        "SANDBOX_UNAVAILABLE",
-                        503,
-                        availability.reason ?? "Gondolin sandboxes are unavailable on this server.",
-                    );
+                const currentLink = service
+                    .listIncomingLinks()
+                    .find((link) => link.linkId === linkId);
+                const requestsSandboxOnly =
+                    body.ceiling !== null &&
+                    typeof body.ceiling === "object" &&
+                    !Array.isArray(body.ceiling) &&
+                    (body.ceiling as { sandboxOnly?: unknown }).sandboxOnly === true;
+
+                if (
+                    currentLink !== undefined &&
+                    currentLink.ceiling.sandboxOnly !== true &&
+                    requestsSandboxOnly
+                ) {
+                    const availability = await app.refreshPeerSandboxAvailability();
+
+                    ownerScope.assertLiveOwner();
+
+                    if (!availability.available) {
+                        throw new PeerProtocolError(
+                            "SANDBOX_UNAVAILABLE",
+                            503,
+                            availability.reason ??
+                                "Gondolin sandboxes are unavailable on this server.",
+                        );
+                    }
                 }
-            }
 
-            const result = await app.narrowIncomingPeerLinkDetailed(linkId, body.ceiling);
+                ownerScope.assertLiveOwner();
 
-            return json(response, 200, {
-                link: result.link,
-                cleanupComplete: result.cleanupComplete,
-                cleanupFailures: result.cleanupFailures,
+                const result = await app.narrowIncomingPeerLinkDetailed(linkId, body.ceiling, {
+                    signal: ownerScope.signal,
+                });
+
+                ownerScope.assertLiveOwner();
+
+                if (ownerScope.isClientGone()) {
+                    return;
+                }
+
+                json(response, 200, {
+                    link: result.link,
+                    cleanupComplete: result.cleanupComplete,
+                    cleanupFailures: result.cleanupFailures,
+                });
             });
+
+            return;
         }
 
         // POST /api/peers/links/:linkId/revoke
         if (section === "links" && action === "revoke" && parts.length === 3 && method === "POST") {
             const linkId = requireHex32(id, "link id");
-            const body = await readJson<Record<string, unknown>>(request);
 
-            requireOnlyKeys(body, INCOMING_REVOKE_KEYS, "Revoke request");
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                const body = await readJson<Record<string, unknown>>(request);
 
-            if (
-                body.stopPeerOriginRuns !== undefined &&
-                typeof body.stopPeerOriginRuns !== "boolean"
-            ) {
-                throw new HttpError(400, "stopPeerOriginRuns must be a boolean.");
-            }
+                ownerScope.assertLiveOwner();
 
-            const stopPeerOriginRuns = body.stopPeerOriginRuns !== false;
-            const result = await app.revokeIncomingPeerLink(linkId, { stopPeerOriginRuns });
+                requireOnlyKeys(body, INCOMING_REVOKE_KEYS, "Revoke request");
 
-            return json(response, 200, {
-                ok: true,
-                revoked: result.revoked,
-                stopPeerOriginRuns: result.stopPeerOriginRuns,
-                stoppedRuns: result.stoppedRuns,
-                cleanupComplete: result.cleanupComplete,
-                cleanupFailures: result.cleanupFailures,
-                failedRunStops: result.failedRunStops,
+                if (
+                    body.stopPeerOriginRuns !== undefined &&
+                    typeof body.stopPeerOriginRuns !== "boolean"
+                ) {
+                    throw new HttpError(400, "stopPeerOriginRuns must be a boolean.");
+                }
+
+                const stopPeerOriginRuns = body.stopPeerOriginRuns !== false;
+
+                ownerScope.assertLiveOwner();
+
+                const result = await app.revokeIncomingPeerLink(linkId, { stopPeerOriginRuns });
+
+                ownerScope.assertLiveOwner();
+
+                if (ownerScope.isClientGone()) {
+                    return;
+                }
+
+                json(response, 200, {
+                    ok: true,
+                    revoked: result.revoked,
+                    stopPeerOriginRuns: result.stopPeerOriginRuns,
+                    stoppedRuns: result.stoppedRuns,
+                    cleanupComplete: result.cleanupComplete,
+                    cleanupFailures: result.cleanupFailures,
+                    failedRunStops: result.failedRunStops,
+                });
             });
+
+            return;
         }
 
         // GET /api/peers/links/:linkId/reports — B-side owner view of outbound status report config
@@ -599,9 +624,8 @@ export async function peerManagementRoutes(
             method === "POST"
         ) {
             const linkId = requireHex32(id, "link id");
-            const ownerScope = createOwnerRequestScope(route, admittedOwner);
 
-            try {
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
                 const body = await readJson<Record<string, unknown>>(request);
 
                 ownerScope.assertLiveOwner();
@@ -637,16 +661,14 @@ export async function peerManagementRoutes(
 
                 ownerScope.assertLiveOwner();
 
-                return json(response, 200, { linkId, send });
-            } catch (error) {
-                if (ownerScope.isOwnerRevoked()) {
-                    throw ownerRevokedHttpError();
+                if (ownerScope.isClientGone()) {
+                    return;
                 }
 
-                throw error;
-            } finally {
-                ownerScope.dispose();
-            }
+                json(response, 200, { linkId, send });
+            });
+
+            return;
         }
 
         // ─── Home A outbound management & human relay routes (`/api/peers/outgoing/*`) ──
@@ -665,39 +687,47 @@ export async function peerManagementRoutes(
 
         // POST /api/peers/outgoing/pair — owner-pasted pairing string (never echoed, logged, or persisted)
         if (section === "outgoing" && id === "pair" && parts.length === 2 && method === "POST") {
-            const body = await readJson<Record<string, unknown>>(request);
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                const body = await readJson<Record<string, unknown>>(request);
 
-            requireOnlyKeys(body, OUTGOING_PAIR_KEYS, "Pair request");
+                ownerScope.assertLiveOwner();
 
-            if (
-                body.allowTlsTerminatingTunnel !== undefined &&
-                typeof body.allowTlsTerminatingTunnel !== "boolean"
-            ) {
-                throw new HttpError(400, "allowTlsTerminatingTunnel must be a boolean.");
-            }
+                requireOnlyKeys(body, OUTGOING_PAIR_KEYS, "Pair request");
 
-            if (body.agentsEnabled !== undefined && typeof body.agentsEnabled !== "boolean") {
-                throw new HttpError(400, "agentsEnabled must be a boolean.");
-            }
+                if (
+                    body.allowTlsTerminatingTunnel !== undefined &&
+                    typeof body.allowTlsTerminatingTunnel !== "boolean"
+                ) {
+                    throw new HttpError(400, "allowTlsTerminatingTunnel must be a boolean.");
+                }
 
-            const disconnect = disconnectSignal(request, response);
+                if (body.agentsEnabled !== undefined && typeof body.agentsEnabled !== "boolean") {
+                    throw new HttpError(400, "agentsEnabled must be a boolean.");
+                }
 
-            try {
+                ownerScope.assertLiveOwner();
+
                 const result = await app.peerClient().pair({
                     pairingString: body.pairingString,
                     allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel === true,
                     ...(typeof body.agentsEnabled === "boolean"
                         ? { agentsEnabled: body.agentsEnabled }
                         : {}),
-                    signal: disconnect.signal,
+                    signal: ownerScope.signal,
                 });
+
+                ownerScope.assertLiveOwner();
 
                 app.refreshPeerWorkerViews();
 
-                return json(response, 201, result);
-            } finally {
-                disconnect.dispose();
-            }
+                if (ownerScope.isClientGone()) {
+                    return;
+                }
+
+                json(response, 201, result);
+            });
+
+            return;
         }
 
         // GET /api/peers/outgoing/:linkId
@@ -721,24 +751,37 @@ export async function peerManagementRoutes(
             method === "POST"
         ) {
             const linkId = requireHex32(id, "link id");
-            const body = await readJson<Record<string, unknown>>(request);
 
-            requireOnlyKeys(body, OUTGOING_ENDPOINT_KEYS, "Endpoint review request");
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                const body = await readJson<Record<string, unknown>>(request);
 
-            if (
-                body.allowTlsTerminatingTunnel !== undefined &&
-                typeof body.allowTlsTerminatingTunnel !== "boolean"
-            ) {
-                throw new HttpError(400, "allowTlsTerminatingTunnel must be a boolean.");
-            }
+                ownerScope.assertLiveOwner();
 
-            const review = service.reviewOutgoingEndpoint(linkId, body.endpoint, {
-                ...(typeof body.allowTlsTerminatingTunnel === "boolean"
-                    ? { allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel }
-                    : {}),
+                requireOnlyKeys(body, OUTGOING_ENDPOINT_KEYS, "Endpoint review request");
+
+                if (
+                    body.allowTlsTerminatingTunnel !== undefined &&
+                    typeof body.allowTlsTerminatingTunnel !== "boolean"
+                ) {
+                    throw new HttpError(400, "allowTlsTerminatingTunnel must be a boolean.");
+                }
+
+                ownerScope.assertLiveOwner();
+
+                const review = service.reviewOutgoingEndpoint(linkId, body.endpoint, {
+                    ...(typeof body.allowTlsTerminatingTunnel === "boolean"
+                        ? { allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel }
+                        : {}),
+                });
+
+                if (ownerScope.isClientGone()) {
+                    return;
+                }
+
+                json(response, 200, { review });
             });
 
-            return json(response, 200, { review });
+            return;
         }
 
         // POST /api/peers/outgoing/:linkId/endpoint — change outgoing endpoint (cancels work, requires fresh probe)
@@ -749,29 +792,42 @@ export async function peerManagementRoutes(
             method === "POST"
         ) {
             const linkId = requireHex32(id, "link id");
-            const body = await readJson<Record<string, unknown>>(request);
 
-            requireOnlyKeys(body, OUTGOING_ENDPOINT_KEYS, "Endpoint update request");
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                const body = await readJson<Record<string, unknown>>(request);
 
-            if (
-                body.allowTlsTerminatingTunnel !== undefined &&
-                typeof body.allowTlsTerminatingTunnel !== "boolean"
-            ) {
-                throw new HttpError(400, "allowTlsTerminatingTunnel must be a boolean.");
-            }
+                ownerScope.assertLiveOwner();
 
-            const updated = service.updateOutgoingEndpoint(linkId, body.endpoint, {
-                ...(typeof body.allowTlsTerminatingTunnel === "boolean"
-                    ? { allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel }
-                    : {}),
+                requireOnlyKeys(body, OUTGOING_ENDPOINT_KEYS, "Endpoint update request");
+
+                if (
+                    body.allowTlsTerminatingTunnel !== undefined &&
+                    typeof body.allowTlsTerminatingTunnel !== "boolean"
+                ) {
+                    throw new HttpError(400, "allowTlsTerminatingTunnel must be a boolean.");
+                }
+
+                ownerScope.assertLiveOwner();
+
+                const updated = service.updateOutgoingEndpoint(linkId, body.endpoint, {
+                    ...(typeof body.allowTlsTerminatingTunnel === "boolean"
+                        ? { allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel }
+                        : {}),
+                });
+
+                app.refreshPeerWorkerViews();
+
+                if (ownerScope.isClientGone()) {
+                    return;
+                }
+
+                json(response, 200, {
+                    link: service.outgoingLinkView(updated.linkId) ?? updated,
+                    requiresProbe: true,
+                });
             });
 
-            app.refreshPeerWorkerViews();
-
-            return json(response, 200, {
-                link: service.outgoingLinkView(updated.linkId) ?? updated,
-                requiresProbe: true,
-            });
+            return;
         }
 
         // POST /api/peers/outgoing/:linkId/agents — owner-only per-link agent switch on A
@@ -782,19 +838,32 @@ export async function peerManagementRoutes(
             method === "POST"
         ) {
             const linkId = requireHex32(id, "link id");
-            const body = await readJson<Record<string, unknown>>(request);
 
-            requireOnlyKeys(body, OUTGOING_AGENTS_KEYS, "Agent switch request");
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                const body = await readJson<Record<string, unknown>>(request);
 
-            if (typeof body.agentsEnabled !== "boolean") {
-                throw new HttpError(400, "agentsEnabled must be a boolean.");
-            }
+                ownerScope.assertLiveOwner();
 
-            const link = service.setOutgoingAgentsEnabled(linkId, body.agentsEnabled);
+                requireOnlyKeys(body, OUTGOING_AGENTS_KEYS, "Agent switch request");
 
-            app.refreshPeerWorkerViews();
+                if (typeof body.agentsEnabled !== "boolean") {
+                    throw new HttpError(400, "agentsEnabled must be a boolean.");
+                }
 
-            return json(response, 200, { link });
+                ownerScope.assertLiveOwner();
+
+                const link = service.setOutgoingAgentsEnabled(linkId, body.agentsEnabled);
+
+                app.refreshPeerWorkerViews();
+
+                if (ownerScope.isClientGone()) {
+                    return;
+                }
+
+                json(response, 200, { link });
+            });
+
+            return;
         }
 
         // GET /api/peers/outgoing/:linkId/reports — A-side owner read of received reports (never dials B)
@@ -831,9 +900,8 @@ export async function peerManagementRoutes(
             method === "POST"
         ) {
             const linkId = requireHex32(id, "link id");
-            const ownerScope = createOwnerRequestScope(route, admittedOwner);
 
-            try {
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
                 const link = service.getOutgoingLink(linkId);
 
                 if (link === undefined) {
@@ -888,16 +956,14 @@ export async function peerManagementRoutes(
                 });
                 app.refreshPeerWorkerViews();
 
-                return json(response, 200, { linkId, receive });
-            } catch (error) {
-                if (ownerScope.isOwnerRevoked()) {
-                    throw ownerRevokedHttpError();
+                if (ownerScope.isClientGone()) {
+                    return;
                 }
 
-                throw error;
-            } finally {
-                ownerScope.dispose();
-            }
+                json(response, 200, { linkId, receive });
+            });
+
+            return;
         }
 
         // POST /api/peers/outgoing/:linkId/probe — signed empty probe to verify reachability & confirmation
@@ -908,20 +974,34 @@ export async function peerManagementRoutes(
             method === "POST"
         ) {
             const linkId = requireHex32(id, "link id");
-            const body = await readJson<Record<string, unknown>>(request);
 
-            requireOnlyKeys(body, new Set(), "Probe request");
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                const body = await readJson<Record<string, unknown>>(request);
 
-            const disconnect = disconnectSignal(request, response);
+                ownerScope.assertLiveOwner();
 
-            try {
-                const result = await app.peerClient().probe(linkId, { signal: disconnect.signal });
+                requireOnlyKeys(body, new Set(), "Probe request");
 
-                return json(response, 200, result);
-            } finally {
-                app.refreshPeerWorkerViews();
-                disconnect.dispose();
-            }
+                ownerScope.assertLiveOwner();
+
+                let result;
+
+                try {
+                    result = await app.peerClient().probe(linkId, { signal: ownerScope.signal });
+                } finally {
+                    app.refreshPeerWorkerViews();
+                }
+
+                ownerScope.assertLiveOwner();
+
+                if (ownerScope.isClientGone()) {
+                    return;
+                }
+
+                json(response, 200, result);
+            });
+
+            return;
         }
 
         // POST /api/peers/outgoing/:linkId/unlink — delete A locally FIRST, then signed best-effort unlink on B
@@ -932,20 +1012,34 @@ export async function peerManagementRoutes(
             method === "POST"
         ) {
             const linkId = requireHex32(id, "link id");
-            const body = await readJson<Record<string, unknown>>(request);
 
-            requireOnlyKeys(body, new Set(), "Unlink request");
+            await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
+                const body = await readJson<Record<string, unknown>>(request);
 
-            const disconnect = disconnectSignal(request, response);
+                ownerScope.assertLiveOwner();
 
-            try {
-                const result = await app.peerClient().unlink(linkId, { signal: disconnect.signal });
+                requireOnlyKeys(body, new Set(), "Unlink request");
 
-                return json(response, 200, result);
-            } finally {
-                app.refreshPeerWorkerViews();
-                disconnect.dispose();
-            }
+                ownerScope.assertLiveOwner();
+
+                let result;
+
+                try {
+                    result = await app.peerClient().unlink(linkId, { signal: ownerScope.signal });
+                } finally {
+                    app.refreshPeerWorkerViews();
+                }
+
+                ownerScope.assertLiveOwner();
+
+                if (ownerScope.isClientGone()) {
+                    return;
+                }
+
+                json(response, 200, result);
+            });
+
+            return;
         }
 
         throw new HttpError(404, "Unknown peer management route");
