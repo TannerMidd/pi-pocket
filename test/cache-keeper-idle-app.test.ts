@@ -54,13 +54,18 @@ const REAL_USAGE = {
 };
 
 const WARM_MODEL = {
-    id: "warm-idle",
-    provider: "test",
+    id: "claude-sonnet-4-6",
+    provider: "anthropic",
     api: "anthropic-messages",
+    baseUrl: "https://api.anthropic.com",
     cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
     // 11-second TTL refreshes 10 seconds early (every ~1 second) so tests run fast.
     promptCache: { short: 11 },
 } as Model<Api>;
+
+async function enableTestAnthropicAuth(app: App): Promise<void> {
+    await app.models.setRuntimeApiKey("anthropic", "sk-ant-test-key");
+}
 
 let dirIndex = 0;
 const nextDir = (label: string) => join(root, `idle-app-${label}-${dirIndex++}`);
@@ -94,7 +99,7 @@ function createWarmHarness(
     const calls: { sessionId: string; isWarm: boolean }[] = [];
     const warmResponders: ((message: AssistantMessage) => void)[] = [];
     const models = {
-        streamSimple(_model: Model<Api>, _context: unknown, streamOptions?: SimpleStreamOptions) {
+        streamSimple(model: Model<Api>, _context: unknown, streamOptions?: SimpleStreamOptions) {
             const stream = createAssistantMessageEventStream();
             const isWarm = streamOptions?.maxTokens === 1;
             const sessionId = streamOptions?.sessionId ?? "";
@@ -105,11 +110,12 @@ function createWarmHarness(
             queueMicrotask(async () => {
                 await streamOptions?.onPayload?.(
                     {
-                        model: WARM_MODEL.id,
-                        session: sessionId,
-                        max_tokens: streamOptions.maxTokens,
+                        model: model.id,
+                        messages: [{ role: "user", content: sessionId }],
+                        max_tokens: streamOptions?.maxTokens ?? 4096,
+                        stream: true,
                     },
-                    WARM_MODEL,
+                    model,
                 );
 
                 if (isWarm) {
@@ -126,9 +132,9 @@ function createWarmHarness(
                             error: {
                                 role: "assistant",
                                 content: [],
-                                api: WARM_MODEL.api,
-                                provider: WARM_MODEL.provider,
-                                model: WARM_MODEL.id,
+                                api: model.api,
+                                provider: model.provider,
+                                model: model.id,
                                 usage: WARM_USAGE,
                                 stopReason: "error",
                                 errorMessage: error.message,
@@ -149,9 +155,9 @@ function createWarmHarness(
                         resolve({
                             role: "assistant",
                             content: [],
-                            api: WARM_MODEL.api,
-                            provider: WARM_MODEL.provider,
-                            model: WARM_MODEL.id,
+                            api: model.api,
+                            provider: model.provider,
+                            model: model.id,
                             usage: WARM_USAGE,
                             stopReason: "stop",
                             timestamp: Date.now(),
@@ -166,9 +172,9 @@ function createWarmHarness(
                         message: {
                             role: "assistant",
                             content: [],
-                            api: WARM_MODEL.api,
-                            provider: WARM_MODEL.provider,
-                            model: WARM_MODEL.id,
+                            api: model.api,
+                            provider: model.provider,
+                            model: model.id,
                             usage: REAL_USAGE,
                             stopReason,
                             timestamp: Date.now(),
@@ -191,10 +197,10 @@ function createWarmHarness(
             calls.filter(
                 (each) => each.isWarm && (sessionId === undefined || each.sessionId === sessionId),
             ),
-        async completeCleanRequest(id: ConversationId) {
+        async completeCleanRequest(id: ConversationId, model: Model<Api> = WARM_MODEL) {
             const sessionId = await sessionIdOf(app, id);
 
-            await models.streamSimple(WARM_MODEL, { messages: [] }, { sessionId }).result();
+            await models.streamSimple(model, { messages: [] }, { sessionId }).result();
             // Give conversationOf(sessionId) a moment to attach before signaling runEnded.
             await new Promise((resolve) => setTimeout(resolve, 40));
 
@@ -211,6 +217,7 @@ test("global default is off and enabling global auto or custom minutes is strict
     const app = await openApp(scriptedModel(), nextDir("forward-only"));
 
     try {
+        await enableTestAnthropicAuth(app);
         assert.equal(app.config.idleCacheWarm, "off");
         const initialHello = await app.hello(owner(app));
 
@@ -253,6 +260,7 @@ test("owner-paid session warms after clean stop, charges UsageDoc + SpendDoc onc
     const app = await openApp(scriptedModel(), nextDir("accounting"));
 
     try {
+        await enableTestAnthropicAuth(app);
         const id = await newSession(app);
         const tab = fakeTab(id, owner(app));
 
@@ -320,8 +328,11 @@ test("owner-paid session warms after clean stop, charges UsageDoc + SpendDoc onc
         );
         const totals = await app.harness.snapshot(UsageDoc, id, context);
 
-        assert.equal(totals?.models["test/warm-idle"]?.cacheRead, 100_000);
-        assert.ok(Math.abs((totals?.models["test/warm-idle"]?.cost.total ?? 0) - 0.03) < 1e-12);
+        assert.equal(totals?.models["anthropic/claude-sonnet-4-6"]?.cacheRead, 100_000);
+        assert.ok(
+            Math.abs((totals?.models["anthropic/claude-sonnet-4-6"]?.cost.total ?? 0) - 0.03) <
+                1e-12,
+        );
         assert.ok(Math.abs(app.spend.sessionSpent(id) - 0.03) < 1e-12);
 
         const entriesAfter = (await app.transcripts.allEntries(id, false)).length;
@@ -332,16 +343,17 @@ test("owner-paid session warms after clean stop, charges UsageDoc + SpendDoc onc
     }
 });
 
-test("two idle sessions sharing a team budget contend atomically via worst-case reservation", async () => {
+test("shared team budget reservations contend atomically between lead idle warming and linked worker spend", async () => {
     const app = await openApp(scriptedModel(), nextDir("team-budget"));
 
     try {
+        await enableTestAnthropicAuth(app);
         const lead = await newSession(app);
-        const child = await newSession(app);
+        const worker = await newSession(app);
 
-        // Link child to lead so both share lead's team budget.
+        // Link worker to lead so both share lead's team budget.
         await app.harness.commit(async (tx) => {
-            const meta = (await tx.doc(SessionsDoc)).items[String(child)];
+            const meta = (await tx.doc(SessionsDoc)).items[String(worker)];
 
             if (meta !== undefined) {
                 meta.linkedFrom = { id: Number(lead) };
@@ -353,8 +365,32 @@ test("two idle sessions sharing a team budget contend atomically via worst-case 
         await app.spend.setSessionBudget(owner(app), lead, 0.3);
         await app.setIdleCacheWarm(owner(app), { minutes: 10 });
 
-        await say(app, lead, "lead turn");
-        await say(app, child, "child turn");
+        // 1. Atomic contention at the spend layer across lead and linked worker on lead's $0.30 team budget.
+        const firstReserve = app.spend.reserve(lead, owner(app).id, 0.2253);
+        const secondReserve = app.spend.reserve(worker, owner(app).id, 0.2253);
+
+        assert.ok(firstReserve !== undefined, "first team reservation succeeds");
+        assert.equal(
+            secondReserve,
+            undefined,
+            "second concurrent team reservation fails atomically",
+        );
+        firstReserve();
+
+        const afterRelease = app.spend.reserve(worker, owner(app).id, 0.2253);
+
+        assert.ok(
+            afterRelease !== undefined,
+            "team reservation succeeds once previous is released",
+        );
+        afterRelease();
+
+        // 2. While a $0.15 team reservation is held for the linked worker, lead's eligible idle warm
+        // (~$0.2253 worst-case cost) fails to reserve and stops with "Spend limit reached" without calling the provider.
+        const workerHold = app.spend.reserve(worker, owner(app).id, 0.15);
+
+        assert.ok(workerHold !== undefined, "worker $0.15 reservation fits within $0.30 budget");
+        await say(app, lead, "lead turn while worker holds budget");
 
         const pendingResolvers: ((message: AssistantMessage) => void)[] = [];
         const harness = createWarmHarness(app, {
@@ -363,21 +399,31 @@ test("two idle sessions sharing a team budget contend atomically via worst-case 
             },
         });
 
-        await Promise.all([
-            harness.completeCleanRequest(lead),
-            harness.completeCleanRequest(child),
-        ]);
-
-        // Wait past the ~1s refresh window for both sessions.
-        await until(() => pendingResolvers.length >= 1, "one session wins reservation", 4_000);
-        await new Promise((resolve) => setTimeout(resolve, 600));
+        await harness.completeCleanRequest(lead);
+        await until(
+            () => app.sessionIdleWarmStatus(lead)?.reason === "Spend limit reached",
+            "lead idle warm stops on team budget contention",
+            4_000,
+        );
+        assert.equal(app.sessionIdleWarmStatus(lead)?.state, "stopped");
         assert.equal(
             pendingResolvers.length,
-            1,
-            "atomic reservation prevents both sessions from dispatching past the shared team budget",
+            0,
+            "provider is never called when worst-case team reservation fails",
         );
 
-        // Settle the winner's warm with $0.22 cost (leaving $0.08 < worstCaseCost), so no second warm dispatches.
+        // 3. After releasing the worker's hold and running a fresh clean turn on lead, lead's eligible
+        // idle warm dispatches, commits $0.22 spend, and no second warm dispatches once remaining $0.08 < worst-case cost.
+        workerHold();
+        await say(app, lead, "lead turn after worker release");
+        await harness.completeCleanRequest(lead);
+        await until(
+            () => pendingResolvers.length >= 1,
+            "lead warm dispatches after release",
+            4_000,
+        );
+        assert.equal(pendingResolvers.length, 1);
+
         pendingResolvers[0]!({
             role: "assistant",
             content: [],
@@ -393,7 +439,7 @@ test("two idle sessions sharing a team budget contend atomically via worst-case 
         });
         await until(
             () => Math.abs(app.spend.budgetSpent(lead) - 0.22) < 1e-12,
-            "winner spend recorded",
+            "lead warm spend recorded",
             4_000,
         );
         await new Promise((resolve) => setTimeout(resolve, 1_300));
@@ -407,10 +453,238 @@ test("two idle sessions sharing a team budget contend atomically via worst-case 
     }
 });
 
+test("linked team workers are excluded from idle cache warming across status, HTTP routes, global policy, and stale overrides", async () => {
+    const app = await openApp(scriptedModel(), nextDir("linked-worker"));
+    const server = createServer(
+        createHandler({ app, listen: { host: loopback, port: 0 }, restart: () => {} }),
+    );
+
+    await new Promise<void>((resolve) => server.listen(0, loopback, resolve));
+    const port = (server.address() as { port: number }).port;
+    const get = (path: string, token: string) =>
+        fetch(`http://${loopback}:${port}${path}`, {
+            method: "GET",
+            headers: {
+                authorization: `Bearer ${token}`,
+                "x-pocket": "1",
+            },
+        });
+    const post = (path: string, body: unknown, token: string) =>
+        fetch(`http://${loopback}:${port}${path}`, {
+            method: "POST",
+            headers: {
+                authorization: `Bearer ${token}`,
+                "content-type": "application/json",
+                "x-pocket": "1",
+            },
+            body: JSON.stringify(body),
+        });
+
+    try {
+        await enableTestAnthropicAuth(app);
+        const lead = await newSession(app);
+        const worker = await newSession(app);
+
+        await app.harness.commit(async (tx) => {
+            const meta = (await tx.doc(SessionsDoc)).items[String(worker)];
+
+            if (meta !== undefined) {
+                meta.linkedFrom = { id: Number(lead) };
+            }
+        }, context);
+
+        assert.equal(app.sessionIdleWarmStatus(worker), null);
+
+        const getRes = await get(`/api/c/${Number(worker)}/cache-warm`, app.config.ownerToken);
+
+        assert.equal(getRes.status, 200);
+        assert.deepEqual(await getRes.json(), { idleWarm: null });
+
+        const setRes = await post(
+            `/api/c/${Number(worker)}/cache-warm`,
+            { mode: { minutes: 10 } },
+            app.config.ownerToken,
+        );
+
+        assert.equal(setRes.status, 400);
+
+        const stopRes = await post(
+            `/api/c/${Number(worker)}/cache-warm/stop`,
+            {},
+            app.config.ownerToken,
+        );
+
+        assert.equal(stopRes.status, 404);
+        await assert.rejects(app.setSessionIdleCacheWarm(owner(app), worker, "auto"), {
+            status: 400,
+        });
+        assert.throws(() => app.stopSessionIdleCacheWarm(owner(app), worker), { status: 404 });
+
+        // Zero idle warm replays under a global default ({ minutes: 10 }).
+        await app.setIdleCacheWarm(owner(app), { minutes: 10 });
+        await say(app, worker, "worker turn under global default");
+
+        const harness = createWarmHarness(app);
+
+        await harness.completeCleanRequest(worker);
+        await new Promise((resolve) => setTimeout(resolve, 1_300));
+        assert.equal(
+            harness.warmCalls().length,
+            0,
+            "linked team worker never idle-warms under global default",
+        );
+        assert.equal(app.cacheKeeper.idleSummary().warming, 0);
+        assert.equal(app.sessionIdleWarmStatus(worker), null);
+
+        // Zero idle warm replays even when a stale per-session override is present in SessionsDoc.
+        await app.harness.commit(async (tx) => {
+            const meta = (await tx.doc(SessionsDoc)).items[String(worker)];
+
+            if (meta !== undefined) {
+                meta.idleCacheWarm = { minutes: 10 };
+            }
+        }, context);
+        await say(app, worker, "worker turn with stale override");
+        await harness.completeCleanRequest(worker);
+        await new Promise((resolve) => setTimeout(resolve, 1_300));
+        assert.equal(
+            harness.warmCalls().length,
+            0,
+            "linked team worker never idle-warms even with stale SessionsDoc override",
+        );
+        assert.equal(app.cacheKeeper.idleSummary().warming, 0);
+
+        // Linking an already-warming session invalidates its active idle warm immediately.
+        const laterLinked = await newSession(app);
+
+        await say(app, laterLinked, "before linking");
+        await harness.completeCleanRequest(laterLinked);
+        await until(
+            () => app.sessionIdleWarmStatus(laterLinked)?.state === "warming",
+            "ordinary session warming before linking",
+        );
+        await app.harness.commit(async (tx) => {
+            const meta = (await tx.doc(SessionsDoc)).items[String(laterLinked)];
+
+            if (meta !== undefined) {
+                meta.linkedFrom = { id: Number(lead) };
+            }
+        }, context);
+        await until(
+            () => app.cacheKeeper.idleSummary().warming === 0,
+            "newly linked session invalidated",
+        );
+        assert.equal(app.sessionIdleWarmStatus(laterLinked), null);
+    } finally {
+        server.closeAllConnections();
+        server.close();
+        await app.close();
+    }
+});
+
+test("provider, endpoint, and auth checks fail closed for idle warming in PocketApp", async () => {
+    const app = await openApp(scriptedModel(), nextDir("provider-fail-closed"));
+
+    try {
+        await app.setIdleCacheWarm(owner(app), { minutes: 10 });
+        const harness = createWarmHarness(app);
+
+        // 1. Direct Anthropic model without verified API-key auth fails closed (when host env has no key).
+        if (!app.models.getProviderAuthStatus("anthropic").configured) {
+            const sNoAuth = await newSession(app);
+
+            await say(app, sNoAuth, "no auth turn");
+            await harness.completeCleanRequest(sNoAuth, WARM_MODEL);
+            await new Promise((resolve) => setTimeout(resolve, 1_300));
+            assert.equal(
+                harness.warmCalls().length,
+                0,
+                "unauthenticated Anthropic model never idle-warms",
+            );
+            assert.equal(app.sessionIdleWarmStatus(sNoAuth)?.state, "ineligible");
+        }
+
+        // Enable verified runtime Anthropic API-key auth for the remaining fail-closed checks.
+        await enableTestAnthropicAuth(app);
+
+        // 2. Custom/unknown adapter model WITH promptCache TTL and valid rates fails closed.
+        const customAdapterModel = {
+            id: "custom-cached-model",
+            provider: "custom-adapter",
+            api: "openai-completions",
+            baseUrl: "https://gateway.example.com/v1",
+            cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+            promptCache: { short: 11 },
+        } as Model<Api>;
+        const sCustom = await newSession(app);
+
+        await say(app, sCustom, "custom adapter turn");
+        await harness.completeCleanRequest(sCustom, customAdapterModel);
+        await new Promise((resolve) => setTimeout(resolve, 1_300));
+        assert.equal(
+            harness.warmCalls().length,
+            0,
+            "custom/unknown adapter model sends zero idle refreshes",
+        );
+        assert.equal(app.sessionIdleWarmStatus(sCustom)?.state, "ineligible");
+
+        // 3. Non-Anthropic provider using anthropic-messages API (e.g. github-copilot) fails closed.
+        const copilotAnthropicModel = {
+            id: "claude-sonnet-4-6",
+            provider: "github-copilot",
+            api: "anthropic-messages",
+            baseUrl: "https://api.githubcopilot.com",
+            cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+            promptCache: { short: 11 },
+        } as Model<Api>;
+        const sCopilot = await newSession(app);
+
+        await say(app, sCopilot, "copilot anthropic-messages turn");
+        await harness.completeCleanRequest(sCopilot, copilotAnthropicModel);
+        await new Promise((resolve) => setTimeout(resolve, 1_300));
+        assert.equal(
+            harness.warmCalls().length,
+            0,
+            "non-Anthropic anthropic-messages provider sends zero idle refreshes",
+        );
+        assert.equal(app.sessionIdleWarmStatus(sCopilot)?.state, "ineligible");
+
+        // 4. Anthropic provider routed through a non-direct proxy baseUrl fails closed.
+        const proxyAnthropicModel = {
+            ...WARM_MODEL,
+            baseUrl: "https://proxy.example.com",
+        } as Model<Api>;
+        const sProxy = await newSession(app);
+
+        await say(app, sProxy, "proxy anthropic turn");
+        await harness.completeCleanRequest(sProxy, proxyAnthropicModel);
+        await new Promise((resolve) => setTimeout(resolve, 1_300));
+        assert.equal(
+            harness.warmCalls().length,
+            0,
+            "proxied Anthropic baseUrl sends zero idle refreshes",
+        );
+        assert.equal(app.sessionIdleWarmStatus(sProxy)?.state, "ineligible");
+
+        // 5. Direct Anthropic with verified API key succeeds (sanity check that the harness itself works).
+        const sDirect = await newSession(app);
+
+        await say(app, sDirect, "direct anthropic turn");
+        await harness.completeCleanRequest(sDirect, WARM_MODEL);
+        await until(
+            () => app.sessionIdleWarmStatus(sDirect)?.state === "warming",
+            "direct Anthropic API-key session warms",
+        );
+    } finally {
+        await app.close();
+    }
+});
+
 test("guest-paid sessions are ineligible; PiP and subagents are excluded", async () => {
     const app = await openApp(scriptedModel(), nextDir("exclusions"));
 
     try {
+        await enableTestAnthropicAuth(app);
         const guest = app.config.addUser("Guest", "guest").user;
         const guestSession = await newSession(app);
 
@@ -615,6 +889,7 @@ test("stop, stop-all, compaction, reset, model switch, archive, and closed Limit
     const app = await openApp(scriptedModel(), nextDir("invalidation"));
 
     try {
+        await enableTestAnthropicAuth(app);
         await app.setIdleCacheWarm(owner(app), { minutes: 10 });
         const harness = createWarmHarness(app);
 
@@ -700,7 +975,7 @@ test("stop, stop-all, compaction, reset, model switch, archive, and closed Limit
         await harness.completeCleanRequest(sLimit);
         await until(() => app.sessionIdleWarmStatus(sLimit)?.state === "warming", "sLimit warming");
 
-        // Trigger a provider-level rate limit gate on provider "test".
+        // Trigger a provider-level rate limit gate on provider "anthropic".
         const failingModels = {
             streamSimple(_model: Model<Api>, _context: unknown, _options?: SimpleStreamOptions) {
                 const stream = createAssistantMessageEventStream();
@@ -736,7 +1011,7 @@ test("stop, stop-all, compaction, reset, model switch, archive, and closed Limit
 
         await until(
             () => app.limits.isLimited(WARM_MODEL.provider, WARM_MODEL.id),
-            "LimitGate closed for test provider",
+            "LimitGate closed for anthropic provider",
             4_000,
         );
         await until(
@@ -758,6 +1033,7 @@ test("restart persists global and per-session preferences with zero replay burst
     const first = await openApp(scriptedModel(), dir);
 
     try {
+        await enableTestAnthropicAuth(first);
         sessionId = await newSession(first);
         await first.setIdleCacheWarm(owner(first), "auto");
         await first.setSessionIdleCacheWarm(owner(first), sessionId, { minutes: 35 });

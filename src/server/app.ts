@@ -12,6 +12,7 @@ import { createRequire } from "node:module";
 import { cpus, homedir, loadavg } from "node:os";
 import { join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { Api } from "@earendil-works/pi-ai";
 import {
     getAgentDir,
     ModelRuntime,
@@ -156,7 +157,7 @@ import {
     type UsageRefreshResult,
     type UsageSnapshot,
 } from "./usage.ts";
-import { CacheKeeper } from "./cache-keeper.ts";
+import { CacheKeeper, isDirectAnthropicUrl } from "./cache-keeper.ts";
 import { measureModelStreams } from "./timing.ts";
 import { Providers } from "./providers.ts";
 import { CustomProviders } from "./custom-providers.ts";
@@ -770,11 +771,8 @@ export class PocketApp {
                             const meta = this.sessionMeta(id);
 
                             if (
-                                meta === undefined ||
-                                this.rootOf(id) !== id ||
-                                meta.archived === true ||
-                                meta.pip !== undefined ||
-                                this.#removed.has(String(id))
+                                this.#idleWarmSessionProblem(id, meta) !== undefined ||
+                                meta?.archived === true
                             ) {
                                 return false;
                             }
@@ -799,27 +797,16 @@ export class PocketApp {
 
                 return { override, effective: resolveIdleWarmMode(override, globalMode) };
             },
-            idleEligibility: ({ conversationId, provider }) => {
+            idleEligibility: ({ conversationId, provider, api, baseUrl }) => {
                 const id = conversationId as ConversationId;
-
-                if (this.rootOf(id) !== id) {
-                    return {
-                        eligible: false,
-                        reason: "Background subagents are not kept warm",
-                    };
-                }
-
                 const meta = this.sessionMeta(id);
+                const sessionProblem = this.#idleWarmSessionProblem(id, meta);
 
-                if (meta === undefined || this.#removed.has(String(id))) {
-                    return { eligible: false, reason: "Session is no longer active" };
+                if (sessionProblem !== undefined) {
+                    return { eligible: false, reason: sessionProblem };
                 }
 
-                if (meta.pip !== undefined) {
-                    return { eligible: false, reason: "PiP is not kept warm automatically" };
-                }
-
-                if (meta.archived === true) {
+                if (meta!.archived === true) {
                     return { eligible: false, reason: "Archived sessions are not kept warm" };
                 }
 
@@ -837,11 +824,10 @@ export class PocketApp {
                     };
                 }
 
-                if (this.models.isUsingOAuth(provider)) {
-                    return {
-                        eligible: false,
-                        reason: "Subscription or flat-rate providers are not kept warm",
-                    };
+                const providerProblem = this.#idleWarmProviderProblem(provider, api, baseUrl);
+
+                if (providerProblem !== undefined) {
+                    return { eligible: false, reason: providerProblem };
                 }
 
                 return { eligible: true };
@@ -1987,6 +1973,10 @@ export class PocketApp {
                     this.cacheKeeper.invalidate(num, "Session archived");
                 }
 
+                if (meta.linkedFrom !== undefined && was?.linkedFrom === undefined) {
+                    this.cacheKeeper.invalidate(num, "Background team workers are not kept warm");
+                }
+
                 if (
                     was !== undefined &&
                     !sameIdleWarmMode(
@@ -2622,6 +2612,72 @@ export class PocketApp {
         }
 
         this.cacheKeeper.policyChanged();
+    }
+
+    /**
+     * Whether a conversation is an ordinary top-level session eligible for idle cache warming
+     * (excludes subagents, PiP's own conversation, linked team workers, and removed sessions).
+     */
+    #idleWarmSessionProblem(id: ConversationId, meta = this.sessionMeta(id)): string | undefined {
+        if (this.rootOf(id) !== id) {
+            return "Background subagents are not kept warm";
+        }
+
+        if (meta === undefined || this.#removed.has(String(id))) {
+            return "Session is no longer active";
+        }
+
+        if (meta.pip !== undefined) {
+            return "PiP is not kept warm automatically";
+        }
+
+        if (meta.linkedFrom !== undefined) {
+            return "Background team workers are not kept warm";
+        }
+
+        return undefined;
+    }
+
+    /**
+     * Whether a model's provider, API, endpoint, and verified metered API-key auth are supported
+     * for idle cache warming.
+     */
+    #idleWarmProviderProblem(
+        provider: string,
+        api: Api,
+        baseUrl: string | undefined,
+    ): string | undefined {
+        if (
+            provider !== "anthropic" ||
+            api !== "anthropic-messages" ||
+            !isDirectAnthropicUrl(baseUrl)
+        ) {
+            return "Idle warming is only supported for direct Anthropic API-key models";
+        }
+
+        if (this.models.isUsingOAuth(provider) || this.models.isUsingSubscription(provider)) {
+            return "Subscription or flat-rate providers are not kept warm";
+        }
+
+        const auth = this.models.getProviderAuthStatus(provider);
+
+        if (auth.source === "environment" && auth.label === "ANTHROPIC_OAUTH_TOKEN") {
+            return "Subscription or flat-rate providers are not kept warm";
+        }
+
+        const knownMeteredAuth =
+            auth.configured &&
+            (auth.source === "stored" ||
+                auth.source === "runtime" ||
+                (auth.source === "environment" &&
+                    (auth.label === "ANTHROPIC_API_KEY" ||
+                        auth.label === "workload identity federation")));
+
+        if (!knownMeteredAuth) {
+            return "Idle warming requires a verified Anthropic API key";
+        }
+
+        return undefined;
     }
 
     /** Idle cache warming state changed: update affected session room(s) and debounce owner summary updates. */
@@ -5070,9 +5126,7 @@ export class PocketApp {
     }
 
     sessionIdleWarmStatus(id: ConversationId): SessionIdleWarmStatus | null {
-        const meta = this.sessionMeta(id);
-
-        if (this.rootOf(id) !== id || meta === undefined || meta.pip !== undefined) {
+        if (this.#idleWarmSessionProblem(id) !== undefined) {
             return null;
         }
 
@@ -5093,11 +5147,11 @@ export class PocketApp {
 
         const meta = this.sessionMeta(id);
 
-        if (meta === undefined) {
+        if (meta === undefined || this.#removed.has(String(id))) {
             throw new HttpError(404, "No such session");
         }
 
-        if (meta.pip !== undefined) {
+        if (this.#idleWarmSessionProblem(id, meta) !== undefined) {
             throw new HttpError(400, "Idle cache warming applies only to ordinary sessions");
         }
 
@@ -5112,8 +5166,12 @@ export class PocketApp {
         await this.harness.commit(async (tx) => {
             const entry = (await tx.doc(SessionsDoc)).items[String(id)];
 
-            if (entry === undefined || entry.pip !== undefined) {
+            if (entry === undefined) {
                 throw new HttpError(404, "No such session");
+            }
+
+            if (entry.pip !== undefined || entry.linkedFrom !== undefined) {
+                throw new HttpError(400, "Idle cache warming applies only to ordinary sessions");
             }
 
             const before = normalizeSessionIdleWarmMode(entry.idleCacheWarm);
@@ -5162,9 +5220,8 @@ export class PocketApp {
     ): { stopped: boolean; idleWarm: SessionIdleWarmStatus } {
         this.requireSee(user, id);
         this.requireSteer(user);
-        const meta = this.sessionMeta(id);
 
-        if (meta === undefined || this.rootOf(id) !== id || meta.pip !== undefined) {
+        if (this.#idleWarmSessionProblem(id) !== undefined) {
             throw new HttpError(404, "No such session");
         }
 
