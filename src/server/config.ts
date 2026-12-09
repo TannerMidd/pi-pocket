@@ -114,6 +114,11 @@ interface PocketConfig {
     /** The tokens of context above which PiP compacts itself once idle; 0: only as sessions do. Absent: the default. */
     pipCompactAt?: number;
     /**
+     * Optional per-model context token threshold at which ordinary sessions auto-compact (`provider/modelId` → tokens).
+     * Absent or unset for a model: uses Pi's compaction settings / `summaryReserve` as usual.
+     */
+    modelAutoCompactAt?: Record<string, number>;
+    /**
      * The models (`provider/modelId`) Pi may start subagents on, as the owner allowed them.
      * Absent or empty: none, and subagents always run on their session's model.
      */
@@ -278,6 +283,59 @@ export class ConfigStore {
             delete this.#config.pipCompactAt;
         } else {
             this.#config.pipCompactAt = tokens;
+        }
+
+        this.save();
+    }
+
+    /** Optional per-model auto-compaction thresholds for ordinary sessions (`provider/modelId` → tokens). */
+    get modelAutoCompactAt(): Readonly<Record<string, number>> {
+        const raw = this.#config.modelAutoCompactAt;
+
+        if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+            return {};
+        }
+
+        const out: Record<string, number> = {};
+
+        for (const [spec, tokens] of Object.entries(raw)) {
+            const key = spec.trim();
+            const slash = key.indexOf("/");
+
+            if (
+                slash <= 0 ||
+                slash >= key.length - 1 ||
+                key === "__proto__" ||
+                key === "constructor" ||
+                key === "prototype"
+            ) {
+                continue;
+            }
+
+            if (typeof tokens === "number" && Number.isSafeInteger(tokens) && tokens > 0) {
+                out[key] = tokens;
+            }
+        }
+
+        return out;
+    }
+
+    /** Set or clear one model's ordinary-session auto-compaction context token threshold. */
+    setModelAutoCompactAt(model: string, tokens: number | undefined): void {
+        const key = model.trim();
+        const next: Record<string, number> = { ...this.modelAutoCompactAt };
+
+        if (tokens === undefined) {
+            delete next[key];
+            delete next[model];
+        } else {
+            next[key] = tokens;
+        }
+
+        if (Object.keys(next).length === 0) {
+            delete this.#config.modelAutoCompactAt;
+        } else {
+            this.#config.modelAutoCompactAt = next;
         }
 
         this.save();

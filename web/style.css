@@ -10013,6 +10013,62 @@ div.group-head {
     flex-wrap: wrap;
 }
 
+/* Optional per-model ordinary-session auto-compaction thresholds in Providers. */
+.auto-compact-list {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    margin-top: 0.15rem;
+}
+
+.auto-compact-row {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.35rem 0.5rem;
+    border: 1px solid var(--hair);
+    border-radius: var(--r-card);
+}
+
+.auto-compact-row-info {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    flex: 1;
+}
+
+.auto-compact-row-info span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.auto-compact-pill {
+    padding: 2px 7px;
+    border: 1px solid var(--hair);
+    border-radius: var(--r-card);
+    color: var(--muted);
+    white-space: nowrap;
+}
+
+.auto-compact-form {
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+    margin-top: 0.15rem;
+}
+
+.auto-compact-controls {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.auto-compact-input {
+    flex: 1;
+    min-width: 0;
+}
+
 /* The owner's choice of models for subagents, above the providers. */
 .subagent-models {
     display: flex;
@@ -24130,6 +24186,27 @@ textarea.surf-input {
     flex-wrap: wrap;
     gap: 0.4rem;
     margin-top: 0.15rem;
+}
+
+.context-pop-compact {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding-top: 0.45rem;
+    border-top: 1px solid var(--line);
+}
+
+.context-pop-compact-form {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+}
+
+.context-pop-compact-input {
+    flex: 1;
+    min-width: 0;
+    padding: 0.25rem 0.45rem;
+    font-size: 0.8rem;
 }
 
 /* Transcript: Turn recovery actions, LiveLine expandable why, ToolStep toolbar, Contextual .jump */

@@ -999,6 +999,15 @@ export function createApi(options: HttpOptions, auth: Auth) {
             });
         }
 
+        // Optional per-model auto-compaction context token threshold for ordinary sessions (owner-only).
+        if (first === "model-auto-compact" && second === undefined && method === "POST") {
+            const body = await readJson<{ model?: unknown; tokens?: unknown }>(request);
+
+            return json(response, 200, {
+                modelAutoCompactAt: await app.setModelAutoCompactAt(user, body.model, body.tokens),
+            });
+        }
+
         // Routes extension modules add, each checking who may use it (`extension-routes.ts`).
         if (first === "x" && second !== undefined) {
             return extensionRoute(route, parts.slice(1));

@@ -26,6 +26,9 @@ export type ReserveModel = {
  */
 export const RESERVE_LIMIT = 32_768;
 
+/** Lowest configurable per-model auto-compaction context token threshold for ordinary sessions. */
+export const MIN_AUTO_COMPACT_TOKENS = 10_000;
+
 /**
  * The free context kept for a model when Pi's settings give none. Pi Durable writes a summary in at most 80% of it
  * (`maxTokens = 0.8 × reserveTokens`), and that budget holds the model's thinking as well as the summary. Its default,
@@ -78,15 +81,52 @@ function readGeneral(
 }
 
 /**
+ * A model's normal compaction `reserveTokens` from Pi's settings (its own `compaction.modelOverrides`, then general
+ * `compaction.reserveTokens`, then `summaryReserve(model)`), handling invalid Pi settings safely.
+ */
+export function normalCompactionReserve(settings: SettingsManager, model: ReserveModel): number {
+    const general = readGeneral(settings, () => {});
+    const raw = settings.getSettings().compaction;
+    const spec = `${model.provider}/${model.id}`;
+    const entry = raw?.modelOverrides?.[spec];
+
+    if (typeof entry === "object" && entry !== null) {
+        const ownReserve = entry.reserveTokens;
+        const ownKeep = entry.keepRecentTokens;
+
+        if (whole(ownReserve) && (ownKeep === undefined || whole(ownKeep))) {
+            return ownReserve;
+        }
+    }
+
+    if (raw?.reserveTokens !== undefined) {
+        return whole(general.reserveTokens)
+            ? general.reserveTokens
+            : DEFAULT_COMPACTION_POLICY.reserveTokens;
+    }
+
+    return summaryReserve(model);
+}
+
+/**
+ * Highest meaningful per-model auto-compaction token threshold for `model`: above this, the model's normal safety
+ * reserve already compacts sooner.
+ */
+export function maxAutoCompactThreshold(settings: SettingsManager, model: ReserveModel): number {
+    return Math.max(0, model.contextWindow - normalCompactionReserve(settings, model));
+}
+
+/**
  * What Pi Durable compacts by, read afresh at each call: Pi's settings, and for each model with values of its own,
- * those. A value Pi refuses is left out and reported once through `warn`, so the others still count: a general value
- * falls back to Pi Durable's own, and an override that is refused (not a whole number, or a name with no provider) goes
- * whole.
+ * those, plus any optional per-model ordinary-session auto-compaction thresholds (`thresholds`). A value Pi refuses is
+ * left out and reported once through `warn`, so the others still count: a general value falls back to Pi Durable's own,
+ * and an override that is refused (not a whole number, or a name with no provider) goes whole.
  */
 export function compactionReader(
     settings: SettingsManager,
     warn: (message: string) => void,
     models: () => Iterable<ReserveModel> = () => [],
+    thresholds: () => Readonly<Record<string, number>> = () => ({}),
 ): () => CompactionSettings {
     const warned = new Set<string>();
 
@@ -105,8 +145,10 @@ export function compactionReader(
     return () => {
         const general = readGeneral(settings, once);
         const raw = settings.getSettings().compaction;
-        const key = JSON.stringify([general, raw]);
-        const list = raw?.reserveTokens === undefined ? models() : undefined;
+        const activeThresholds = thresholds();
+        const hasThresholds = Object.keys(activeThresholds).length > 0;
+        const key = JSON.stringify([general, raw, activeThresholds]);
+        const list = raw?.reserveTokens === undefined || hasThresholds ? models() : undefined;
         const count = Array.isArray(list) ? list.length : undefined;
 
         if (
@@ -160,7 +202,7 @@ export function compactionReader(
         }
 
         // No reserve set in Pi's settings: each model gets room for its summary. One the owner gave its own keeps it.
-        if (list !== undefined) {
+        if (raw?.reserveTokens === undefined && list !== undefined) {
             for (const model of list) {
                 const name = `${model.provider}/${model.id}`;
                 const own = modelOverrides[name];
@@ -169,6 +211,47 @@ export function compactionReader(
                     modelOverrides[name] = { reserveTokens: summaryReserve(model) };
                 } else if (raw?.modelOverrides?.[name]?.reserveTokens === undefined) {
                     own.reserveTokens = summaryReserve(model);
+                }
+            }
+        }
+
+        // Optional per-model auto-compaction thresholds: raise reserveTokens to `contextWindow - threshold` and
+        // disable early background compaction so auto-compaction triggers right at `threshold`, while never weakening
+        // the model's normal safety reserve.
+        if (hasThresholds && list !== undefined) {
+            const bySpec = new Map<string, ReserveModel>();
+
+            for (const model of list) {
+                bySpec.set(`${model.provider}/${model.id}`, model);
+            }
+
+            for (const [spec, threshold] of Object.entries(activeThresholds)) {
+                if (!whole(threshold) || threshold <= 0) {
+                    continue;
+                }
+
+                const model = bySpec.get(spec);
+
+                if (model === undefined || model.contextWindow <= 0) {
+                    continue;
+                }
+
+                const own = modelOverrides[spec];
+                const normalReserve =
+                    own?.reserveTokens ??
+                    (raw?.reserveTokens !== undefined
+                        ? whole(general.reserveTokens)
+                            ? general.reserveTokens
+                            : DEFAULT_COMPACTION_POLICY.reserveTokens
+                        : summaryReserve(model));
+                const neededReserve = model.contextWindow - threshold;
+
+                if (neededReserve >= normalReserve) {
+                    modelOverrides[spec] = {
+                        ...(own ?? {}),
+                        reserveTokens: neededReserve,
+                        backgroundTokens: 0,
+                    };
                 }
             }
         }

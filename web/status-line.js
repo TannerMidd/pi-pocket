@@ -2,6 +2,12 @@
 // shorter forms. The app's own items are here: the connection, people here, reply speed, context, cache, provider usage,
 // spend, background tasks, scheduled messages, and Lancet Guard. The message box (composer.js) draws it.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import {
+    formatTokenThreshold,
+    MIN_AUTO_COMPACT_TOKENS,
+    parseTokenThreshold,
+    thresholdOf,
+} from "./auto-compact.js";
 import { useBack } from "./back.js";
 import { schedulesAvailable } from "./commands.js";
 import { fromServer } from "./seen.js";
@@ -9,12 +15,14 @@ import { openUsage, serverNow, sessionUsage, UsageMeter } from "./sheets/usage.j
 import { defineItem, slotItems } from "./slots.js";
 import {
     actions,
+    api,
     attempt,
     canSteer,
     closeSheet,
     collab,
     notify,
     openSheet,
+    showsPip,
     store,
 } from "./store.js";
 import { prefs } from "./theme.js";
@@ -252,20 +260,36 @@ function contextFill() {
     };
 }
 
-const contextTitle = ({ used, window, about }) =>
-    `${about}${formatTokens(used)} of ${formatTokens(window)} tokens in context`;
+const contextTitle = ({ used, window, about }, threshold) =>
+    `${about}${formatTokens(used)} of ${formatTokens(window)} tokens in context${
+        threshold !== undefined ? ` · auto-compacts at ${formatTokenThreshold(threshold)}` : ""
+    }`;
 
 /** Clickable context meter with a lightweight popover showing exact counts and Compact / New context actions. */
 function ContextItem() {
     const fill = contextFill();
-    const { view, me } = store.state;
+    const { view, me, server } = store.state;
     const [open, setOpen] = useState(false);
     const [anchor, setAnchor] = useState(null);
+    const [draft, setDraft] = useState("");
+    const [saving, setSaving] = useState(false);
+    const [error, setError] = useState(null);
     const wrap = useRef(null);
+    const isPip = showsPip();
+    const model = view.agent?.model;
+    const threshold = isPip ? undefined : thresholdOf(server, model);
+    const canEditThreshold =
+        !isPip && me?.role === "owner" && Boolean(model) && (view.agent?.contextWindow ?? 0) > 0;
 
     const close = () => setOpen(false);
 
     useBack(open, close);
+    useEffect(() => {
+        if (open) {
+            setDraft(threshold === undefined ? "" : formatTokenThreshold(threshold));
+            setError(null);
+        }
+    }, [open, model?.provider, model?.modelId, threshold]);
     useLayoutEffect(() => {
         if (!open) {
             return;
@@ -303,6 +327,56 @@ function ContextItem() {
     const busy = view.live?.busy === true;
     const blocked = collab() && view.turns?.on && view.turns.driver !== me?.id;
     const canAct = canSteer() && !busy && !blocked;
+    const spec = model ? `${model.provider}/${model.modelId}` : "";
+
+    const applyThreshold = async (tokens) => {
+        setSaving(true);
+        setError(null);
+
+        try {
+            const answer = await api("model-auto-compact", { model: spec, tokens });
+
+            if (answer?.modelAutoCompactAt) {
+                store.set((state) => ({
+                    server: { ...state.server, modelAutoCompactAt: answer.modelAutoCompactAt },
+                }));
+            }
+
+            setDraft(tokens === null ? "" : formatTokenThreshold(tokens));
+        } catch (failure) {
+            setError(failure?.message ?? "Could not save auto-compact threshold.");
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const saveThreshold = (event) => {
+        event.preventDefault();
+
+        const parsed = parseTokenThreshold(draft);
+
+        if (parsed === null) {
+            if (threshold !== undefined) {
+                void applyThreshold(null);
+            }
+
+            return;
+        }
+
+        if (Number.isNaN(parsed)) {
+            setError("Enter a token count like 400k or 400000.");
+
+            return;
+        }
+
+        if (parsed < MIN_AUTO_COMPACT_TOKENS) {
+            setError(`Minimum is ${MIN_AUTO_COMPACT_TOKENS.toLocaleString("en-US")} tokens.`);
+
+            return;
+        }
+
+        void applyThreshold(parsed);
+    };
 
     return html`<span class="context-wrap" ref=${wrap}>
         <button
@@ -311,7 +385,7 @@ function ContextItem() {
             data-part="status-context"
             aria-haspopup="dialog"
             aria-expanded=${open ? "true" : "false"}
-            title=${contextTitle(fill)}
+            title=${contextTitle(fill, threshold)}
             onClick=${() => setOpen(!open)}
         >
             <span class="word">context</span>
@@ -324,7 +398,7 @@ function ContextItem() {
             open &&
             html`<div
                 class=${`pop-menu context-menu ${anchor ? (anchor.down ? "down" : "") : "free"}`}
-                style=${anchorStyle(anchor && { ...anchor, width: Math.min(anchor.width, 280) })}
+                style=${anchorStyle(anchor && { ...anchor, width: Math.min(anchor.width, 300) })}
                 role="dialog"
                 aria-label="Context usage"
             >
@@ -339,6 +413,50 @@ function ContextItem() {
                     <div class="muted small num">
                         ${fill.about}${fill.used.toLocaleString()} / ${fill.window.toLocaleString()} tokens
                     </div>
+                    ${
+                        !isPip &&
+                        html`<div class="context-pop-compact">
+                            <div class="muted small">
+                                ${
+                                    threshold !== undefined
+                                        ? `Auto-compacts at ${formatTokenThreshold(threshold)}`
+                                        : "Auto-compact: model default"
+                                }
+                            </div>
+                            ${
+                                canEditThreshold &&
+                                html`<form class="context-pop-compact-form" onSubmit=${saveThreshold}>
+                                    <input
+                                        type="text"
+                                        class="context-pop-compact-input"
+                                        aria-label="Auto-compact token threshold"
+                                        placeholder="e.g. 400k"
+                                        value=${draft}
+                                        disabled=${saving}
+                                        onInput=${(event) => {
+                                            setDraft(event.currentTarget.value);
+                                            setError(null);
+                                        }}
+                                    />
+                                    <button type="submit" class="button small" disabled=${saving}>
+                                        Save
+                                    </button>
+                                    ${
+                                        threshold !== undefined &&
+                                        html`<button
+                                            type="button"
+                                            class="button small ghost"
+                                            disabled=${saving}
+                                            onClick=${() => void applyThreshold(null)}
+                                        >
+                                            Reset
+                                        </button>`
+                                    }
+                                </form>`
+                            }
+                            ${error && html`<div class="warn small">${error}</div>`}
+                        </div>`
+                    }
                     ${
                         canAct &&
                         html`<div class="context-pop-actions">
@@ -378,7 +496,15 @@ defineItem("status", {
     detail() {
         const fill = contextFill();
 
-        return fill && contextTitle(fill);
+        if (!fill) {
+            return null;
+        }
+
+        const threshold = showsPip()
+            ? undefined
+            : thresholdOf(store.state.server, store.state.view.agent?.model);
+
+        return contextTitle(fill, threshold);
     },
 });
 

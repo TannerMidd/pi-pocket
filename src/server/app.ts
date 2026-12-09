@@ -212,6 +212,7 @@ import {
     setExtensionEnabled,
     setExtensionSettings,
     setLimitWaitHours,
+    setModelAutoCompactAt,
     setPipCompactAt,
     setSubagentModels,
     setThemeDefault,
@@ -1972,8 +1973,14 @@ export class PocketApp {
             return this.#modelCache!.models;
         };
 
-        // Every model Pi knows, so each gets room for its summary when Pi's settings set no reserve (`compaction.ts`).
-        const compaction = compactionReader(settings, (line) => this.#log(line), knownModels);
+        // Every model Pi knows, so each gets room for its summary when Pi's settings set no reserve (`compaction.ts`),
+        // plus any owner-chosen per-model ordinary-session auto-compaction thresholds.
+        const compaction = compactionReader(
+            settings,
+            (line) => this.#log(line),
+            knownModels,
+            () => this.config.modelAutoCompactAt,
+        );
 
         return {
             // A phase can wait for hours without changing state; repeated process kills must not park it.
@@ -3722,6 +3729,8 @@ export class PocketApp {
                 pip: this.pip.available(user),
                 // Tokens of context above which PiP compacts itself once idle; 0: only as sessions do.
                 pipCompactAt: this.pipCompaction.compactAt,
+                // Optional per-model auto-compaction thresholds for ordinary sessions (`provider/modelId` → tokens).
+                modelAutoCompactAt: { ...this.config.modelAutoCompactAt },
                 // The most hours a run waits for a provider's limit to clear; 0: it does not wait (`limit-gate.ts`).
                 limitWaitHours: this.config.limitWaitHours,
             },
@@ -4779,6 +4788,14 @@ export class PocketApp {
 
     setPipCompactAt(user: User, tokens: unknown): Promise<void> {
         return setPipCompactAt(this, this.#owner, user, tokens);
+    }
+
+    setModelAutoCompactAt(
+        user: User,
+        model: unknown,
+        tokens: unknown,
+    ): Promise<Readonly<Record<string, number>>> {
+        return setModelAutoCompactAt(this, this.#owner, user, model, tokens);
     }
 
     setThemeDefault(user: User, choice: unknown): Promise<void> {

@@ -1,6 +1,7 @@
 // The model picker: a menu over the model chip, searchable once there are many models; and the same menu for the model
 // and thinking level new sessions start with.
 import { useEffect, useRef, useState } from "preact/hooks";
+import { formatTokenThreshold, thresholdOf } from "../auto-compact.js";
 import { actions, api, attempt, closeSheet, openSheet, store } from "../store.js";
 import { useDragToClose } from "../gestures.js";
 import { favoriteModels, setModelFavorite } from "../model-favorites.js";
@@ -469,6 +470,7 @@ export function ModelPicker() {
                     const spec = `${model.provider}/${model.id}`;
                     const starred = isFavorite(model);
                     const pending = saving === spec;
+                    const threshold = pipId === undefined ? thresholdOf(server, model) : undefined;
 
                     return html`<div class="model-row-wrap" key=${spec}>
                         <button
@@ -476,7 +478,7 @@ export function ModelPicker() {
                             role="option"
                             aria-selected=${isCurrent(model)}
                             disabled=${locked || busy}
-                            title=${`${spec} · ${formatTokens(model.contextWindow)} context${model.images ? " · images" : ""}`}
+                            title=${`${spec} · ${formatTokens(model.contextWindow)} context${threshold !== undefined ? ` · auto-compact ${formatTokenThreshold(threshold)}` : ""}${model.images ? " · images" : ""}`}
                             onMouseMove=${() => index !== active && setPicked(index)}
                             onClick=${() => pick(model)}
                         >
