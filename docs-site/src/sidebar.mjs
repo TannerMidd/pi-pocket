@@ -78,6 +78,7 @@ export const SIDEBAR = [
             ["CONTRIBUTING.md", "Contributing"],
             ["docs/running.md", "Launcher and remote access"],
             ["docs/peers.md", "Peers (linked Pi Pockets)"],
+            ["docs/remote-machines-architecture.md", "Remote machines & Peers architecture"],
             ["docs/docker.md", "Docker and Podman"],
             ["docs/systemd.md", "systemd service"],
             ["docs/windows.md", "Windows installer"],

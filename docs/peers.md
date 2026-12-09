@@ -6,6 +6,8 @@ Each link is **one-way**: home server **A** calls peer server **B**; **B** never
 
 Peers is **off by default**, **owner only**, and works **independently of the optional Remote machines (SSH) extension**. Guests, viewers, and one-session invitees cannot manage paired Pi Pockets or steer remote sessions over a peer link (there is no guest-steering grant on paired Pi Pockets; legitimate authenticated peer principals carrying authorized owner work from a paired server continue to work within their link ceiling).
 
+For architectural diagrams of local vs peer boundaries, pairing vs runtime authorization, Team/PiP dispatch, receipts, recovery, and how Peers differs from SSH, see [remote-machines-architecture.md](remote-machines-architecture.md).
+
 ## How Peers compares to SSH machines and bookmarks
 
 The **Machines** sheet (Menu → **Machines**, or `Mod+K` → **Machines**) keeps three distinct kinds of machine clearly separated:

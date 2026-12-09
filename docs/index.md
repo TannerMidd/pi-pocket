@@ -42,6 +42,7 @@ A drop-in extension stays when Pi Pocket updates, and the owner can turn it off 
 - [embedders.md](embedders.md): the app bridge, for an embedder (an app that shows Pi Pocket inside itself, such as an Electron or Tauri wrapper): `/api/pocket/info`, `window.pocketHost`, and notifications without Web Push.
 - [running.md](running.md): launcher options, updates and backups, Android, remote access, and reverse proxy examples.
 - [peers.md](peers.md): linking your own Pi Pocket servers: pairing, presets, canonical folder labels, single-origin read/drive view, Team/PiP `on:` orchestration, optional B-local worktrees, opt-in human-only approvals, observed spend, recovery, and limits.
+- [remote-machines-architecture.md](remote-machines-architecture.md): architecture diagrams for Paired Pi Pockets (Peers) and Remote machines (SSH): local vs peer boundaries, pairing vs runtime authorization, Team/PiP dispatch, receipts, stop/recovery, and SSH execution paths.
 - [docker.md](docker.md): running Pi Pocket in a container, with extensions, themes, Pi's folder, and the workspace mounted from the host.
 - [systemd.md](systemd.md): running Pi Pocket as a systemd service, with a template unit whose instance name is the access mode.
 - [desktop-app.md](desktop-app.md): the desktop apps of the Windows installer and the macOS package: the window, the tray or menu bar icon, `--desktop`, `launcher-running.json`, and the one-time sign-in link.
