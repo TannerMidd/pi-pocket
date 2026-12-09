@@ -14,6 +14,7 @@ import {
     until,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import {
     mkdirSync,
     readFileSync,
@@ -2452,14 +2453,14 @@ describe("M3 slice 3b.2a: B-side human peer Start/Message delivery and attributi
         // Enabling Peers through the owner management route triggers the regular recovery lifecycle.
         let statusCode = 0;
         let responseBody = "";
-        const fakeResponse = {
+        const fakeResponse = Object.assign(new EventEmitter(), {
             writeHead(code: number) {
                 statusCode = code;
             },
             end(body?: string) {
                 responseBody = body ?? "";
             },
-        };
+        });
 
         await peerManagementRoutes(
             {
