@@ -24153,6 +24153,175 @@ textarea.surf-input {
     font-size: 0.8rem;
 }
 
+/* Idle cache warming: status line popover, per-session sheet, and Providers global section. */
+.status-line .cache-wrap {
+    display: inline-flex;
+    align-items: center;
+}
+
+.status-line button.cache {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    border: 0;
+    background: transparent;
+    padding: 0 2px;
+    font: inherit;
+    color: inherit;
+    cursor: pointer;
+    border-radius: var(--r-mark);
+}
+
+@media (hover: hover) {
+    .status-line button.cache:hover {
+        color: var(--text);
+        background: var(--hover);
+    }
+}
+
+.status-line button.cache.warm-active {
+    color: var(--accent);
+}
+
+.warm-dot {
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    margin-right: 2px;
+}
+
+.cache-menu {
+    position: fixed;
+    z-index: 60;
+}
+
+.cache-pop-warm {
+    display: flex;
+    flex-direction: column;
+    gap: 0.3rem;
+    padding-top: 0.45rem;
+    border-top: 1px solid var(--line);
+}
+
+.idle-warm-sheet {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 0.25rem 0;
+}
+
+.idle-warm-sheet p {
+    margin: 0;
+}
+
+.idle-warm-box {
+    gap: 0.55rem;
+}
+
+.idle-warm-controls {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-width: 0;
+}
+
+.idle-warm-custom {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+    min-width: 0;
+}
+
+.idle-warm-input {
+    flex: 1;
+    min-width: 0;
+    max-width: 11rem;
+    padding: 0.3rem 0.5rem;
+    font-size: 0.85rem;
+}
+
+.idle-warm-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+
+.idle-warm-presets .button.on {
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+    color: var(--text);
+}
+
+.idle-warm-status {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: 0.65rem 0.75rem;
+    border-radius: var(--r-control);
+    background: var(--card);
+    border: 1px solid var(--line);
+}
+
+.idle-warm-status-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+}
+
+.idle-warm-status-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    margin-top: 0.2rem;
+}
+
+.idle-warm-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.1rem 0.45rem;
+    border-radius: var(--r-mark);
+    font-size: 0.75rem;
+    font-weight: 600;
+    background: var(--card-2);
+    color: var(--muted);
+}
+
+.idle-warm-badge.state-warming {
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+.idle-warm-badge.state-ready {
+    background: var(--ok-soft);
+    color: var(--ok);
+}
+
+.idle-warm-badge.state-stopped,
+.idle-warm-badge.state-ineligible {
+    background: var(--warn-soft);
+    color: var(--warn);
+}
+
+.idle-warm-global-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-top: 0.15rem;
+}
+
+.idle-warm-readonly {
+    padding: 0.5rem 0.65rem;
+    border-radius: var(--r-control);
+    background: var(--card);
+    border: 1px solid var(--line);
+}
+
 /* Transcript: Turn recovery actions, LiveLine expandable why, ToolStep toolbar, Contextual .jump */
 .turn-recovery {
     display: flex;

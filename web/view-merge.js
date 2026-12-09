@@ -126,6 +126,8 @@ export function mergeView(current, data) {
             data.linkedReportsHeld === undefined ? base.linkedReportsHeld : data.linkedReportsHeld,
         // What the folder has checked out: `{ branch }` or `{ detached }`, and null outside a repository.
         branch: data.branch === undefined ? base.branch : data.branch,
+        // Idle prompt-cache warming state for this ordinary session, or null.
+        idleWarm: data.idleWarm === undefined ? base.idleWarm : data.idleWarm,
     };
 }
 

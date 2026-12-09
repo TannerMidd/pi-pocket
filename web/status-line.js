@@ -6,6 +6,7 @@ import { useBack } from "./back.js";
 import { schedulesAvailable } from "./commands.js";
 import { fromServer } from "./seen.js";
 import { openUsage, serverNow, sessionUsage, UsageMeter } from "./sheets/usage.js";
+import { formatIdleWarmMode, formatIdleWarmState } from "./sheets/idle-warm.js";
 import { defineItem, slotItems } from "./slots.js";
 import {
     actions,
@@ -525,19 +526,240 @@ defineItem("status", {
 });
 
 const cacheRate = () => store.state.view.stats?.cacheRate;
+const idleWarmNow = () => (showsPip() ? null : (store.state.view.idleWarm ?? null));
+
+function showCacheItem() {
+    const idleWarm = idleWarmNow();
+
+    return (
+        cacheRate() !== undefined ||
+        idleWarm?.state === "warming" ||
+        (idleWarm?.warms ?? 0) > 0 ||
+        idleWarm?.state === "ineligible"
+    );
+}
+
+function cacheDetail() {
+    const rate = cacheRate();
+    const idleWarm = idleWarmNow();
+    const parts = [];
+
+    if (rate !== undefined) {
+        parts.push(`${Math.round(rate * 100)}% of the input came from the cache`);
+    }
+
+    if (
+        idleWarm &&
+        (idleWarm.state === "warming" ||
+            (idleWarm.warms ?? 0) > 0 ||
+            idleWarm.state === "ineligible")
+    ) {
+        const warms = idleWarm.warms ?? 0;
+        const spent = idleWarm.spent ?? 0;
+
+        parts.push(
+            `idle warming ${formatIdleWarmState(idleWarm.state).toLowerCase()} (${warms} ${warms === 1 ? "warm" : "warms"}, $${spent.toFixed(3)})`,
+        );
+    }
+
+    return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+/** Clickable cache / idle-warm indicator with a lightweight popover for status, Stop, and Settings. */
+function CacheItem() {
+    const rate = cacheRate();
+    const idleWarm = idleWarmNow();
+    const { view, conversationId } = store.state;
+    const [open, setOpen] = useState(false);
+    const [anchor, setAnchor] = useState(null);
+    const [stopping, setStopping] = useState(false);
+    const wrap = useRef(null);
+    const warming = idleWarm?.state === "warming";
+
+    useSecond(open && warming);
+
+    const close = () => setOpen(false);
+
+    useBack(open, close);
+    useLayoutEffect(() => {
+        if (!open) {
+            return;
+        }
+
+        const place = () => setAnchor(popAnchor(".status-line .cache"));
+
+        place();
+
+        const outside = (event) => !wrap.current?.contains(event.target) && close();
+
+        const onKey = (event) => {
+            if (event.key === "Escape" && !event.isComposing) {
+                event.preventDefault();
+                event.stopPropagation();
+                close();
+            }
+        };
+
+        addEventListener("pointerdown", outside, true);
+        addEventListener("keydown", onKey, true);
+        addEventListener("resize", place);
+
+        return () => {
+            removeEventListener("pointerdown", outside, true);
+            removeEventListener("keydown", onKey, true);
+            removeEventListener("resize", place);
+        };
+    }, [open]);
+
+    if (!showCacheItem()) {
+        return null;
+    }
+
+    const warms = idleWarm?.warms ?? 0;
+    const spent = idleWarm?.spent ?? 0;
+    const now = serverNow();
+    const sessionId = view.conversation?.kind === "session" ? view.conversation.id : null;
+    const canOpenSettings = !showsPip() && sessionId !== null;
+    const canStop = warming && canSteer() && conversationId !== null;
+
+    const stopWarming = async () => {
+        setStopping(true);
+
+        try {
+            const answer = await attempt(() => api(`c/${conversationId}/cache-warm/stop`, {}));
+
+            if (answer?.idleWarm && store.state.conversationId === conversationId) {
+                store.set((state) => ({
+                    view: { ...state.view, idleWarm: answer.idleWarm },
+                }));
+            }
+        } finally {
+            setStopping(false);
+        }
+    };
+
+    return html`<span class="cache-wrap" ref=${wrap}>
+        <button
+            type="button"
+            class=${`cache ${warming ? "warm-active" : ""}`}
+            data-part="status-cache"
+            aria-haspopup="dialog"
+            aria-expanded=${open ? "true" : "false"}
+            title=${cacheDetail() ?? "Cache status"}
+            onClick=${() => setOpen(!open)}
+        >
+            ${rate !== undefined && html`cache <span class="num">${Math.round(rate * 100)}%</span>`}
+            ${
+                warming
+                    ? html`${rate !== undefined ? " · " : ""}<span class="warm-dot" aria-hidden="true"></span>warm <span class="num">${warms}</span>`
+                    : warms > 0
+                      ? html`${rate !== undefined ? " · " : ""}warmed <span class="num">${warms}</span>`
+                      : rate === undefined &&
+                        idleWarm?.state === "ineligible" &&
+                        html`warm ineligible`
+            }
+        </button>
+        ${
+            open &&
+            html`<div
+                class=${`pop-menu cache-menu ${anchor ? (anchor.down ? "down" : "") : "free"}`}
+                style=${anchorStyle(anchor && { ...anchor, width: Math.min(anchor.width, 300) })}
+                role="dialog"
+                aria-label="Cache and idle warming"
+            >
+                <div class="context-pop-body">
+                    <div class="context-pop-head">
+                        <span class="small">Cache</span>
+                        ${
+                            rate !== undefined &&
+                            html`<span class="num small">${Math.round(rate * 100)}% hit</span>`
+                        }
+                    </div>
+                    ${
+                        idleWarm &&
+                        html`<div class="cache-pop-warm">
+                            <div class="idle-warm-status-head">
+                                <span class=${`idle-warm-badge state-${idleWarm.state}`}>
+                                    ${formatIdleWarmState(idleWarm.state)}
+                                </span>
+                                <span class="small muted">
+                                    ${formatIdleWarmMode(idleWarm.effective)}
+                                </span>
+                            </div>
+                            <div class="muted small num">
+                                ${warms} ${warms === 1 ? "warm" : "warms"} · $${spent.toFixed(3)}
+                            </div>
+                            ${
+                                warming &&
+                                (idleWarm.nextAt !== undefined || idleWarm.untilAt !== undefined) &&
+                                html`<div class="muted small num">
+                                    ${
+                                        idleWarm.nextAt !== undefined
+                                            ? `Next ping in ${countdown(idleWarm.nextAt, now)}`
+                                            : ""
+                                    }
+                                    ${
+                                        idleWarm.nextAt !== undefined &&
+                                        idleWarm.untilAt !== undefined
+                                            ? " · "
+                                            : ""
+                                    }
+                                    ${
+                                        idleWarm.untilAt !== undefined
+                                            ? `Ends in ${countdown(idleWarm.untilAt, now)}`
+                                            : ""
+                                    }
+                                </div>`
+                            }
+                            ${
+                                idleWarm.reason &&
+                                html`<div class="muted small">${idleWarm.reason}</div>`
+                            }
+                        </div>`
+                    }
+                    ${
+                        (canStop || canOpenSettings) &&
+                        html`<div class="context-pop-actions">
+                            ${
+                                canStop &&
+                                html`<button
+                                    type="button"
+                                    class="button small"
+                                    data-part="status-cache-stop"
+                                    disabled=${stopping}
+                                    onClick=${stopWarming}
+                                >
+                                    Stop warming
+                                </button>`
+                            }
+                            ${
+                                canOpenSettings &&
+                                html`<button
+                                    type="button"
+                                    class="button small ghost"
+                                    data-part="status-cache-settings"
+                                    onClick=${() => {
+                                        close();
+                                        openSheet({ type: "idle-warm", id: sessionId });
+                                    }}
+                                >
+                                    Settings…
+                                </button>`
+                            }
+                        </div>`
+                    }
+                </div>
+            </div>`
+        }
+    </span>`;
+}
 
 defineItem("status", {
     id: "core:cache",
     label: "Cache",
     order: 400,
-    render: () =>
-        cacheRate() !== undefined &&
-        html`<span class="cache">
-            cache <span class="num">${Math.round(cacheRate() * 100)}%</span>
-        </span>`,
-    detail: () =>
-        cacheRate() !== undefined &&
-        `${Math.round(cacheRate() * 100)}% of the input came from the cache`,
+    render: () => (showCacheItem() ? html`<${CacheItem} />` : null),
+    detail: () => cacheDetail(),
 });
 
 /** Whether the session's provider should show in the status line: live numbers/hold, or an on-demand subscription check. */

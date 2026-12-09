@@ -94,6 +94,7 @@ export const emptyView = () => ({
     subagentsHeld: null,
     linkedReportsHeld: null,
     held: [],
+    idleWarm: null,
 });
 
 /**

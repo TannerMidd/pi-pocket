@@ -27,6 +27,7 @@ import {
     openSheet,
     scoped,
     setUnread,
+    showsPip,
     store,
 } from "../store.js";
 import { defineItem, slotItems } from "../slots.js";
@@ -35,6 +36,7 @@ import { speechAvailable, speechProvider, unlockSpeech } from "../speech.js";
 import { isPinned, lookLabel, prefs, setPrefs, togglePin } from "../theme.js";
 import { currentTrust, trustAvailable } from "../trust.js";
 import { branchAvailable } from "./branch.js";
+import { formatIdleWarmHint } from "./idle-warm.js";
 import { memoryAvailable, memoryHint, useMemory } from "./memory.js";
 import { defaultLabel, defaultsKept } from "./model.js";
 import { copyText, html, Icon, item, PlaceTile, Sheet, shortPath, Switch } from "../ui.js";
@@ -613,6 +615,13 @@ function contextGroups(memory) {
             conversation &&
                 memoryAvailable() &&
                 item("Memory", () => openSheet({ type: "memory" }), memoryHint(memory)),
+            !showsPip() &&
+                conversation?.kind === "session" &&
+                item(
+                    "Keep cache warm",
+                    () => openSheet({ type: "idle-warm", id: conversation.id }),
+                    formatIdleWarmHint(view.idleWarm, store.state.server?.idleCacheWarm),
+                ),
         ]),
         menuGroup("Automation", [
             schedulesAvailable() &&

@@ -61,6 +61,7 @@ const newIn = (cwd) =>
 function sessionItems(session) {
     const { id } = session;
     const steer = canSteer();
+    const owner = store.state.me?.role === "owner";
     // People invited to one session start none, and invite nobody.
     const starts = steer && !scoped();
     const pinned = !session.archived && isPinned(id);
@@ -87,6 +88,12 @@ function sessionItems(session) {
                     label: "Share",
                     opens: true,
                     run: () => store.set({ sheet: { type: "invite", session: id } }),
+                },
+            !session.archived &&
+                (session.kind === undefined || session.kind === "session") && {
+                    label: "Keep cache warm",
+                    opens: true,
+                    run: () => store.set({ sheet: { type: "idle-warm", id } }),
                 },
         ],
         [

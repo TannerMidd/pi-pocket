@@ -22,6 +22,7 @@ import {
     GalleryUpdateSheet,
 } from "./sheets/gallery.js";
 import { CwdSheet } from "./sheets/folder.js";
+import { IdleWarmSheet } from "./sheets/idle-warm.js";
 import { MemorySheet } from "./sheets/memory.js";
 import { MenuSheet, PlacesSheet } from "./sheets/menu.js";
 import { MessageSheet } from "./sheets/message.js";
@@ -478,6 +479,9 @@ function sheetBody(sheet) {
             break;
         case "schedules":
             body = view.conversation ? html`<${SchedulesSheet} />` : null;
+            break;
+        case "idle-warm":
+            body = html`<${IdleWarmSheet} id=${sheet.id ?? store.state.conversationId} />`;
             break;
         case "hooks":
             body = html`<${HooksSheet} />`;

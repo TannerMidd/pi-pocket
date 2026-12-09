@@ -14,6 +14,7 @@ import { html, Icon, Loader, MODEL_SEARCH_AT, Sheet } from "../ui.js";
 import { RefreshModelsButton, RefreshModelsStatus } from "../model-refresh.js";
 import { favoriteModels, setModelFavorite } from "../model-favorites.js";
 import { EndpointForm, removeCustomProvider, useCustomProviders } from "./custom-providers.js";
+import { IdleWarmControls } from "./idle-warm.js";
 
 /** This tab's changes to the models for subagents, one after another: their answers come back in the order sent. */
 let saving = Promise.resolve();
@@ -332,6 +333,100 @@ function LimitWait() {
                     ${label}
                 </button>`,
             )}
+        </div>
+    </div>`;
+}
+
+/** The owner's default idle cache warming policy and global stop-all control. */
+function IdleWarmGlobal() {
+    const server = store.state.server;
+    const [saving, setSaving] = useState(false);
+
+    if (!server) {
+        return null;
+    }
+
+    const mode = server.idleCacheWarm ?? "off";
+    const status = server.idleCacheWarmStatus;
+    const warming = status?.warming ?? 0;
+    const warms = status?.warms ?? 0;
+    const spent = status?.spent ?? 0;
+
+    const applyServerPatch = (answer) => {
+        if (!answer) {
+            return;
+        }
+
+        store.set((state) => ({
+            server: {
+                ...state.server,
+                ...(answer.idleCacheWarm !== undefined
+                    ? { idleCacheWarm: answer.idleCacheWarm }
+                    : {}),
+                ...(answer.idleCacheWarmStatus !== undefined
+                    ? { idleCacheWarmStatus: answer.idleCacheWarmStatus }
+                    : {}),
+            },
+        }));
+    };
+
+    const change = async (next) => {
+        setSaving(true);
+
+        try {
+            const answer = await attempt(() => api("settings", { idleCacheWarm: next }));
+
+            applyServerPatch(answer);
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const stopAll = async () => {
+        setSaving(true);
+
+        try {
+            const answer = await attempt(() => api("cache-warm/stop-all", {}));
+
+            applyServerPatch(answer);
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const summaryText =
+        warming > 0
+            ? `${warming} active · ${warms} warms · $${spent.toFixed(3)}`
+            : warms > 0
+              ? `None active · ${warms} warms · $${spent.toFixed(3)}`
+              : "None active";
+
+    return html`<div class="limit-wait idle-warm-box" data-part="idle-warm-global">
+        <div class="small">Idle cache warming</div>
+        <p class="muted small">
+            Default for new clean replies in ordinary owner-paid sessions. Never wakes old sessions or replays after restart.
+        </p>
+        <${IdleWarmControls}
+            mode=${mode}
+            allowInherit=${false}
+            canEnable=${true}
+            disabled=${saving}
+            onSelect=${change}
+            label="Default idle cache warming mode"
+        />
+        <div class="idle-warm-global-foot">
+            <span class="muted small num" data-part="idle-warm-global-summary">
+                ${summaryText}
+            </span>
+            <button
+                type="button"
+                class="button small ghost"
+                data-part="idle-warm-stop-all"
+                disabled=${warming === 0 || saving}
+                onClick=${stopAll}
+            >
+                Stop all warming
+            </button>
         </div>
     </div>`;
 }
@@ -661,6 +756,7 @@ export function ProvidersSheet() {
                 ${auth && !authInList && html`<${AuthDialog} inline=${true} />`}
                 ${owner && html`<${ClassifierModel} providers=${providers} />`}
                 ${owner && html`<${LimitWait} />`}
+                ${owner && html`<${IdleWarmGlobal} />`}
                 <label class="search">
                     <${Icon} name="search" size=${16} />
                     <input
