@@ -20,16 +20,21 @@ import { lookup as dnsLookup } from "node:dns/promises";
 import { request as httpRequest, type IncomingMessage } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
+import { connect as tlsConnect, type TLSSocket } from "node:tls";
 import {
     assertNoForbiddenPeerHeaders,
+    isTailscaleOverlayIp,
+    matchesConnectedAddress,
     type NormalizedPeerEndpoint,
     normalizePeerEndpoint,
     normalizePeerRoute,
     type PeerHeaderMap,
     type PeerHttpMethod,
 } from "./endpoint.ts";
+import { parseFingerprint, type PeerFingerprint } from "./identity.ts";
 import {
     assertSafeNonNegativeInt,
+    type Clock,
     MAX_DESCRIPTOR_BYTES,
     MAX_PAIR_REQUEST_BYTES,
     MAX_PAIR_RESPONSE_BYTES,
@@ -52,7 +57,9 @@ import {
     MAX_UNLINK_RESPONSE_BYTES,
     PEER_MAX_TIMEOUT_MS,
     PeerProtocolError,
+    SYSTEM_CLOCK,
 } from "./limits.ts";
+import { verifyPeerPinnedX509Certificate } from "./peer-tls-cert.ts";
 
 /** Fixed allow-listed P1 peer wire operations (no generic relay or arbitrary path proxy). */
 export type PeerWireOperation =
@@ -249,6 +256,11 @@ export interface ResolvedAddress {
 
 export type PeerDnsLookup = (hostname: string) => Promise<readonly ResolvedAddress[]>;
 
+export interface PeerTlsPin {
+    readonly mode: "peer_key_pin";
+    readonly fingerprint: PeerFingerprint;
+}
+
 export interface PeerTransportRequest {
     readonly operation: PeerWireOperation;
     readonly endpoint: NormalizedPeerEndpoint;
@@ -260,6 +272,7 @@ export interface PeerTransportRequest {
     readonly maxResponseBytes: number;
     readonly timeoutMs: number;
     readonly signal?: AbortSignal;
+    readonly tlsPin?: PeerTlsPin;
 }
 
 export interface PeerTransportResponse {
@@ -275,8 +288,12 @@ export interface PeerTransport {
 export interface NodePeerTransportOptions {
     /** Allow plain `http://` to real loopback addresses (`127.0.0.0/8` or `::1`). Default: true. */
     readonly allowLoopbackHttp?: boolean;
+    /** Test-only opt-in allowing loopback addresses for `tailnet-pin` TLS pinning. Default: false. */
+    readonly allowLoopbackPeerPin?: boolean;
     /** Injectable single-shot DNS resolver (used in tests for DNS timeout / rebinding checks). */
     readonly dnsLookup?: PeerDnsLookup;
+    /** Injectable clock for pinned certificate validity checks. */
+    readonly clock?: Clock;
     /** Optional CA certificate(s) strictly for self-signed loopback HTTPS unit tests. */
     readonly ca?: string | Buffer | readonly (string | Buffer)[];
     /** Maximum response header block size in bytes (default: 16 KiB). */
@@ -306,6 +323,7 @@ export function isLoopbackIp(address: string): boolean {
 export function validateTransportRequest(
     request: PeerTransportRequest,
     allowLoopbackHttp: boolean,
+    allowLoopbackPeerPin = false,
 ): {
     readonly spec: WireOperationSpec;
     readonly endpoint: NormalizedPeerEndpoint;
@@ -313,6 +331,7 @@ export function validateTransportRequest(
     readonly headers: Record<string, string>;
     readonly maxResponseBytes: number;
     readonly timeoutMs: number;
+    readonly tlsPin: PeerTlsPin | undefined;
 } {
     const spec = PEER_WIRE_OPERATIONS[request.operation];
 
@@ -408,10 +427,32 @@ export function validateTransportRequest(
         throw new PeerProtocolError("INVALID_INPUT", 400, "Peer timeoutMs must be >= 1.");
     }
 
-    const endpoint = normalizePeerEndpoint(request.endpoint.url, {
-        allowLoopbackHttp,
-        allowTlsTerminatingTunnel: request.endpoint.tlsTerminatingTunnel !== undefined,
-    });
+    let tlsPin: PeerTlsPin | undefined;
+    let endpoint: NormalizedPeerEndpoint;
+
+    if (request.tlsPin !== undefined) {
+        if (request.tlsPin.mode !== "peer_key_pin") {
+            throw new PeerProtocolError("INVALID_INPUT", 400, "Unsupported peer TLS pin mode.");
+        }
+
+        const fingerprint = parseFingerprint(
+            request.tlsPin.fingerprint,
+            "Peer TLS pin fingerprint",
+        );
+
+        endpoint = normalizePeerEndpoint(request.endpoint.url, {
+            allowLoopbackHttp: false,
+            allowLoopbackPeerPin,
+            allowTlsTerminatingTunnel: false,
+            transportMode: "tailnet-pin",
+        });
+        tlsPin = { mode: "peer_key_pin", fingerprint };
+    } else {
+        endpoint = normalizePeerEndpoint(request.endpoint.url, {
+            allowLoopbackHttp,
+            allowTlsTerminatingTunnel: request.endpoint.tlsTerminatingTunnel !== undefined,
+        });
+    }
 
     assertNoForbiddenPeerHeaders(request.headers);
 
@@ -435,7 +476,7 @@ export function validateTransportRequest(
         headers[key] = rawValue;
     }
 
-    return { spec, endpoint, requestTarget, headers, maxResponseBytes, timeoutMs };
+    return { spec, endpoint, requestTarget, headers, maxResponseBytes, timeoutMs, tlsPin };
 }
 
 /**
@@ -550,18 +591,25 @@ function defaultPort(protocol: "https:" | "http:"): number {
 /**
  * Create the production Node `http`/`https` bounded peer transport (no env proxy, no redirects,
  * single timeout-bounded DNS resolution, numeric loopback pinning for plain `http:`, full TLS
- * verification for `https:`).
+ * verification for `https:`, and Ed25519-pinned TLS 1.3 verification before sending HTTP bytes for
+ * `tailnet-pin`).
  */
 export function createNodePeerTransport(options: NodePeerTransportOptions = {}): PeerTransport {
     const allowLoopbackHttp = options.allowLoopbackHttp ?? true;
+    const allowLoopbackPeerPin = options.allowLoopbackPeerPin === true;
     const resolveHost = options.dnsLookup ?? defaultPeerDnsLookup;
+    const clock = options.clock ?? SYSTEM_CLOCK;
     const maxHeaderSize = options.maxHeaderSize ?? MAX_PEER_RESPONSE_HEADER_BYTES;
     const ca = options.ca;
 
     return {
         async send(request: PeerTransportRequest): Promise<PeerTransportResponse> {
-            const validated = validateTransportRequest(request, allowLoopbackHttp);
-            const { endpoint, maxResponseBytes, timeoutMs } = validated;
+            const validated = validateTransportRequest(
+                request,
+                allowLoopbackHttp,
+                allowLoopbackPeerPin,
+            );
+            const { endpoint, maxResponseBytes, timeoutMs, tlsPin } = validated;
 
             if (request.signal?.aborted) {
                 throw new PeerProtocolError(
@@ -606,6 +654,24 @@ export function createNodePeerTransport(options: NodePeerTransportOptions = {}):
             }, timeoutMs);
 
             timer.unref?.();
+
+            let verifiedPinnedSocket: TLSSocket | undefined;
+            let detachPinnedHandoff: (() => void) | undefined;
+            let pinnedHandoffError: PeerProtocolError | undefined;
+
+            const destroyPinnedSocket = (sock: TLSSocket | undefined): void => {
+                if (sock === undefined) {
+                    return;
+                }
+
+                if (sock.listenerCount("error") === 0) {
+                    sock.on("error", () => {});
+                }
+
+                if (!sock.destroyed) {
+                    sock.destroy();
+                }
+            };
 
             try {
                 // Step 1: Single DNS resolution under the shared deadline (IP literals bypass DNS).
@@ -713,6 +779,214 @@ export function createNodePeerTransport(options: NodePeerTransportOptions = {}):
                     }
                 }
 
+                // Step 2b: For `tailnet-pin`, verify EVERY resolved IP is a Tailscale overlay IP
+                // (or loopback under test opt-in) BEFORE opening any TLS socket, and complete the
+                // TLS 1.3 handshake + pinned Ed25519 certificate check BEFORE sending HTTP bytes.
+                if (tlsPin !== undefined) {
+                    for (const entry of resolved) {
+                        const allowedPinIp =
+                            isTailscaleOverlayIp(entry.address) ||
+                            (allowLoopbackPeerPin && isLoopbackIp(entry.address));
+
+                        if (!allowedPinIp) {
+                            throw new PeerProtocolError(
+                                "INVALID_ENDPOINT",
+                                400,
+                                "Direct tailnet-pin endpoint must resolve to a Tailscale overlay IP.",
+                            );
+                        }
+                    }
+
+                    const target = resolved[0]!;
+
+                    verifiedPinnedSocket = await new Promise<TLSSocket>((resolve, reject) => {
+                        let done = false;
+                        const socket = tlsConnect({
+                            host: target.address,
+                            port,
+                            lookup: createPinnedLookup([target]),
+                            rejectUnauthorized: false,
+                            minVersion: "TLSv1.3",
+                        });
+
+                        const cleanup = (): void => {
+                            deadlineController.signal.removeEventListener("abort", onAbort);
+                            socket.off("secureConnect", onSecureConnect);
+                            socket.off("error", onError);
+                            socket.off("close", onClose);
+                        };
+
+                        const rejectSocket = (error: PeerProtocolError): void => {
+                            if (done) {
+                                return;
+                            }
+
+                            done = true;
+                            // Attach a swallow error listener before removing onError so any
+                            // error emitted during socket.destroy() cannot crash the process.
+                            socket.on("error", () => {});
+                            cleanup();
+                            socket.destroy();
+                            reject(error);
+                        };
+
+                        const onAbort = (): void => {
+                            rejectSocket(
+                                abortFailure ??
+                                    new PeerProtocolError(
+                                        "TRANSPORT_TIMEOUT",
+                                        504,
+                                        `Peer TLS handshake timed out after ${timeoutMs}ms.`,
+                                    ),
+                            );
+                        };
+
+                        const onError = (): void => {
+                            rejectSocket(
+                                abortFailure ??
+                                    new PeerProtocolError(
+                                        "TRANSPORT_ERROR",
+                                        502,
+                                        "Could not complete TLS handshake with peer.",
+                                    ),
+                            );
+                        };
+
+                        const onClose = (): void => {
+                            rejectSocket(
+                                abortFailure ??
+                                    new PeerProtocolError(
+                                        "TRANSPORT_ERROR",
+                                        502,
+                                        "Peer closed connection during TLS handshake.",
+                                    ),
+                            );
+                        };
+
+                        const onSecureConnect = (): void => {
+                            if (done) {
+                                return;
+                            }
+
+                            if (
+                                !matchesConnectedAddress(
+                                    socket.remoteAddress,
+                                    target.address,
+                                    target.family,
+                                )
+                            ) {
+                                rejectSocket(
+                                    new PeerProtocolError(
+                                        "FINGERPRINT_MISMATCH",
+                                        401,
+                                        "Connected peer address did not match pinned endpoint.",
+                                    ),
+                                );
+
+                                return;
+                            }
+
+                            if (socket.getProtocol() !== "TLSv1.3") {
+                                rejectSocket(
+                                    new PeerProtocolError(
+                                        "FINGERPRINT_MISMATCH",
+                                        401,
+                                        "Peer TLS connection did not negotiate TLS 1.3.",
+                                    ),
+                                );
+
+                                return;
+                            }
+
+                            const certCheck = verifyPeerPinnedX509Certificate(
+                                socket.getPeerX509Certificate(),
+                                tlsPin.fingerprint,
+                                clock.now(),
+                            );
+
+                            if (!certCheck.ok) {
+                                rejectSocket(
+                                    new PeerProtocolError(
+                                        "FINGERPRINT_MISMATCH",
+                                        401,
+                                        certCheck.reason,
+                                    ),
+                                );
+
+                                return;
+                            }
+
+                            done = true;
+
+                            // Keep guarding error/close listeners across the await microtask
+                            // boundary until httpRequest attaches its own listeners so a peer
+                            // RST right after handshake can never emit an unhandled 'error'.
+                            const onHandoffError = (): void => {
+                                pinnedHandoffError ??=
+                                    abortFailure ??
+                                    new PeerProtocolError(
+                                        "TRANSPORT_ERROR",
+                                        502,
+                                        "Peer closed connection after TLS handshake.",
+                                    );
+                            };
+
+                            const onHandoffClose = (): void => {
+                                pinnedHandoffError ??=
+                                    abortFailure ??
+                                    new PeerProtocolError(
+                                        "TRANSPORT_ERROR",
+                                        502,
+                                        "Peer closed connection after TLS handshake.",
+                                    );
+                            };
+
+                            socket.on("error", onHandoffError);
+                            socket.on("close", onHandoffClose);
+
+                            detachPinnedHandoff = () => {
+                                socket.off("error", onHandoffError);
+                                socket.off("close", onHandoffClose);
+                            };
+
+                            cleanup();
+                            resolve(socket);
+                        };
+
+                        deadlineController.signal.addEventListener("abort", onAbort, {
+                            once: true,
+                        });
+                        socket.once("secureConnect", onSecureConnect);
+                        socket.once("error", onError);
+                        socket.once("close", onClose);
+
+                        if (deadlineController.signal.aborted) {
+                            onAbort();
+                        }
+                    });
+
+                    if (
+                        abortFailure !== undefined ||
+                        deadlineController.signal.aborted ||
+                        pinnedHandoffError !== undefined ||
+                        verifiedPinnedSocket.destroyed
+                    ) {
+                        detachPinnedHandoff?.();
+                        detachPinnedHandoff = undefined;
+                        destroyPinnedSocket(verifiedPinnedSocket);
+
+                        throw (
+                            abortFailure ??
+                            pinnedHandoffError ??
+                            new PeerProtocolError(
+                                "TRANSPORT_ABORTED",
+                                503,
+                                "Peer request was cancelled.",
+                            )
+                        );
+                    }
+                }
+
                 const pinnedLookup = createPinnedLookup(resolved);
                 const outboundHeaders: Record<string, string> = {
                     ...validated.headers,
@@ -723,10 +997,12 @@ export function createNodePeerTransport(options: NodePeerTransportOptions = {}):
                     "content-length": String(request.rawBody.byteLength),
                 };
 
-                // Step 3: Execute direct HTTP/HTTPS request (`agent: false` ignores all env proxies).
+                // Step 3: Execute direct HTTP/HTTPS request (`agent: false` ignores all env proxies;
+                // pinned TLS 1.3 omits `agent` so `httpRequest` uses `verifiedPinnedSocket` directly).
                 return await new Promise<PeerTransportResponse>((resolve, reject) => {
                     let settled = false;
                     let activeResponse: IncomingMessage | undefined;
+                    let req: ReturnType<typeof httpRequest> | undefined;
 
                     const fail = (error: PeerProtocolError): void => {
                         if (settled) {
@@ -735,8 +1011,11 @@ export function createNodePeerTransport(options: NodePeerTransportOptions = {}):
 
                         settled = true;
                         deadlineController.signal.removeEventListener("abort", onAbort);
+                        detachPinnedHandoff?.();
+                        detachPinnedHandoff = undefined;
                         activeResponse?.destroy();
-                        req.destroy();
+                        req?.destroy();
+                        destroyPinnedSocket(verifiedPinnedSocket);
                         reject(error);
                     };
 
@@ -747,6 +1026,9 @@ export function createNodePeerTransport(options: NodePeerTransportOptions = {}):
 
                         settled = true;
                         deadlineController.signal.removeEventListener("abort", onAbort);
+                        detachPinnedHandoff?.();
+                        detachPinnedHandoff = undefined;
+                        destroyPinnedSocket(verifiedPinnedSocket);
                         resolve(result);
                     };
 
@@ -944,55 +1226,81 @@ export function createNodePeerTransport(options: NodePeerTransportOptions = {}):
                     };
 
                     const singleResolved = resolved.length === 1 ? resolved[0] : undefined;
-                    const req =
-                        endpoint.protocol === "https:"
-                            ? httpsRequest(
-                                  {
-                                      protocol: "https:",
-                                      hostname: bareHostname,
-                                      port,
-                                      method: validated.spec.method,
-                                      path: validated.requestTarget,
-                                      headers: outboundHeaders,
-                                      agent: false,
-                                      lookup: pinnedLookup,
-                                      maxHeaderSize,
-                                      rejectUnauthorized: true,
-                                      ...(isIP(bareHostname) === 0
-                                          ? { servername: bareHostname }
-                                          : {}),
-                                      ...(ca === undefined
-                                          ? {}
-                                          : {
-                                                ca: Array.isArray(ca)
-                                                    ? [...ca]
-                                                    : (ca as string | Buffer),
-                                            }),
-                                  },
-                                  onResponse,
-                              )
-                            : httpRequest(
-                                  {
-                                      protocol: "http:",
-                                      hostname:
-                                          singleResolved !== undefined
-                                              ? singleResolved.address
-                                              : bareHostname,
-                                      ...(singleResolved !== undefined
-                                          ? { family: singleResolved.family }
-                                          : {
-                                                lookup: pinnedLookup,
-                                                autoSelectFamily: true,
-                                            }),
-                                      port,
-                                      method: validated.spec.method,
-                                      path: validated.requestTarget,
-                                      headers: outboundHeaders,
-                                      agent: false,
-                                      maxHeaderSize,
-                                  },
-                                  onResponse,
-                              );
+
+                    try {
+                        req =
+                            verifiedPinnedSocket !== undefined
+                                ? httpRequest(
+                                      {
+                                          host: bareHostname,
+                                          port,
+                                          method: validated.spec.method,
+                                          path: validated.requestTarget,
+                                          headers: outboundHeaders,
+                                          maxHeaderSize,
+                                          createConnection: () => verifiedPinnedSocket,
+                                      },
+                                      onResponse,
+                                  )
+                                : endpoint.protocol === "https:"
+                                  ? httpsRequest(
+                                        {
+                                            protocol: "https:",
+                                            hostname: bareHostname,
+                                            port,
+                                            method: validated.spec.method,
+                                            path: validated.requestTarget,
+                                            headers: outboundHeaders,
+                                            agent: false,
+                                            lookup: pinnedLookup,
+                                            maxHeaderSize,
+                                            rejectUnauthorized: true,
+                                            ...(isIP(bareHostname) === 0
+                                                ? { servername: bareHostname }
+                                                : {}),
+                                            ...(ca === undefined
+                                                ? {}
+                                                : {
+                                                      ca: Array.isArray(ca)
+                                                          ? [...ca]
+                                                          : (ca as string | Buffer),
+                                                  }),
+                                        },
+                                        onResponse,
+                                    )
+                                  : httpRequest(
+                                        {
+                                            protocol: "http:",
+                                            hostname:
+                                                singleResolved !== undefined
+                                                    ? singleResolved.address
+                                                    : bareHostname,
+                                            ...(singleResolved !== undefined
+                                                ? { family: singleResolved.family }
+                                                : {
+                                                      lookup: pinnedLookup,
+                                                      autoSelectFamily: true,
+                                                  }),
+                                            port,
+                                            method: validated.spec.method,
+                                            path: validated.requestTarget,
+                                            headers: outboundHeaders,
+                                            agent: false,
+                                            maxHeaderSize,
+                                        },
+                                        onResponse,
+                                    );
+                    } catch {
+                        fail(
+                            new PeerProtocolError(
+                                "TRANSPORT_ERROR",
+                                502,
+                                "Could not send request to peer.",
+                            ),
+                        );
+
+                        return;
+                    }
 
                     if (endpoint.protocol === "http:") {
                         req.on("socket", (socket) => {
@@ -1047,6 +1355,25 @@ export function createNodePeerTransport(options: NodePeerTransportOptions = {}):
                         );
                     });
 
+                    detachPinnedHandoff?.();
+                    detachPinnedHandoff = undefined;
+
+                    if (
+                        verifiedPinnedSocket !== undefined &&
+                        (pinnedHandoffError !== undefined || verifiedPinnedSocket.destroyed)
+                    ) {
+                        fail(
+                            pinnedHandoffError ??
+                                new PeerProtocolError(
+                                    "TRANSPORT_ERROR",
+                                    502,
+                                    "Peer closed connection after TLS handshake.",
+                                ),
+                        );
+
+                        return;
+                    }
+
                     if (request.rawBody.byteLength > 0) {
                         req.end(request.rawBody);
                     } else {
@@ -1056,6 +1383,8 @@ export function createNodePeerTransport(options: NodePeerTransportOptions = {}):
             } finally {
                 clearTimeout(timer);
                 request.signal?.removeEventListener("abort", onCallerAbort);
+                detachPinnedHandoff?.();
+                destroyPinnedSocket(verifiedPinnedSocket);
             }
         },
     };

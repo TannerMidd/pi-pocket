@@ -50,7 +50,12 @@ import {
     type PeerScope,
     pinPeerDescriptor,
 } from "./descriptor.ts";
-import { normalizePeerEndpoint, type PeerHeaderMap, type PeerHttpMethod } from "./endpoint.ts";
+import {
+    normalizePeerEndpoint,
+    type PeerEndpointTransport,
+    type PeerHeaderMap,
+    type PeerHttpMethod,
+} from "./endpoint.ts";
 import type { PeerFolderDescriptor } from "./fence.ts";
 import { type PeerFingerprint, type PeerId, peerIdsEqual } from "./identity.ts";
 import {
@@ -150,6 +155,7 @@ import {
     validatePeerTransferWireRequest,
 } from "./transfer-contract.ts";
 import {
+    type PeerTlsPin,
     type PeerTransport,
     type PeerTransportRequest,
     type PeerTransportResponse,
@@ -281,6 +287,7 @@ export interface PeerLinkStatusSnapshot {
     readonly peerId: PeerId;
     readonly peerName: string;
     readonly fingerprint: PeerFingerprint;
+    readonly transportMode: PeerEndpointTransport;
     readonly endpointGeneration: number;
     readonly confirmation: OutgoingLinkConfirmation;
     readonly endpointProbed: boolean;
@@ -502,6 +509,7 @@ interface PartitionedLinkState {
     readonly linkId: string;
     readonly peerId: PeerId;
     readonly endpointGeneration: number;
+    readonly transportMode: PeerEndpointTransport;
     readonly endpoint: string;
     capabilities?: { readonly list: readonly string[]; readonly fetchedAt: number };
     folders?: { readonly list: readonly PeerFolderDescriptor[]; readonly fetchedAt: number };
@@ -849,12 +857,24 @@ function parseVerifiedUnlinkBody(rawBody: Uint8Array): boolean {
     return parsed.unlinked;
 }
 
+type PartitionLinkKeyInput = Pick<
+    StoredOutgoingLink,
+    "linkId" | "peerId" | "endpointGeneration" | "endpoint" | "transportMode"
+>;
+
 function makePartitionKey(
     localPeerId: PeerId,
     serviceGeneration: number,
-    link: Pick<StoredOutgoingLink, "linkId" | "peerId" | "endpointGeneration" | "endpoint">,
+    link: PartitionLinkKeyInput,
 ): string {
-    return `${localPeerId}:${serviceGeneration}:${link.linkId}:${link.peerId}:${link.endpointGeneration}:${link.endpoint}`;
+    return `${localPeerId}:${serviceGeneration}:${link.linkId}:${link.peerId}:${link.endpointGeneration}:${link.transportMode}:${link.endpoint}`;
+}
+
+function tlsPinFor(
+    transportMode: PeerEndpointTransport,
+    fingerprint: PeerFingerprint,
+): PeerTlsPin | undefined {
+    return transportMode === "tailnet-pin" ? { mode: "peer_key_pin", fingerprint } : undefined;
 }
 
 export class PeerClient {
@@ -961,6 +981,7 @@ export class PeerClient {
         try {
             parsedPairing = parsePairingString(input.pairingString, {
                 allowLoopbackHttp: service.allowLoopbackHttp,
+                allowLoopbackPeerPin: service.allowLoopbackPeerPin,
                 allowTlsTerminatingTunnel: allowTunnel,
             });
         } catch (error) {
@@ -977,6 +998,7 @@ export class PeerClient {
         const work = service.registerPendingWork();
         const combined = combineSignals(work.signal, input.signal);
         const timeoutMs = input.timeoutMs ?? this.#actionTimeoutMs;
+        const pairTlsPin = tlsPinFor(parsedPairing.transportMode, parsedPairing.fingerprint);
         let stage: "peer.descriptor" | "peer.pair" = "peer.descriptor";
 
         try {
@@ -991,6 +1013,7 @@ export class PeerClient {
                 maxResponseBytes: MAX_DESCRIPTOR_BYTES,
                 timeoutMs,
                 signal: combined.signal,
+                ...(pairTlsPin === undefined ? {} : { tlsPin: pairTlsPin }),
             });
 
             this.#assertServiceGeneration(service, serviceGeneration, work.signal);
@@ -1037,6 +1060,7 @@ export class PeerClient {
                     maxResponseBytes: MAX_PAIR_RESPONSE_BYTES,
                     timeoutMs,
                     signal: combined.signal,
+                    ...(pairTlsPin === undefined ? {} : { tlsPin: pairTlsPin }),
                 });
 
                 this.#assertServiceGeneration(service, serviceGeneration, work.signal);
@@ -1063,6 +1087,7 @@ export class PeerClient {
 
                 const saved = service.saveOutgoingLink(verified, {
                     allowTlsTerminatingTunnel: allowTunnel,
+                    transportMode: parsedPairing.transportMode,
                     ...(input.agentsEnabled === undefined
                         ? {}
                         : { agentsEnabled: input.agentsEnabled }),
@@ -1182,8 +1207,11 @@ export class PeerClient {
         const expectedEndpoint = link.endpoint;
         const endpoint = normalizePeerEndpoint(link.endpoint, {
             allowLoopbackHttp: service.allowLoopbackHttp,
+            allowLoopbackPeerPin: service.allowLoopbackPeerPin,
             allowTlsTerminatingTunnel: link.allowTlsTerminatingTunnel,
+            transportMode: link.transportMode,
         });
+        const probeTlsPin = tlsPinFor(link.transportMode, link.fingerprint);
         const work = service.registerLinkWork(link.linkId);
         const combined = combineSignals(work.signal, options.signal);
         const timeoutMs = options.timeoutMs ?? this.#probeTimeoutMs;
@@ -1235,6 +1263,7 @@ export class PeerClient {
                     maxResponseBytes: MAX_PROBE_RESPONSE_BYTES,
                     timeoutMs,
                     signal: combined.signal,
+                    ...(probeTlsPin === undefined ? {} : { tlsPin: probeTlsPin }),
                 });
             } catch (error) {
                 const current = revalidateCurrentLink();
@@ -1620,8 +1649,11 @@ export class PeerClient {
 
         const endpoint = normalizePeerEndpoint(link.endpoint, {
             allowLoopbackHttp: service.allowLoopbackHttp,
+            allowLoopbackPeerPin: service.allowLoopbackPeerPin,
             allowTlsTerminatingTunnel: link.allowTlsTerminatingTunnel,
+            transportMode: link.transportMode,
         });
+        const unlinkTlsPin = tlsPinFor(link.transportMode, link.fingerprint);
         const work = service.registerPendingWork();
         const combined = combineSignals(work.signal, options.signal);
         const timeoutMs = options.timeoutMs ?? this.#actionTimeoutMs;
@@ -1640,6 +1672,7 @@ export class PeerClient {
                     maxResponseBytes: MAX_UNLINK_RESPONSE_BYTES,
                     timeoutMs,
                     signal: combined.signal,
+                    ...(unlinkTlsPin === undefined ? {} : { tlsPin: unlinkTlsPin }),
                 });
             } catch (error) {
                 const code = protocolCodeOf(error, "TRANSPORT_ERROR");
@@ -3373,7 +3406,9 @@ export class PeerClient {
         try {
             const endpoint = normalizePeerEndpoint(initialView.endpoint, {
                 allowLoopbackHttp: service.allowLoopbackHttp,
+                allowLoopbackPeerPin: service.allowLoopbackPeerPin,
                 allowTlsTerminatingTunnel: initialView.allowTlsTerminatingTunnel,
+                transportMode: initialView.transportMode,
             });
 
             return await this.#ensurePinnedCapabilities({
@@ -4272,7 +4307,9 @@ export class PeerClient {
         try {
             const endpoint = normalizePeerEndpoint(initialView.endpoint, {
                 allowLoopbackHttp: service.allowLoopbackHttp,
+                allowLoopbackPeerPin: service.allowLoopbackPeerPin,
                 allowTlsTerminatingTunnel: initialView.allowTlsTerminatingTunnel,
+                transportMode: initialView.transportMode,
             });
             const capabilities = await this.#ensurePinnedCapabilities({
                 service,
@@ -4336,6 +4373,8 @@ export class PeerClient {
                     : { ...signed.headers };
             let res: PeerTransportResponse;
 
+            const relayTlsPin = tlsPinFor(postCapView.transportMode, postCapView.fingerprint);
+
             this.#recordOutboundRequest(localPeerId, serviceGeneration, postCapView);
 
             try {
@@ -4350,6 +4389,7 @@ export class PeerClient {
                     maxResponseBytes: input.maxResponseBytes,
                     timeoutMs: input.timeoutMs,
                     signal: combined.signal,
+                    ...(relayTlsPin === undefined ? {} : { tlsPin: relayTlsPin }),
                 });
             } catch (error) {
                 const current = revalidateLink();
@@ -4665,6 +4705,7 @@ export class PeerClient {
         readonly revalidateLink: () => OutgoingLinkView;
     }): Promise<readonly string[]> {
         let descRes: PeerTransportResponse;
+        const capTlsPin = tlsPinFor(input.view.transportMode, input.view.fingerprint);
 
         this.#recordOutboundRequest(input.localPeerId, input.serviceGeneration, input.view);
 
@@ -4679,6 +4720,7 @@ export class PeerClient {
                 maxResponseBytes: MAX_DESCRIPTOR_BYTES,
                 timeoutMs: input.timeoutMs,
                 signal: input.signal,
+                ...(capTlsPin === undefined ? {} : { tlsPin: capTlsPin }),
             });
         } catch (error) {
             const current = input.revalidateLink();
@@ -4860,6 +4902,8 @@ export class PeerClient {
         readonly revalidateLink: () => OutgoingLinkView;
     }): Promise<void> {
         try {
+            const probeCapTlsPin = tlsPinFor(input.view.transportMode, input.view.fingerprint);
+
             this.#recordOutboundRequest(input.localPeerId, input.serviceGeneration, input.view);
 
             const descRes = await this.#sendBounded(input.service, {
@@ -4872,6 +4916,7 @@ export class PeerClient {
                 maxResponseBytes: MAX_DESCRIPTOR_BYTES,
                 timeoutMs: input.timeoutMs,
                 signal: input.signal,
+                ...(probeCapTlsPin === undefined ? {} : { tlsPin: probeCapTlsPin }),
             });
 
             if (input.signal.aborted || descRes.status !== 200) {
@@ -5151,6 +5196,7 @@ export class PeerClient {
             peerId: view.peerId,
             peerName: view.peerName,
             fingerprint: view.fingerprint,
+            transportMode: view.transportMode,
             endpointGeneration: view.endpointGeneration,
             confirmation: view.confirmation,
             endpointProbed: view.endpointProbed,
@@ -5179,7 +5225,7 @@ export class PeerClient {
     #getPartition(
         localPeerId: PeerId,
         serviceGeneration: number,
-        link: Pick<StoredOutgoingLink, "linkId" | "peerId" | "endpointGeneration" | "endpoint">,
+        link: PartitionLinkKeyInput,
     ): PartitionedLinkState | undefined {
         return this.#partitions.get(makePartitionKey(localPeerId, serviceGeneration, link));
     }
@@ -5187,7 +5233,7 @@ export class PeerClient {
     #getOrCreatePartition(
         localPeerId: PeerId,
         serviceGeneration: number,
-        link: Pick<StoredOutgoingLink, "linkId" | "peerId" | "endpointGeneration" | "endpoint">,
+        link: PartitionLinkKeyInput,
     ): PartitionedLinkState {
         const key = makePartitionKey(localPeerId, serviceGeneration, link);
         let existing = this.#partitions.get(key);
@@ -5210,6 +5256,7 @@ export class PeerClient {
             linkId: link.linkId,
             peerId: link.peerId,
             endpointGeneration: link.endpointGeneration,
+            transportMode: link.transportMode,
             endpoint: link.endpoint,
             lastReachableAt: null,
             health: "ready",
@@ -5264,7 +5311,7 @@ export class PeerClient {
     #recordHealthy(
         localPeerId: PeerId,
         serviceGeneration: number,
-        link: Pick<StoredOutgoingLink, "linkId" | "peerId" | "endpointGeneration" | "endpoint">,
+        link: PartitionLinkKeyInput,
     ): void {
         const hadPartition = this.#getPartition(localPeerId, serviceGeneration, link) !== undefined;
         const part = this.#getOrCreatePartition(localPeerId, serviceGeneration, link);
@@ -5285,7 +5332,7 @@ export class PeerClient {
     #recordRateLimited(
         localPeerId: PeerId,
         serviceGeneration: number,
-        link: Pick<StoredOutgoingLink, "linkId" | "peerId" | "endpointGeneration" | "endpoint">,
+        link: PartitionLinkKeyInput,
         retryAfterMs: number | undefined,
     ): void {
         const part = this.#getOrCreatePartition(localPeerId, serviceGeneration, link);
@@ -5319,7 +5366,7 @@ export class PeerClient {
     #recordOutboundRequest(
         localPeerId: PeerId,
         serviceGeneration: number,
-        link: Pick<StoredOutgoingLink, "linkId" | "peerId" | "endpointGeneration" | "endpoint">,
+        link: PartitionLinkKeyInput,
         count = 1,
     ): void {
         const part = this.#getOrCreatePartition(localPeerId, serviceGeneration, link);
@@ -5340,7 +5387,7 @@ export class PeerClient {
     #invalidateAgentListCache(
         localPeerId: PeerId,
         serviceGeneration: number,
-        link: Pick<StoredOutgoingLink, "linkId" | "peerId" | "endpointGeneration" | "endpoint">,
+        link: PartitionLinkKeyInput,
     ): void {
         const part = this.#getPartition(localPeerId, serviceGeneration, link);
 
@@ -5948,7 +5995,7 @@ export class PeerClient {
     #recordOffline(
         localPeerId: PeerId,
         serviceGeneration: number,
-        link: Pick<StoredOutgoingLink, "linkId" | "peerId" | "endpointGeneration" | "endpoint">,
+        link: PartitionLinkKeyInput,
         code: PeerProtocolErrorCode,
         message: string,
     ): void {
@@ -5967,7 +6014,7 @@ export class PeerClient {
     #recordRejected(
         localPeerId: PeerId,
         serviceGeneration: number,
-        link: Pick<StoredOutgoingLink, "linkId" | "peerId" | "endpointGeneration" | "endpoint">,
+        link: PartitionLinkKeyInput,
         code: PeerProtocolErrorCode,
         message: string,
         remoteStatus?: number,
@@ -5994,7 +6041,7 @@ export class PeerClient {
     #recordDefect(
         localPeerId: PeerId,
         serviceGeneration: number,
-        link: Pick<StoredOutgoingLink, "linkId" | "peerId" | "endpointGeneration" | "endpoint">,
+        link: PartitionLinkKeyInput,
         code: PeerProtocolErrorCode,
         message: string,
     ): void {
@@ -6023,7 +6070,7 @@ export class PeerClient {
     #invalidateDiscovery(
         localPeerId: PeerId,
         serviceGeneration: number,
-        link: Pick<StoredOutgoingLink, "linkId" | "peerId" | "endpointGeneration" | "endpoint">,
+        link: PartitionLinkKeyInput,
     ): void {
         const part = this.#getPartition(localPeerId, serviceGeneration, link);
 
@@ -6043,7 +6090,11 @@ export class PeerClient {
         service: PeerService,
         request: PeerTransportRequest,
     ): Promise<PeerTransportResponse> {
-        const validated = validateTransportRequest(request, service.allowLoopbackHttp);
+        const validated = validateTransportRequest(
+            request,
+            service.allowLoopbackHttp,
+            service.allowLoopbackPeerPin,
+        );
 
         if (request.signal?.aborted) {
             throw new PeerProtocolError("TRANSPORT_ABORTED", 503, "Peer request was cancelled.");

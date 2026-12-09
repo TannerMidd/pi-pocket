@@ -815,6 +815,7 @@ describe("3. 3-tier FCrDNS resolution, stale PTR rejection, and PTR bounds", () 
             assert.deepEqual(found, {
                 url: `https://${host}`,
                 source: "discovered",
+                transportMode: "https",
                 accessMode: "tailscale-serve",
                 accessLabel: "Tailscale Serve",
                 tlsTerminatingTunnel: null,
@@ -1246,6 +1247,7 @@ describe("4. Real CA-verified HTTPS external Serve happy path & ephemeral self-p
             configureModels: (models) => models.registerNativeProvider(model.provider),
             home,
             peerDisplayName: "macbook-sim",
+            peerDirectListenerOptions: { enabled: false },
             peerExternalServeDiscoveryOptions: makeStandardDiscoveryOptions({
                 hostname,
                 proxyPort: proxy.port,
@@ -1267,6 +1269,7 @@ describe("4. Real CA-verified HTTPS external Serve happy path & ephemeral self-p
             assert.deepEqual(res.body.pairingDefaults?.endpoint, {
                 url: `https://${hostname}`,
                 source: "discovered",
+                transportMode: "https",
                 accessMode: "tailscale-serve",
                 accessLabel: "Tailscale Serve",
                 tlsTerminatingTunnel: null,
@@ -1733,6 +1736,7 @@ describe("5. Security negatives (all fail closed to endpoint: null)", () => {
             configureModels: (models) => models.registerNativeProvider(model.provider),
             home,
             peerDisplayName: "macbook-sim",
+            peerDirectListenerOptions: { enabled: false },
             peerExternalServeDiscoveryOptions: makeStandardDiscoveryOptions({
                 hostname,
                 proxyPort: proxy.port,
@@ -1823,6 +1827,7 @@ describe("5. Security negatives (all fail closed to endpoint: null)", () => {
             configureModels: (models) => models.registerNativeProvider(model.provider),
             home,
             peerDisplayName: "macbook-sim",
+            peerDirectListenerOptions: { enabled: false },
             peerExternalServeDiscoveryOptions: makeStandardDiscoveryOptions({
                 hostname,
                 proxyPort: proxy.port,
@@ -2032,6 +2037,7 @@ describe("5. Security negatives (all fail closed to endpoint: null)", () => {
             log: () => {},
             configureModels: (models) => models.registerNativeProvider(model.provider),
             home,
+            peerDirectListenerOptions: { enabled: false },
             peerExternalServeDiscoveryOptions: makeStandardDiscoveryOptions({
                 hostname,
                 proxyPort: proxy.port,
@@ -2331,6 +2337,7 @@ describe("6. Cache, staleness, single-flight, configured bypass, and owner isola
             home,
             now: () => fakeNow,
             peerDisplayName: "macbook-sim",
+            peerDirectListenerOptions: { enabled: false },
             peerExternalServeDiscoveryOptions: {
                 ...makeStandardDiscoveryOptions({
                     hostname,
@@ -2521,6 +2528,7 @@ describe("6. Cache, staleness, single-flight, configured bypass, and owner isola
             assert.deepEqual(configuredRes.body.pairingDefaults?.endpoint, {
                 url: "https://configured.tail-test.ts.net",
                 source: "configured",
+                transportMode: "https",
                 accessMode: "tailscale-serve",
                 accessLabel: "Tailscale Serve",
                 tlsTerminatingTunnel: null,
@@ -2602,6 +2610,7 @@ describe("7. End-to-end 2-Pocket CA-verified HTTPS pairing & relay via discovere
             configureModels: (models) => models.registerNativeProvider(model.provider),
             home,
             peerDisplayName: "macbook-sim",
+            peerDirectListenerOptions: { enabled: false },
             peerExternalServeDiscoveryOptions: makeStandardDiscoveryOptions({
                 hostname,
                 proxyPort: proxy.port,
@@ -2670,6 +2679,7 @@ describe("7. End-to-end 2-Pocket CA-verified HTTPS pairing & relay via discovere
             assert.deepEqual(discoveredEndpoint, {
                 url: expectedDiscoveredUrl,
                 source: "discovered",
+                transportMode: "https",
                 accessMode: "tailscale-serve",
                 accessLabel: "Tailscale Serve",
                 tlsTerminatingTunnel: null,

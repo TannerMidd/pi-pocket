@@ -195,6 +195,7 @@ describe("resolveDefaultPeerEndpoint", () => {
         assert.deepEqual(serve, {
             url: "https://macbook.tailnet.ts.net",
             source: "configured",
+            transportMode: "https",
             accessMode: "tailscale-serve",
             accessLabel: "Tailscale Serve",
             tlsTerminatingTunnel: null,
@@ -209,6 +210,7 @@ describe("resolveDefaultPeerEndpoint", () => {
         assert.deepEqual(tunnel, {
             url: "https://demo-peer.trycloudflare.com",
             source: "configured",
+            transportMode: "https",
             accessMode: "cloudflare",
             accessLabel: "Cloudflare quick tunnel",
             tlsTerminatingTunnel: "Cloudflare quick tunnel",

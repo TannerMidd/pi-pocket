@@ -127,6 +127,7 @@ function makeEndpoint(url: string): DefaultPeerEndpoint {
     return Object.freeze({
         url,
         source: "discovered",
+        transportMode: "https",
         accessMode: "tailscale-serve",
         accessLabel: "Tailscale Serve",
         tlsTerminatingTunnel: null,

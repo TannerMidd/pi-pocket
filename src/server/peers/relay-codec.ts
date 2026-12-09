@@ -48,7 +48,11 @@ import {
     validatePositiveSessionId,
 } from "./admission-codec.ts";
 import { negotiatePeerCapabilities, type PeerCeiling } from "./descriptor.ts";
-import { normalizePeerEndpoint, type PeerHeaderMap } from "./endpoint.ts";
+import {
+    normalizePeerEndpoint,
+    type PeerEndpointTransport,
+    type PeerHeaderMap,
+} from "./endpoint.ts";
 import { isSafePeerWorktreeBranch, type PeerFolderDescriptor } from "./fence.ts";
 import type { PeerId } from "./identity.ts";
 import type { PeerSandboxNegotiationDenialCode } from "./sandbox-policy.ts";
@@ -257,8 +261,9 @@ const RELAY_ARCHIVE_INPUT_KEYS = new Set(["operationKey", "archived"]);
 
 /** Safe locally synthesized link to open the remote Pi Pocket or one session in B's own origin (rule 49). */
 export interface PeerOpenOnMachine {
-    readonly origin: string;
-    readonly url: string;
+    readonly available: boolean;
+    readonly origin: string | null;
+    readonly url: string | null;
     readonly machineName: string;
 }
 
@@ -675,21 +680,38 @@ function assertItemByteBound(item: unknown, label: string): void {
  * credentials, query parameters, or fragments (rule 49).
  */
 export function buildPeerOpenOnMachine(
-    link: Pick<StoredOutgoingLink, "endpoint" | "allowTlsTerminatingTunnel" | "peerName">,
+    link: Pick<StoredOutgoingLink, "endpoint" | "allowTlsTerminatingTunnel" | "peerName"> & {
+        readonly transportMode?: PeerEndpointTransport;
+    },
     sessionId?: number,
     allowLoopbackHttp = true,
 ): PeerOpenOnMachine {
+    const machineName = validatePeerDisplayName(link.peerName, "Peer name");
+
+    if (sessionId !== undefined) {
+        validatePositiveSessionId(sessionId);
+    }
+
+    if (link.transportMode === "tailnet-pin") {
+        return Object.freeze({
+            available: false,
+            origin: null,
+            url: null,
+            machineName,
+        });
+    }
+
     const normalized = normalizePeerEndpoint(link.endpoint, {
         allowLoopbackHttp,
         allowTlsTerminatingTunnel: link.allowTlsTerminatingTunnel,
     });
-    const machineName = validatePeerDisplayName(link.peerName, "Peer name");
     const url =
         sessionId === undefined
             ? `${normalized.origin}/`
             : `${normalized.origin}/s/${validatePositiveSessionId(sessionId)}`;
 
     return Object.freeze({
+        available: true,
         origin: normalized.origin,
         url,
         machineName,

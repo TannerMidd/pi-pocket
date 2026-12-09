@@ -23,6 +23,7 @@ import {
     detectTlsTerminatingTunnel,
     normalizePeerEndpoint,
     type NormalizePeerEndpointOptions,
+    type PeerEndpointTransport,
 } from "./endpoint.ts";
 import {
     parsePeerId,
@@ -71,6 +72,7 @@ const OUTGOING_LINK_KEYS = new Set([
     "fingerprint",
     "peerName",
     "endpoint",
+    "transportMode",
     "allowTlsTerminatingTunnel",
     "endpointGeneration",
     "confirmation",
@@ -109,6 +111,7 @@ export interface StoredOutgoingLink {
     readonly fingerprint: PeerFingerprint;
     readonly peerName: string;
     readonly endpoint: string;
+    readonly transportMode: PeerEndpointTransport;
     readonly allowTlsTerminatingTunnel: boolean;
     readonly endpointGeneration: number;
     readonly confirmation: OutgoingLinkConfirmation;
@@ -119,12 +122,20 @@ export interface StoredOutgoingLink {
     readonly lastUsedAt: number;
 }
 
+export interface SaveOutgoingLinkOptions {
+    readonly allowTlsTerminatingTunnel?: boolean;
+    readonly agentsEnabled?: boolean;
+    readonly transportMode?: PeerEndpointTransport;
+}
+
 /** Non-mutating review result for changing an outgoing link's endpoint (downgrade & tunnel consent). */
 export interface OutgoingEndpointReview {
     readonly currentEndpoint: string;
     readonly currentProtocol: "https:" | "http:";
+    readonly currentTransportMode: PeerEndpointTransport;
     readonly candidateEndpoint: string | null;
     readonly candidateProtocol: "https:" | "http:" | null;
+    readonly candidateTransportMode: PeerEndpointTransport | null;
     readonly allowed: boolean;
     readonly downgrade: boolean;
     readonly tlsTerminatingTunnel: string | null;
@@ -135,6 +146,48 @@ export interface OutgoingEndpointReview {
     readonly message: string | null;
 }
 
+/**
+ * Determine the effective transport mode for a candidate outgoing endpoint update.
+ * When `explicitTransportMode` is omitted and the existing link uses `"tailnet-pin"`, keeps
+ * `"tailnet-pin"` if the candidate is a valid direct Tailscale overlay IP (or loopback under
+ * `allowLoopbackPeerPin`) with an explicit port, and otherwise treats it as `"https"` for a clean
+ * upgrade to CA-verified HTTPS / Tailscale Serve.
+ */
+export function resolveNextOutgoingTransportMode(
+    existingTransportMode: PeerEndpointTransport,
+    nextEndpoint: unknown,
+    explicitTransportMode: PeerEndpointTransport | undefined,
+    options: {
+        readonly allowLoopbackHttp?: boolean;
+        readonly allowLoopbackPeerPin?: boolean;
+    } = {},
+): PeerEndpointTransport {
+    if (explicitTransportMode !== undefined) {
+        if (explicitTransportMode !== "https" && explicitTransportMode !== "tailnet-pin") {
+            throw new PeerProtocolError("INVALID_INPUT", 400, "Unsupported peer transport mode.");
+        }
+
+        return explicitTransportMode;
+    }
+
+    if (existingTransportMode !== "tailnet-pin") {
+        return "https";
+    }
+
+    try {
+        normalizePeerEndpoint(nextEndpoint, {
+            allowLoopbackHttp: options.allowLoopbackHttp ?? true,
+            allowLoopbackPeerPin: options.allowLoopbackPeerPin === true,
+            allowTlsTerminatingTunnel: false,
+            transportMode: "tailnet-pin",
+        });
+
+        return "tailnet-pin";
+    } catch {
+        return "https";
+    }
+}
+
 /** Warning text shown to A's owner before opting into a third-party TLS-terminating tunnel (§H). */
 export function formatTlsTunnelWarning(tunnelLabel: string): string {
     return `${tunnelLabel} terminates TLS at a third party: signatures stop forgery and replay, but the tunnel provider can read traffic.`;
@@ -142,36 +195,56 @@ export function formatTlsTunnelWarning(tunnelLabel: string): string {
 
 /**
  * Evaluate a proposed outgoing endpoint change without mutating storage or cancelling live work.
- * Surfaces `https -> http` downgrade refusal and third-party TLS tunnel consent warnings explicitly.
+ * Surfaces transport downgrade refusal and third-party TLS tunnel consent warnings explicitly.
  */
 export function reviewOutgoingEndpointChange(
     existing: StoredOutgoingLink,
     nextEndpoint: unknown,
     options: {
         readonly allowLoopbackHttp?: boolean;
+        readonly allowLoopbackPeerPin?: boolean;
         readonly allowTlsTerminatingTunnel?: boolean;
+        readonly transportMode?: PeerEndpointTransport;
     } = {},
 ): OutgoingEndpointReview {
     const allowLoopbackHttp = options.allowLoopbackHttp ?? true;
+    const allowLoopbackPeerPin = options.allowLoopbackPeerPin === true;
     const previous = normalizePeerEndpoint(existing.endpoint, {
         allowLoopbackHttp,
+        allowLoopbackPeerPin,
         allowTlsTerminatingTunnel: existing.allowTlsTerminatingTunnel,
+        transportMode: existing.transportMode,
     });
     const allowTunnel = options.allowTlsTerminatingTunnel === true;
+    let nextTransportMode: PeerEndpointTransport | null = null;
 
     try {
+        nextTransportMode = resolveNextOutgoingTransportMode(
+            existing.transportMode,
+            nextEndpoint,
+            options.transportMode,
+            { allowLoopbackHttp, allowLoopbackPeerPin },
+        );
+
         const normalized = normalizePeerEndpoint(nextEndpoint, {
             allowLoopbackHttp,
+            allowLoopbackPeerPin,
             allowTlsTerminatingTunnel: allowTunnel,
-            previousEndpoint: previous,
+            transportMode: nextTransportMode,
+            previousEndpoint: {
+                endpoint: previous,
+                transportMode: existing.transportMode,
+            },
         });
         const tunnel = normalized.tlsTerminatingTunnel ?? null;
 
         return Object.freeze({
             currentEndpoint: previous.url,
             currentProtocol: previous.protocol,
+            currentTransportMode: existing.transportMode,
             candidateEndpoint: normalized.url,
             candidateProtocol: normalized.protocol,
+            candidateTransportMode: nextTransportMode,
             allowed: true,
             downgrade: false,
             tlsTerminatingTunnel: tunnel,
@@ -195,7 +268,9 @@ export function reviewOutgoingEndpointChange(
         try {
             const inspected = normalizePeerEndpoint(nextEndpoint, {
                 allowLoopbackHttp,
+                allowLoopbackPeerPin,
                 allowTlsTerminatingTunnel: true,
+                ...(nextTransportMode === null ? {} : { transportMode: nextTransportMode }),
             });
 
             candidateEndpoint = inspected.url;
@@ -214,8 +289,10 @@ export function reviewOutgoingEndpointChange(
         return Object.freeze({
             currentEndpoint: previous.url,
             currentProtocol: previous.protocol,
+            currentTransportMode: existing.transportMode,
             candidateEndpoint,
             candidateProtocol,
+            candidateTransportMode: nextTransportMode,
             allowed: false,
             downgrade,
             tlsTerminatingTunnel: tunnel,
@@ -233,6 +310,8 @@ export interface PeerLinkStoreOptions {
     readonly localPeerId: PeerId;
     /** Passed to `normalizePeerEndpoint` when validating outgoing endpoints (default: true). */
     readonly allowLoopbackHttp?: boolean;
+    /** Test-only opt-in allowing loopback endpoints for `tailnet-pin` links (default: false). */
+    readonly allowLoopbackPeerPin?: boolean;
 }
 
 /** Path to `<dataDir>/x.pocket-peers/links.json`. */
@@ -310,6 +389,7 @@ function parseStoredOutgoing(
     raw: unknown,
     localPeerId: PeerId,
     allowLoopbackHttp: boolean,
+    allowLoopbackPeerPin: boolean,
 ): StoredOutgoingLink {
     if (!isPlainRecord(raw)) {
         damagedLinks("Stored outgoing link must be an object.");
@@ -324,6 +404,20 @@ function parseStoredOutgoing(
 
         if (typeof raw.allowTlsTerminatingTunnel !== "boolean") {
             throw new Error("Invalid allowTlsTerminatingTunnel flag.");
+        }
+
+        let transportMode: PeerEndpointTransport = "https";
+
+        if (raw.transportMode !== undefined) {
+            if (raw.transportMode !== "https" && raw.transportMode !== "tailnet-pin") {
+                throw new Error("Invalid outgoing transportMode.");
+            }
+
+            transportMode = raw.transportMode;
+        }
+
+        if (transportMode === "tailnet-pin" && raw.allowTlsTerminatingTunnel !== false) {
+            throw new Error("Direct tailnet-pin link cannot enable TLS-terminating tunnels.");
         }
 
         const endpointGeneration = assertSafeNonNegativeInt(
@@ -352,7 +446,9 @@ function parseStoredOutgoing(
         const peerName = validatePeerDisplayName(raw.peerName, "Peer name");
         const endpoint = normalizePeerEndpoint(raw.endpoint, {
             allowLoopbackHttp,
+            allowLoopbackPeerPin,
             allowTlsTerminatingTunnel: raw.allowTlsTerminatingTunnel,
+            transportMode,
         });
         const ceiling = validatePeerCeiling(raw.ceiling);
 
@@ -382,6 +478,7 @@ function parseStoredOutgoing(
             fingerprint: identity.fingerprint,
             peerName,
             endpoint: endpoint.url,
+            transportMode,
             allowTlsTerminatingTunnel: raw.allowTlsTerminatingTunnel,
             endpointGeneration,
             confirmation: raw.confirmation,
@@ -399,6 +496,7 @@ export class PeerLinkStore {
     readonly #dataDir: string;
     readonly #localPeerId: PeerId;
     readonly #allowLoopbackHttp: boolean;
+    readonly #allowLoopbackPeerPin: boolean;
     #incoming = new Map<string, StoredIncomingLink>();
     #outgoing = new Map<string, StoredOutgoingLink>();
     #persistedFileExisted = false;
@@ -407,6 +505,7 @@ export class PeerLinkStore {
         this.#dataDir = options.dataDir;
         this.#localPeerId = parsePeerId(options.localPeerId, "Local peer id");
         this.#allowLoopbackHttp = options.allowLoopbackHttp ?? true;
+        this.#allowLoopbackPeerPin = options.allowLoopbackPeerPin === true;
         this.#load();
     }
 
@@ -521,10 +620,7 @@ export class PeerLinkStore {
     /** Persist a paired outgoing link on home server A. */
     addOutgoing(
         verified: VerifiedPairingResult,
-        options: {
-            readonly allowTlsTerminatingTunnel?: boolean;
-            readonly agentsEnabled?: boolean;
-        } = {},
+        options: SaveOutgoingLinkOptions = {},
     ): StoredOutgoingLink {
         if (!isLowerHex32(verified.linkId)) {
             throw new PeerProtocolError("INVALID_INPUT", 400, "Invalid outgoing link id.");
@@ -552,10 +648,31 @@ export class PeerLinkStore {
             throw new PeerProtocolError("SELF_PAIRING", 400, "Self-links are forbidden.");
         }
 
+        const verifiedTransport: PeerEndpointTransport = verified.transportMode ?? "https";
+
+        if (
+            options.transportMode !== undefined &&
+            options.transportMode !== "https" &&
+            options.transportMode !== "tailnet-pin"
+        ) {
+            throw new PeerProtocolError("INVALID_INPUT", 400, "Unsupported peer transport mode.");
+        }
+
+        if (options.transportMode !== undefined && options.transportMode !== verifiedTransport) {
+            throw new PeerProtocolError(
+                "INVALID_INPUT",
+                400,
+                "Conflicting outgoing transport modes.",
+            );
+        }
+
+        const transportMode: PeerEndpointTransport = options.transportMode ?? verifiedTransport;
         const allowTunnel = options.allowTlsTerminatingTunnel === true;
         const endpoint = normalizePeerEndpoint(verified.endpoint.url, {
             allowLoopbackHttp: this.#allowLoopbackHttp,
+            allowLoopbackPeerPin: this.#allowLoopbackPeerPin,
             allowTlsTerminatingTunnel: allowTunnel,
+            transportMode,
         });
         const ceiling = validatePeerCeiling(verified.ceiling);
 
@@ -585,7 +702,11 @@ export class PeerLinkStore {
             fingerprint: identity.fingerprint,
             peerName: validatePeerDisplayName(verified.peerName, "Peer name"),
             endpoint: endpoint.url,
-            allowTlsTerminatingTunnel: allowTunnel && endpoint.tlsTerminatingTunnel !== undefined,
+            transportMode,
+            allowTlsTerminatingTunnel:
+                transportMode === "tailnet-pin"
+                    ? false
+                    : allowTunnel && endpoint.tlsTerminatingTunnel !== undefined,
             endpointGeneration: 1,
             confirmation: "awaiting_peer_owner",
             ceiling,
@@ -677,11 +798,14 @@ export class PeerLinkStore {
         return updated;
     }
 
-    /** Update an outgoing link's endpoint URL, enforcing no `https -> http` downgrade and tunnel opt-in. */
+    /** Update an outgoing link's endpoint URL, enforcing transport downgrade rules and tunnel opt-in. */
     updateOutgoingEndpoint(
         linkId: string,
         nextEndpoint: unknown,
-        options: Omit<NormalizePeerEndpointOptions, "previousEndpoint" | "allowLoopbackHttp"> = {},
+        options: Omit<
+            NormalizePeerEndpointOptions,
+            "previousEndpoint" | "allowLoopbackHttp" | "allowLoopbackPeerPin"
+        > = {},
         nowMs: number,
     ): StoredOutgoingLink {
         const existing = this.#outgoing.get(linkId);
@@ -696,18 +820,38 @@ export class PeerLinkStore {
 
         const previous = normalizePeerEndpoint(existing.endpoint, {
             allowLoopbackHttp: this.#allowLoopbackHttp,
+            allowLoopbackPeerPin: this.#allowLoopbackPeerPin,
             allowTlsTerminatingTunnel: existing.allowTlsTerminatingTunnel,
+            transportMode: existing.transportMode,
         });
+        const nextTransportMode = resolveNextOutgoingTransportMode(
+            existing.transportMode,
+            nextEndpoint,
+            options.transportMode,
+            {
+                allowLoopbackHttp: this.#allowLoopbackHttp,
+                allowLoopbackPeerPin: this.#allowLoopbackPeerPin,
+            },
+        );
         const allowTunnel = options.allowTlsTerminatingTunnel === true;
         const normalized = normalizePeerEndpoint(nextEndpoint, {
             allowLoopbackHttp: this.#allowLoopbackHttp,
+            allowLoopbackPeerPin: this.#allowLoopbackPeerPin,
             allowTlsTerminatingTunnel: allowTunnel,
-            previousEndpoint: previous,
+            transportMode: nextTransportMode,
+            previousEndpoint: {
+                endpoint: previous,
+                transportMode: existing.transportMode,
+            },
         });
         const updated: StoredOutgoingLink = Object.freeze({
             ...existing,
             endpoint: normalized.url,
-            allowTlsTerminatingTunnel: allowTunnel && normalized.tlsTerminatingTunnel !== undefined,
+            transportMode: nextTransportMode,
+            allowTlsTerminatingTunnel:
+                nextTransportMode === "tailnet-pin"
+                    ? false
+                    : allowTunnel && normalized.tlsTerminatingTunnel !== undefined,
             endpointGeneration: existing.endpointGeneration + 1,
         });
 
@@ -957,7 +1101,12 @@ export class PeerLinkStore {
         }
 
         for (const item of parsed.outgoing) {
-            const record = parseStoredOutgoing(item, this.#localPeerId, this.#allowLoopbackHttp);
+            const record = parseStoredOutgoing(
+                item,
+                this.#localPeerId,
+                this.#allowLoopbackHttp,
+                this.#allowLoopbackPeerPin,
+            );
 
             if (seenIds.has(record.linkId)) {
                 damagedLinks("Peer links store contains duplicate link ids.");

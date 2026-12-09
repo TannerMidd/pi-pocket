@@ -68,7 +68,9 @@ import type {
     PeerSandboxAvailability,
     PeerSandboxProvisioner,
 } from "./extensions/gondolin/peer-sandbox.ts";
+import { createPeerIngress } from "./http/peer-routes.ts";
 import {
+    type ActiveDirectListenerEndpoint,
     assertPeerModelAllowed,
     assertPeerOriginNoWorkspace,
     createAppReportSourceAdapter,
@@ -84,6 +86,8 @@ import {
     PeerAuditLog,
     type PeerAuditRecord,
     PeerClient,
+    PeerDirectListenerManager,
+    type PeerDirectListenerOptions,
     PeerApprovalsBridge,
     PeerEventFeed,
     type PeerId,
@@ -606,6 +610,10 @@ export interface OpenOptions {
     peerAgentSessionsLimits?: PeerAgentSessionsLimits;
     /** Optional overrides for passive external Tailscale Serve discovery (primarily tests). */
     peerExternalServeDiscoveryOptions?: ExternalServeDiscoveryOptions;
+    /** Optional configuration for the dedicated peer-protocol-only direct tailnet TLS 1.3 listener. */
+    peerDirectListenerOptions?: PeerDirectListenerOptions;
+    /** Test-only opt-in allowing loopback endpoints (`127.0.0.1` / `[::1]`) for `tailnet-pin` transport. */
+    peerAllowLoopbackPeerPin?: boolean;
 }
 
 type GenerationDispatchPermit =
@@ -659,6 +667,8 @@ export class PocketApp {
     #peers: PeerService | undefined;
     #peersStartupError: string | undefined;
     readonly #peerTransport: PeerTransport | undefined;
+    readonly #peerAllowLoopbackPeerPin: boolean;
+    readonly #peerDirectListener: PeerDirectListenerManager;
     readonly #peerExternalServeDiscovery: ExternalServeDiscoveryCache;
     readonly #peerClientTimeouts:
         | {
@@ -972,6 +982,14 @@ export class PocketApp {
         this.defaultCwd = options.defaultCwd;
         this.supervised = options.supervised;
         this.#peerTransport = options.peerTransport;
+        this.#peerAllowLoopbackPeerPin = options.peerAllowLoopbackPeerPin === true;
+        this.#peerDirectListener = new PeerDirectListenerManager({
+            dataDir: this.dataDir,
+            peerIngress: createPeerIngress(this),
+            nowMs: () => this.now(),
+            log: (line) => this.#log(line),
+            ...options.peerDirectListenerOptions,
+        });
         this.#peerExternalServeDiscovery = new ExternalServeDiscoveryCache({
             clock: { now: () => this.now() },
             ...options.peerExternalServeDiscoveryOptions,
@@ -1430,6 +1448,18 @@ export class PocketApp {
                 );
                 this.#startPeerReports(service);
                 this.#peersStartupError = undefined;
+
+                if (
+                    this.peersEnabled &&
+                    !service.storageFaulted &&
+                    this.#peerDirectListener.hasPersistedState(service.publicIdentity().id)
+                ) {
+                    try {
+                        await this.#peerDirectListener.ensureStarted(service.localIdentity());
+                    } catch (directError) {
+                        this.#log(`Direct peer listener failed to start: ${describe(directError)}`);
+                    }
+                }
             } catch (error) {
                 this.#peerEvents?.dispose();
                 this.#peerEvents = undefined;
@@ -7568,7 +7598,12 @@ export class PocketApp {
     peerClient(): PeerClient {
         this.#peerClient ??= new PeerClient({
             getService: () => this.peerService(),
-            transport: this.#peerTransport ?? createNodePeerTransport(),
+            transport:
+                this.#peerTransport ??
+                createNodePeerTransport({
+                    allowLoopbackPeerPin: this.#peerAllowLoopbackPeerPin,
+                    clock: { now: () => this.now() },
+                }),
             clock: { now: () => this.now() },
             hiddenValues: this.hidden,
             actionTimeoutMs: this.#peerClientTimeouts?.actionTimeoutMs,
@@ -7667,6 +7702,53 @@ export class PocketApp {
         };
     }
 
+    #toDirectDefaultEndpoint(active: ActiveDirectListenerEndpoint): DefaultPeerEndpoint {
+        return Object.freeze({
+            url: active.url,
+            source: "direct-tailnet",
+            transportMode: "tailnet-pin",
+            accessMode: "tailnet-direct",
+            accessLabel: "Tailscale direct (peer-pinned TLS)",
+            tlsTerminatingTunnel: null,
+        });
+    }
+
+    /** Currently active direct tailnet TLS 1.3 peer endpoint, or `null` when Peers is off or unbound. */
+    activePeerDirectEndpoint(): ActiveDirectListenerEndpoint | null {
+        const active = this.peerService();
+
+        if (active === undefined || active.storageFaulted) {
+            return null;
+        }
+
+        return this.#peerDirectListener.activeEndpoint();
+    }
+
+    /** Lazily start and return the dedicated direct tailnet TLS 1.3 peer endpoint, or `null`. */
+    async ensurePeerDirectEndpoint(): Promise<ActiveDirectListenerEndpoint | null> {
+        const active = this.peerService();
+
+        if (active === undefined || active.storageFaulted) {
+            return null;
+        }
+
+        const expectedId = active.publicIdentity().id;
+        const started = await this.#peerDirectListener.ensureStarted(active.localIdentity());
+        const current = this.peerService();
+
+        if (
+            current === undefined ||
+            current.storageFaulted ||
+            current.publicIdentity().id !== expectedId
+        ) {
+            await this.#peerDirectListener.stop();
+
+            return null;
+        }
+
+        return started;
+    }
+
     /** Owner-only safe local pairing defaults for this server (never sent over `/peer/v1/*`). */
     peerPairingDefaults(): {
         readonly machineName: string;
@@ -7688,13 +7770,29 @@ export class PocketApp {
                 : null;
         const cached = this.#peerExternalServeDiscovery.peek(expectedFingerprint);
 
-        return this.#buildPeerPairingDefaults(cached);
+        if (cached !== null) {
+            return this.#buildPeerPairingDefaults(cached);
+        }
+
+        const direct =
+            active !== undefined && !active.storageFaulted
+                ? this.#peerDirectListener.activeEndpoint()
+                : null;
+
+        return this.#buildPeerPairingDefaults(
+            direct === null ? null : this.#toDirectDefaultEndpoint(direct),
+        );
+    }
+
+    /** Synchronous alias for `peerPairingDefaults()`. */
+    peekPeerPairingDefaults(): ReturnType<PocketApp["peerPairingDefaults"]> {
+        return this.peerPairingDefaults();
     }
 
     /**
-     * Owner-only safe local pairing defaults, passively discovering and verifying an externally
-     * configured Tailscale Serve HTTPS endpoint when no configured HTTPS reach URL exists and
-     * Peers is owner-enabled.
+     * Owner-only safe local pairing defaults, with priority:
+     * configured HTTPS > verified external Tailscale Serve > dedicated direct-tailnet TLS 1.3
+     * listener (lazily started only when neither configured nor discovered HTTPS exists) > null.
      */
     async resolvePeerPairingDefaults(
         options: { readonly forceRefresh?: boolean; readonly signal?: AbortSignal } = {},
@@ -7744,7 +7842,56 @@ export class PocketApp {
             !activeNow.storageFaulted &&
             activeNow.publicIdentity().fingerprint === expectedIdentity.fingerprint;
 
-        return this.#buildPeerPairingDefaults(stillMatches ? discovered : null);
+        if (!stillMatches) {
+            return this.#buildPeerPairingDefaults(null);
+        }
+
+        if (discovered !== null) {
+            return this.#buildPeerPairingDefaults(discovered);
+        }
+
+        if (options.signal?.aborted) {
+            throw new PeerProtocolError(
+                "TRANSPORT_ABORTED",
+                503,
+                "Pairing defaults lookup was cancelled.",
+            );
+        }
+
+        const hadPersistedDirect = this.#peerDirectListener.hasPersistedState(expectedIdentity.id);
+        let direct: ActiveDirectListenerEndpoint | null = null;
+
+        try {
+            direct = await this.ensurePeerDirectEndpoint();
+        } catch (directError) {
+            this.#log(`Direct peer listener failed to start: ${describe(directError)}`);
+        }
+
+        const configuredAfterDirect = resolveDefaultPeerEndpoint(this.access);
+
+        if (configuredAfterDirect !== null) {
+            if (!hadPersistedDirect) {
+                await this.#peerDirectListener.stop();
+            }
+
+            return this.#buildPeerPairingDefaults(configuredAfterDirect);
+        }
+
+        const activeAfterDirect = this.peerService();
+        const stillMatchesAfterDirect =
+            activeAfterDirect !== undefined &&
+            !activeAfterDirect.storageFaulted &&
+            activeAfterDirect.publicIdentity().fingerprint === expectedIdentity.fingerprint;
+
+        if (!stillMatchesAfterDirect) {
+            await this.#peerDirectListener.stop();
+
+            return this.#buildPeerPairingDefaults(null);
+        }
+
+        return this.#buildPeerPairingDefaults(
+            direct !== null ? this.#toDirectDefaultEndpoint(direct) : null,
+        );
     }
 
     /** Active P1 peer event feed when Peers is enabled, or `undefined` when off. */
@@ -8393,6 +8540,15 @@ export class PocketApp {
         this.#peersStartupError = undefined;
         this.#peerExternalServeDiscovery.invalidate();
         this.#pinPeerFolderBindingsIfPossible();
+
+        if (this.#peerDirectListener.hasPersistedState(identity.id)) {
+            void this.ensurePeerDirectEndpoint().catch((error) => {
+                if (!this.isClosingError(error)) {
+                    this.#log(`Direct peer listener failed to restart: ${describe(error)}`);
+                }
+            });
+        }
+
         void this.#refreshClients((user) => user.role === "owner");
         this.refreshPeerWorkerViews(true);
 
@@ -8761,6 +8917,7 @@ export class PocketApp {
             this.#disposePeerReports();
             this.#peerClient?.clearCaches();
             this.#peerExternalServeDiscovery.invalidate();
+            this.#stopPeerDirectListener();
             this.peerAgentRead.clear();
             this.#peers?.disable();
             void this.#refreshClients((user) => user.role === "owner");
@@ -8864,7 +9021,24 @@ export class PocketApp {
         }
     }
 
+    #stopPeerDirectListener(): void {
+        const op = this.#peerDirectListener.stop().catch((error) => {
+            if (!this.isClosingError(error)) {
+                this.#log(`Direct peer listener stop failed: ${describe(error)}`);
+            }
+        });
+
+        this.#peerLifecycleOps.add(op);
+        void op.finally(() => {
+            this.#peerLifecycleOps.delete(op);
+        });
+    }
+
     #onPeerLifecycleEvent(event: PeerLifecycleEvent): void {
+        if (event.kind === "service.disabled" || event.kind === "service.faulted") {
+            this.#stopPeerDirectListener();
+        }
+
         if (this.#closing !== undefined || this.#closingStarted || this.harness === undefined) {
             return;
         }
@@ -9007,7 +9181,12 @@ export class PocketApp {
         this.#peerReportSender = new PeerReportSender({
             dataDir: this.dataDir,
             service,
-            transport: this.#peerTransport ?? createNodePeerTransport(),
+            transport:
+                this.#peerTransport ??
+                createNodePeerTransport({
+                    allowLoopbackPeerPin: this.#peerAllowLoopbackPeerPin,
+                    clock: { now: () => this.now() },
+                }),
             source: createAppReportSourceAdapter(this),
             clock: { now: () => this.now() },
             timers: this.#peerTimers,
@@ -9039,6 +9218,7 @@ export class PocketApp {
                 dataDir: this.dataDir,
                 displayName,
                 clock: { now: () => this.now() },
+                allowLoopbackPeerPin: this.#peerAllowLoopbackPeerPin,
                 ...(this.#peerTimers === undefined ? {} : { timers: this.#peerTimers }),
                 hiddenValues: this.hidden,
                 defaultModels: () => this.config.subagentModels,
@@ -9111,6 +9291,7 @@ export class PocketApp {
             this.#disposePeerReports();
             this.#peerClient?.clearCaches();
             this.#peerExternalServeDiscovery.invalidate();
+            await this.#peerDirectListener.stop();
             this.peerAgentRead.clear();
             this.#peers?.dispose();
 

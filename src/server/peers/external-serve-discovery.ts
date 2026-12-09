@@ -28,7 +28,16 @@ import { request as httpsRequest } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import { type NetworkInterfaceInfo, networkInterfaces as osNetworkInterfaces } from "node:os";
 import { parseUntrustedDescriptor, pinPeerDescriptor } from "./descriptor.ts";
-import { assertNoForbiddenPeerHeaders, normalizePeerEndpoint } from "./endpoint.ts";
+import {
+    assertNoForbiddenPeerHeaders,
+    canonicalizeIpAddress,
+    isTailscaleOverlayIpv4,
+    isTailscaleOverlayIpv6,
+    matchesConnectedAddress,
+    normalizePeerEndpoint,
+    TAILSCALE_DNS_IPV4,
+    TAILSCALE_DNS_IPV6,
+} from "./endpoint.ts";
 import {
     BoundedOsLookupGate,
     EXTERNAL_SERVE_FORCE_REFRESH_MIN_INTERVAL_MS,
@@ -50,12 +59,15 @@ import type { DefaultPeerEndpoint } from "./pairing-defaults.ts";
 
 export {
     BoundedOsLookupGate,
+    canonicalizeIpAddress,
     EXTERNAL_SERVE_FORCE_REFRESH_MIN_INTERVAL_MS,
     EXTERNAL_SERVE_MAX_PENDING_OS_LOOKUPS,
+    isTailscaleOverlayIpv4,
+    isTailscaleOverlayIpv6,
+    TAILSCALE_DNS_IPV4,
+    TAILSCALE_DNS_IPV6,
 };
 
-export const TAILSCALE_DNS_IPV4 = "100.100.100.100";
-export const TAILSCALE_DNS_IPV6 = "fd7a:115c:a1e0::53";
 export const EXTERNAL_SERVE_MAX_OVERLAY_ADDRESSES = 4;
 export const EXTERNAL_SERVE_MAX_CANDIDATES = 4;
 export const EXTERNAL_SERVE_MAX_PROBES = 4;
@@ -71,8 +83,6 @@ export const EXTERNAL_SERVE_MAX_PROBE_PROOF_TTL_MS = 2_000;
 
 const PRIORITY_INTERFACE_RE = /^(tailscale|utun|tun)/i;
 const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const IPV4_OCTET_RE = /^(?:0|[1-9]\d{0,2})$/;
-const IPV6_HEXTET_RE = /^[0-9a-f]{1,4}$/;
 const MAX_DNS_NAME_LENGTH = 253;
 const MAX_PTR_INSPECT_CAP = 8;
 const DESCRIPTOR_PATH = "/peer/v1/descriptor";
@@ -404,252 +414,6 @@ function normalizeNonNegativeInt(value: number | undefined, fallback: number): n
     }
 
     return Math.max(0, Math.floor(value));
-}
-
-function parseIpv4Octets(address: string): readonly [number, number, number, number] | null {
-    if (isIP(address) !== 4) {
-        return null;
-    }
-
-    const parts = address.split(".");
-
-    if (parts.length !== 4) {
-        return null;
-    }
-
-    const octets: number[] = [];
-
-    for (const part of parts) {
-        if (!IPV4_OCTET_RE.test(part)) {
-            return null;
-        }
-
-        const value = Number(part);
-
-        if (!Number.isInteger(value) || value < 0 || value > 255) {
-            return null;
-        }
-
-        octets.push(value);
-    }
-
-    return [octets[0]!, octets[1]!, octets[2]!, octets[3]!];
-}
-
-function parseIpv6Side(side: string, allowEmbeddedIpv4: boolean): number[] | null {
-    if (side === "") {
-        return [];
-    }
-
-    const parts = side.split(":");
-    const groups: number[] = [];
-
-    for (let i = 0; i < parts.length; i += 1) {
-        const part = parts[i]!;
-
-        if (part.includes(".")) {
-            if (!allowEmbeddedIpv4 || i !== parts.length - 1) {
-                return null;
-            }
-
-            const octets = parseIpv4Octets(part);
-
-            if (octets === null) {
-                return null;
-            }
-
-            groups.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
-        } else {
-            if (!IPV6_HEXTET_RE.test(part)) {
-                return null;
-            }
-
-            groups.push(Number.parseInt(part, 16));
-        }
-    }
-
-    return groups;
-}
-
-function parseIpv6Hextets(address: string): readonly number[] | null {
-    if (isIP(address) !== 6 || address.includes("%")) {
-        return null;
-    }
-
-    const lower = address.toLowerCase();
-    const halves = lower.split("::");
-
-    if (halves.length > 2) {
-        return null;
-    }
-
-    if (halves.length === 1) {
-        const groups = parseIpv6Side(halves[0]!, true);
-
-        if (groups === null || groups.length !== 8) {
-            return null;
-        }
-
-        return groups;
-    }
-
-    const left = parseIpv6Side(halves[0]!, false);
-    const right = parseIpv6Side(halves[1]!, true);
-
-    if (left === null || right === null) {
-        return null;
-    }
-
-    const missing = 8 - (left.length + right.length);
-
-    if (missing < 1) {
-        return null;
-    }
-
-    return [...left, ...Array<number>(missing).fill(0), ...right];
-}
-
-function formatIpv6Hextets(hextets: readonly number[]): string {
-    return hextets.map((group) => group.toString(16).padStart(4, "0")).join(":");
-}
-
-const CANONICAL_TAILSCALE_DNS_IPV6 = formatIpv6Hextets(parseIpv6Hextets(TAILSCALE_DNS_IPV6)!);
-
-/**
- * True strictly for a Tailscale IPv4 overlay address inside `100.64.0.0/10`, excluding the
- * MagicDNS resolver address `100.100.100.100`.
- */
-export function isTailscaleOverlayIpv4(address: string): boolean {
-    if (typeof address !== "string") {
-        return false;
-    }
-
-    const octets = parseIpv4Octets(address);
-
-    if (octets === null) {
-        return false;
-    }
-
-    if (octets[0] !== 100 || octets[1] < 64 || octets[1] > 127) {
-        return false;
-    }
-
-    return `${octets[0]}.${octets[1]}.${octets[2]}.${octets[3]}` !== TAILSCALE_DNS_IPV4;
-}
-
-/**
- * True strictly for a Tailscale IPv6 overlay address inside `fd7a:115c:a1e0::/48` without a
- * zone identifier, excluding the MagicDNS resolver address `fd7a:115c:a1e0::53`.
- */
-export function isTailscaleOverlayIpv6(address: string): boolean {
-    if (typeof address !== "string") {
-        return false;
-    }
-
-    const hextets = parseIpv6Hextets(address);
-
-    if (hextets === null) {
-        return false;
-    }
-
-    if (hextets[0] !== 0xfd7a || hextets[1] !== 0x115c || hextets[2] !== 0xa1e0) {
-        return false;
-    }
-
-    return formatIpv6Hextets(hextets) !== CANONICAL_TAILSCALE_DNS_IPV6;
-}
-
-/**
- * Canonicalize an IPv4 or IPv6 literal for exact comparison: IPv4 as trimmed dotted-quad, and
- * IPv6 expanded to 8 lowercase 4-hex-digit groups (`xxxx:xxxx:...`). Returns `null` for non-IPs.
- */
-export function canonicalizeIpAddress(address: string): string | null {
-    if (typeof address !== "string") {
-        return null;
-    }
-
-    const trimmed = address.trim();
-    const version = isIP(trimmed);
-
-    if (version === 4) {
-        const octets = parseIpv4Octets(trimmed);
-
-        if (octets === null) {
-            return null;
-        }
-
-        return `${octets[0]}.${octets[1]}.${octets[2]}.${octets[3]}`;
-    }
-
-    if (version === 6) {
-        const hextets = parseIpv6Hextets(trimmed);
-
-        if (hextets === null) {
-            return null;
-        }
-
-        return formatIpv6Hextets(hextets);
-    }
-
-    return null;
-}
-
-function matchesConnectedAddress(
-    remoteAddress: string | undefined,
-    expectedAddress: string,
-    expectedFamily: 4 | 6,
-): boolean {
-    if (typeof remoteAddress !== "string") {
-        return false;
-    }
-
-    const canonicalExpected = canonicalizeIpAddress(expectedAddress);
-
-    if (canonicalExpected === null) {
-        return false;
-    }
-
-    const trimmedRemote = remoteAddress.trim();
-    const remoteVersion = isIP(trimmedRemote);
-
-    if (expectedFamily === 4) {
-        if (remoteVersion === 4) {
-            return canonicalizeIpAddress(trimmedRemote) === canonicalExpected;
-        }
-
-        if (remoteVersion === 6) {
-            const hextets = parseIpv6Hextets(trimmedRemote);
-
-            if (
-                hextets !== null &&
-                hextets[0] === 0 &&
-                hextets[1] === 0 &&
-                hextets[2] === 0 &&
-                hextets[3] === 0 &&
-                hextets[4] === 0 &&
-                hextets[5] === 0xffff
-            ) {
-                const high = hextets[6]!;
-                const low = hextets[7]!;
-                const mappedIpv4 = [
-                    (high >> 8) & 0xff,
-                    high & 0xff,
-                    (low >> 8) & 0xff,
-                    low & 0xff,
-                ].join(".");
-
-                return mappedIpv4 === canonicalExpected;
-            }
-        }
-
-        return false;
-    }
-
-    if (remoteVersion !== 6) {
-        return false;
-    }
-
-    return canonicalizeIpAddress(trimmedRemote) === canonicalExpected;
 }
 
 /**
@@ -1371,6 +1135,7 @@ async function discoverExternalTailscaleServeInternal(
                 return Object.freeze({
                     url: candidate.url,
                     source: "discovered",
+                    transportMode: "https",
                     accessMode: "tailscale-serve",
                     accessLabel: "Tailscale Serve",
                     tlsTerminatingTunnel: null,

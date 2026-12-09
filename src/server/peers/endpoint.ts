@@ -6,6 +6,7 @@
  * actual resolved/connected remote IP address is loopback (`127.0.0.0/8` or `::1`) before sending
  * any plain `http:` request.
  */
+import { isIP } from "node:net";
 import {
     FORBIDDEN_PEER_TEXT,
     MAX_PATH_LENGTH,
@@ -15,6 +16,15 @@ import {
     PEER_ROUTE_PREFIX,
     PeerProtocolError,
 } from "./limits.ts";
+
+export const TAILSCALE_DNS_IPV4 = "100.100.100.100";
+export const TAILSCALE_DNS_IPV6 = "fd7a:115c:a1e0::53";
+
+/** Transport mode for an outgoing peer endpoint (`https` = CA-verified, `tailnet-pin` = Ed25519-pinned TLS 1.3). */
+export type PeerEndpointTransport = "https" | "tailnet-pin";
+
+const IPV4_OCTET_RE = /^(?:0|[1-9]\d{0,2})$/;
+const IPV6_HEXTET_RE = /^[0-9a-f]{1,4}$/;
 
 /** Dotted-quad IPv4 loopback (`127.0.0.0/8`), matching WHATWG URL's normalized hostname. */
 const IPV4_LOOPBACK =
@@ -72,16 +82,30 @@ export interface NormalizedPeerEndpoint {
     readonly hostname: string;
     readonly port: string;
     readonly isLoopback: boolean;
+    readonly isTailscaleOverlayIp: boolean;
     readonly tlsTerminatingTunnel: string | undefined;
 }
+
+export type PeerTransportDowngradeSubject =
+    | {
+          readonly endpoint: Pick<NormalizedPeerEndpoint, "protocol">;
+          readonly transportMode: PeerEndpointTransport;
+      }
+    | (Pick<NormalizedPeerEndpoint, "protocol"> & {
+          readonly transportMode?: PeerEndpointTransport;
+      });
 
 export interface NormalizePeerEndpointOptions {
     /** Allow plain `http:` for loopback hosts (`localhost`, `127.0.0.0/8`, `[::1]`). Default: true (rule 37). */
     readonly allowLoopbackHttp?: boolean;
     /** Explicit opt-in for known TLS-terminating third-party tunnels such as Cloudflare quick tunnels (§H). */
     readonly allowTlsTerminatingTunnel?: boolean;
-    /** Prior endpoint for this link; if it was `https:`, downgrading to `http:` is rejected (rule 37). */
-    readonly previousEndpoint?: Pick<NormalizedPeerEndpoint, "protocol">;
+    /** Transport verification mode (`"https"` default, `"tailnet-pin"` for direct Tailscale overlay IP TLS 1.3). */
+    readonly transportMode?: PeerEndpointTransport;
+    /** Test-only opt-in allowing loopback IPs for `"tailnet-pin"` endpoints. Default: false. */
+    readonly allowLoopbackPeerPin?: boolean;
+    /** Prior endpoint/transport for this link; downgrading security rank is rejected (rule 37). */
+    readonly previousEndpoint?: PeerTransportDowngradeSubject;
 }
 
 export interface NormalizedPeerRoute {
@@ -155,16 +179,292 @@ export function detectTlsTerminatingTunnel(hostname: string): string | undefined
     return undefined;
 }
 
-/** Refuse downgrading a link from `https:` to `http:` (rule 37). */
+function parseIpv4Octets(address: string): readonly [number, number, number, number] | null {
+    if (isIP(address) !== 4) {
+        return null;
+    }
+
+    const parts = address.split(".");
+
+    if (parts.length !== 4) {
+        return null;
+    }
+
+    const octets: number[] = [];
+
+    for (const part of parts) {
+        if (!IPV4_OCTET_RE.test(part)) {
+            return null;
+        }
+
+        const value = Number(part);
+
+        if (!Number.isInteger(value) || value < 0 || value > 255) {
+            return null;
+        }
+
+        octets.push(value);
+    }
+
+    return [octets[0]!, octets[1]!, octets[2]!, octets[3]!];
+}
+
+function parseIpv6Side(side: string, allowEmbeddedIpv4: boolean): number[] | null {
+    if (side === "") {
+        return [];
+    }
+
+    const parts = side.split(":");
+    const groups: number[] = [];
+
+    for (let i = 0; i < parts.length; i += 1) {
+        const part = parts[i]!;
+
+        if (part.includes(".")) {
+            if (!allowEmbeddedIpv4 || i !== parts.length - 1) {
+                return null;
+            }
+
+            const octets = parseIpv4Octets(part);
+
+            if (octets === null) {
+                return null;
+            }
+
+            groups.push((octets[0] << 8) | octets[1], (octets[2] << 8) | octets[3]);
+        } else {
+            if (!IPV6_HEXTET_RE.test(part)) {
+                return null;
+            }
+
+            groups.push(Number.parseInt(part, 16));
+        }
+    }
+
+    return groups;
+}
+
+function parseIpv6Hextets(address: string): readonly number[] | null {
+    if (isIP(address) !== 6 || address.includes("%")) {
+        return null;
+    }
+
+    const lower = address.toLowerCase();
+    const halves = lower.split("::");
+
+    if (halves.length > 2) {
+        return null;
+    }
+
+    if (halves.length === 1) {
+        const groups = parseIpv6Side(halves[0]!, true);
+
+        if (groups === null || groups.length !== 8) {
+            return null;
+        }
+
+        return groups;
+    }
+
+    const left = parseIpv6Side(halves[0]!, false);
+    const right = parseIpv6Side(halves[1]!, true);
+
+    if (left === null || right === null) {
+        return null;
+    }
+
+    const missing = 8 - (left.length + right.length);
+
+    if (missing < 1) {
+        return null;
+    }
+
+    return [...left, ...Array<number>(missing).fill(0), ...right];
+}
+
+function formatIpv6Hextets(hextets: readonly number[]): string {
+    return hextets.map((group) => group.toString(16).padStart(4, "0")).join(":");
+}
+
+const CANONICAL_TAILSCALE_DNS_IPV6 = formatIpv6Hextets(parseIpv6Hextets(TAILSCALE_DNS_IPV6)!);
+
+function unbracketIp(host: string): string {
+    return host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+}
+
+/**
+ * True strictly for a Tailscale IPv4 overlay address inside `100.64.0.0/10`, excluding the
+ * MagicDNS resolver address `100.100.100.100`.
+ */
+export function isTailscaleOverlayIpv4(host: string): boolean {
+    if (typeof host !== "string") {
+        return false;
+    }
+
+    const octets = parseIpv4Octets(host);
+
+    if (octets === null) {
+        return false;
+    }
+
+    if (octets[0] !== 100 || octets[1] < 64 || octets[1] > 127) {
+        return false;
+    }
+
+    return `${octets[0]}.${octets[1]}.${octets[2]}.${octets[3]}` !== TAILSCALE_DNS_IPV4;
+}
+
+/**
+ * True strictly for a Tailscale IPv6 overlay address inside `fd7a:115c:a1e0::/48` without a
+ * zone identifier, excluding the MagicDNS resolver address `fd7a:115c:a1e0::53`.
+ * Accepts both bare and URL-bracketed IPv6 literals.
+ */
+export function isTailscaleOverlayIpv6(host: string): boolean {
+    if (typeof host !== "string") {
+        return false;
+    }
+
+    const bare = unbracketIp(host);
+    const hextets = parseIpv6Hextets(bare);
+
+    if (hextets === null) {
+        return false;
+    }
+
+    if (hextets[0] !== 0xfd7a || hextets[1] !== 0x115c || hextets[2] !== 0xa1e0) {
+        return false;
+    }
+
+    return formatIpv6Hextets(hextets) !== CANONICAL_TAILSCALE_DNS_IPV6;
+}
+
+/** True strictly for a Tailscale IPv4 or IPv6 overlay address (excluding MagicDNS resolvers). */
+export function isTailscaleOverlayIp(host: string): boolean {
+    return isTailscaleOverlayIpv4(host) || isTailscaleOverlayIpv6(host);
+}
+
+/**
+ * Canonicalize an IPv4 or IPv6 literal for exact comparison: IPv4 as trimmed dotted-quad, and
+ * IPv6 expanded to 8 lowercase 4-hex-digit groups (`xxxx:xxxx:...`). Returns `null` for non-IPs.
+ */
+export function canonicalizeIpAddress(address: string): string | null {
+    if (typeof address !== "string") {
+        return null;
+    }
+
+    const trimmed = unbracketIp(address.trim());
+    const version = isIP(trimmed);
+
+    if (version === 4) {
+        const octets = parseIpv4Octets(trimmed);
+
+        if (octets === null) {
+            return null;
+        }
+
+        return `${octets[0]}.${octets[1]}.${octets[2]}.${octets[3]}`;
+    }
+
+    if (version === 6) {
+        const hextets = parseIpv6Hextets(trimmed);
+
+        if (hextets === null) {
+            return null;
+        }
+
+        return formatIpv6Hextets(hextets);
+    }
+
+    return null;
+}
+
+/**
+ * Verify that an actual connected socket `remoteAddress` matches the expected IP and family,
+ * tolerating Node's IPv4-mapped IPv6 representation (`::ffff:a.b.c.d`) only when `expectedFamily === 4`.
+ */
+export function matchesConnectedAddress(
+    remoteAddress: string | undefined,
+    expectedAddress: string,
+    expectedFamily: 4 | 6,
+): boolean {
+    if (typeof remoteAddress !== "string") {
+        return false;
+    }
+
+    const canonicalExpected = canonicalizeIpAddress(expectedAddress);
+
+    if (canonicalExpected === null) {
+        return false;
+    }
+
+    const trimmedRemote = remoteAddress.trim();
+    const remoteVersion = isIP(trimmedRemote);
+
+    if (expectedFamily === 4) {
+        if (remoteVersion === 4) {
+            return canonicalizeIpAddress(trimmedRemote) === canonicalExpected;
+        }
+
+        if (remoteVersion === 6) {
+            const hextets = parseIpv6Hextets(trimmedRemote);
+
+            if (
+                hextets !== null &&
+                hextets[0] === 0 &&
+                hextets[1] === 0 &&
+                hextets[2] === 0 &&
+                hextets[3] === 0 &&
+                hextets[4] === 0 &&
+                hextets[5] === 0xffff
+            ) {
+                const high = hextets[6]!;
+                const low = hextets[7]!;
+                const mappedIpv4 = [
+                    (high >> 8) & 0xff,
+                    high & 0xff,
+                    (low >> 8) & 0xff,
+                    low & 0xff,
+                ].join(".");
+
+                return mappedIpv4 === canonicalExpected;
+            }
+        }
+
+        return false;
+    }
+
+    if (remoteVersion !== 6) {
+        return false;
+    }
+
+    return canonicalizeIpAddress(trimmedRemote) === canonicalExpected;
+}
+
+function transportSecurityRank(subject: PeerTransportDowngradeSubject): 1 | 2 | 3 {
+    const protocol = "endpoint" in subject ? subject.endpoint.protocol : subject.protocol;
+    const transportMode: PeerEndpointTransport =
+        "endpoint" in subject ? subject.transportMode : (subject.transportMode ?? "https");
+
+    if (protocol === "http:") {
+        return 1;
+    }
+
+    return transportMode === "tailnet-pin" ? 2 : 3;
+}
+
+/**
+ * Refuse downgrading a peer link's transport security rank (rule 37):
+ * `https` (CA-verified) = 3, `tailnet-pin` (Ed25519-pinned TLS 1.3) = 2, `http:` (loopback) = 1.
+ */
 export function assertNoTransportDowngrade(
-    previous: Pick<NormalizedPeerEndpoint, "protocol">,
-    next: Pick<NormalizedPeerEndpoint, "protocol">,
+    previous: PeerTransportDowngradeSubject,
+    next: PeerTransportDowngradeSubject,
 ): void {
-    if (previous.protocol === "https:" && next.protocol === "http:") {
+    if (transportSecurityRank(next) < transportSecurityRank(previous)) {
         throw new PeerProtocolError(
             "DOWNGRADE_FORBIDDEN",
             400,
-            "Cannot downgrade an https peer link to http.",
+            "Cannot downgrade peer link transport security.",
         );
     }
 }
@@ -268,24 +568,66 @@ export function normalizePeerEndpoint(
     const host = parsed.port === "" ? hostname : `${hostname}:${parsed.port}`;
     const origin = `${parsed.protocol}//${host}`;
     const loopback = isLoopbackHostname(hostname);
+    const tailscaleOverlayIp = isTailscaleOverlayIp(hostname);
     const allowLoopbackHttp = options.allowLoopbackHttp ?? true;
+    const transportMode: PeerEndpointTransport = options.transportMode ?? "https";
 
-    if (parsed.protocol === "http:" && (!loopback || !allowLoopbackHttp)) {
-        throw new PeerProtocolError(
-            "HTTP_FORBIDDEN",
-            400,
-            "Plain http:// peer endpoints are forbidden outside loopback.",
-        );
+    if (transportMode !== "https" && transportMode !== "tailnet-pin") {
+        throw new PeerProtocolError("INVALID_ENDPOINT", 400, "Unsupported peer transport mode.");
     }
 
     const tunnel = detectTlsTerminatingTunnel(hostname);
 
-    if (tunnel !== undefined && options.allowTlsTerminatingTunnel !== true) {
-        throw new PeerProtocolError(
-            "TLS_TUNNEL_OPT_IN_REQUIRED",
-            400,
-            `${tunnel} endpoints terminate TLS at a third party and require explicit opt-in.`,
-        );
+    if (transportMode === "tailnet-pin") {
+        if (parsed.protocol !== "https:") {
+            throw new PeerProtocolError(
+                "INVALID_ENDPOINT",
+                400,
+                "Direct tailnet-pin endpoints must use https://.",
+            );
+        }
+
+        if (parsed.port === "") {
+            throw new PeerProtocolError(
+                "INVALID_ENDPOINT",
+                400,
+                "Direct tailnet-pin endpoints must specify an explicit port.",
+            );
+        }
+
+        if (tunnel !== undefined) {
+            throw new PeerProtocolError(
+                "INVALID_ENDPOINT",
+                400,
+                "Direct tailnet-pin endpoints cannot use a TLS-terminating tunnel.",
+            );
+        }
+
+        const allowLoopbackPin = loopback && options.allowLoopbackPeerPin === true;
+
+        if (!tailscaleOverlayIp && !allowLoopbackPin) {
+            throw new PeerProtocolError(
+                "INVALID_ENDPOINT",
+                400,
+                "Direct tailnet-pin endpoints must target a Tailscale overlay IP address.",
+            );
+        }
+    } else {
+        if (parsed.protocol === "http:" && (!loopback || !allowLoopbackHttp)) {
+            throw new PeerProtocolError(
+                "HTTP_FORBIDDEN",
+                400,
+                "Plain http:// peer endpoints are forbidden outside loopback.",
+            );
+        }
+
+        if (tunnel !== undefined && options.allowTlsTerminatingTunnel !== true) {
+            throw new PeerProtocolError(
+                "TLS_TUNNEL_OPT_IN_REQUIRED",
+                400,
+                `${tunnel} endpoints terminate TLS at a third party and require explicit opt-in.`,
+            );
+        }
     }
 
     const normalized: NormalizedPeerEndpoint = {
@@ -296,11 +638,15 @@ export function normalizePeerEndpoint(
         hostname,
         port: parsed.port,
         isLoopback: loopback,
+        isTailscaleOverlayIp: tailscaleOverlayIp,
         tlsTerminatingTunnel: tunnel,
     };
 
     if (options.previousEndpoint !== undefined) {
-        assertNoTransportDowngrade(options.previousEndpoint, normalized);
+        assertNoTransportDowngrade(options.previousEndpoint, {
+            endpoint: normalized,
+            transportMode,
+        });
     }
 
     return normalized;

@@ -9,7 +9,9 @@
 import { HttpError } from "../errors.ts";
 import {
     ceilingFromPreset,
+    normalizePeerEndpoint,
     parseFingerprint,
+    type PeerEndpointTransport,
     type PeerPreset,
     PeerProtocolError,
     PeerTransferSourceError,
@@ -23,7 +25,7 @@ import { peerRelayRoutes } from "./peer-relay-routes.ts";
 const HEX_32_RE = /^[a-f0-9]{32}$/;
 const PRESETS = new Set<string>(["watch", "orchestrate", "drive"]);
 const OUTGOING_PAIR_KEYS = new Set(["pairingString", "allowTlsTerminatingTunnel", "agentsEnabled"]);
-const OUTGOING_ENDPOINT_KEYS = new Set(["endpoint", "allowTlsTerminatingTunnel"]);
+const OUTGOING_ENDPOINT_KEYS = new Set(["endpoint", "allowTlsTerminatingTunnel", "transportMode"]);
 const OUTGOING_AGENTS_KEYS = new Set(["agentsEnabled"]);
 const OUTGOING_REPORTS_KEYS = new Set(["enabled"]);
 const INCOMING_REVOKE_KEYS = new Set(["stopPeerOriginRuns"]);
@@ -291,6 +293,7 @@ export async function peerManagementRoutes(
             await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
                 const body = (await readJson(request)) as {
                     endpoint?: unknown;
+                    transportMode?: unknown;
                     preset?: unknown;
                     ceiling?: unknown;
                     overrides?: unknown;
@@ -301,6 +304,17 @@ export async function peerManagementRoutes(
                 };
 
                 ownerScope.assertLiveOwner();
+
+                if (
+                    body.transportMode !== undefined &&
+                    body.transportMode !== "https" &&
+                    body.transportMode !== "tailnet-pin"
+                ) {
+                    throw new HttpError(400, "transportMode must be 'https' or 'tailnet-pin'.");
+                }
+
+                const transportMode: PeerEndpointTransport =
+                    (body.transportMode as PeerEndpointTransport | undefined) ?? "https";
 
                 const folderBindings =
                     body.folderBindings === undefined
@@ -368,8 +382,48 @@ export async function peerManagementRoutes(
 
                 ownerScope.assertLiveOwner();
 
+                let offerEndpoint: unknown = body.endpoint;
+
+                if (transportMode === "tailnet-pin") {
+                    const directEndpoint = await app.ensurePeerDirectEndpoint();
+
+                    ownerScope.assertLiveOwner();
+
+                    if (directEndpoint === null) {
+                        throw new PeerProtocolError(
+                            "INVALID_ENDPOINT",
+                            503,
+                            "Direct tailnet peer listener is unavailable on this machine.",
+                        );
+                    }
+
+                    if (
+                        body.endpoint !== undefined &&
+                        body.endpoint !== null &&
+                        body.endpoint !== ""
+                    ) {
+                        const normalizedRequested = normalizePeerEndpoint(body.endpoint, {
+                            transportMode: "tailnet-pin",
+                            allowLoopbackHttp: false,
+                            allowLoopbackPeerPin: service.allowLoopbackPeerPin,
+                            allowTlsTerminatingTunnel: false,
+                        });
+
+                        if (normalizedRequested.url !== directEndpoint.url) {
+                            throw new PeerProtocolError(
+                                "INVALID_ENDPOINT",
+                                400,
+                                "Direct tailnet-pin offer endpoint must match this server's active direct listener.",
+                            );
+                        }
+                    }
+
+                    offerEndpoint = directEndpoint.url;
+                }
+
                 const offer = service.createPairingOffer({
-                    endpoint: body.endpoint,
+                    endpoint: offerEndpoint,
+                    transportMode,
                     endpointOptions: {
                         ...(typeof body.allowTlsTerminatingTunnel === "boolean"
                             ? { allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel }
@@ -766,11 +820,22 @@ export async function peerManagementRoutes(
                     throw new HttpError(400, "allowTlsTerminatingTunnel must be a boolean.");
                 }
 
+                if (
+                    body.transportMode !== undefined &&
+                    body.transportMode !== "https" &&
+                    body.transportMode !== "tailnet-pin"
+                ) {
+                    throw new HttpError(400, "transportMode must be 'https' or 'tailnet-pin'.");
+                }
+
                 ownerScope.assertLiveOwner();
 
                 const review = service.reviewOutgoingEndpoint(linkId, body.endpoint, {
                     ...(typeof body.allowTlsTerminatingTunnel === "boolean"
                         ? { allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel }
+                        : {}),
+                    ...(body.transportMode !== undefined
+                        ? { transportMode: body.transportMode as PeerEndpointTransport }
                         : {}),
                 });
 
@@ -807,11 +872,22 @@ export async function peerManagementRoutes(
                     throw new HttpError(400, "allowTlsTerminatingTunnel must be a boolean.");
                 }
 
+                if (
+                    body.transportMode !== undefined &&
+                    body.transportMode !== "https" &&
+                    body.transportMode !== "tailnet-pin"
+                ) {
+                    throw new HttpError(400, "transportMode must be 'https' or 'tailnet-pin'.");
+                }
+
                 ownerScope.assertLiveOwner();
 
                 const updated = service.updateOutgoingEndpoint(linkId, body.endpoint, {
                     ...(typeof body.allowTlsTerminatingTunnel === "boolean"
                         ? { allowTlsTerminatingTunnel: body.allowTlsTerminatingTunnel }
+                        : {}),
+                    ...(body.transportMode !== undefined
+                        ? { transportMode: body.transportMode as PeerEndpointTransport }
                         : {}),
                 });
 

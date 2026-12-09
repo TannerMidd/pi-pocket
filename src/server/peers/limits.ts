@@ -36,6 +36,9 @@ export const PEER_REPORTS_CONFIG_FILE = "reports-config.json";
 /** Persisted A-side received report inbox & dedup store inside `PEER_STORAGE_DIR` (0600). */
 export const PEER_REPORTS_INBOX_FILE = "reports-inbox.json";
 
+/** Persisted dedicated direct tailnet peer listener state inside `PEER_STORAGE_DIR` (0600). */
+export const PEER_DIRECT_LISTENER_FILE = "direct-listener.json";
+
 /** Core route prefix for peer-to-peer calls (§E). */
 export const PEER_ROUTE_PREFIX = "/peer/v1/";
 

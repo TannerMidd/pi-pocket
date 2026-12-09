@@ -36,6 +36,7 @@ import {
     type NormalizedPeerEndpoint,
     normalizePeerEndpoint,
     type NormalizePeerEndpointOptions,
+    type PeerEndpointTransport,
     type PeerHeaderMap,
 } from "./endpoint.ts";
 import {
@@ -85,7 +86,7 @@ import { generatePeerNonce, validateNonce } from "./wire.ts";
 
 const INSPECT_CUSTOM = Symbol.for("nodejs.util.inspect.custom");
 
-const PAIRING_STRING_KEYS = new Set(["v", "u", "fp", "o", "s"]);
+const PAIRING_STRING_KEYS = new Set(["v", "u", "fp", "o", "s", "t"]);
 const PAIR_REQUEST_KEYS = new Set([
     "protocolVersion",
     "offerId",
@@ -245,16 +246,19 @@ export class ParsedPairingString {
     readonly endpoint: NormalizedPeerEndpoint;
     readonly fingerprint: PeerFingerprint;
     readonly offerId: string;
+    readonly transportMode: PeerEndpointTransport;
 
     constructor(
         endpoint: NormalizedPeerEndpoint,
         fingerprint: PeerFingerprint,
         offerId: string,
         secret: Buffer,
+        transportMode: PeerEndpointTransport = "https",
     ) {
         this.endpoint = endpoint;
         this.fingerprint = fingerprint;
         this.offerId = offerId;
+        this.transportMode = transportMode;
         PAIRING_SECRETS.set(this, Buffer.from(secret));
         Object.freeze(this);
     }
@@ -273,11 +277,13 @@ export class ParsedPairingString {
         readonly endpoint: string;
         readonly fingerprint: PeerFingerprint;
         readonly offerId: string;
+        readonly transportMode: PeerEndpointTransport;
     } {
         return {
             endpoint: this.endpoint.url,
             fingerprint: this.fingerprint,
             offerId: this.offerId,
+            transportMode: this.transportMode,
         };
     }
 
@@ -333,7 +339,24 @@ export function parsePairingString(
         throw new PeerProtocolError("INVALID_INPUT", 400, "Unsupported pairing payload version.");
     }
 
-    const endpoint = normalizePeerEndpoint(parsed.u, endpointOptions);
+    let transportMode: PeerEndpointTransport = "https";
+
+    if (parsed.t !== undefined) {
+        if (parsed.t !== "tailnet-pin") {
+            throw new PeerProtocolError(
+                "INVALID_INPUT",
+                400,
+                "Unsupported pairing transport mode.",
+            );
+        }
+
+        transportMode = "tailnet-pin";
+    }
+
+    const endpoint = normalizePeerEndpoint(parsed.u, {
+        ...endpointOptions,
+        transportMode,
+    });
     const fingerprint = parseFingerprint(parsed.fp, "Pairing fingerprint");
 
     if (!isLowerHex32(parsed.o)) {
@@ -346,7 +369,7 @@ export function parsePairingString(
     });
 
     try {
-        return new ParsedPairingString(endpoint, fingerprint, parsed.o, secret);
+        return new ParsedPairingString(endpoint, fingerprint, parsed.o, secret, transportMode);
     } finally {
         secret.fill(0);
     }
@@ -390,6 +413,7 @@ export interface VerifiedPairingResult {
     readonly fingerprint: PeerFingerprint;
     readonly peerName: string;
     readonly endpoint: NormalizedPeerEndpoint;
+    readonly transportMode: PeerEndpointTransport;
     readonly ceiling: PeerCeiling;
     readonly pairedAt: number;
     readonly status: "awaiting_peer_owner_confirmation";
@@ -404,6 +428,7 @@ export class ClientPairExchange {
     readonly targetPublicKey: string;
     readonly targetFingerprint: PeerFingerprint;
     readonly endpoint: NormalizedPeerEndpoint;
+    readonly transportMode: PeerEndpointTransport;
     readonly nonceA: string;
     #secret: Buffer | null;
     #consumed = false;
@@ -416,6 +441,7 @@ export class ClientPairExchange {
         readonly targetPublicKey: string;
         readonly targetFingerprint: PeerFingerprint;
         readonly endpoint: NormalizedPeerEndpoint;
+        readonly transportMode?: PeerEndpointTransport;
         readonly nonceA: string;
         readonly secret: Buffer;
     }) {
@@ -426,6 +452,7 @@ export class ClientPairExchange {
         this.targetPublicKey = input.targetPublicKey;
         this.targetFingerprint = input.targetFingerprint;
         this.endpoint = input.endpoint;
+        this.transportMode = input.transportMode ?? "https";
         this.nonceA = input.nonceA;
         this.#secret = Buffer.from(input.secret);
     }
@@ -603,6 +630,7 @@ export class ClientPairExchange {
                 fingerprint: targetIdentity.fingerprint,
                 peerName: targetName,
                 endpoint: this.endpoint,
+                transportMode: this.transportMode,
                 ceiling,
                 pairedAt: nowMs,
                 status: "awaiting_peer_owner_confirmation",
@@ -735,6 +763,7 @@ export function createPairRequest(input: CreatePairRequestInput): {
         targetPublicKey: pinnedB.publicKey,
         targetFingerprint: pinnedB.fingerprint,
         endpoint: input.parsedPairing.endpoint,
+        transportMode: input.parsedPairing.transportMode,
         nonceA,
         secret,
     });
@@ -748,6 +777,7 @@ export type PairingOfferState = "open" | "used" | "invalidated" | "expired";
 export interface PairingOfferSummary {
     readonly offerId: string;
     readonly endpoint: string;
+    readonly transportMode: PeerEndpointTransport;
     readonly fingerprint: PeerFingerprint;
     readonly ceiling: PeerCeiling;
     /** B-only pinned canonical local folder bindings (never sent in pairing string or wire reply). */
@@ -813,6 +843,7 @@ export interface ConfirmedIncomingLink {
 interface InternalOffer {
     readonly offerId: string;
     readonly endpoint: NormalizedPeerEndpoint;
+    readonly transportMode: PeerEndpointTransport;
     readonly ceiling: PeerCeiling;
     readonly folderBindings?: Readonly<Record<string, string>>;
     readonly worktreeRepoRoots?: Readonly<Record<string, string>>;
@@ -834,6 +865,7 @@ export interface PairingAuthorityOptions {
 
 export interface CreateOfferInput {
     readonly endpoint: unknown;
+    readonly transportMode?: PeerEndpointTransport;
     readonly endpointOptions?: NormalizePeerEndpointOptions;
     readonly ceiling: unknown;
     /** Optional B-only canonical local folder bindings pinned to this offer (never sent on wire). */
@@ -841,6 +873,16 @@ export interface CreateOfferInput {
     /** Optional B-only pinned canonical local git repository roots eligible for worktree starts (never sent on wire). */
     readonly worktreeRepoRoots?: Readonly<Record<string, string>>;
     readonly ttlMs?: number;
+}
+
+export type CreatePairingOfferInput = CreateOfferInput;
+
+export interface PairingOfferResult {
+    readonly offerId: string;
+    readonly pairingString: string;
+    readonly expiresAt: number;
+    readonly transportMode: PeerEndpointTransport;
+    readonly summary: PairingOfferSummary;
 }
 
 /**
@@ -893,12 +935,7 @@ export class PairingAuthority {
     }
 
     /** Create a short-lived one-time pairing offer in memory only. */
-    createOffer(input: CreateOfferInput): {
-        readonly offerId: string;
-        readonly pairingString: string;
-        readonly expiresAt: number;
-        readonly summary: PairingOfferSummary;
-    } {
+    createOffer(input: CreateOfferInput): PairingOfferResult {
         const now = assertSafeNonNegativeInt(this.#clock.now(), "Timestamp");
 
         this.#prune(now);
@@ -919,7 +956,51 @@ export class PairingAuthority {
             );
         }
 
-        const endpoint = normalizePeerEndpoint(input.endpoint, input.endpointOptions);
+        const explicitTransport = input.transportMode;
+        const optionTransport = input.endpointOptions?.transportMode;
+
+        if (
+            explicitTransport !== undefined &&
+            explicitTransport !== "https" &&
+            explicitTransport !== "tailnet-pin"
+        ) {
+            throw new PeerProtocolError(
+                "INVALID_INPUT",
+                400,
+                "Unsupported pairing transport mode.",
+            );
+        }
+
+        if (
+            optionTransport !== undefined &&
+            optionTransport !== "https" &&
+            optionTransport !== "tailnet-pin"
+        ) {
+            throw new PeerProtocolError(
+                "INVALID_INPUT",
+                400,
+                "Unsupported pairing transport mode.",
+            );
+        }
+
+        if (
+            explicitTransport !== undefined &&
+            optionTransport !== undefined &&
+            explicitTransport !== optionTransport
+        ) {
+            throw new PeerProtocolError(
+                "INVALID_INPUT",
+                400,
+                "Conflicting pairing transport modes.",
+            );
+        }
+
+        const transportMode: PeerEndpointTransport =
+            explicitTransport ?? optionTransport ?? "https";
+        const endpoint = normalizePeerEndpoint(input.endpoint, {
+            ...input.endpointOptions,
+            transportMode,
+        });
         const ceiling = validatePeerCeiling(input.ceiling);
         const folderBindings =
             input.folderBindings === undefined
@@ -945,6 +1026,7 @@ export class PairingAuthority {
         const internal: InternalOffer = {
             offerId,
             endpoint,
+            transportMode,
             ceiling,
             ...(folderBindings === undefined ? {} : { folderBindings }),
             ...(worktreeRepoRoots === undefined ? {} : { worktreeRepoRoots }),
@@ -963,10 +1045,17 @@ export class PairingAuthority {
             fp: this.#identity.fingerprint,
             o: offerId,
             s: encodeBase64Url(secret),
+            ...(transportMode === "tailnet-pin" ? { t: "tailnet-pin" } : {}),
         });
         const pairingString = `${PAIRING_STRING_PREFIX}${encodeBase64Url(Buffer.from(pairingPayload, "utf8"))}`;
 
-        return { offerId, pairingString, expiresAt, summary: this.#summarizeOffer(internal) };
+        return {
+            offerId,
+            pairingString,
+            expiresAt,
+            transportMode,
+            summary: this.#summarizeOffer(internal),
+        };
     }
 
     /** List non-secret summaries of active open pairing offers. */
@@ -1468,6 +1557,7 @@ export class PairingAuthority {
         return Object.freeze({
             offerId: offer.offerId,
             endpoint: offer.endpoint.url,
+            transportMode: offer.transportMode,
             fingerprint: this.#identity.fingerprint,
             ceiling: offer.ceiling,
             ...(offer.folderBindings === undefined ? {} : { folderBindings: offer.folderBindings }),

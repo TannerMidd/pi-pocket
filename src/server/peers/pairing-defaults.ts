@@ -11,7 +11,7 @@
  */
 import { realpathSync } from "node:fs";
 import { basename, parse } from "node:path";
-import { normalizePeerEndpoint } from "./endpoint.ts";
+import { normalizePeerEndpoint, type PeerEndpointTransport } from "./endpoint.ts";
 import { resolveCanonicalPeerLocalDir, snapshotDefaultPeerModels } from "./fence.ts";
 import { FORBIDDEN_PEER_TEXT, MAX_DISPLAY_NAME_LENGTH, validatePeerDisplayName } from "./limits.ts";
 
@@ -36,7 +36,8 @@ export interface DefaultPeerModelPolicy {
 
 export interface DefaultPeerEndpoint {
     readonly url: string;
-    readonly source: "configured" | "discovered";
+    readonly source: "configured" | "discovered" | "direct-tailnet";
+    readonly transportMode: PeerEndpointTransport;
     readonly accessMode: string | null;
     readonly accessLabel: string | null;
     readonly tlsTerminatingTunnel: string | null;
@@ -203,6 +204,7 @@ export function resolveDefaultPeerEndpoint(
         return Object.freeze({
             url: normalized.url,
             source: "configured",
+            transportMode: "https",
             accessMode: typeof access.mode === "string" ? access.mode : null,
             accessLabel: typeof access.label === "string" ? access.label : null,
             tlsTerminatingTunnel: normalized.tlsTerminatingTunnel ?? null,

@@ -98,9 +98,9 @@ export function detectTunnelLabel(rawUrl) {
 }
 
 /**
- * Extract ONLY non-secret display fields (`endpoint`, `fingerprint`, `tunnelLabel`) from a pasted
- * one-time pairing string for owner comparison BEFORE submitting. Never retains or returns the
- * secret (`s`) field.
+ * Extract ONLY non-secret display fields (`endpoint`, `fingerprint`, `tunnelLabel`, `transportMode`)
+ * from a pasted one-time pairing string for owner comparison BEFORE submitting. Never retains or
+ * returns the secret (`s`) field.
  */
 export function previewPairingString(raw) {
     if (typeof raw !== "string") {
@@ -134,11 +134,16 @@ export function previewPairingString(raw) {
             return null;
         }
 
+        if (parsed.t !== undefined && parsed.t !== "tailnet-pin") {
+            return null;
+        }
+
+        const transportMode = parsed.t === "tailnet-pin" ? "tailnet-pin" : "https";
         const endpoint = parsed.u;
         const fingerprint = parsed.fp;
-        const tunnelLabel = detectTunnelLabel(endpoint);
+        const tunnelLabel = transportMode === "tailnet-pin" ? null : detectTunnelLabel(endpoint);
 
-        return { endpoint, fingerprint, tunnelLabel };
+        return { endpoint, fingerprint, tunnelLabel, transportMode };
     } catch {
         return null;
     }
@@ -295,15 +300,17 @@ export const peersApi = {
         }),
     setOutgoingAgents: (linkId, agentsEnabled) =>
         api(`peers/outgoing/${encodeURIComponent(linkId)}/agents`, { agentsEnabled }),
-    reviewEndpoint: (linkId, endpoint, allowTlsTerminatingTunnel = false) =>
+    reviewEndpoint: (linkId, endpoint, allowTlsTerminatingTunnel = false, transportMode) =>
         api(`peers/outgoing/${encodeURIComponent(linkId)}/endpoint/review`, {
             endpoint,
             allowTlsTerminatingTunnel,
+            ...(transportMode === undefined ? {} : { transportMode }),
         }),
-    updateEndpoint: (linkId, endpoint, allowTlsTerminatingTunnel = false) =>
+    updateEndpoint: (linkId, endpoint, allowTlsTerminatingTunnel = false, transportMode) =>
         api(`peers/outgoing/${encodeURIComponent(linkId)}/endpoint`, {
             endpoint,
             allowTlsTerminatingTunnel,
+            ...(transportMode === undefined ? {} : { transportMode }),
         }),
     probeOutgoing: (linkId, options) =>
         api(`peers/outgoing/${encodeURIComponent(linkId)}/probe`, {}, options),

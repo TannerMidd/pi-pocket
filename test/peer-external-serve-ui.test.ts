@@ -507,6 +507,7 @@ async function startNode(
         peerExternalServeDiscoveryOptions: options.peerExternalServeDiscoveryOptions ?? {
             networkInterfaces: () => ({}),
         },
+        peerDirectListenerOptions: { enabled: false },
     });
     const server = createHttpServer(
         createHandler({

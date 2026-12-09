@@ -60,6 +60,8 @@ async function startNode(
         configureModels: (models) => models.registerNativeProvider(model.provider),
         home,
         peerDisplayName: options.displayName,
+        peerExternalServeDiscoveryOptions: { networkInterfaces: () => ({}) },
+        peerDirectListenerOptions: { enabled: false },
     });
     const server = createServer(
         createHandler({

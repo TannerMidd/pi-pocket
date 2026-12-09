@@ -21,6 +21,8 @@ import {
     timingSafeEqual,
     verify as cryptoVerify,
 } from "node:crypto";
+import type { RequestListener } from "node:http";
+import { createServer as createHttpsServer, type Server as HttpsServer } from "node:https";
 import { linkSync, lstatSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
@@ -40,6 +42,7 @@ import {
     PeerProtocolError,
     SYSTEM_CLOCK,
 } from "./limits.ts";
+import { buildPeerSelfSignedCertPem, ED25519_SPKI_PREFIX } from "./peer-tls-cert.ts";
 import {
     ensureVerifiedPeerDir,
     errnoCode,
@@ -49,8 +52,8 @@ import {
     writeExclusivePrivateFd,
 } from "./storage-fs.ts";
 
-/** ASN.1 DER SubjectPublicKeyInfo header for a 32-byte Ed25519 public key (RFC 8410). */
-const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
+/** Module-private key lookup so `createPeerTlsServer` accesses private keys without exposing them. */
+const LOCAL_IDENTITY_PRIVATE_KEYS = new WeakMap<PeerIdentity, KeyObject>();
 
 const FINGERPRINT_PREFIX = "sha256:";
 const INSPECT_CUSTOM = Symbol.for("nodejs.util.inspect.custom");
@@ -290,6 +293,7 @@ class LocalPeerIdentity implements PeerIdentity {
         this.fingerprint = fingerprint;
         this.createdAt = createdAt;
         this.#privateKey = privateKey;
+        LOCAL_IDENTITY_PRIVATE_KEYS.set(this, privateKey);
         Object.freeze(this);
     }
 
@@ -521,6 +525,75 @@ export function createPeerIdentity(
     publishExclusiveIdentity(peerDir, filePath, payload);
 
     return identity;
+}
+
+export interface CreatePeerTlsServerOptions {
+    readonly headersTimeout?: number;
+    readonly requestTimeout?: number;
+    readonly keepAliveTimeout?: number;
+    readonly maxHeaderSize?: number;
+    readonly nowMs?: number;
+}
+
+/**
+ * Create a TLS 1.3 HTTPS server authenticated with a deterministic self-signed X.509 v3 Ed25519
+ * certificate derived from `identity`. Zero-fills the exported PKCS#8 PEM buffer immediately in
+ * `finally` so key bytes are never retained beyond server construction.
+ */
+export function createPeerTlsServer(
+    identity: PeerIdentity,
+    requestListener: RequestListener,
+    options: CreatePeerTlsServerOptions = {},
+): HttpsServer {
+    const privateKey = LOCAL_IDENTITY_PRIVATE_KEYS.get(identity);
+
+    if (privateKey === undefined) {
+        throw new PeerProtocolError(
+            "INVALID_KEY",
+            400,
+            "Peer identity is not a local signing identity.",
+        );
+    }
+
+    const { raw: publicKeyRaw } = parseEd25519PublicKey(identity.publicKey);
+    const certPem = buildPeerSelfSignedCertPem({
+        publicKeyRaw,
+        peerId: identity.id,
+        sign: (data) => cryptoSign(null, data, privateKey),
+        nowMs: options.nowMs,
+    });
+    const keyPem = privateKey.export({ format: "pem", type: "pkcs8" });
+    const keyBuf = Buffer.isBuffer(keyPem) ? keyPem : Buffer.from(keyPem, "utf8");
+
+    try {
+        const server = createHttpsServer(
+            {
+                key: keyBuf,
+                cert: certPem,
+                minVersion: "TLSv1.3",
+                ...(options.maxHeaderSize === undefined
+                    ? {}
+                    : { maxHeaderSize: options.maxHeaderSize }),
+            },
+            requestListener,
+        );
+
+        if (options.headersTimeout !== undefined) {
+            server.headersTimeout = options.headersTimeout;
+        }
+
+        if (options.requestTimeout !== undefined) {
+            server.requestTimeout = options.requestTimeout;
+        }
+
+        if (options.keepAliveTimeout !== undefined) {
+            server.keepAliveTimeout = options.keepAliveTimeout;
+        }
+
+        return server;
+    } finally {
+        keyBuf.fill(0);
+    }
 }
 
 /**

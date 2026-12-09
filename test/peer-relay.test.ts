@@ -567,6 +567,7 @@ describe("M3 slice 3c: A's typed owner-only human relay (two-app loopback happy 
             assert.equal(peerStatus.state, "ready");
             assert.equal(peerStatus.endpointProbed, true);
             assert.deepEqual(peerStatus.openOnMachine, {
+                available: true,
                 origin: srvB.base,
                 url: `${srvB.base}/`,
                 machineName: peerStatus.peerName,
@@ -718,6 +719,7 @@ describe("M3 slice 3c: A's typed owner-only human relay (two-app loopback happy 
             const remoteSessionId = startRes.data.sessionId;
 
             assert.deepEqual(startRes.data.openOnMachine, {
+                available: true,
                 origin: srvB.base,
                 url: `${srvB.base}/s/${remoteSessionId}`,
                 machineName: peerStatus.peerName,

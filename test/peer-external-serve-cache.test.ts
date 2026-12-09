@@ -68,6 +68,7 @@ function makeEndpoint(host: string): DefaultPeerEndpoint {
     return Object.freeze({
         url: `https://${host}.tailnet.ts.net`,
         source: "discovered",
+        transportMode: "https",
         accessMode: "tailscale-serve",
         accessLabel: "Tailscale Serve",
         tlsTerminatingTunnel: null,

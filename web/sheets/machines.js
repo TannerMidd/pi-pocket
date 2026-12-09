@@ -116,7 +116,11 @@ function OutgoingPeerCard({
     const isPairingDeclined =
         state === "rejected" && status?.lastError?.code === "PAIRING_REJECTED";
     const stateText = isPairingDeclined ? "Declined" : peerStateLabel(state);
-    const openHref = safePeerHref(status?.openOnMachine?.url ?? link.endpoint);
+    const isDirectTailnet = link.transportMode === "tailnet-pin";
+    const openHref =
+        isDirectTailnet || status?.openOnMachine?.available === false
+            ? null
+            : safePeerHref(status?.openOnMachine?.url ?? link.endpoint);
     const isBusy = busyKey !== null;
     const canStart = state === "ready" && status?.actions?.canStart === true;
     const ceiling = link.ceiling;
@@ -136,6 +140,16 @@ function OutgoingPeerCard({
                 <span class="peer-name">${link.peerName}</span>
                 <span class="peer-pill kind-peer">Paired peer</span>
                 <span class=${`peer-pill state-${state}`}>${stateText}</span>
+                ${
+                    isDirectTailnet &&
+                    html`<span
+                        class="peer-pill"
+                        data-peer-direct-tailnet="true"
+                        title="Peer-only encrypted Tailscale connection (does not expose the web app)"
+                    >
+                        Direct Tailscale
+                    </span>`
+                }
                 ${
                     isSandboxOnly &&
                     html`<span
@@ -158,6 +172,12 @@ function OutgoingPeerCard({
             <div>
                 ${formatPeerGrantCardLine(ceiling, { agentsEnabled: link.agentsEnabled === true })}
             </div>
+            ${
+                isDirectTailnet &&
+                html`<div class="muted" data-peer-direct-tailnet-note="true">
+                    Peer-only encrypted Tailscale connection (web app not exposed at this address).
+                </div>`
+            }
             ${
                 isSandboxOnly &&
                 !sandboxReady &&
@@ -297,6 +317,13 @@ function OutgoingPeerCard({
         ${
             showDetails &&
             html`<div class="peer-details-box small" data-peer-card-details=${link.linkId}>
+                ${
+                    isDirectTailnet &&
+                    html`<div>
+                        <span class="muted">Connection: </span>
+                        <span>Direct Tailscale (peer-only TLS; web app not exposed)</span>
+                    </div>`
+                }
                 <div>
                     <span class="muted">Permissions: </span>
                     <span>${scopeSummary(ceiling)}</span>
@@ -1693,6 +1720,13 @@ export function PeersSection({ onSubviewChange }) {
                                                       class="peer-mini-row"
                                                   >
                                                       <div class="small">
+                                                          ${
+                                                              offer.transportMode ===
+                                                                  "tailnet-pin" &&
+                                                              html`<span class="peer-pill">
+                                                                  Direct Tailscale
+                                                              </span>${" "}`
+                                                          }
                                                           <span class="mono">
                                                               ${offer.endpoint}
                                                           </span>

@@ -124,16 +124,60 @@ function modelDisplayName(id, allModels) {
     return allModels.find((item) => item.id === id)?.name || id;
 }
 
+function resolveAutoOfferEndpoint(serverEndpoint, browserHttpsOrigin) {
+    const hasServerUrl =
+        typeof serverEndpoint?.url === "string" && serverEndpoint.url.trim() !== "";
+    const isDirectTailnet =
+        hasServerUrl &&
+        (serverEndpoint.source === "direct-tailnet" ||
+            serverEndpoint.transportMode === "tailnet-pin");
+
+    if (hasServerUrl && !isDirectTailnet) {
+        return {
+            url: serverEndpoint.url.trim(),
+            source: serverEndpoint.source ?? "configured",
+            transportMode: "https",
+        };
+    }
+
+    if (browserHttpsOrigin !== "" && detectTunnelLabel(browserHttpsOrigin) === null) {
+        return {
+            url: browserHttpsOrigin,
+            source: "browser",
+            transportMode: "https",
+        };
+    }
+
+    if (isDirectTailnet) {
+        return {
+            url: serverEndpoint.url.trim(),
+            source: "direct-tailnet",
+            transportMode: "tailnet-pin",
+        };
+    }
+
+    if (browserHttpsOrigin !== "") {
+        return {
+            url: browserHttpsOrigin,
+            source: "browser",
+            transportMode: "https",
+        };
+    }
+
+    return null;
+}
+
 // ─── 1. Server B: Create one-time pairing code & confirm in place ───────────────
 
 export function PeerOfferView({ overview, onBack, onChanged }) {
     const initialPreset = PRESETS[0];
     const pairingDefaults = overview?.pairingDefaults ?? null;
     const machineName = pairingDefaults?.machineName ?? "this Pi Pocket";
-    const configuredEndpoint = pairingDefaults?.endpoint ?? null;
+    const serverEndpoint = pairingDefaults?.endpoint ?? null;
     const browserHttpsOrigin = detectBrowserHttpsOrigin();
-    const autoEndpointUrl = configuredEndpoint?.url ?? browserHttpsOrigin;
-    const hasKnownHttpsEndpoint = autoEndpointUrl !== "";
+    const autoEndpoint = resolveAutoOfferEndpoint(serverEndpoint, browserHttpsOrigin);
+    const autoEndpointUrl = autoEndpoint?.url ?? "";
+    const hasKnownEndpoint = autoEndpointUrl !== "";
 
     const configuredFolders = overview?.configuredFolders ?? {};
     const configuredFolderEntries = Object.entries(configuredFolders);
@@ -205,7 +249,11 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     const [pendingMatch, setPendingMatch] = useState(null);
     const [confirmBusy, setConfirmBusy] = useState(null);
 
-    const tunnelLabel = detectTunnelLabel(endpoint);
+    const trimmedEndpoint = endpoint.trim();
+    const isDirectTailnetOffer =
+        autoEndpoint?.source === "direct-tailnet" &&
+        (!endpointEdited || trimmedEndpoint === autoEndpointUrl);
+    const tunnelLabel = isDirectTailnetOffer ? null : detectTunnelLabel(endpoint);
     const endpointIsLoopback = isLoopbackUrl(endpoint);
     const allowsDrive = scopes.includes("start") || scopes.includes("message");
     const sandboxEligible =
@@ -447,8 +495,10 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
 
         try {
             const reply = await peersApi.createOffer({
-                endpoint: endpoint.trim(),
-                allowTlsTerminatingTunnel: tunnelLabel !== null && allowTunnel,
+                endpoint: trimmedEndpoint,
+                ...(isDirectTailnetOffer ? { transportMode: "tailnet-pin" } : {}),
+                allowTlsTerminatingTunnel:
+                    !isDirectTailnetOffer && tunnelLabel !== null && allowTunnel,
                 ceiling: effectiveSandboxOnly
                     ? {
                           scopes: effectiveScopes,
@@ -709,13 +759,27 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                     <div class="peer-card-title">
                         <span class="peer-name">${machineName}</span>
                         ${
-                            hasKnownHttpsEndpoint &&
-                            html`<span class="peer-pill state-ready">HTTPS ready</span>`
+                            hasKnownEndpoint &&
+                            (isDirectTailnetOffer
+                                ? html`<span
+                                      class="peer-pill state-ready"
+                                      data-peer-direct-tailnet="true"
+                                  >
+                                      Direct Tailscale
+                                  </span>`
+                                : html`<span class="peer-pill state-ready">HTTPS ready</span>`)
                         }
                     </div>
                     ${
-                        hasKnownHttpsEndpoint &&
-                        html`<div class="mono muted small peer-endpoint">${endpoint.trim()}</div>`
+                        hasKnownEndpoint &&
+                        html`<div class="mono muted small peer-endpoint">${trimmedEndpoint}</div>`
+                    }
+                    ${
+                        isDirectTailnetOffer &&
+                        html`<div class="muted small" data-peer-direct-tailnet-note="true">
+                            Peer-only encrypted Tailscale connection — no Tailscale Serve setup
+                            needed; does not expose the web app.
+                        </div>`
                     }
                 </div>
                 <p class="small">
@@ -773,7 +837,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                 </div>
             </div>
             ${
-                !hasKnownHttpsEndpoint &&
+                !hasKnownEndpoint &&
                 html`<div class="peer-warn-box" role="note" data-peer-endpoint-remedy="true">
                     <div class="small">
                         <strong>No verified HTTPS address found.</strong> Open Pi Pocket at its
@@ -887,7 +951,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                 <summary class="peer-advanced-summary small">Advanced options</summary>
                 <div class="peer-advanced-body">
                     ${
-                        hasKnownHttpsEndpoint &&
+                        hasKnownEndpoint &&
                         html`<label class="peer-field">
                             <span class="small">This Pi Pocket's reachable address</span>
                             <input
@@ -906,8 +970,11 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                                 }}
                             />
                             <span class="muted small">
-                                HTTPS is required (Tailscale Serve recommended). Plain HTTP is
-                                allowed on loopback only.
+                                ${
+                                    isDirectTailnetOffer
+                                        ? "Using this machine's direct Tailscale peer port (peer-only TLS). Enter a Tailscale Serve or private HTTPS URL to use full HTTPS instead."
+                                        : "HTTPS is required (Tailscale Serve recommended). Plain HTTP is allowed on loopback only."
+                                }
                             </span>
                         </label>`
                     }
@@ -1569,7 +1636,9 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
             return;
         }
 
-        if (preview?.tunnelLabel && !allowTunnel) {
+        const isDirectTailnet = preview?.transportMode === "tailnet-pin";
+
+        if (!isDirectTailnet && preview?.tunnelLabel && !allowTunnel) {
             setError(`Confirm the ${preview.tunnelLabel} TLS warning before connecting.`);
 
             return;
@@ -1581,7 +1650,7 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
         try {
             const result = await peersApi.pairOutgoing(
                 raw,
-                Boolean(preview?.tunnelLabel && allowTunnel),
+                Boolean(!isDirectTailnet && preview?.tunnelLabel && allowTunnel),
             );
 
             // Immediately wipe the pairing string from state and DOM input.
@@ -1597,7 +1666,18 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
             setPairedResult(result);
             onChanged?.();
         } catch (err) {
-            setError(err instanceof Error ? err.message : String(err));
+            const baseMessage = err instanceof Error ? err.message : String(err);
+
+            if (
+                isDirectTailnet &&
+                (err?.code === "TRANSPORT_ERROR" || err?.code === "TRANSPORT_TIMEOUT")
+            ) {
+                setError(
+                    `${baseMessage} Direct Tailscale pairing requires both machines to be on the same Tailscale tailnet; Tailscale ACLs or a host firewall may block direct peer connections (or you can use Tailscale Serve instead).`,
+                );
+            } else {
+                setError(baseMessage);
+            }
         } finally {
             setSubmitting(false);
         }
@@ -1813,11 +1893,23 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
                 preview !== null &&
                 html`<div class="peer-kv-box" data-peer-preview="true">
                     <div class="peer-kv-label small muted">Machine to connect</div>
+                    ${
+                        preview.transportMode === "tailnet-pin" &&
+                        html`<div class="peer-card-title">
+                            <span
+                                class="peer-pill state-ready"
+                                data-peer-preview-transport="tailnet-pin"
+                            >
+                                Direct Tailscale (peer-only)
+                            </span>
+                        </div>`
+                    }
                     <div class="mono small">${preview.endpoint}</div>
                     <div class="peer-fp mono">${preview.fingerprint}</div>
                 </div>`
             }
             ${
+                preview?.transportMode !== "tailnet-pin" &&
                 preview?.tunnelLabel &&
                 html`<div class="peer-tunnel-box" role="alert">
                     <p class="small">${formatTunnelWarning(preview.tunnelLabel)}</p>
@@ -2440,12 +2532,18 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
 // ─── 5. Home A: Update outgoing address + review + probe recovery ───────────────
 
 export function PeerEndpointView({ link, onBack, onChanged }) {
+    const currentTransportMode = link.transportMode === "tailnet-pin" ? "tailnet-pin" : "https";
     const [endpoint, setEndpoint] = useState(link.endpoint ?? "");
+    const [transportMode, setTransportMode] = useState(currentTransportMode);
     const [allowTunnel, setAllowTunnel] = useState(link.allowTlsTerminatingTunnel === true);
     const [review, setReview] = useState(null);
     const [busy, setBusy] = useState(false);
     const [updatedNeedsProbe, setUpdatedNeedsProbe] = useState(false);
     const [error, setError] = useState("");
+
+    const isDirectTailnet = transportMode === "tailnet-pin";
+    const nextTransportMode = currentTransportMode === "tailnet-pin" ? transportMode : undefined;
+    const effectiveAllowTunnel = isDirectTailnet ? false : allowTunnel;
 
     async function handleReview() {
         if (busy) {
@@ -2456,7 +2554,12 @@ export function PeerEndpointView({ link, onBack, onChanged }) {
         setError("");
 
         try {
-            const res = await peersApi.reviewEndpoint(link.linkId, endpoint.trim(), allowTunnel);
+            const res = await peersApi.reviewEndpoint(
+                link.linkId,
+                endpoint.trim(),
+                effectiveAllowTunnel,
+                nextTransportMode,
+            );
 
             setReview(res.review);
         } catch (err) {
@@ -2477,7 +2580,12 @@ export function PeerEndpointView({ link, onBack, onChanged }) {
         setError("");
 
         try {
-            const rev = await peersApi.reviewEndpoint(link.linkId, endpoint.trim(), allowTunnel);
+            const rev = await peersApi.reviewEndpoint(
+                link.linkId,
+                endpoint.trim(),
+                effectiveAllowTunnel,
+                nextTransportMode,
+            );
 
             setReview(rev.review);
 
@@ -2487,7 +2595,12 @@ export function PeerEndpointView({ link, onBack, onChanged }) {
                 return;
             }
 
-            await peersApi.updateEndpoint(link.linkId, endpoint.trim(), allowTunnel);
+            await peersApi.updateEndpoint(
+                link.linkId,
+                endpoint.trim(),
+                effectiveAllowTunnel,
+                nextTransportMode,
+            );
             setUpdatedNeedsProbe(true);
             notify("info", `Address updated for ${link.peerName}.`);
             onChanged?.();
@@ -2531,13 +2644,15 @@ export function PeerEndpointView({ link, onBack, onChanged }) {
         }
     }
 
-    const detectedTunnel = review?.tlsTerminatingTunnel ?? detectTunnelLabel(endpoint);
+    const detectedTunnel = isDirectTailnet
+        ? null
+        : (review?.tlsTerminatingTunnel ?? detectTunnelLabel(endpoint));
 
     return html`<div class="peer-subview">
         <${SubviewHeader} title=${`Update address · ${link.peerName}`} onBack=${onBack} />
         <p class="muted small">
-            An address is only a hint — the pinned key decides identity. Downgrading from
-            <code>https</code> to <code>http</code> is refused.
+            An address is only a hint — the pinned key decides identity. Downgrading from${" "}
+            <code>https</code> to direct Tailscale or <code>http</code> is refused.
         </p>
         <div class="peer-kv-box">
             <div class="peer-kv-label small muted">Pinned key fingerprint</div>
@@ -2562,8 +2677,49 @@ export function PeerEndpointView({ link, onBack, onChanged }) {
                           <button type="button" class="button" onClick=${onBack}>Done</button>
                       </div>`
                 : html`<form class="peer-form" onSubmit=${handleSave} novalidate>
+                      ${
+                          currentTransportMode === "tailnet-pin" &&
+                          html`<fieldset
+                              class="peer-fieldset"
+                              data-peer-endpoint-transport-mode="true"
+                          >
+                              <legend class="small">Connection mode</legend>
+                              <label class="peer-check-row">
+                                  <input
+                                      type="radio"
+                                      name="peer-endpoint-transport"
+                                      checked=${transportMode === "tailnet-pin"}
+                                      onChange=${() => {
+                                          setTransportMode("tailnet-pin");
+                                          setAllowTunnel(false);
+                                          setReview(null);
+                                      }}
+                                  />
+                                  <span class="small">
+                                      Direct Tailscale (peer-only) — update Tailscale IP or port
+                                  </span>
+                              </label>
+                              <label class="peer-check-row">
+                                  <input
+                                      type="radio"
+                                      name="peer-endpoint-transport"
+                                      checked=${transportMode === "https"}
+                                      onChange=${() => {
+                                          setTransportMode("https");
+                                          setReview(null);
+                                      }}
+                                  />
+                                  <span class="small">
+                                      HTTPS / Tailscale Serve (upgrade — cannot be downgraded back
+                                      to direct Tailscale later)
+                                  </span>
+                              </label>
+                          </fieldset>`
+                      }
                       <label class="peer-field">
-                          <span class="small">Peer address</span>
+                          <span class="small">
+                              ${isDirectTailnet ? "Direct Tailscale address (IP and port)" : "Peer address"}
+                          </span>
                           <input
                               class="peer-input mono"
                               type="text"
@@ -2571,6 +2727,11 @@ export function PeerEndpointView({ link, onBack, onChanged }) {
                               autocapitalize="none"
                               autocorrect="off"
                               spellcheck=${false}
+                              placeholder=${
+                                  isDirectTailnet
+                                      ? "https://100.64.0.2:41234"
+                                      : "https://machine.tailnet.ts.net"
+                              }
                               value=${endpoint}
                               onInput=${(event) => {
                                   setEndpoint(event.currentTarget.value);
@@ -2600,7 +2761,10 @@ export function PeerEndpointView({ link, onBack, onChanged }) {
                       ${
                           review?.downgrade &&
                           html`<div class="error-box">
-                              Downgrading from HTTPS to plain HTTP is forbidden for a paired peer.
+                              ${
+                                  review.message ||
+                                  "Downgrading from HTTPS to direct Tailscale or plain HTTP is forbidden for a paired peer."
+                              }
                           </div>`
                       }
                       ${error !== "" && html`<div class="error-box">${error}</div>`}

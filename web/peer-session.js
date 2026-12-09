@@ -156,7 +156,10 @@ function localOnlyReasonText(reason) {
 }
 
 function PeerApprovalCard({ item, peerName, fallbackHref, deciding, onDecide }) {
-    const openHref = safePeerHref(item.openOnMachine?.url ?? fallbackHref ?? null);
+    const openHref =
+        item.openOnMachine?.available === false
+            ? null
+            : safePeerHref(item.openOnMachine?.url ?? fallbackHref ?? null);
 
     if (item.displayable !== true) {
         return html`<div
@@ -648,7 +651,14 @@ export function PeerSessionView({ linkId, sessionId }) {
 
     const peerName = openMeta?.machineName ?? storeSession?.peerName ?? group?.peerName ?? "Peer";
     const title = storeSession?.title ?? `Session #${sessionId}`;
-    const openHref = safePeerHref(openMeta?.url ?? storeSession?.openOnMachine?.url ?? null);
+    const openAvailable =
+        openMeta !== null
+            ? openMeta.available !== false
+            : storeSession?.openOnMachine?.available !== false &&
+              group?.status?.openOnMachine?.available !== false;
+    const openHref = openAvailable
+        ? safePeerHref(openMeta?.url ?? storeSession?.openOnMachine?.url ?? null)
+        : null;
     const waitingApproval =
         storeSession?.waitingApprovalOnMachine === true ||
         storeSession?.waiting === true ||
@@ -746,7 +756,9 @@ export function PeerSessionView({ linkId, sessionId }) {
 
                 if (code === "APPROVAL_LOCAL_ONLY") {
                     setApprovalNotice(
-                        `This approval can no longer be displayed safely in full here. Open on ${peerName} to answer it directly.`,
+                        openHref !== null
+                            ? `This approval can no longer be displayed safely in full here. Open on ${peerName} to answer it directly.`
+                            : `This approval can no longer be displayed safely in full here. Open Pi Pocket directly on ${peerName} to answer it.`,
                     );
                 } else if (
                     code === "SCOPE_FORBIDDEN" ||
@@ -754,7 +766,9 @@ export function PeerSessionView({ linkId, sessionId }) {
                     status === 403
                 ) {
                     setApprovalNotice(
-                        `Remote approval permissions changed on ${peerName}. Open on ${peerName} to handle pending approvals.`,
+                        openHref !== null
+                            ? `Remote approval permissions changed on ${peerName}. Open on ${peerName} to handle pending approvals.`
+                            : `Remote approval permissions changed on ${peerName}. Open Pi Pocket directly on ${peerName} to handle pending approvals.`,
                     );
                 } else {
                     setApprovalNotice(
@@ -1050,12 +1064,15 @@ export function PeerSessionView({ linkId, sessionId }) {
                     effectiveCanApprove
                         ? html`Relayed plain-text view from <strong>${peerName}</strong>. Files,
                           Changes, uploads, HTML previews, and artifacts are disabled here.
-                          Explicit Lancet Guard approvals for this link's own sessions are enabled
-                          — use <strong>Open on ${peerName}</strong> for full local controls.`
+                          Explicit Lancet Guard approvals for this link's own sessions are enabled`
                         : html`Relayed plain-text view from <strong>${peerName}</strong>. Files,
                           Changes, uploads, HTML previews, artifacts, and approval answering are
-                          disabled here — use <strong>Open on ${peerName}</strong> for full local
-                          controls.`
+                          disabled here`
+                }${
+                    openHref !== null
+                        ? html` — use <strong>Open on ${peerName}</strong> for full local controls.`
+                        : html` — open Pi Pocket directly on <strong>${peerName}</strong> for full${" "}
+                          local controls.`
                 }
             </span>
         </div>
@@ -1118,10 +1135,16 @@ export function PeerSessionView({ linkId, sessionId }) {
                     <span class="small">
                         ${" "}${
                             !linkCanApprove
-                                ? `Remote approval is not granted for this peer link. Open on ${peerName} to review and answer it there.`
+                                ? openHref !== null
+                                    ? `Remote approval is not granted for this peer link. Open on ${peerName} to review and answer it there.`
+                                    : `Remote approval is not granted for this peer link. Open Pi Pocket directly on ${peerName} to review and answer it there.`
                                 : !isOwnOrigin
-                                  ? `Remote approval applies only to sessions started by this peer link. Open on ${peerName} to review and answer it there.`
-                                  : `Open on ${peerName} to review and answer it directly.`
+                                  ? openHref !== null
+                                      ? `Remote approval applies only to sessions started by this peer link. Open on ${peerName} to review and answer it there.`
+                                      : `Remote approval applies only to sessions started by this peer link. Open Pi Pocket directly on ${peerName} to review and answer it there.`
+                                  : openHref !== null
+                                    ? `Open on ${peerName} to review and answer it directly.`
+                                    : `Open Pi Pocket directly on ${peerName} to review and answer it.`
                         }
                     </span>
                 </div>
@@ -1354,7 +1377,13 @@ export function PeerSessionView({ linkId, sessionId }) {
                           </div>
                       </form>`
                     : html`<div class="peer-readonly-bar small muted">
-                          <span>Read-only peer access (Watch).</span>
+                          <span>
+                              ${
+                                  openHref !== null
+                                      ? "Read-only peer access (Watch)."
+                                      : `Read-only peer access (Watch). Open Pi Pocket directly on ${peerName} for full controls.`
+                              }
+                          </span>
                           ${
                               openHref !== null &&
                               html`<a

@@ -51,6 +51,7 @@ import {
     MAX_PEER_REPORT_ACK_BYTES,
     MAX_PEER_REPORT_BODY_BYTES,
     PEER_AUDIT_FILE,
+    PEER_DIRECT_LISTENER_FILE,
     PEER_IDENTITY_FILE,
     PEER_LINKS_FILE,
     PEER_REPLAY_FILE,
@@ -65,7 +66,9 @@ import {
 import {
     type OutgoingEndpointReview,
     PeerLinkStore,
+    resolveNextOutgoingTransportMode,
     reviewOutgoingEndpointChange,
+    type SaveOutgoingLinkOptions,
     type StoredIncomingLink,
     type StoredOutgoingLink,
 } from "./links.ts";
@@ -74,6 +77,7 @@ import {
     type CreateOfferInput,
     createPairRequest,
     PairingAuthority,
+    type PairingOfferResult,
     type PairingOfferSummary,
     type PairRequestPayload,
     type PairResponsePayload,
@@ -185,6 +189,8 @@ export interface PeerServiceOptions {
     readonly replayWindowMs?: number;
     /** Passed to outgoing endpoint validation (default: true). */
     readonly allowLoopbackHttp?: boolean;
+    /** Test-only opt-in allowing loopback endpoints for `tailnet-pin` transport (default: false). */
+    readonly allowLoopbackPeerPin?: boolean;
     /** Owner's current default model list snapshotted when an offer omits `ceiling.models`. */
     readonly defaultModels?: () => readonly string[];
     /** Validate and canonicalize B-only local folder bindings before pinning to an offer/link. */
@@ -303,6 +309,7 @@ function inspectPeerStorePresence(dataDir: string): StorePresence {
         `${PEER_AUDIT_FILE}.1`,
         PEER_REPORTS_CONFIG_FILE,
         PEER_REPORTS_INBOX_FILE,
+        PEER_DIRECT_LISTENER_FILE,
     ]);
 
     for (const name of known) {
@@ -393,6 +400,7 @@ export class PeerService {
     readonly #replayMaxEntries: number | undefined;
     readonly #replayWindowMs: number | undefined;
     readonly #allowLoopbackHttp: boolean;
+    readonly #allowLoopbackPeerPin: boolean;
     readonly #defaultModels: (() => readonly string[]) | undefined;
     readonly #validateFolderBindings:
         ((bindings: Readonly<Record<string, string>>) => ReadonlyMap<string, string>) | undefined;
@@ -428,6 +436,7 @@ export class PeerService {
         this.#replayMaxEntries = options.replayMaxEntries;
         this.#replayWindowMs = options.replayWindowMs;
         this.#allowLoopbackHttp = options.allowLoopbackHttp ?? true;
+        this.#allowLoopbackPeerPin = options.allowLoopbackPeerPin === true;
         this.#defaultModels = options.defaultModels;
         this.#validateFolderBindings = options.validateFolderBindings;
         this.#defaultFolderBindings = options.defaultFolderBindings;
@@ -464,6 +473,11 @@ export class PeerService {
     /** Whether loopback plain `http://` peer endpoints are allowed (for test profiles). */
     get allowLoopbackHttp(): boolean {
         return this.#allowLoopbackHttp;
+    }
+
+    /** Whether loopback endpoints are allowed for `tailnet-pin` transport (test-only opt-in). */
+    get allowLoopbackPeerPin(): boolean {
+        return this.#allowLoopbackPeerPin;
     }
 
     /** True when a storage write fault has latched the service fail-closed until re-enabled. */
@@ -545,6 +559,7 @@ export class PeerService {
                 dataDir: this.#dataDir,
                 localPeerId: identity.id,
                 allowLoopbackHttp: this.#allowLoopbackHttp,
+                allowLoopbackPeerPin: this.#allowLoopbackPeerPin,
             });
 
             replay = new DurableReplayStore({
@@ -661,6 +676,11 @@ export class PeerService {
         return this.#requireHealthy().identity.publicIdentity();
     }
 
+    /** Return the live local signing identity handle (private key remains strictly private). */
+    localIdentity(): PeerIdentity {
+        return this.#requireHealthy().identity;
+    }
+
     /** Build the unauthenticated descriptor; defaults to advertising no capabilities until wired. */
     descriptor(capabilities: readonly string[] = []): PeerDescriptorWire {
         return buildPeerDescriptor(this.#requireHealthy().identity, capabilities);
@@ -743,12 +763,7 @@ export class PeerService {
     }
 
     /** Create a short-lived volatile pairing offer on B (secret never written or logged). */
-    createPairingOffer(input: CreateOfferInput): {
-        readonly offerId: string;
-        readonly pairingString: string;
-        readonly expiresAt: number;
-        readonly summary: PairingOfferSummary;
-    } {
+    createPairingOffer(input: CreateOfferInput): PairingOfferResult {
         const state = this.#requireHealthy();
         let ceiling = input.ceiling;
 
@@ -860,6 +875,10 @@ export class PeerService {
 
         const created = state.pairing.createOffer({
             ...input,
+            endpointOptions: {
+                allowLoopbackPeerPin: this.#allowLoopbackPeerPin,
+                ...input.endpointOptions,
+            },
             ceiling: validatedCeiling,
             ...(pinnedFolderBindings === undefined ? {} : { folderBindings: pinnedFolderBindings }),
             ...(pinnedWorktreeRepoRoots === undefined
@@ -1100,10 +1119,7 @@ export class PeerService {
     /** Persist a verified outgoing pairing result on home server A before publishing. */
     saveOutgoingLink(
         verified: VerifiedPairingResult,
-        options: {
-            readonly allowTlsTerminatingTunnel?: boolean;
-            readonly agentsEnabled?: boolean;
-        } = {},
+        options: SaveOutgoingLinkOptions = {},
     ): StoredOutgoingLink {
         const state = this.#requireHealthy();
         let stored: StoredOutgoingLink;
@@ -1134,7 +1150,10 @@ export class PeerService {
     reviewOutgoingEndpoint(
         linkId: string,
         nextEndpoint: unknown,
-        options: Omit<NormalizePeerEndpointOptions, "previousEndpoint" | "allowLoopbackHttp"> = {},
+        options: Omit<
+            NormalizePeerEndpointOptions,
+            "previousEndpoint" | "allowLoopbackHttp" | "allowLoopbackPeerPin"
+        > = {},
     ): OutgoingEndpointReview {
         const state = this.#requireHealthy();
 
@@ -1148,14 +1167,19 @@ export class PeerService {
 
         return reviewOutgoingEndpointChange(existing, nextEndpoint, {
             allowLoopbackHttp: this.#allowLoopbackHttp,
+            allowLoopbackPeerPin: this.#allowLoopbackPeerPin,
             allowTlsTerminatingTunnel: options.allowTlsTerminatingTunnel,
+            transportMode: options.transportMode,
         });
     }
 
     updateOutgoingEndpoint(
         linkId: string,
         nextEndpoint: unknown,
-        options: Omit<NormalizePeerEndpointOptions, "previousEndpoint" | "allowLoopbackHttp"> = {},
+        options: Omit<
+            NormalizePeerEndpointOptions,
+            "previousEndpoint" | "allowLoopbackHttp" | "allowLoopbackPeerPin"
+        > = {},
     ): StoredOutgoingLink {
         const state = this.#requireHealthy();
         const now = this.#now();
@@ -1171,13 +1195,29 @@ export class PeerService {
         // Validate downgrade and tunnel consent BEFORE cancelling live work so invalid inputs don't disrupt it.
         const previous = normalizePeerEndpoint(existing.endpoint, {
             allowLoopbackHttp: this.#allowLoopbackHttp,
+            allowLoopbackPeerPin: this.#allowLoopbackPeerPin,
             allowTlsTerminatingTunnel: existing.allowTlsTerminatingTunnel,
+            transportMode: existing.transportMode,
         });
+        const nextTransportMode = resolveNextOutgoingTransportMode(
+            existing.transportMode,
+            nextEndpoint,
+            options.transportMode,
+            {
+                allowLoopbackHttp: this.#allowLoopbackHttp,
+                allowLoopbackPeerPin: this.#allowLoopbackPeerPin,
+            },
+        );
 
         normalizePeerEndpoint(nextEndpoint, {
             allowLoopbackHttp: this.#allowLoopbackHttp,
+            allowLoopbackPeerPin: this.#allowLoopbackPeerPin,
             allowTlsTerminatingTunnel: options.allowTlsTerminatingTunnel === true,
-            previousEndpoint: previous,
+            transportMode: nextTransportMode,
+            previousEndpoint: {
+                endpoint: previous,
+                transportMode: existing.transportMode,
+            },
         });
 
         this.#cancelLinkWork(linkId, "endpoint_updated");

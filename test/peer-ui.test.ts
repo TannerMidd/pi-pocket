@@ -62,6 +62,8 @@ async function startNode(
         log: () => {},
         configureModels: (models) => models.registerNativeProvider(model.provider),
         home,
+        peerExternalServeDiscoveryOptions: { networkInterfaces: () => ({}) },
+        peerDirectListenerOptions: { enabled: false },
     });
     const requests: { url: string; status: number }[] = [];
     const handler = createHandler({
