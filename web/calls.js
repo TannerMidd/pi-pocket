@@ -148,6 +148,27 @@ export function describeCall(call) {
                 mono: true,
             };
 
+        case "transcript_search":
+            return {
+                icon: "⌕",
+                label: "Search history",
+                subject: [
+                    args.query ? `“${short(args.query, 60)}”` : "",
+                    args.role && args.role !== "all" ? args.role : "",
+                ]
+                    .filter(Boolean)
+                    .join(" · "),
+                mono: false,
+            };
+
+        case "transcript_read":
+            return {
+                icon: "↩",
+                label: "Read history",
+                subject: args.entryId !== undefined ? `e#${args.entryId}` : "",
+                mono: true,
+            };
+
         default: {
             const own = ownDescription(call.name, args);
 

@@ -1,7 +1,8 @@
 // The transcript's other rows: the actions under Pi's answers (the app's own items of the `reply` slot), a turn that
 // failed and how to recover, dividers, the cards of extensions' commands and of `!` commands (also those still running),
 // and `EntryView`, which draws a stored entry that is not Pi's answer.
-import { useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { jumpToHistoricalEntry } from "./chat.js";
 import { resendable } from "./entry-presentation.js";
 import { fromServer } from "./seen.js";
 import { defineItem, slotItems } from "./slots.js";
@@ -306,29 +307,157 @@ export function Reply({ item, conversationId, latest = false, busy = false }) {
     </div>`;
 }
 
+/**
+ * Matches fenced code blocks, inline code spans, or canonical `[src: e#42, e#51 (clipped)]` citation tags.
+ * Code blocks and inline code pass through untouched; citations become `#pocket-entry-<id>` links.
+ */
+const CODE_OR_CITATION =
+    /(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n\2[ \t]*(?=\n|$)|$)|`[^`\n]+`|\[src:\s*((?:e#\d+(?:\s*\(clipped\))?(?:\s*,\s*e#\d+(?:\s*\(clipped\))?)*))\]/g;
+
+const CITATION_ITEM = /^e#(\d+)(\s*\(clipped\))?$/;
+
+/** Transform `[src: e#42, e#51 (clipped)]` citations in a compaction summary into tappable links. */
+function linkCompactionCitations(summary) {
+    if (typeof summary !== "string" || !summary.includes("[src:")) {
+        return { text: summary ?? "", sources: [] };
+    }
+
+    const seen = new Map();
+    const text = summary.replace(CODE_OR_CITATION, (full, _lead, _fence, group) => {
+        if (group === undefined) {
+            return full;
+        }
+
+        const links = [];
+
+        for (const raw of group.split(",")) {
+            const parsed = CITATION_ITEM.exec(raw.trim());
+
+            if (!parsed) {
+                continue;
+            }
+
+            const id = Number(parsed[1]);
+            const clipped = Boolean(parsed[2]);
+
+            if (!Number.isInteger(id) || id <= 0) {
+                continue;
+            }
+
+            const existing = seen.get(id);
+
+            if (existing === undefined) {
+                seen.set(id, { id, clipped });
+            } else if (clipped) {
+                existing.clipped = true;
+            }
+
+            links.push(`[e#${id}${clipped ? " (clipped)" : ""}](#pocket-entry-${id})`);
+        }
+
+        return links.length > 0 ? links.join(" ") : full;
+    });
+
+    return { text, sources: [...seen.values()] };
+}
+
 function Divider({ entry }) {
     const [open, setOpen] = useState(false);
+    const bodyRef = useRef(null);
+    const cited = useMemo(
+        () =>
+            entry.kind === "compaction"
+                ? linkCompactionCitations(entry.summary)
+                : { text: "", sources: [] },
+        [entry.kind, entry.summary],
+    );
+
+    useEffect(() => {
+        if (!open || cited.sources.length === 0 || !bodyRef.current) {
+            return;
+        }
+
+        for (const link of bodyRef.current.querySelectorAll('a[href^="#pocket-entry-"]')) {
+            link.removeAttribute("target");
+            link.removeAttribute("rel");
+            link.setAttribute("role", "button");
+        }
+    }, [open, cited.text, cited.sources.length]);
 
     // A session continued from Pi in the terminal: what is above is Pi's, from that session's file.
     if (entry.kind === "fromPi") {
-        return html`<div class="divider">
+        return html`<div class="divider" id=${`entry-${entry.id}`}>
             <span>Continued from Pi in the terminal</span>
             <div class="muted small mono">${entry.file}</div>
         </div>`;
     }
 
     if (entry.kind === "reset") {
-        return html`<div class="divider">
+        return html`<div class="divider" id=${`entry-${entry.id}`}>
             <span>New context</span>
             ${entry.text && html`<div class="divider-body"><${Markdown} text=${entry.text} /></div>`}
         </div>`;
     }
 
-    return html`<div class="divider">
+    const activateCitation = (event) => {
+        const link = event.target?.closest?.('a[href^="#pocket-entry-"]');
+
+        if (!link) {
+            return;
+        }
+
+        event.preventDefault();
+        event.stopPropagation();
+        const id = Number(link.getAttribute("href").slice("#pocket-entry-".length));
+
+        if (Number.isInteger(id) && id > 0) {
+            void jumpToHistoricalEntry(id);
+        }
+    };
+
+    const onBodyKeyDown = (event) => {
+        if (event.key !== " ") {
+            return;
+        }
+
+        activateCitation(event);
+    };
+
+    return html`<div class="divider" id=${`entry-${entry.id}`}>
         <button class="link" onClick=${() => setOpen(!open)}>
             Context compacted ${open ? "▾" : "▸"}
         </button>
-        ${open && html`<div class="divider-body"><${Markdown} text=${entry.summary} /></div>`}
+        ${
+            open &&
+            html`<div
+                class="divider-body"
+                ref=${bodyRef}
+                onClick=${activateCitation}
+                onKeyDown=${onBodyKeyDown}
+            >
+                <${Markdown} text=${cited.text} />
+                ${
+                    cited.sources.length > 0 &&
+                    html`<div class="evidence-footer">
+                        <div class="evidence-hint">
+                            Cited sources (${cited.sources.length}) — tap any e#id to jump to the original turn
+                        </div>
+                        <div class="recall-sources">
+                            ${cited.sources.map(
+                                ({ id, clipped }) => html`<button
+                                    type="button"
+                                    class="evidence-chip"
+                                    onClick=${() => void jumpToHistoricalEntry(id)}
+                                >
+                                    <span class="mono">e#${id}</span>
+                                    ${clipped && html`<span class="evidence-badge">clipped</span>`}
+                                </button>`,
+                            )}
+                        </div>
+                    </div>`
+                }
+            </div>`
+        }
     </div>`;
 }
 
