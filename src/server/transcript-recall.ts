@@ -2731,9 +2731,9 @@ export class TranscriptRecall {
         // reset, edit, and provider controls against the current committed tail (`liveTail`).
         const pageCeiling =
             requestedSnapshot === undefined ? liveTail : Math.min(requestedSnapshot, liveTail);
-        let controlTail = liveTail;
+        const controlTail = liveTail;
         const headInfo = await this.#scanHeadMarkers(id, controlTail, callContext);
-        let indexResult = await this.#ensureControlIndex(
+        const indexResult = await this.#ensureControlIndex(
             id,
             conversation,
             controlTail,
@@ -2756,7 +2756,7 @@ export class TranscriptRecall {
             });
         }
 
-        let editMap = effectiveEditMapAt(indexResult.state.edits, controlTail);
+        const editMap = effectiveEditMapAt(indexResult.state.edits, controlTail);
         const editEntryCache = new Map<number, EntryRecord | null>();
         const minId = Math.max(
             indexResult.effectiveResetId + 1,
@@ -2766,7 +2766,7 @@ export class TranscriptRecall {
             beforeEntryId === undefined ? pageCeiling : Math.min(pageCeiling, beforeEntryId - 1);
 
         const initialProvider = (await this.#app.agentState(id))?.model?.provider;
-        let scannedCandidates: NormalizedEntry[] = [];
+        const scannedCandidates: NormalizedEntry[] = [];
         let scannedEntries = 0;
         let scannedChars = 0;
         let truncatedByScan = false;
@@ -2871,124 +2871,6 @@ export class TranscriptRecall {
                     await yieldToEventLoop();
                 }
             } while (cursor !== undefined);
-        }
-
-        // Re-check current committed controls (reset, omit/replace, provider spans) in case a commit
-        // landed while awaiting scan I/O.
-        const postLiveTail = await this.#captureSnapshotTail(conversation, undefined, callContext);
-
-        if (postLiveTail > controlTail) {
-            const postHead = await this.#scanHeadMarkers(id, postLiveTail, callContext);
-            const postIndex = await this.#ensureControlIndex(
-                id,
-                conversation,
-                postLiveTail,
-                postHead,
-                callContext,
-            );
-
-            if (!postIndex.complete) {
-                return this.#incompleteSearchResult(id, signal, budget, {
-                    query,
-                    mode,
-                    role,
-                    beforeEntryId,
-                    pageCeiling,
-                    controlTail: postLiveTail,
-                    indexResult: postIndex,
-                });
-            }
-
-            const prevEditMap = editMap;
-            const prevProvidersLen = indexResult.state.providers.length;
-
-            controlTail = postLiveTail;
-            indexResult = postIndex;
-            editMap = effectiveEditMapAt(postIndex.state.edits, controlTail);
-            const providersChanged = postIndex.state.providers.length !== prevProvidersLen;
-            const editsChanged =
-                editMap.size !== prevEditMap.size ||
-                [...editMap.values()].some((ref) => ref.editEntryId > liveTail);
-            const refreshed: NormalizedEntry[] = [];
-
-            for (const candidate of scannedCandidates) {
-                if (candidate.entryId <= indexResult.effectiveResetId) {
-                    continue;
-                }
-
-                const prevRef = prevEditMap.get(candidate.entryId);
-                const postRef = editMap.get(candidate.entryId);
-
-                if (postRef?.action === "omit") {
-                    continue;
-                }
-
-                const candidateEditChanged =
-                    postRef?.editEntryId !== prevRef?.editEntryId ||
-                    postRef?.editIndex !== prevRef?.editIndex;
-
-                if (candidateEditChanged || providersChanged || editsChanged) {
-                    const freshEntry = await this.#lookupVisibleEntry(
-                        id,
-                        candidate.entryId,
-                        callContext,
-                    );
-
-                    if (freshEntry === undefined) {
-                        continue;
-                    }
-
-                    const freshEdit =
-                        postRef === undefined
-                            ? undefined
-                            : await this.#lookupReplacementEdit(
-                                  id,
-                                  postRef,
-                                  editEntryCache,
-                                  callContext,
-                              );
-                    const freshMessages =
-                        freshEdit?.action === "replace"
-                            ? freshEdit.messages
-                            : (freshEntry.model ?? []);
-                    const freshNormalized = this.#normalizeEntry(
-                        id,
-                        freshEntry,
-                        freshEdit,
-                        undefined,
-                        initialProvider,
-                        true,
-                        true,
-                    );
-
-                    if (freshNormalized === undefined) {
-                        continue;
-                    }
-
-                    const freshProvider = await this.#resolveEntryProvider(
-                        id,
-                        conversation,
-                        freshEntry,
-                        freshMessages,
-                        indexResult.state,
-                        editMap,
-                        editEntryCache,
-                        indexResult.effectiveResetId,
-                        controlTail,
-                        initialProvider,
-                        callContext,
-                    );
-
-                    refreshed.push({
-                        ...freshNormalized,
-                        ...(freshProvider === undefined ? {} : { providerAtTime: freshProvider }),
-                    });
-                } else {
-                    refreshed.push(candidate);
-                }
-            }
-
-            scannedCandidates = refreshed;
         }
 
         // Re-check current controls (auth, provider, cross-provider setting, secrets) after awaiting I/O.
@@ -3344,7 +3226,7 @@ export class TranscriptRecall {
             callContext,
         );
 
-        let resolvedTarget = this.#normalizeEntry(
+        const resolvedTarget = this.#normalizeEntry(
             id,
             targetEntry,
             targetEdit,
@@ -3375,8 +3257,8 @@ export class TranscriptRecall {
         }
 
         // Seek visible nearby `before` and `after` entries directly around `targetEntryId` (O(window)).
-        let beforeBuffer: NormalizedEntry[] = [];
-        let afterBuffer: NormalizedEntry[] = [];
+        const beforeBuffer: NormalizedEntry[] = [];
+        const afterBuffer: NormalizedEntry[] = [];
 
         if (offset === 0 && before > 0 && targetEntryId > indexResult.effectiveResetId + 1) {
             let cursor: Cursor | undefined;
@@ -3546,187 +3428,6 @@ export class TranscriptRecall {
                         ? undefined
                         : page.next;
             } while (cursor !== undefined);
-        }
-
-        // Re-check current committed controls (reset, omit/replace, provider spans) in case a commit
-        // landed while awaiting neighbor I/O.
-        const postLiveTail = await this.#captureSnapshotTail(conversation, undefined, callContext);
-        let postControlTail = snapshotTail;
-        let postIndexResult = indexResult;
-        let postEditMap = editMap;
-
-        if (postLiveTail > snapshotTail) {
-            const postHead = await this.#scanHeadMarkers(id, postLiveTail, callContext);
-            const refreshedIndex = await this.#ensureControlIndex(
-                id,
-                conversation,
-                postLiveTail,
-                postHead,
-                callContext,
-            );
-
-            if (!refreshedIndex.complete) {
-                return this.#incompleteReadResult(id, signal, budget, {
-                    targetEntryId,
-                    controlTail: postLiveTail,
-                    indexResult: refreshedIndex,
-                });
-            }
-
-            postControlTail = postLiveTail;
-            postIndexResult = refreshedIndex;
-            postEditMap = effectiveEditMapAt(refreshedIndex.state.edits, postControlTail);
-
-            if (targetEntryId <= postIndexResult.effectiveResetId) {
-                this.#assertAuthorized(id, signal);
-
-                throw new Error("Entry not found.");
-            }
-
-            const postTargetEditRef = postEditMap.get(targetEntryId);
-
-            if (postTargetEditRef?.action === "omit") {
-                this.#assertAuthorized(id, signal);
-
-                throw new Error("Entry not found.");
-            }
-
-            const providersChanged =
-                postIndexResult.state.providers.length !== indexResult.state.providers.length;
-            const editsChanged =
-                postEditMap.size !== editMap.size ||
-                [...postEditMap.values()].some((ref) => ref.editEntryId > snapshotTail);
-            const targetEditChanged =
-                postTargetEditRef?.editEntryId !== targetEditRef?.editEntryId ||
-                postTargetEditRef?.editIndex !== targetEditRef?.editIndex;
-
-            if (targetEditChanged || providersChanged || editsChanged) {
-                const postTargetEdit =
-                    postTargetEditRef === undefined
-                        ? undefined
-                        : await this.#lookupReplacementEdit(
-                              id,
-                              postTargetEditRef,
-                              editEntryCache,
-                              callContext,
-                          );
-                const postTargetMessages =
-                    postTargetEdit?.action === "replace"
-                        ? postTargetEdit.messages
-                        : (targetEntry.model ?? []);
-                const postTargetProvider = await this.#resolveEntryProvider(
-                    id,
-                    conversation,
-                    targetEntry,
-                    postTargetMessages,
-                    postIndexResult.state,
-                    postEditMap,
-                    editEntryCache,
-                    postIndexResult.effectiveResetId,
-                    postControlTail,
-                    currentProvider,
-                    callContext,
-                );
-                const refreshedTarget = this.#normalizeEntry(
-                    id,
-                    targetEntry,
-                    postTargetEdit,
-                    postTargetProvider,
-                    currentProvider,
-                    crossProvider,
-                    true,
-                );
-
-                if (refreshedTarget === undefined) {
-                    this.#assertAuthorized(id, signal);
-
-                    throw new Error("Entry not found.");
-                }
-
-                resolvedTarget = refreshedTarget;
-            }
-
-            const refreshNeighbors = async (
-                items: readonly NormalizedEntry[],
-            ): Promise<NormalizedEntry[]> => {
-                const out: NormalizedEntry[] = [];
-
-                for (const item of items) {
-                    if (item.entryId <= postIndexResult.effectiveResetId) {
-                        continue;
-                    }
-
-                    const prevRef = editMap.get(item.entryId);
-                    const nextRef = postEditMap.get(item.entryId);
-
-                    if (nextRef?.action === "omit") {
-                        continue;
-                    }
-
-                    const itemEditChanged =
-                        nextRef?.editEntryId !== prevRef?.editEntryId ||
-                        nextRef?.editIndex !== prevRef?.editIndex;
-
-                    if (itemEditChanged || providersChanged || editsChanged) {
-                        const rawEntry = await this.#lookupVisibleEntry(
-                            id,
-                            item.entryId,
-                            callContext,
-                        );
-
-                        if (rawEntry === undefined) {
-                            continue;
-                        }
-
-                        const rawEdit =
-                            nextRef === undefined
-                                ? undefined
-                                : await this.#lookupReplacementEdit(
-                                      id,
-                                      nextRef,
-                                      editEntryCache,
-                                      callContext,
-                                  );
-                        const rawMessages =
-                            rawEdit?.action === "replace"
-                                ? rawEdit.messages
-                                : (rawEntry.model ?? []);
-                        const rawProvider = await this.#resolveEntryProvider(
-                            id,
-                            conversation,
-                            rawEntry,
-                            rawMessages,
-                            postIndexResult.state,
-                            postEditMap,
-                            editEntryCache,
-                            postIndexResult.effectiveResetId,
-                            postControlTail,
-                            currentProvider,
-                            callContext,
-                        );
-                        const rawNormalized = this.#normalizeEntry(
-                            id,
-                            rawEntry,
-                            rawEdit,
-                            rawProvider,
-                            currentProvider,
-                            crossProvider,
-                            true,
-                        );
-
-                        if (rawNormalized !== undefined) {
-                            out.push(rawNormalized);
-                        }
-                    } else {
-                        out.push(item);
-                    }
-                }
-
-                return out;
-            };
-
-            beforeBuffer = await refreshNeighbors(beforeBuffer);
-            afterBuffer = await refreshNeighbors(afterBuffer);
         }
 
         // Re-check current controls synchronously right before formatting/returning.
@@ -4030,14 +3731,14 @@ export class TranscriptRecall {
 
         const editMap = effectiveEditMapAt(indexResult.state.edits, liveTail);
         const editEntryCache = new Map<number, EntryRecord | null>();
-        let epochs = headInfo.epochs
+        const epochs = headInfo.epochs
             .filter(
                 (epoch) =>
                     epoch.compactionId <= candidateCeiling &&
                     editMap.get(epoch.compactionId)?.action !== "omit",
             )
             .reverse();
-        let effectiveResetId = indexResult.effectiveResetId;
+        const effectiveResetId = indexResult.effectiveResetId;
 
         for (const candidateId of wanted) {
             signal?.throwIfAborted();
@@ -4084,110 +3785,6 @@ export class TranscriptRecall {
                     ? {}
                     : { clipReason: normalized.clipReason }),
             });
-        }
-
-        // Re-check current committed controls after awaiting I/O in case a reset or edit landed.
-        const postLiveTail = await this.#captureSnapshotTail(conversation, undefined, callContext);
-
-        if (postLiveTail > liveTail) {
-            const postHead = await this.#scanHeadMarkers(id, postLiveTail, callContext);
-            const postIndex = await this.#ensureControlIndex(
-                id,
-                conversation,
-                postLiveTail,
-                postHead,
-                callContext,
-                { persistOnComplete: false },
-            );
-
-            if (!postIndex.complete) {
-                return {
-                    valid: new Map(),
-                    latestResetId: postIndex.effectiveResetId,
-                    epochs: [...postHead.epochs]
-                        .filter((epoch) => epoch.compactionId <= candidateCeiling)
-                        .reverse(),
-                    incomplete: true,
-                    ...(postIndex.limitExceeded === true
-                        ? {
-                              limitExceeded: true,
-                              ...(postIndex.limitReason === undefined
-                                  ? {}
-                                  : { limitReason: postIndex.limitReason }),
-                          }
-                        : {}),
-                };
-            }
-
-            effectiveResetId = postIndex.effectiveResetId;
-            const postEditMap = effectiveEditMapAt(postIndex.state.edits, postLiveTail);
-
-            epochs = postHead.epochs
-                .filter(
-                    (epoch) =>
-                        epoch.compactionId <= candidateCeiling &&
-                        postEditMap.get(epoch.compactionId)?.action !== "omit",
-                )
-                .reverse();
-
-            for (const candidateId of [...valid.keys()]) {
-                if (candidateId <= effectiveResetId) {
-                    valid.delete(candidateId);
-                    continue;
-                }
-
-                const prevRef = editMap.get(candidateId);
-                const postRef = postEditMap.get(candidateId);
-
-                if (postRef?.action === "omit") {
-                    valid.delete(candidateId);
-                    continue;
-                }
-
-                if (
-                    postRef?.editEntryId !== prevRef?.editEntryId ||
-                    postRef?.editIndex !== prevRef?.editIndex
-                ) {
-                    const entry = await this.#lookupVisibleEntry(id, candidateId, callContext);
-
-                    if (entry === undefined) {
-                        valid.delete(candidateId);
-                        continue;
-                    }
-
-                    const edit =
-                        postRef === undefined
-                            ? undefined
-                            : await this.#lookupReplacementEdit(
-                                  id,
-                                  postRef,
-                                  editEntryCache,
-                                  callContext,
-                              );
-                    const normalized = this.#normalizeEntry(
-                        id,
-                        entry,
-                        edit,
-                        undefined,
-                        undefined,
-                        true,
-                        false,
-                    );
-
-                    if (normalized === undefined) {
-                        valid.delete(candidateId);
-                    } else {
-                        valid.set(candidateId, {
-                            entryId: candidateId,
-                            role: normalized.role,
-                            clipped: normalized.clipped,
-                            ...(normalized.clipReason === undefined
-                                ? {}
-                                : { clipReason: normalized.clipReason }),
-                        });
-                    }
-                }
-            }
         }
 
         // Re-check feature enablement and session eligibility after awaiting I/O.
