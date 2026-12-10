@@ -2308,6 +2308,13 @@ export interface SheetSpec<P extends object = object> {
      * @since 0.14.0
      */
     wide?: boolean;
+    /**
+     * With `true`, this sheet is the module's own settings view, so the Extensions inspector links to it instead of
+     * rendering a duplicate generic settings form. Safe mode and unloaded modules still fall back to the generic form.
+     * @since 0.34.0
+     * @experimental
+     */
+    settings?: boolean;
 }
 
 /**

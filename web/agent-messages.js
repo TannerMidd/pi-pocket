@@ -112,14 +112,16 @@ function fencedOutput(rest) {
     return end < 0 ? undefined : rest.slice(start + OUTPUT_OPEN.length, end);
 }
 
-/** The last line of an Antigravity run's end summary (`antigravity.ts`, `summarizeAgyEnd`): the card opens its report. */
+/** The last line of an Antigravity run's end summary (`antigravity.ts`, `summarizeAgyEnd`): the card opens its run or report. */
 const AGY_END =
-    /\nRead the whole report with the antigravity tool: action output, id ([0-9a-f]{6,16})\.$/;
+    /\nRead the (whole report|rest) with the antigravity tool: action output, id ([0-9a-f]{6,16})\.$/;
 
 function backgroundCard(match) {
     const [, id, ended, took, command, rest] = match;
     const output = fencedOutput(rest);
-    const agyRun = output === undefined ? undefined : AGY_END.exec(output)?.[1];
+    const agyMatch = output === undefined ? null : AGY_END.exec(output);
+    const agyRun = agyMatch?.[2];
+    const agyHasReport = agyMatch?.[1] === "whole report";
     const code = /^exited with code (\S+?)(?=,|;|$)/.exec(ended);
     const left = code ? ended.slice(code[0].length).replace(/^[,;]\s*/, "") : "";
     const meta = [code ? `Exit code ${code[1]}` : capital(ended), `Took ${took}`];
@@ -141,7 +143,7 @@ function backgroundCard(match) {
         name: `Task ${id}`,
         mono: true,
         command,
-        ...(agyRun === id ? { agyRun } : {}),
+        ...(agyRun === id ? { agyRun, agyHasReport } : {}),
         body:
             output === undefined
                 ? { type: "quiet", text: "It printed nothing." }
