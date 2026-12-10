@@ -164,8 +164,17 @@ test("enabled workflows with no chosen classifier leave non-owner relay traffic 
         }
 
         if (role === "user" && text === "START_TEAM_TEST") {
+            const refs = [...JSON.stringify(request).matchAll(/\[ref: (m\d+)\]/g)];
+            const ref = refs.at(-1)?.[1] ?? "m1";
+
             return fauxAssistantMessage(
-                [fauxToolCall("team", { action: "start", message: "Answer with Done." })],
+                [
+                    fauxToolCall("team", {
+                        action: "start",
+                        request: [ref],
+                        notes: "Answer with Done.",
+                    }),
+                ],
                 { stopReason: "toolUse" },
             );
         }

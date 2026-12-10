@@ -11,11 +11,16 @@ import {
     LiveDoc,
     type InputSubmissionDraft,
     type SubmissionId,
+    type SubmissionRecord,
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
+import type { ResolvedMessage } from "./delegation.ts";
+import type { StampPlan } from "./delegation-service.ts";
+import type { DelegationCardData } from "./entry-format.ts";
 import { TURN_NOTE_ENTRY, type TurnNoteData } from "./entry-format.ts";
 import { describe } from "./errors.ts";
+import { isPeerRunInTx } from "./peers/queue.ts";
 
 export type Turn = {
     readonly conversationId: number;
@@ -38,7 +43,9 @@ const NOTE_MAX = 4000;
 
 const NAME = /^[A-Za-z0-9][\w.:-]{0,59}$/;
 
-type TurnNotesApp = Pick<PocketApp, "harness" | "hidden" | "notice" | "now">;
+type TurnNotesApp = Pick<PocketApp, "harness" | "hidden" | "notice" | "now"> & {
+    readonly delegation?: PocketApp["delegation"];
+};
 
 /** No string an annotator can return. */
 const LATE = Symbol("late");
@@ -87,6 +94,12 @@ export class TurnNotes {
         context: Context,
         checkAdmission: () => void,
         checkPolicy?: (tx: Tx) => Promise<void>,
+        stampPlan?: StampPlan,
+        delegationHooks?: {
+            delegationCard?: DelegationCardData;
+            inheritedAdditions?: readonly ResolvedMessage[];
+            onExisting?: (tx: Tx, existing: SubmissionRecord) => Promise<void> | void;
+        },
     ): Promise<SubmissionId | undefined> {
         if (this.#annotators.length === 0) {
             return undefined;
@@ -105,23 +118,63 @@ export class TurnNotes {
         }
 
         return this.#app.harness.commit(async (tx) => {
-            // A retry of the request finds its first submission: no second input, and no second note.
-            const known = await tx.submissionByRequest(id, draft.requestId);
+            let submissionId: SubmissionId;
+            let idlePlaced: boolean;
+            const live = await tx.doc(LiveDoc, id);
+            const effectiveDraft =
+                draft.whenBusy === "steer" && (await isPeerRunInTx(tx, live.run))
+                    ? { ...draft, whenBusy: "followUp" as const }
+                    : draft;
 
-            if (known !== undefined) {
-                return known.id;
+            if (stampPlan !== undefined && this.#app.delegation !== undefined) {
+                const admitted = await this.#app.delegation.admitInTx(
+                    tx,
+                    conversation,
+                    effectiveDraft,
+                    stampPlan,
+                    {
+                        beforeAdmit: async (innerTx) => {
+                            await checkPolicy?.(innerTx);
+                            checkAdmission();
+                        },
+                        ...(delegationHooks?.delegationCard === undefined
+                            ? {}
+                            : { delegationCard: delegationHooks.delegationCard }),
+                        ...(delegationHooks?.inheritedAdditions === undefined
+                            ? {}
+                            : { inheritedAdditions: delegationHooks.inheritedAdditions }),
+                        ...(delegationHooks?.onExisting === undefined
+                            ? {}
+                            : { onExisting: delegationHooks.onExisting }),
+                    },
+                );
+
+                if (admitted.existed) {
+                    return admitted.submissionId;
+                }
+
+                submissionId = admitted.submissionId;
+                idlePlaced = admitted.idlePlaced;
+            } else {
+                // A retry of the request finds its first submission: no second input, and no second note.
+                const known = await tx.submissionByRequest(id, draft.requestId);
+
+                if (known !== undefined) {
+                    return known.id;
+                }
+
+                // Read before the admission: it places the input now only when no run works and nothing waits.
+                const idle =
+                    live.run === undefined && (await tx.doc(InboxDoc, id)).items.length === 0;
+
+                await checkPolicy?.(tx);
+                checkAdmission();
+                submissionId = await conversation.admit(tx, effectiveDraft);
+                idlePlaced =
+                    idle && (await tx.doc(LiveDoc, id)).run?.inputs.includes(submissionId) === true;
             }
 
-            // Read before the admission: it places the input now only when no run works and nothing waits.
-            const idle =
-                (await tx.doc(LiveDoc, id)).run === undefined &&
-                (await tx.doc(InboxDoc, id)).items.length === 0;
-
-            await checkPolicy?.(tx);
-            checkAdmission();
-            const submissionId = await conversation.admit(tx, draft);
-
-            if (idle && (await tx.doc(LiveDoc, id)).run?.inputs.includes(submissionId) === true) {
+            if (idlePlaced) {
                 // The time of this commit, as the input's own: Durable stamps it here too.
                 const timestamp = this.#app.now();
 

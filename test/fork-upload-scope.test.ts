@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Writable } from "node:stream";
+import { isUserEntryKind } from "../src/server/entry-format.ts";
 import { after, before, test } from "node:test";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
@@ -54,10 +55,7 @@ async function entryIds(id: ConversationId, kind: string) {
     const page = await (await app.conversation(id)).entries({}, 64, undefined, context);
 
     return page.items
-        .filter(
-            (entry) =>
-                entry.kind === kind || (kind === "pi.user" && entry.kind === "pocket.upload-input"),
-        )
+        .filter((entry) => (kind === "pi.user" ? isUserEntryKind(entry.kind) : entry.kind === kind))
         .map((entry) => Number(entry.id));
 }
 
@@ -291,6 +289,7 @@ test("preview and download stop at their workspace authorization check", async (
             request: { method: "GET" },
             app: {
                 requireSteer() {},
+                requireSteerIn() {},
                 workspace: {
                     [check](person: unknown, session: unknown, path: unknown) {
                         assert.equal(person, user);

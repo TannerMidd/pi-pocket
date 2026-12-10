@@ -59,6 +59,7 @@
         "@earendil-works/pi-codemode": "1.8.0",
         "@earendil-works/pi-coding-agent": "1.8.0",
         "@earendil-works/pi-durable": "1.8.0",
+        "@earendil-works/pi-env": "1.8.0",
         "@earendil-works/pi-mcp": "1.8.0",
         "@earendil-works/pi-schema": "1.8.0",
         "dompurify": "^3.4.17",

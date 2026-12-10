@@ -20,6 +20,7 @@ import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { AuthorsDoc, ChatDoc, ScheduleDoc } from "../src/server/docs.ts";
+import { isUserEntryKind } from "../src/server/entry-format.ts";
 import { DEFAULT_SCHEDULE_LIMITS } from "../src/server/schedules.ts";
 import {
     checkRepeat,
@@ -188,7 +189,7 @@ async function userTexts(id: ConversationId): Promise<string[]> {
     );
 
     return page.items
-        .filter((entry) => entry.kind === "pi.user")
+        .filter((entry) => isUserEntryKind(entry.kind))
         .map((entry) => JSON.stringify(entry.model));
 }
 
@@ -243,7 +244,7 @@ test("a scheduled message goes out at its time, also after a restart, once; a re
     );
     const sent = page.items.find(
         (entry) =>
-            entry.kind === "pi.user" && JSON.stringify(entry.model).includes("check the build"),
+            isUserEntryKind(entry.kind) && JSON.stringify(entry.model).includes("check the build"),
     )!;
 
     await until(

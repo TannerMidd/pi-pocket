@@ -344,8 +344,16 @@ for (const mobile of [false, true]) {
 
         if (mobile) {
             await p.press("Escape");
-            await wait(p, ".family-context .lead-route");
         }
+
+        await wait(p, ".family-context .lead-route");
+        await wait(p, ".scroller .transcript");
+        // Wait for the returned session's server view sync before scrolling; otherwise its view update
+        // can arrive before the async scroll event and snap the transcript back to the bottom.
+        await until(
+            () => get<boolean>(p, `(await import('/view-cache.js')).viewSynced(${Number(proof)})`),
+            "proof view to sync before scrolling",
+        );
 
         const scrolled = await get<number>(
             p,
@@ -353,6 +361,11 @@ for (const mobile of [false, true]) {
         );
 
         assert.ok(scrolled > 0);
+        await until(
+            () =>
+                get<boolean>(p, "(await import('/store.js')).store.state.transcriptPlace !== null"),
+            "proof scroll position to be recorded",
+        );
         const message = "Update the plate register for " + device + ".";
 
         await say(app, branch, message);
@@ -370,7 +383,14 @@ for (const mobile of [false, true]) {
         assert.ok(await p.waitFor({ text: message }));
         assert.equal(await get(p, "document.querySelectorAll('.family-context button').length"), 2);
         await run(p, "history.back()");
-        await wait(p, ".scroller .transcript");
+        await until(
+            () =>
+                get<boolean>(
+                    p,
+                    "document.querySelector('.family-context .lead-route strong')?.textContent === 'South plates' && !!document.querySelector('.scroller .transcript')",
+                ),
+            "proof transcript to return",
+        );
         assert.equal(await get(p, "document.querySelector('.lead-unread')"), null);
         assert.equal(await get(p, "document.querySelector('.scroller').scrollTop"), scrolled);
 
@@ -740,5 +760,101 @@ test(
             `document.querySelector(${q(more)}).closest(".session-group").querySelector(".group-head").click()`,
         );
         await wait(p, ".sidebar .session-group.closed .group-trouble.waiting");
+    },
+);
+
+test(
+    "scrolling up before an async scroll event is not snapped back by a mid-frame view update",
+    real,
+    async () => {
+        const longSession = await newSession(app);
+
+        await say(
+            app,
+            longSession,
+            "Scroll check.\n\n" +
+                Array.from(
+                    { length: 45 },
+                    (_, i) => "Line check " + (i + 1) + ": verify scroll retention.",
+                ).join("\n\n"),
+        );
+        const p = await browsers.open(10);
+
+        await p.setViewport(desktop);
+        await p.navigate(base + "/login?token=" + encodeURIComponent(app.config.ownerToken));
+        await p.navigate(base + "/s/" + longSession);
+        await wait(p, ".scroller .transcript");
+        await until(
+            () =>
+                get<boolean>(
+                    p,
+                    `(await import('/view-cache.js')).viewSynced(${Number(longSession)})`,
+                ),
+            "long session view to sync",
+        );
+
+        // Scroll up and immediately trigger a view re-render in the same turn, before the next
+        // rendering frame delivers the async scroll event (as a queued Room.schedule push does).
+        const scrolled = await get<number>(
+            p,
+            `await (async () => {
+                const { store } = await import('/store.js');
+                const scroller = document.querySelector('.scroller');
+
+                scroller.scrollTop = 95;
+                store.set({ view: { ...store.state.view } });
+
+                return scroller.scrollTop;
+            })()`,
+        );
+
+        assert.ok(scrolled > 0);
+        await until(
+            () =>
+                get<boolean>(p, "(await import('/store.js')).store.state.transcriptPlace !== null"),
+            "scroll position to be recorded across mid-frame view update",
+        );
+        await wait(p, ".scroller .jump");
+        assert.equal(await get(p, "document.querySelector('.scroller').scrollTop"), scrolled);
+
+        // Leaving and returning immediately must restore the exact scroll offset even after the
+        // sticky jump button mounted and changed scroller.scrollHeight.
+        await run(p, `const m = await import('/store.js'); m.navigate(${Number(other)});`);
+        await until(
+            () =>
+                get<boolean>(
+                    p,
+                    `(await import('/store.js')).store.state.view.conversation?.id === ${Number(other)}`,
+                ),
+            "other session to open",
+        );
+        await run(p, "history.back()");
+        await until(
+            () =>
+                get<boolean>(
+                    p,
+                    `(await import('/store.js')).store.state.view.conversation?.id === ${Number(longSession)} && !!document.querySelector('.scroller .transcript')`,
+                ),
+            "long session transcript to return",
+        );
+        assert.equal(await get(p, "document.querySelector('.scroller').scrollTop"), scrolled);
+
+        // Returning to the bottom still sticks to newly arriving messages.
+        await enter(p, ".scroller .jump");
+        await until(
+            () =>
+                get<boolean>(p, "(await import('/store.js')).store.state.transcriptPlace === null"),
+            "jump to bottom to clear saved scroll place",
+        );
+        await say(app, longSession, "Follow-up message at the bottom.");
+        await p.waitFor({ text: "Follow-up message at the bottom." });
+        await until(
+            () =>
+                get<boolean>(
+                    p,
+                    "(() => { const s = document.querySelector('.scroller'); return s.scrollHeight - s.clientHeight - s.scrollTop < 60; })()",
+                ),
+            "transcript to stay stuck to the bottom on new message",
+        );
     },
 );

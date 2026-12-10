@@ -12,6 +12,7 @@ import { AgentTile } from "./agent-tile.js";
 import { folderColor } from "./avatar.js";
 import { describeCall } from "./calls.js";
 import { onPageVisibility, pageVisible } from "./host.js";
+import { PeerPeekTiles, peerPeekSessions } from "./peer-list.js";
 import { finishedUnseen, markSeen, seenSince } from "./seen.js";
 import {
     actions,
@@ -229,9 +230,10 @@ export function PeeksButton() {
     const on = peeksOn();
     const waiting =
         !on &&
-        sessions.some(
+        (sessions.some(
             (session) => session.waiting && !session.archived && session.id !== conversationId,
-        );
+        ) ||
+            peerPeekSessions(store.state).some((session) => session.priority === "needs_you"));
 
     return html`<button
         class=${`icon-button badge-host top-toggle ${on ? "on" : ""}`}
@@ -939,8 +941,10 @@ function PeekColumn({ tiles, leaving = false }) {
     >
         <div class="peeks-list" ref=${list}>
             ${props.map((each) => html`<${PeekTile} ...${each} />`)}
+            <${PeerPeekTiles} compact=${false} />
             ${
                 props.length === 0 &&
+                peerPeekSessions(store.state).length === 0 &&
                 html`<div class="peeks-empty">
                     <${Icon} name="tiles" size=${28} />
                     <p>Active, waiting, or pinned sessions appear here.</p>
@@ -961,5 +965,6 @@ export function PeekStrip({ tiles }) {
 
     return html`<div class="peek-strip" ref=${list} role="region" aria-label="Peeks">
         ${tileProps(tiles, true).map((each) => html`<${PeekTile} ...${each} />`)}
+        <${PeerPeekTiles} compact=${true} />
     </div>`;
 }

@@ -2,14 +2,15 @@
  * The `PocketHost` that `PocketApp` gives every extension module: its parts, and functions over the app. `PocketApp.#open`
  * builds it once, after the registry and before the extension loader.
  */
+import type { Context } from "@earendil-works/chord/context";
 import { getAgentDir, type ProviderConfig } from "@earendil-works/pi-coding-agent";
 import type { ConversationId, Registry } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import { classifyThrough } from "../classify.ts";
 import { ask, browserFor } from "../extension-points.ts";
 import { defang, quoted } from "../fence.ts";
-import type { ModelRequestShaper, PocketHost } from "../host.ts";
-import type { InboxDelivery } from "../inbox.ts";
+import type { ApprovalRequest, ModelRequestShaper, PeerGuardContext, PocketHost } from "../host.ts";
+import type { InboxDelivery, VerifiedRelayAuthority } from "../inbox.ts";
 import { readJobSupervision } from "../job-supervision.ts";
 import { modelInfo, resolveModel, THINKING_LEVELS } from "../models.ts";
 import { pendingApprovalsFor } from "../pending-approvals.ts";
@@ -74,6 +75,10 @@ export function createPocketHost(
             internal.registerModelProvider(provider, config),
         registerWorkspaceProvider: (scheme, provider) =>
             app.registerWorkspaceProvider(scheme, provider),
+        registerPeerSandboxProvisioner: (provisioner) =>
+            app.registerPeerSandboxProvisioner(provisioner),
+        describeWorkspace: (cwd) => app.describeWorkspace(cwd),
+        closing: () => app.closing,
         shapeModelRequests: (shape) => {
             internal.shapers.push(shape);
 
@@ -89,6 +94,18 @@ export function createPocketHost(
         requesterOf: (conversationId) => app.attribution.requesterOf(conversationId),
         roleOf: (personId) => app.config.userById(personId)?.role,
         canSteer: (id, personId) => app.steeringUser(id, personId) !== undefined,
+        resolveSshToolAuthority: (conversationId, context) =>
+            app.resolveSshToolAuthority(conversationId, context),
+        onOwnerAuthChanged: (listener) => app.config.onOwnerChange(listener),
+        isOwnerOnlyGuardConversation: (id) => app.isSshConversation(id),
+        workspacePolicyChanged: (boundary) => app.workspacePolicyChanged(boundary),
+        peerGuard: Object.freeze({
+            capture: (conversationId: ConversationId) => app.capturePeerGuard(conversationId),
+            isAuthorized: (conversationId: ConversationId, pinned: PeerGuardContext | undefined) =>
+                app.isPeerGuardAuthorized(conversationId, pinned),
+            request: (asked: ApprovalRequest, pinned: PeerGuardContext, context: Context) =>
+                app.approvals.requestPeerGuard(asked, pinned, context),
+        }),
         on: (event, listener) => app.events.on(event, listener),
         ask: (request, askContext) => ask(app, request, askContext, internal.restoredThrough()),
         hide: (value) => app.hidden.add(value),
@@ -104,14 +121,19 @@ export function createPocketHost(
                       options?.open === true,
                   ),
         notice: (level, message, conversationId) => app.notice(level, message, conversationId),
+        activity: (conversationId, text, by) => app.collab.moduleActivity(conversationId, text, by),
         stopToolCall: (conversationId, callId) => app.stopToolCall(conversationId, callId),
         waitsForLimit: (conversationId) =>
             app.limits.waits().some((wait) => wait.conversationId === Number(conversationId)),
         classifyRunOutcome: (id, answerId, answer) => app.classifyRunOutcome(id, answerId, answer),
         redactHidden: (text, id) => app.hidden.replace(text, id),
+        redactHiddenSafe: (text, id) => app.hidden.safe(text, id),
         alertOwner: (conversationId, title, body) =>
             app.alerts.ownerAlert(conversationId, title, body),
         heldBack: (conversationId) => app.spend.heldBack(conversationId),
+        isPeerOriginConversation: (conversationId) => app.isPeerOriginConversation(conversationId),
+        assertPeerOriginModelAllowed: (conversationId, modelSpec) =>
+            app.assertPeerOriginModelChangeAllowed(conversationId, modelSpec),
         inbox: Object.freeze({
             deliver: (target: ConversationId, delivery: InboxDelivery) =>
                 app.inbox.deliver(target, delivery),
@@ -119,7 +141,8 @@ export function createPocketHost(
                 target: ConversationId,
                 delivery: InboxDelivery,
                 checkCurrent: () => void,
-            ) => app.inbox.deliver(target, delivery, checkCurrent),
+                authority?: VerifiedRelayAuthority,
+            ) => app.inbox.deliver(target, delivery, checkCurrent, authority),
         }),
         onLimitsChanged: (listener) => app.spend.onLimitsChanged(listener),
         linkedSessions: app.linkedSessions,
@@ -137,6 +160,7 @@ export function createPocketHost(
         watches: app.watches,
         repoWatches: app.repoWatches,
         memory: app.memory,
+        delegation: app.delegation,
         surfaces: Object.freeze({
             prepare: (id: ConversationId, surface: string, where: SurfaceWhere) =>
                 prepareRelay(app, id, surface, where),

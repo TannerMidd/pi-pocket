@@ -18,28 +18,40 @@ import {
 import {
     AgentDoc,
     type CompactionResult,
+    configure,
     type Conversation,
     type ConversationId,
     type InputSubmissionDraft,
     LiveDoc,
     type ModelRef,
     type SubmissionId,
+    type SubmissionRecord,
     type Task,
     type TaskId,
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import type { User } from "./config.ts";
+import type { DelegationRole, ResolvedMessage } from "./delegation.ts";
+import { type StampPlan, TypedDecisionFallbackError } from "./delegation-service.ts";
 import { PlanDoc, type Schedule, SessionsDoc, SubagentsDoc } from "./docs.ts";
-import { ATTACHMENTS_HEADING, NOTE_ENTRY } from "./entry-format.ts";
+import { ATTACHMENTS_HEADING, type DelegationCardData, NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError, optionalText } from "./errors.ts";
-import { type Attachment, checkedUploads, uploadInput } from "./upload-references.ts";
+import {
+    type Attachment,
+    checkedUploads,
+    MODEL_IMAGE_TYPES_ERROR,
+    requireImageCapableModel,
+    requireSshModelImagesTx,
+    uploadInput,
+} from "./upload-references.ts";
 import { forModel, issuedModelImage } from "./model-images.ts";
 import { homePath } from "./paths.ts";
 import { isThinkingLevel, THINKING_LEVELS } from "./models.ts";
 import { piGlobalSettings, rememberedLevel } from "./project-model.ts";
 import { expandPromptTemplate, expandSkillCommand } from "./prompts.ts";
-import { clientKey, ownRequest, requestFor } from "./requests.ts";
+import { isPeerRunInTx } from "./peers/queue.ts";
+import { clientKey, ownRequest, requestFor, requestPerson } from "./requests.ts";
 import { type CanSteer, type Interrupt, interruptTask, resendTask } from "./resend.ts";
 import { Automations } from "./commands/automations.ts";
 import { checkModel, Forks } from "./commands/fork.ts";
@@ -78,6 +90,50 @@ export interface SubmitRequest {
     about?: { session: number };
 }
 
+/** Verified relay-owner text segments built by `Inbox.deliver` for atomic `[ref: mN]` stamping. */
+export type RelaySubmitAuthority = {
+    readonly connector: string;
+    readonly beforeRef: string;
+    readonly afterRefBeforeBody: string;
+    readonly body: string;
+    readonly afterBody: string;
+    readonly attachmentCount: number;
+    readonly cut?: true;
+    readonly trimmed?: true;
+    readonly normalized?: true;
+};
+
+/** Human-authored standing-instruction prefix for schedule, webhook, and repo-watch ref stamping. */
+export type StandingSubmitAuthority = {
+    readonly channel: "schedule" | "webhook" | "watch";
+    readonly body: string;
+    readonly afterBody: string;
+    readonly authorBy?: string;
+    readonly authorName?: string;
+    readonly authorRole?: DelegationRole;
+};
+
+export type SubmitOptions = {
+    /** Set `false` for non-human server/extension sends that use `via === undefined` (never stamp a ref). */
+    readonly authoritative?: boolean;
+    /** Present only for verified owner relay deliveries from `Inbox.deliver`. */
+    readonly relayAuthority?: RelaySubmitAuthority;
+    /** Present only for human-authored standing instructions (webhooks / non-Pi repo watches). */
+    readonly standingAuthority?: StandingSubmitAuthority;
+    /** Server-authored structured card metadata attached atomically to the admitted entry. */
+    readonly delegationCard?: DelegationCardData;
+    /** Follow-up provenance additions merged atomically into the target conversation's `DelegationDoc`. */
+    readonly inheritedAdditions?: readonly ResolvedMessage[];
+    /** When true, allocates the submission key under the server-reserved `p:` namespace (`requestFor`). */
+    readonly serverRequest?: true;
+    /**
+     * Internal hook invoked inside the admitting `tx` when `draft.requestId` already exists in storage,
+     * allowing atomic plan-decision callers to verify live authorization and distinguish idempotent
+     * retries from fresh duplicate clicks without admitting a second submission.
+     */
+    readonly onExisting?: (tx: Tx, existing: SubmissionRecord) => Promise<void> | void;
+};
+
 /** The extension that makes plan mode block changes; without it, plan mode would do nothing. */
 const PLAN_EXTENSION = "pocket-plan";
 /** What Pi is told when someone approves its plan. */
@@ -110,22 +166,41 @@ export class Commands {
 
     constructor(app: PocketApp) {
         this.#app = app;
-        this.#canSteer = (id, by) => app.steeringUser(id, by) !== undefined;
-        this.resendTask = resendTask(this.#canSteer, (id, resend) =>
-            this.#forks.resendGrants(id, resend),
+        this.#canSteer = (id, by, peerScope) => app.canRunAsRequester(id, by, peerScope);
+        this.resendTask = resendTask(
+            (id, by) => app.steeringUser(id, by) !== undefined,
+            (id, resend) => this.#forks.resendGrants(id, resend),
+            (tx, conversation, draft, plan) =>
+                app.delegation.admitInTx(tx, conversation, draft, plan),
         );
-        this.interruptTask = interruptTask(async (run, context, allowed) => {
-            const harness = this.#app.harness;
-            const task = run as unknown as TaskId;
-            const record = await harness.getTask(task, context);
+        this.interruptTask = interruptTask(
+            async (run, context, allowed) => {
+                const harness = this.#app.harness;
+                const task = run as unknown as TaskId;
+                const record = await harness.getTask(task, context);
 
-            if (record === undefined || record.state.status === "terminal" || !allowed()) {
-                return;
-            }
+                if (record === undefined || record.state.status === "terminal" || !allowed()) {
+                    return;
+                }
 
-            await harness.abortTask(task, context);
-            await harness.waitForTask(task, context);
-        }, this.#canSteer);
+                await harness.abortTask(task, context);
+                await harness.waitForTask(task, context);
+            },
+            this.#canSteer,
+            (tx, id, expectedCwd) => requireSshModelImagesTx(app, tx, id, { expectedCwd }),
+            (id, requestId) => {
+                const person = requestPerson(requestId);
+
+                return person?.peer !== true || app.spend.heldBack(id, person.userId) === undefined;
+            },
+            {
+                admitStamped: (tx, conversation, draft, plan) =>
+                    app.delegation.admitInTx(tx, conversation, draft, plan),
+                rebind: (tx, conversation, draft) =>
+                    app.delegation.rebindInTx(tx, conversation, draft),
+                dropEntryRef: (tx, id, entry) => app.delegation.dropEntryRefInTx(tx, id, entry),
+            },
+        );
         this.followTask = followFailureTask(app);
         this.#sessions = new SessionCommands(app);
         this.#prep = new MessagePrep(app);
@@ -195,20 +270,15 @@ export class Commands {
         },
         checkCurrent?: () => void,
         checkPolicy?: (tx: Tx) => Promise<void>,
+        options?: SubmitOptions,
     ): Promise<{ submissionId: SubmissionId; requestId: string }> {
         const app = this.#app;
 
         app.requireSee(user, id);
         app.requireSteer(user);
-        user = this.#queue.requireRequester(id, user.id);
-        await app.requireDriver(id, user);
 
-        // PiP turned off takes nothing, from its person either: it would run without its rules, and be compacted without
-        // its own summary (`pip-compact.ts`). What else goes to it (reports, schedules, watches) waits meanwhile.
-        if (app.pip.ownerOf(id) !== undefined && !app.pip.available(user)) {
-            throw new HttpError(409, "PiP is turned off in Extensions.");
-        }
-
+        // Report an unavailable workspace (e.g. provider extension turned off) as 409 before the workspace steering gate
+        // fails closed as 403 when no provider is registered.
         const workspaceUnavailable =
             typeof app.workspaceUnavailable === "function" && typeof app.cwdOf === "function"
                 ? app.workspaceUnavailable(app.cwdOf(id))
@@ -218,16 +288,41 @@ export class Commands {
             throw new HttpError(409, workspaceUnavailable);
         }
 
+        app.requireSteerIn(id, user);
+        user = this.#queue.requireRequester(id, user.id);
+        await app.requireDriver(id, user);
+
+        if (app.workspace?.hasRemoteMutationInFlight?.(id) === true) {
+            throw new HttpError(
+                409,
+                "A remote Git change is already in progress here: wait for it to finish first.",
+            );
+        }
+
+        // PiP turned off takes nothing, from its person either: it would run without its rules, and be compacted without
+        // its own summary (`pip-compact.ts`). What else goes to it (reports, schedules, watches) waits meanwhile.
+        if (app.pip.ownerOf(id) !== undefined && !app.pip.available(user)) {
+            throw new HttpError(409, "PiP is turned off in Extensions.");
+        }
+
         const conversation = await app.conversation(id);
+        const relayAuthority = options?.relayAuthority;
         const typed = request.text.trim();
+        const trimmed = typed !== request.text;
         // `/skill:name request` sends the skill with the request; `/name arguments`, Pi's prompt template of that name.
-        const expanded = typed.startsWith("/skill:")
-            ? (expandSkillCommand(typed, app.skillCommands(id)) ?? typed)
-            : typed.startsWith("/")
-              ? (expandPromptTemplate(typed, app.promptTemplates(id)) ?? typed)
-              : typed;
+        // Only direct human typing (`via === undefined`) triggers slash-command expansion.
+        const expanded =
+            via === undefined
+                ? typed.startsWith("/skill:")
+                    ? (expandSkillCommand(typed, app.skillCommands(id)) ?? typed)
+                    : typed.startsWith("/")
+                      ? (expandPromptTemplate(typed, app.promptTemplates(id)) ?? typed)
+                      : typed
+                : typed;
+        const wasExpanded = expanded !== typed;
         // A value an extension hides (`host.hide`), pasted into the message, is never stored nor sent to the model.
         const text = app.hidden.replace(expanded, id);
+        const redacted = text !== expanded;
         const attachments = await checkedUploads(app, id, {
             attachments: request.attachments ?? [],
         });
@@ -235,6 +330,100 @@ export class Commands {
 
         if (text === "" && attachments.length === 0) {
             throw new HttpError(400, "Nothing to send");
+        }
+
+        // Step 2: intercept exact typed `yes`/`approve`/`no`/`cancel` in the app when exactly one
+        // pending delegation plan waits and this person is authorized to decide it. The plan state
+        // transition, idempotency marker, and wake submission commit atomically in one transaction.
+        if (
+            app.delegation !== undefined &&
+            via === undefined &&
+            options?.authoritative !== false &&
+            attachments.length === 0 &&
+            request.about === undefined &&
+            !wasExpanded &&
+            request.mode !== "interrupt"
+        ) {
+            const candidate = await app.delegation.prepareTypedPlanDecision(
+                id,
+                user,
+                typed,
+                request.requestId,
+            );
+
+            if (candidate.kind === "replayed") {
+                return this.submit(
+                    id,
+                    user,
+                    {
+                        text: candidate.wakeText,
+                        requestId: request.requestId,
+                        mode: request.mode ?? "followUp",
+                    },
+                    undefined,
+                    admission,
+                    checkCurrent,
+                    checkPolicy,
+                    { authoritative: false },
+                );
+            }
+
+            if (candidate.kind === "decide") {
+                let decidedNow = false;
+
+                try {
+                    const submitted = await this.submit(
+                        id,
+                        user,
+                        {
+                            text: candidate.wakeText,
+                            requestId: request.requestId,
+                            mode: request.mode ?? "followUp",
+                        },
+                        undefined,
+                        admission,
+                        checkCurrent,
+                        async (tx) => {
+                            await checkPolicy?.(tx);
+                            const applied = await app.delegation.applyTypedPlanDecisionInTx(
+                                tx,
+                                id,
+                                user,
+                                {
+                                    planId: candidate.planId,
+                                    decision: candidate.decision,
+                                    wakeText: candidate.wakeText,
+                                    requestId: request.requestId,
+                                },
+                            );
+
+                            decidedNow = applied.decidedNow;
+                        },
+                        { authoritative: false },
+                    );
+
+                    if (decidedNow) {
+                        const verbPast =
+                            candidate.decision === "approve" ? "approved" : "cancelled";
+
+                        await app.collab.activity(
+                            id,
+                            user,
+                            `${verbPast} delegation plan ${candidate.planId}`,
+                        );
+                    }
+
+                    return submitted;
+                } catch (error) {
+                    if (error instanceof TypedDecisionFallbackError) {
+                        if (error.expired) {
+                            await app.delegation.expirePlans(id);
+                        }
+                    } else {
+                        throw error;
+                    }
+                }
+            }
         }
 
         const agent = await app.agentState(id);
@@ -247,45 +436,112 @@ export class Commands {
             throw new HttpError(409, "Pick a model for this conversation first.");
         }
 
+        const cwd = attachments.length > 0 ? app.cwdOf(id) : undefined;
+        const scheme = cwd === undefined ? undefined : app.workspaceScheme(cwd);
+        const modelOnly = scheme === "ssh";
+        const submitUnsupportedModel =
+            "The current model does not accept images. Switch to an image-capable model or remove the attached images.";
+
+        if (scheme !== undefined && scheme !== "ssh") {
+            throw new HttpError(
+                400,
+                "Local file and Git operations are not available for remote workspaces.",
+            );
+        }
+
+        if (modelOnly) {
+            if (user.role !== "owner" || user.sessions !== undefined) {
+                throw new HttpError(403, "Only the owner can attach images in an SSH session.");
+            }
+
+            requireImageCapableModel(app, agent?.model, submitUnsupportedModel);
+
+            if (!attachments.every((file) => forModel(file.mime, file.size))) {
+                throw new HttpError(400, MODEL_IMAGE_TYPES_ERROR);
+            }
+        }
+
         app.spend.check(user, id);
 
         // Most were made ready as they were uploaded (`model-images.ts`); the rest are made side by
         // side, in their order.
-        const images = model.input.includes("image")
-            ? attachments.filter((file) => forModel(file.mime, file.size))
-            : [];
+        const images = modelOnly
+            ? attachments
+            : model.input.includes("image")
+              ? attachments.filter((file) => forModel(file.mime, file.size))
+              : [];
         const made = await Promise.allSettled(images.map(issuedModelImage));
+
+        if (modelOnly) {
+            const failed = made.findIndex((result) => result.status === "rejected");
+
+            if (failed !== -1) {
+                const reason = (made[failed] as PromiseRejectedResult).reason;
+
+                throw new HttpError(
+                    400,
+                    `Could not prepare ${images[failed]!.name} for the model: ${describe(reason)}`,
+                );
+            }
+        }
+
         // What differs between a file and the image the model gets goes on the file's line.
         const notes = new Map<Attachment, string>();
 
-        made.forEach((result, index) => {
-            if (result.status === "fulfilled" && result.value.note !== undefined) {
-                notes.set(images[index]!, result.value.note);
-            }
-        });
+        if (!modelOnly) {
+            made.forEach((result, index) => {
+                if (result.status === "fulfilled" && result.value.note !== undefined) {
+                    notes.set(images[index]!, result.value.note);
+                }
+            });
+        }
 
-        const lines = attachments.map((file) => {
-            const note = notes.get(file);
-            const line = attachmentLine(file);
+        const lines = modelOnly
+            ? []
+            : attachments.map((file) => {
+                  const note = notes.get(file);
+                  const line = attachmentLine(file);
 
-            return note === undefined ? line : `${line} ${note}`;
-        });
+                  return note === undefined ? line : `${line} ${note}`;
+              });
         // The heading whole, with files alone too: what reads the message splits it there.
         const written =
             lines.length === 0 ? text : `${text}${ATTACHMENTS_HEADING}${lines.join("\n")}`;
-        const body = this.messageText(
-            user,
-            via === undefined ? written : `[via ${via}] ${written}`,
-        );
+        const fromPrefix = this.#prep.fromPrefix(user);
+        const viaPrefix = via === undefined ? "" : `[via ${via}] `;
+        const body = `${fromPrefix}${viaPrefix}${written}`;
         const about = this.#prep.aboutSession(id, user, request.about);
+        const mentionCwd = request.inlineFiles === true ? app.cwdOf(id) : undefined;
+        const mentionRemoteCwd =
+            mentionCwd !== undefined && app.workspaceScheme(mentionCwd) !== undefined
+                ? mentionCwd
+                : undefined;
+        const mentionProviderToken =
+            mentionRemoteCwd === undefined
+                ? undefined
+                : app.workspaceProviderToken(mentionRemoteCwd);
+        const mentionGeneration =
+            mentionRemoteCwd === undefined ? undefined : app.workspaceGeneration(mentionRemoteCwd);
         const mentioned =
-            request.inlineFiles === true
+            request.inlineFiles === true && (via === undefined || mentionRemoteCwd === undefined)
                 ? await this.#prep.mentionedFiles(id, user, typed, model.input.includes("image"))
                 : [];
+
+        // If remote `@` mention expansion returned file content, verify principal, cwd, provider
+        // generation, and availability still hold before assembling or persisting the message.
+        const remoteMentioned =
+            mentionRemoteCwd !== undefined && mentioned.length > 0
+                ? app.workspace.remoteReadCapabilities(id, user) !== undefined &&
+                  app.cwdOf(id) === mentionRemoteCwd &&
+                  app.workspaceProviderToken(mentionRemoteCwd) === mentionProviderToken &&
+                  app.workspaceGeneration(mentionRemoteCwd) === mentionGeneration
+                    ? mentioned
+                    : []
+                : mentioned;
         // A file's text that a message brings along hides what extensions hide (`host.hide`), as the message does.
         const parts: (TextContent | ImageContent)[] = [
-            { type: "text", text: body },
-            ...mentioned.map((part) =>
+            ...(body === "" && modelOnly ? [] : [{ type: "text" as const, text: body }]),
+            ...remoteMentioned.map((part) =>
                 part.type === "text" ? { ...part, text: app.hidden.replace(part.text, id) } : part,
             ),
             ...(about === undefined ? [] : [{ type: "text" as const, text: about }]),
@@ -303,9 +559,86 @@ export class Commands {
             }
         });
 
-        const content = parts.length === 1 ? body : parts;
+        let stampPlan: StampPlan;
+
+        const standingAuthority = options?.standingAuthority;
+
+        if (relayAuthority !== undefined && via !== undefined && user.role === "owner") {
+            const safeBeforeRef = app.hidden.replace(relayAuthority.beforeRef, id);
+            const safeAfterRefBeforeBody = app.hidden.replace(
+                relayAuthority.afterRefBeforeBody,
+                id,
+            );
+            const safeBody = app.hidden.replace(relayAuthority.body, id);
+            const safeAfterBody = app.hidden.replace(relayAuthority.afterBody, id);
+            const relayRedacted = safeBody !== relayAuthority.body;
+
+            stampPlan = {
+                kind: "relay",
+                by: user.id,
+                name: user.name,
+                connector: relayAuthority.connector,
+                serverFromPrefixLength: fromPrefix.length,
+                beforeRef: `${fromPrefix}${viaPrefix}${safeBeforeRef}`,
+                afterRefBeforeBody: safeAfterRefBeforeBody,
+                body: safeBody,
+                afterBody: safeAfterBody,
+                attachmentCount: relayAuthority.attachmentCount,
+                ...(relayAuthority.cut === true ? { cut: true } : {}),
+                ...(relayRedacted ? { redacted: true } : {}),
+                ...(relayAuthority.trimmed === true ? { trimmed: true } : {}),
+                ...(relayAuthority.normalized === true ? { normalized: true } : {}),
+            };
+        } else if (
+            standingAuthority !== undefined &&
+            via !== undefined &&
+            standingAuthority.body !== "" &&
+            (user.role === "owner" || user.role === "guest")
+        ) {
+            const safeBody = app.hidden.replace(standingAuthority.body, id);
+            const safeAfterBody = app.hidden.replace(standingAuthority.afterBody, id);
+
+            stampPlan = {
+                kind: "standing",
+                channel: standingAuthority.channel,
+                by: standingAuthority.authorBy ?? user.id,
+                name: standingAuthority.authorName ?? user.name,
+                role: standingAuthority.authorRole ?? (user.role as DelegationRole),
+                serverFromPrefixLength: fromPrefix.length,
+                beforeRef: fromPrefix,
+                afterRefBeforeBody: viaPrefix,
+                body: safeBody,
+                afterBody: safeAfterBody,
+                ...(safeBody !== standingAuthority.body ? { redacted: true } : {}),
+            };
+        } else if (
+            via === undefined &&
+            options?.authoritative !== false &&
+            (user.role === "owner" || user.role === "guest")
+        ) {
+            stampPlan = {
+                kind: "web",
+                by: user.id,
+                name: user.name,
+                role: user.role as DelegationRole,
+                serverFromPrefixLength: fromPrefix.length,
+                textLength: text.length,
+                attachmentCount: attachments.length + remoteMentioned.length,
+                ...(wasExpanded ? { expanded: true } : {}),
+                ...(redacted ? { redacted: true } : {}),
+                ...(trimmed ? { trimmed: true } : {}),
+                ...(about !== undefined ? { omittedContext: true } : {}),
+            };
+        } else {
+            stampPlan = {
+                kind: "unstamped",
+                serverFromPrefixLength: fromPrefix.length,
+            };
+        }
+
+        const content = parts.length === 1 && parts[0]!.type === "text" ? body : parts;
         const requestId =
-            via === undefined
+            via === undefined && options?.serverRequest !== true
                 ? ownRequest(user.id, clientKey(request.requestId))
                 : requestFor(user.id, clientKey(request.requestId));
         // A failed subagent's failure as the person writes to it: what their message comes to settles it.
@@ -338,13 +671,53 @@ export class Commands {
         const draft = {
             type: "input" as const,
             content,
-            ...uploadInput(refs),
+            ...uploadInput(refs, modelOnly ? { modelOnly: true } : undefined),
             whenBusy: request.mode === "steer" ? ("steer" as const) : ("followUp" as const),
             requestId,
         };
+        const submitPolicy = modelOnly
+            ? async (tx: Tx) => {
+                  await checkPolicy?.(tx);
+                  await requireSshModelImagesTx(app, tx, id, {
+                      expectedCwd: cwd,
+                      unsupportedModelMessage: submitUnsupportedModel,
+                  });
+              }
+            : checkPolicy;
+
+        const checkRemoteMention = () => {
+            if (
+                mentionRemoteCwd !== undefined &&
+                remoteMentioned.length > 0 &&
+                (app.workspace.remoteReadCapabilities(id, user) === undefined ||
+                    app.cwdOf(id) !== mentionRemoteCwd ||
+                    app.workspaceProviderToken(mentionRemoteCwd) !== mentionProviderToken ||
+                    app.workspaceGeneration(mentionRemoteCwd) !== mentionGeneration)
+            ) {
+                throw new HttpError(409, "The remote workspace is currently unavailable.");
+            }
+        };
+
+        const effectiveCheckCurrent =
+            mentionRemoteCwd !== undefined && remoteMentioned.length > 0
+                ? () => {
+                      checkCurrent?.();
+                      checkRemoteMention();
+                  }
+                : checkCurrent;
+
+        if (request.mode === "interrupt" && via === undefined) {
+            checkRemoteMention();
+        }
+
         const admitted = await (
             request.mode === "interrupt" && via === undefined
-                ? this.#queue.interrupt(id, draft, submitContext)
+                ? this.#queue.interrupt(
+                      id,
+                      { ...draft, stampPlan },
+                      submitContext,
+                      modelOnly ? cwd : undefined,
+                  )
                 : this.#submitInput(
                       conversation,
                       draft,
@@ -353,8 +726,12 @@ export class Commands {
                       text,
                       known,
                       submitContext,
-                      checkCurrent,
-                      checkPolicy,
+                      stampPlan,
+                      effectiveCheckCurrent,
+                      submitPolicy,
+                      options?.delegationCard,
+                      options?.inheritedAdditions,
+                      options?.onExisting,
                   )
         ).finally(() => admission?.afterSubmit());
         let submissionId: SubmissionId;
@@ -364,14 +741,19 @@ export class Commands {
                 await app.collab.activity(id, user, "interrupted the run");
             }
 
-            await app.harness.waitForTask(admitted.task, context);
+            const { outcome } = (await app.harness.waitForTask(admitted.task, context)).state;
             const sent = await app.harness.commit(
                 (tx) => tx.submissionByRequest(id, requestId),
                 context,
             );
 
             if (sent === undefined) {
-                throw new HttpError(409, "The Interrupt message could not be sent. Try again.");
+                throw new HttpError(
+                    409,
+                    outcome.status === "failed"
+                        ? outcome.error.message
+                        : "The Interrupt message could not be sent. Try again.",
+                );
             }
 
             submissionId = sent.id;
@@ -420,8 +802,12 @@ export class Commands {
         text: string,
         known: boolean,
         submitContext: Context,
+        stampPlan: StampPlan,
         checkCurrent?: () => void,
         checkPolicy?: (tx: Tx) => Promise<void>,
+        delegationCard?: DelegationCardData,
+        inheritedAdditions?: readonly ResolvedMessage[],
+        onExisting?: (tx: Tx, existing: SubmissionRecord) => Promise<void> | void,
     ): Promise<{ submissionId: SubmissionId; known?: boolean }> {
         const app = this.#app;
 
@@ -435,6 +821,16 @@ export class Commands {
         };
 
         check();
+        const delegationHooks =
+            delegationCard === undefined &&
+            inheritedAdditions === undefined &&
+            onExisting === undefined
+                ? undefined
+                : {
+                      ...(delegationCard === undefined ? {} : { delegationCard }),
+                      ...(inheritedAdditions === undefined ? {} : { inheritedAdditions }),
+                      ...(onExisting === undefined ? {} : { onExisting }),
+                  };
         const noted =
             !known && app.pip.ownerOf(conversation.id) === undefined
                 ? await app.turnNotes.submit(
@@ -444,6 +840,8 @@ export class Commands {
                       submitContext,
                       check,
                       checkPolicy,
+                      stampPlan,
+                      delegationHooks,
                   )
                 : undefined;
 
@@ -452,18 +850,47 @@ export class Commands {
         }
 
         return app.harness.commit(async (tx) => {
+            // Never steer a local input into an active peer-paid run at a postTools boundary;
+            // queue it as a followUp so it executes cleanly in its own pure-local turn next.
+            const effectiveDraft =
+                draft.whenBusy === "steer" &&
+                (await isPeerRunInTx(tx, (await tx.doc(LiveDoc, conversation.id)).run))
+                    ? { ...draft, whenBusy: "followUp" as const }
+                    : draft;
+
+            if (app.delegation !== undefined) {
+                const admitted = await app.delegation.admitInTx(
+                    tx,
+                    conversation,
+                    effectiveDraft,
+                    stampPlan,
+                    {
+                        beforeAdmit: async (innerTx) => {
+                            await checkPolicy?.(innerTx);
+                            check();
+                        },
+                        afterAdmit: check,
+                        ...delegationHooks,
+                    },
+                );
+
+                return { submissionId: admitted.submissionId, known: known || admitted.existed };
+            }
+
+            const existing = await tx.submissionByRequest(conversation.id, draft.requestId);
+
+            if (existing !== undefined) {
+                return { submissionId: existing.id, known: true };
+            }
+
             await checkPolicy?.(tx);
             check();
 
-            const existed =
-                !known && app.pip.ownerOf(conversation.id) === undefined
-                    ? (await tx.submissionByRequest(conversation.id, draft.requestId)) !== undefined
-                    : known;
-            const id = await conversation.admit(tx, draft);
+            const id = await conversation.admit(tx, effectiveDraft);
 
             check();
 
-            return { submissionId: id, known: existed };
+            return { submissionId: id, known };
         }, submitContext);
     }
 
@@ -537,7 +964,7 @@ export class Commands {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
 
         let sent = app.limits.retryNow(Number(id));
 
@@ -567,8 +994,12 @@ export class Commands {
     }
 
     /** Drop revoked people's queued and held inputs before recovery resumes or revoked runs stop. */
-    pruneQueued(ids: Iterable<ConversationId>, personId?: string): Promise<void> {
-        return this.#queue.pruneQueued(ids, personId);
+    pruneQueued(
+        ids: Iterable<ConversationId>,
+        personId?: string,
+        options?: { readonly live?: boolean },
+    ): Promise<void> {
+        return this.#queue.pruneQueued(ids, personId, options);
     }
 
     /** Send the messages a Stop held, in their order, each as it was queued. */
@@ -617,11 +1048,19 @@ export class Commands {
             cwd?: string;
             pipPanel?: boolean;
         },
+        options: { signal?: AbortSignal } = {},
     ): Promise<void> {
         const app = this.#app;
 
         app.requireSee(user, id);
         await app.requireDriver(id, user);
+
+        if (request.cwd !== undefined && app.workspace?.hasRemoteMutationInFlight?.(id) === true) {
+            throw new HttpError(
+                409,
+                "A remote Git change is already in progress here: wait for it to finish first.",
+            );
+        }
 
         if (request.pipPanel === true && app.pip.ownerOf(id) !== user.id) {
             throw new HttpError(403, "Only your own PiP can use this control.");
@@ -650,6 +1089,7 @@ export class Commands {
 
         if (request.cwd !== undefined) {
             app.requireWorkspaceOwner(user, request.cwd);
+            app.assertPeerOriginNoWorkspace(id, request.cwd);
         }
 
         const conversation = await app.conversation(id);
@@ -662,6 +1102,13 @@ export class Commands {
             throw new HttpError(
                 400,
                 `Unknown model ${request.model.provider}/${request.model.modelId}`,
+            );
+        }
+
+        if (request.model !== undefined) {
+            app.assertPeerOriginModelChangeAllowed(
+                id,
+                `${request.model.provider}/${request.model.modelId}`,
             );
         }
 
@@ -696,7 +1143,14 @@ export class Commands {
             );
         }
 
-        const cwd = request.cwd === undefined ? undefined : await app.resolveCwd(request.cwd);
+        const cwd =
+            request.cwd === undefined
+                ? undefined
+                : await app.resolveCwd(request.cwd, options.signal);
+
+        if (cwd !== undefined) {
+            app.assertPeerOriginNoWorkspace(id, cwd);
+        }
 
         if (
             cwd !== undefined &&
@@ -730,18 +1184,57 @@ export class Commands {
 
                 Object.assign(await tx.doc(AgentDoc, id), change);
             }, context);
-        } else {
-            await conversation.configure(change, context);
-        }
-
-        if (cwd !== undefined && app.sessionMeta(id) !== undefined) {
+        } else if (app.isPeerOriginConversation(id)) {
+            // Recheck peer-origin workspace & stored model ceiling atomically in the commit that writes AgentDoc.
             await app.harness.commit(async (tx) => {
-                const meta = (await tx.doc(SessionsDoc)).items[String(id)];
+                const root = app.rootOf(id);
+                const sessions = await tx.doc(SessionsDoc);
+                const origin =
+                    sessions.items[String(root)]?.peerOrigin ??
+                    sessions.items[String(id)]?.peerOrigin;
 
-                if (meta !== undefined) {
-                    meta.cwd = cwd;
+                if (origin !== undefined) {
+                    if (cwd !== undefined && app.workspaceScheme(cwd) !== undefined) {
+                        throw new HttpError(
+                            403,
+                            "Peer-origin sessions cannot use remote or sandbox workspaces.",
+                        );
+                    }
+
+                    if (change.model !== undefined) {
+                        app.assertPeerOriginModelAllowed(
+                            origin,
+                            `${change.model.provider}/${change.model.modelId}`,
+                        );
+                    }
+                }
+
+                await configure(tx, id, change);
+
+                if (cwd !== undefined) {
+                    const meta = sessions.items[String(id)];
+
+                    if (meta !== undefined) {
+                        meta.cwd = cwd;
+                    }
                 }
             }, context);
+        } else {
+            await conversation.configure(change, context);
+
+            if (cwd !== undefined && app.sessionMeta(id) !== undefined) {
+                await app.harness.commit(async (tx) => {
+                    const meta = (await tx.doc(SessionsDoc)).items[String(id)];
+
+                    if (meta !== undefined) {
+                        meta.cwd = cwd;
+                    }
+                }, context);
+            }
+        }
+
+        if (cwd !== undefined && cwd !== current?.cwd) {
+            app.workspace.invalidateRemoteForConversation(id, current?.cwd);
         }
 
         if (ref !== undefined && request.pipPanel !== true) {
@@ -874,7 +1367,16 @@ export class Commands {
 
         await app.collab.activity(id, user, "approved the plan");
 
-        return this.submit(id, user, { text: PLAN_APPROVED, requestId: randomUUID() });
+        return this.submit(
+            id,
+            user,
+            { text: PLAN_APPROVED, requestId: randomUUID() },
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { authoritative: false },
+        );
     }
 
     /** Plan mode is set for a whole session, not for one of its subagents. */

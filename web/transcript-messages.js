@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { AgentCard } from "./agent-card.js";
 import { agyViewer, openAgyRun } from "./agy-links.js";
-import { parseAgentMessage } from "./agent-messages.js";
+import { delegationCard, parseAgentMessage } from "./agent-messages.js";
 import {
     onPresentationMode,
     onRevealed,
@@ -483,14 +483,17 @@ function UserMessage({ entry, view, users }) {
         entry.from ??
         (view.conversation?.kind === "subagent" ? "Main agent" : undefined);
     const [written, attachments] = splitAttachments(entry.text);
-    // What an agent or the app sent is a card; nothing a person typed is, whatever it starts with.
-    const cards = parseAgentMessage({
-        text: entry.text,
-        written,
-        named: entry.from !== undefined,
-        author,
-        authored: authorId !== undefined,
-    });
+    // Server-authored delegation cards take precedence over text parsing so untrusted text can never spoof them.
+    const cards =
+        entry.delegation !== undefined
+            ? [delegationCard(entry.delegation)]
+            : parseAgentMessage({
+                  text: entry.text,
+                  written,
+                  named: entry.from !== undefined,
+                  author,
+                  authored: authorId !== undefined,
+              });
 
     if (cards !== null && cards.length > 0) {
         return html`<${AgentMessage}

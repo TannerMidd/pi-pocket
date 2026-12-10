@@ -85,15 +85,25 @@ type Internal =
     | "goals"
     | "browsers"
     | "memory"
+    | "delegation"
     | "surfaces"
     | "canSteer"
+    | "peerGuard"
     | "toolNames"
     | "stopToolCall"
     | "waitsForLimit"
     | "alertOwner"
     | "classifyRunOutcome"
     | "redactHidden"
-    | "runtimeFacts";
+    | "redactHiddenSafe"
+    | "runtimeFacts"
+    | "isPeerOriginConversation"
+    | "assertPeerOriginModelAllowed"
+    | "isOwnerOnlyGuardConversation"
+    | "workspacePolicyChanged"
+    | "resolveSshToolAuthority"
+    | "onOwnerAuthChanged"
+    | "registerPeerSandboxProvisioner";
 
 type PublicHost = Pick<PocketHost, keyof Host>;
 

@@ -12,13 +12,24 @@ import type {
     Tx,
 } from "@earendil-works/pi-durable";
 import type { Browsers } from "./browser.ts";
+import type { PeerSandboxProvisioner } from "./extensions/gondolin/peer-sandbox.ts";
 import type { ClassifyRequest } from "./classify.ts";
+import type { Delegation } from "./delegation-service.ts";
 import type { Gallery } from "./gallery.ts";
 import type { Role, User } from "./config.ts";
 import type { Goals } from "./goals.ts";
+import type { VerifiedRelayAuthority } from "./inbox.ts";
 import type { LancetGuard } from "./lancet.ts";
 import type { Memory } from "./memory.ts";
 import type { Pip } from "./pip.ts";
+import type { PeerAgentReadListResult, PeerAgentReadSessionResult } from "./peers/agent-read.ts";
+import type {
+    PeerAgentArchiveResult,
+    PeerAgentSendResult,
+    PeerAgentStartResult,
+    PeerAgentStopResult,
+    PeerOwnedWorkerListItem,
+} from "./peers/agent-sessions.ts";
 import type { PipCompaction } from "./pip-compact.ts";
 import type { Schedules } from "./schedules.ts";
 import type { SessionCleanup } from "./session-cleanup.ts";
@@ -34,6 +45,8 @@ import type { TurnAnnotator } from "./turn-notes.ts";
 import type { AppEventName, AppEvents } from "./app-events.ts";
 import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import type { SettingField, SettingValue } from "./extension-settings.ts";
+import type { PeerRequestOp, PeerRequestRole } from "./requests.ts";
+import type { WorkspaceAccess, WorkspaceWriteCapabilities } from "./workspace-access.ts";
 import type { ApprovalTransition, PendingApprovalsApi } from "./pending-approvals.ts";
 import type { SurfaceComponentSpec } from "./surfaces/components.ts";
 import type { SurfacesRelayApi } from "./surfaces/relay.ts";
@@ -109,18 +122,25 @@ export interface LinkedSessionsApi {
         source: ConversationId,
         request: {
             title?: string;
-            message: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
+            plan?: string;
+            slot?: string;
+            handoff?: string;
             model?: string;
             thinking?: string;
             cwd?: string;
             worktree?: boolean;
         },
         key: string,
+        signal?: AbortSignal,
     ): Promise<{
         session: ConversationId;
         address: string;
         answers?: boolean;
         worktree?: { path: string; branch: string };
+        delegation?: Record<string, unknown>;
     }>;
     /**
      * Send `message` to the linked session at address `to`: at its next pause, or with `steer: false` after its run.
@@ -130,9 +150,21 @@ export interface LinkedSessionsApi {
      */
     send(
         source: ConversationId,
-        request: { to: string; message: string; steer?: boolean; interrupt?: boolean },
+        request: {
+            to: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
+            steer?: boolean;
+            interrupt?: boolean;
+        },
         key: string,
-    ): Promise<{ answers?: boolean; busy?: boolean; queued?: number }>;
+    ): Promise<{
+        answers?: boolean;
+        busy?: boolean;
+        queued?: number;
+        delegation?: Record<string, unknown>;
+    }>;
     /**
      * Stop the run of the linked session at address `to`, as the session that started it (no other may), with an
      * optional `reason`. Messages that agents queued there are withdrawn (`withdrawn` counts them); people's own are
@@ -166,6 +198,71 @@ export interface LinkedSessionsApi {
     ): Promise<{ take: boolean }>;
     /** The sessions linked to `source`, at any distance, that the person Pi works for there sees. */
     list(source: ConversationId): Promise<LinkedSession[]>;
+    /** List remote ordinary sessions on an unambiguously named paired peer machine (read-only). */
+    listPeer?(
+        source: ConversationId,
+        request: { on: string; limit?: number },
+        signal?: AbortSignal,
+    ): Promise<PeerAgentReadListResult>;
+    /** List ONLY this source's durable owned remote proxy workers (never exposing other B sessions). */
+    listPeerWorkers?(
+        source: ConversationId,
+        signal?: AbortSignal,
+    ): Promise<readonly PeerOwnedWorkerListItem[]>;
+    /** Read bounded projected remote session text using a source-context-bound handle or owned worker address. */
+    readPeer?(
+        source: ConversationId,
+        request: { on?: string; to: string; from?: number; limit?: number },
+        signal?: AbortSignal,
+    ): Promise<PeerAgentReadSessionResult>;
+    /** Start a bounded remote worker session on an approved paired peer machine. */
+    startPeer?(
+        source: ConversationId,
+        request: {
+            on: string;
+            folder?: string;
+            title?: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
+            plan?: string;
+            slot?: string;
+            handoff?: string;
+            model?: string;
+            thinking?: string;
+            worktree?: boolean;
+        },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentStartResult & { readonly delegation?: Record<string, unknown> }>;
+    /** Send a bounded message to an owned durable remote worker proxy. */
+    sendPeer?(
+        source: ConversationId,
+        request: {
+            on?: string;
+            to: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
+            steer?: boolean;
+        },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentSendResult & { readonly delegation?: Record<string, unknown> }>;
+    /** Stop an owned durable remote worker proxy (controlled-run Stop exception applies in plan mode). */
+    stopPeer?(
+        source: ConversationId,
+        request: { on?: string; to: string },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentStopResult>;
+    /** Archive or restore an owned durable remote worker proxy. */
+    archivePeer?(
+        source: ConversationId,
+        request: { on?: string; to: string; archived?: boolean },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentArchiveResult>;
     /**
      * Note that `source` changed the file at `path` with `edit` or `write`, and get the other team member that changed
      * the same file in the last hour, once for each file and pair, by `source`'s address for it. Since 0.33.0.
@@ -243,6 +340,7 @@ export interface SessionsApi {
             message?: string;
         },
         key: string,
+        signal?: AbortSignal,
     ): Promise<{ session: ConversationId }>;
 }
 
@@ -306,6 +404,7 @@ export interface InboxApi {
         target: ConversationId,
         delivery: InboxDelivery,
         checkCurrent: () => void,
+        authority?: VerifiedRelayAuthority,
     ): Promise<{ sent: boolean }>;
 }
 
@@ -343,6 +442,8 @@ export interface ApprovalRequest {
     requestedBy?: string;
     /** Only the owner can allow this call; anyone who can steer can still decline it. */
     ownerOnly?: boolean;
+    /** Only the human owner can decide (allow or deny) this call (SSH Lancet Guard). */
+    ownerOnlyDecision?: boolean;
     /**
      * A question for a person instead of a call to allow (`host.ask`): what the card asks, and its fields. Only the
      * person Pi works for answers it; anyone who can steer can decline it. Its values go to the asker, never here.
@@ -456,6 +557,29 @@ export interface BrowserPageHandle {
     waitFor(options: { text?: string; selector?: string; timeoutMs?: number }): Promise<boolean>;
 }
 
+/** Internal: pinned peer turn facts for local Lancet Guard asks (never widens `canSteer`). */
+export type PeerGuardContext = {
+    readonly principalId: string;
+    readonly peerId: string;
+    readonly scope: PeerRequestOp;
+    readonly role?: PeerRequestRole;
+    readonly turnEntry: number;
+};
+
+/** Internal: narrow `pocket-guard` predicate & ask registration for active peer turns. */
+export interface PeerGuardHostApi {
+    readonly capture: (conversationId: ConversationId) => PeerGuardContext | undefined;
+    readonly isAuthorized: (
+        conversationId: ConversationId,
+        pinned: PeerGuardContext | undefined,
+    ) => boolean;
+    readonly request: (
+        asked: ApprovalRequest,
+        pinned: PeerGuardContext,
+        context: Context,
+    ) => Promise<ApprovalAnswer>;
+}
+
 /**
  * Tool calls waiting for a human. In memory on purpose: the guard hook runs before a call's intent is stored, so after
  * a restart the hook runs again and asks again, unless its memo already holds the answer.
@@ -463,28 +587,85 @@ export interface BrowserPageHandle {
 export class Approvals {
     readonly #pending = new Map<
         string,
-        { request: ApprovalRequest; resolve: (answer: ApprovalAnswer) => void }
+        {
+            request: ApprovalRequest;
+            peerGuard?: PeerGuardContext;
+            resolve: (answer: ApprovalAnswer) => void;
+        }
     >();
+    readonly #peerGuardRequests = new WeakMap<ApprovalRequest, PeerGuardContext>();
     readonly #listeners = new Set<(conversationId: ConversationId) => void>();
     readonly #observers = new Set<(change: ApprovalTransition) => void>();
     readonly #requesterOf: (conversationId: ConversationId) => string | undefined;
 
     readonly #canSteer: (id: ConversationId, by: string) => boolean;
+    readonly #peerGuardAuthorized?: (id: ConversationId, pinned: PeerGuardContext) => boolean;
 
     constructor(
         requesterOf: (conversationId: ConversationId) => string | undefined,
         canSteer: (id: ConversationId, by: string) => boolean,
+        peerGuardAuthorized?: (id: ConversationId, pinned: PeerGuardContext) => boolean,
     ) {
         this.#requesterOf = requesterOf;
         this.#canSteer = canSteer;
+        this.#peerGuardAuthorized = peerGuardAuthorized;
     }
 
     request(asked: ApprovalRequest, context: Context): Promise<ApprovalAnswer> {
+        return this.#register(asked, undefined, context);
+    }
+
+    /**
+     * Internal: register a local Lancet Guard ask for an active peer-requested turn.
+     * Never accepts forms or `ownerOnly` asks, never exposes peer guard state on wire DTOs,
+     * and fails closed unless the live requester still matches `pinned`.
+     */
+    requestPeerGuard(
+        asked: ApprovalRequest,
+        pinned: PeerGuardContext,
+        context: Context,
+    ): Promise<ApprovalAnswer> {
+        if (
+            asked.form !== undefined ||
+            asked.ownerOnly === true ||
+            this.#peerGuardAuthorized === undefined
+        ) {
+            return Promise.resolve({ allow: false, by: "system" });
+        }
+
+        const requestedBy = this.#requesterOf(asked.conversationId);
+
+        if (
+            requestedBy === undefined ||
+            requestedBy !== pinned.principalId ||
+            !this.#peerGuardAuthorized(asked.conversationId, pinned)
+        ) {
+            return Promise.resolve({ allow: false, by: "system" });
+        }
+
+        return this.#register(asked, Object.freeze({ ...pinned }), context);
+    }
+
+    /** Internal: pinned peer guard context associated with an active registered Guard ask, if any. */
+    peerGuardFor(request: ApprovalRequest): PeerGuardContext | undefined {
+        return this.#peerGuardRequests.get(request);
+    }
+
+    #register(
+        asked: ApprovalRequest,
+        peerGuard: PeerGuardContext | undefined,
+        context: Context,
+    ): Promise<ApprovalAnswer> {
         // Who asked is fixed now: someone writing to Pi while the call waits does not become its requester.
         const { requestedBy: _ignored, ...rest } = asked;
         const requestedBy = this.#requesterOf(asked.conversationId);
         const request: ApprovalRequest =
             requestedBy === undefined ? rest : { ...rest, requestedBy };
+
+        if (peerGuard !== undefined) {
+            this.#peerGuardRequests.set(request, peerGuard);
+        }
+
         const existing = this.#pending.get(request.id);
 
         if (existing !== undefined) {
@@ -493,7 +674,11 @@ export class Approvals {
         }
 
         const answered = new Promise<ApprovalAnswer>((resolve) => {
-            this.#pending.set(request.id, { request, resolve });
+            this.#pending.set(request.id, {
+                request,
+                ...(peerGuard === undefined ? {} : { peerGuard }),
+                resolve,
+            });
         });
 
         this.#emit(request.conversationId);
@@ -511,13 +696,31 @@ export class Approvals {
     answer(id: string, answer: ApprovalAnswer): boolean {
         const pending = this.#pending.get(id);
 
-        if (
-            pending === undefined ||
-            (answer.allow &&
-                (pending.request.requestedBy === undefined ||
-                    !this.#canSteer(pending.request.conversationId, pending.request.requestedBy)))
-        ) {
+        if (pending === undefined) {
             return false;
+        }
+
+        if (answer.allow) {
+            const by = pending.request.requestedBy;
+
+            if (by === undefined) {
+                return false;
+            }
+
+            const allowed =
+                pending.peerGuard !== undefined
+                    ? pending.request.form === undefined &&
+                      pending.request.ownerOnly !== true &&
+                      by === pending.peerGuard.principalId &&
+                      this.#peerGuardAuthorized?.(
+                          pending.request.conversationId,
+                          pending.peerGuard,
+                      ) === true
+                    : this.#canSteer(pending.request.conversationId, by);
+
+            if (!allowed) {
+                return false;
+            }
         }
 
         this.#pending.delete(id);
@@ -530,6 +733,25 @@ export class Approvals {
         });
 
         return true;
+    }
+
+    /**
+     * Atomically resolve ONLY if `expectedRequest` is still the exact live pending object under
+     * `expectedRequest.id` (never consumes a replacement or restarted request with the same id).
+     */
+    answerExact(expectedRequest: ApprovalRequest, answer: ApprovalAnswer): boolean {
+        const pending = this.#pending.get(expectedRequest.id);
+
+        if (pending === undefined || pending.request !== expectedRequest) {
+            return false;
+        }
+
+        return this.answer(expectedRequest.id, answer);
+    }
+
+    /** Exact live pending `ApprovalRequest` by id, if currently waiting. */
+    getPending(id: string): ApprovalRequest | undefined {
+        return this.#pending.get(id)?.request;
     }
 
     forConversation(conversationId: ConversationId): ApprovalRequest[] {
@@ -610,15 +832,79 @@ export type ModelRequestShaper = (payload: unknown, model: Model<Api>) => unknow
 export interface WorkspaceProvider {
     env(cwd: string): ExecutionEnv;
     resolveCwd(cwd: string, signal?: AbortSignal): Promise<string>;
-    /** Marks workspaces of this scheme as untrusted sandboxes enforced by core. @experimental @since 0.31.0 */
+    /**
+     * Whether workspaces of this scheme are isolated from host tools and host `commandEnv`.
+     * Defaults to `true` since 0.34.0 (breaking change of this experimental interface); set `isolated: false` only
+     * for providers that intentionally need host tools, the host browser, host `commandEnv`, or moving sessions across
+     * the isolation boundary.
+     * @experimental @since 0.31.0
+     */
     readonly isolated?: boolean;
-    /** Optional cleanup when a session is archived, removed, or the server closes. @experimental @since 0.31.0 */
+    /** Optional cleanup when no active session remains on `cwd` (after archive or removal). @experimental @since 0.31.0 */
     disposeWorkspace?(cwd: string): Promise<void> | void;
     /** Optional reason why `cwd` can no longer run (e.g. a deleted sandbox); undefined when available. @experimental @since 0.31.0 */
     unavailable?(cwd: string): string | undefined;
+    /**
+     * Optional synchronous description of `cwd` (remote platform and human-readable path) from what the provider already
+     * knows. Core never awaits it; invalid values or throws count as no answer.
+     * @experimental @since 0.34.0
+     */
+    describe?(cwd: string): { platform?: string; displayPath: string } | undefined;
+    /**
+     * Whether `user` may steer a session working in `cwd`. Missing means yes. When it throws, or while no provider is registered, only the owner may.
+     * @experimental @since 0.34.0
+     */
+    maySteer?(cwd: string, user: { id: string; role: string }): boolean;
+    /**
+     * Optional on-demand workspace access for Files, Changes, current branch, `@` suggestions, and
+     * explicitly opted-in owner-only Git write operations.
+     * Must return promptly without performing network I/O; return `undefined` when unavailable.
+     *
+     * Confinement is fail-closed owner-only by default: pathname-based checks provide best-effort
+     * filtering rather than a descriptor-anchored security sandbox, so core restricts remote
+     * `WorkspaceAccess` to the live account owner before invoking this hook or doing network I/O.
+     * @experimental @since 0.34.0
+     */
+    workspaceAccess?(cwd: string): WorkspaceAccess | undefined;
+    /**
+     * Optional synchronous declaration of which bounded write operations this provider opts into
+     * for `cwd` (never performs network I/O). Missing or falsy entries keep writes disabled.
+     * @experimental @since 0.34.0
+     */
+    workspaceWriteCapabilities?(cwd: string): WorkspaceWriteCapabilities | undefined;
+    /**
+     * Optional synchronous opaque machine/trust generation token for `cwd` (never performs network
+     * I/O). Must change whenever machine identity, target configuration, or host trust changes so
+     * core can invalidate caches and reject stale write confirmations behind the same `cwd`.
+     * @experimental @since 0.34.0
+     */
+    workspaceGeneration?(cwd: string): string | undefined;
+    /**
+     * Optional cleanup called once during server shutdown, after the harness closes, so in-flight remote tool calls
+     * resume as interrupted after a restart instead of failing with a closed connection. Bounded to 5 s.
+     * @experimental @since 0.34.0
+     */
+    shutdown?(): Promise<void> | void;
 }
 
 /** What the app gives its extensions. Extensions are reloaded on edit; the host is not. */
+/** Internal: positive live owner authority result for SSH tool execution. */
+export type SshToolAuthorityResult =
+    | {
+          readonly ok: true;
+          readonly ownerId: string;
+          readonly ownerName: string;
+          readonly ownerGeneration: string;
+          readonly providerToken: symbol;
+          readonly cwd: string;
+          readonly rootCwd: string;
+          readonly runTaskId: string;
+      }
+    | {
+          readonly ok: false;
+          readonly reason: string;
+      };
+
 export interface PocketHost {
     readonly guard: LancetGuard;
     readonly approvals: Approvals;
@@ -686,6 +972,26 @@ export interface PocketHost {
     /** @experimental @since 0.28.0 */
     registerWorkspaceProvider(scheme: string, provider: WorkspaceProvider): () => void;
     /**
+     * Validated description of a workspace address from its active provider's `describe(cwd)` hook, or undefined for
+     * local folders, missing providers, or missing/invalid descriptions.
+     * @experimental @since 0.34.0
+     */
+    describeWorkspace?(cwd: string): { platform?: string; displayPath: string } | undefined;
+    /**
+     * Whether the server has begun shutting down (`app.close()`). Lets a module's `web.onDispose` distinguish a live
+     * reload from server shutdown (where workspace providers should leave connections for `shutdown()`).
+     * @experimental @since 0.34.0
+     */
+    closing(): boolean;
+    /**
+     * Add one activity line to a session's chat (`ChatDoc`), never sending push notifications and working even when
+     * the session's workspace is unavailable. `text` is cleaned to one line of at most 200 characters. With `by`, the
+     * line belongs to that person (who must exist and see the session, else returns `false`); without `by`, the line is
+     * the app's own ("Pi Pocket").
+     * @experimental @since 0.34.0
+     */
+    activity?(conversationId: ConversationId, text: string, by?: string): Promise<boolean>;
+    /**
      * Shape the request every model call sends: `shape` returns a replacement payload, or undefined to keep it. It runs
      * after Pi and the caller shaped the request, closest to the wire. Returns how to stop shaping. Only the modules
      * the owner turned on shape requests.
@@ -708,6 +1014,21 @@ export interface PocketHost {
     roleOf(personId: string): Role | undefined;
     /** Internal: check the current steering access of the person recorded on deferred work. */
     canSteer(conversationId: ConversationId, personId: string | undefined): boolean;
+    /** Internal: verify positive live unscoped owner authority for an SSH tool call (never accepts missing/stale requesters). */
+    resolveSshToolAuthority?(
+        conversationId: ConversationId,
+        context?: Context,
+    ): Promise<SshToolAuthorityResult>;
+    /** Internal: subscribe to owner credential/authority changes (e.g. owner token rotation). */
+    onOwnerAuthChanged?(listener: () => void): () => void;
+    /** Internal: whether a conversation (or its root) is on an SSH workspace requiring owner-only Lancet Guard decisions. */
+    isOwnerOnlyGuardConversation?(conversationId: ConversationId): boolean;
+    /** Internal: notify core that a workspace boundary's steering or availability policy changed. */
+    workspacePolicyChanged?(boundary: string): Promise<void>;
+    /** Internal: narrow `pocket-guard` predicate & ask registration for active peer turns; never widens `canSteer`. */
+    readonly peerGuard?: PeerGuardHostApi;
+    /** Internal: narrow trusted Gondolin sandbox provisioner registered for B-selected sandbox-only peer links. */
+    registerPeerSandboxProvisioner?(provisioner: PeerSandboxProvisioner): () => void;
     /**
      * Listen to what happens in the app: sessions made, renamed, and archived, messages people send to Pi, and
      * runs that start and end. Returns how to stop; pass that to `web.onDispose`. PiP's conversations send none.
@@ -777,11 +1098,17 @@ export interface PocketHost {
     ): Promise<string | undefined>;
     /** Internal: redact hidden owner values from text before sending to a classifier. */
     redactHidden?(text: string, conversationId: ConversationId): string;
+    /** Internal: character offset up to which `text` is safe to emit while streaming without splitting a hidden value. */
+    redactHiddenSafe?(text: string, conversationId: ConversationId): number;
     /**
      * Why work Pi would start in a conversation with nobody asking (a subagent's report, say) may not start now: the
      * spend limit its session or whoever pays there reached. Undefined when it may.
      */
     heldBack(conversationId: ConversationId): string | undefined;
+    /** True when `conversationId` (or its root session) originated from a peer link. Internal. */
+    isPeerOriginConversation?(conversationId: ConversationId): boolean;
+    /** Enforce the originating peer link's stored model ceiling for a peer-origin session or descendant. Internal. */
+    assertPeerOriginModelAllowed?(conversationId: ConversationId, modelSpec: string): void;
     /** Call `listener` whenever the owner changes a spend limit; returns how to stop. */
     onLimitsChanged(listener: () => void): () => void;
     /**
@@ -862,11 +1189,18 @@ export interface PocketHost {
         | "ownerName"
         | "task"
         | "sessions"
+        | "peerSessions"
+        | "peerWorkers"
         | "read"
+        | "readPeer"
         | "start"
+        | "startPeer"
         | "send"
+        | "sendPeer"
         | "stop"
+        | "stopPeer"
         | "archive"
+        | "archivePeer"
         | "approvals"
         | "deny"
         | "status"
@@ -875,6 +1209,7 @@ export interface PocketHost {
         | "countSchedule"
         | "cancelSchedule"
         | "follow"
+        | "followPeer"
         | "watchPr"
         | "prWatch"
         | "addRepoWatch"
@@ -889,6 +1224,38 @@ export interface PocketHost {
     readonly repoWatches: Pick<RepoWatches, "task">;
     /** Lessons Pi keeps across sessions (`memory.ts`): the memory tool saves them, and its section lists them. */
     readonly memory: Pick<Memory, "project" | "applying" | "inForce" | "add" | "change">;
+    /** Authoritative human message refs, delegation provenance, and Step 2 plan confirmation (`delegation-service.ts`). */
+    readonly delegation: Pick<
+        Delegation,
+        | "prepareHandoff"
+        | "preparePlannedHandoff"
+        | "assertPlannedHandoffStillActive"
+        | "expirePlans"
+        | "prepareFollowUp"
+        | "prepareHelper"
+        | "finalizeHandoffForDestination"
+        | "finalizeFollowUpForDestination"
+        | "finalizeHelperForDestination"
+        | "redactCard"
+        | "setInherited"
+        | "appendInherited"
+        | "listRefs"
+        | "proposePlan"
+        | "cancelPlanByAgent"
+        | "bindHandoffWorker"
+        | "releaseFailedHandoff"
+        | "rollbackFollowUpWake"
+        | "markHandoffSettled"
+        | "noteWorkerSettled"
+        | "registerAntigravityOutcome"
+        | "reconcileAntigravityHandoffs"
+        | "preparePlanForRelay"
+        | "confirmPlanRelay"
+        | "decidePlanFromRelay"
+        | "status"
+        | "setConfirmNotes"
+        | "confirmNotesEnabled"
+    >;
     /**
      * Surfaces in a chat (`surfaces/relay.ts`), for the relay: the numbered text of a card and where it went, and a
      * message from a chat read as an action on it. Internal: the relay's module is the one caller. `fromRelay` trusts the

@@ -52,6 +52,8 @@ export interface RelayEvent {
     /** Unique in this connector, and the same when it comes again: the relay delivers each id once. */
     id: string;
     text: string;
+    /** Set when the connector altered the raw platform body (e.g. stripping bot mentions or trimming). */
+    normalized?: boolean;
     author: RelayAuthor;
     /** Where it came (a channel, a chat, a room): a reply goes there. */
     channel?: string;

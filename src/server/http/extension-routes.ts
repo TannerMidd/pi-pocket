@@ -6,12 +6,20 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
 import { describe, HttpError } from "../errors.ts";
-import { exposedError, MAX_FILE_BYTES } from "../extension-web.ts";
+import { exposedError, MAX_FILE_BYTES, mayUse } from "../extension-web.ts";
 import { ExtensionRequest } from "../extension-request.ts";
 import { conversationUsage } from "../conversation-usage.ts";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import type { ConversationWebRequest, WebSession } from "../host.ts";
-import { type ApiRequest, json, readChecked, readJson, send, SVG_CSP } from "./io.ts";
+import {
+    type ApiRequest,
+    disconnectSignal,
+    json,
+    readChecked,
+    readJson,
+    send,
+    SVG_CSP,
+} from "./io.ts";
 
 /** A request to a module's route: `parts` is the path after `/api/x/`. */
 export async function extensionRoute(
@@ -67,21 +75,12 @@ export async function extensionRoute(
     }
 
     const id = source === undefined ? undefined : (Number(source) as unknown as ConversationId);
+    const admittedTokenHash = user.tokenHash;
     const scope = new ExtensionRequest(app, user.id, route.access, id);
-    const clientCancelled = new AbortController();
-
     // Preserve the existing signal's disconnect-only lifetime, including while the answer is being sent.
-    response.once("close", () => {
-        if (!response.writableFinished) {
-            clientCancelled.abort();
-            scope.close();
-        }
-    });
-
-    if (response.destroyed || request.aborted) {
-        clientCancelled.abort();
-        scope.close();
-    }
+    const { signal: clientCancelled } = disconnectSignal(request, response, () => scope.close());
+    const unsubOwnerAuth =
+        route.access === "owner" ? app.config.onOwnerChange(() => scope.close()) : undefined;
 
     let result: unknown;
 
@@ -122,7 +121,7 @@ export async function extensionRoute(
             query: url.searchParams,
             body,
             user: { id: current.id, name: current.name, role: current.role },
-            signal: clientCancelled.signal,
+            signal: clientCancelled,
             context: scope.context,
             snapshot: scope.snapshot,
             commit: scope.commit,
@@ -146,17 +145,35 @@ export async function extensionRoute(
         result = await route.handle(input as ConversationWebRequest);
     } catch (error) {
         // The browser went away: nobody waits for an answer, and the handler stopping is no failure.
-        if (clientCancelled.signal.aborted) {
+        if (clientCancelled.aborted) {
             return;
         }
 
         return failed(response, error, part.file, user);
     } finally {
+        unsubOwnerAuth?.();
         scope.close();
     }
 
+    // Re-verify live request authority (including rotated token hash) at delivery, after async work.
+    const liveUser = app.config.userById(user.id);
+
+    if (
+        liveUser === undefined ||
+        liveUser.tokenHash !== admittedTokenHash ||
+        !mayUse(liveUser, route.access)
+    ) {
+        if (result instanceof Response) {
+            await result.body?.cancel().catch(() => {});
+        }
+
+        json(response, 401, { error: "Sign in again." });
+
+        return;
+    }
+
     if (result instanceof Response) {
-        await sendResponse(response, result, clientCancelled.signal, part.file, user);
+        await sendResponse(response, result, clientCancelled, part.file, user);
 
         return;
     }

@@ -49,6 +49,7 @@ const ORDER = [
     "diagrams.ts",
     "subagents.ts",
     "agent-teams.ts",
+    "delegation.ts",
     "schedules.ts",
     "background.ts",
     "antigravity.ts",
@@ -74,6 +75,7 @@ const ORDER = [
     "design.ts",
     "tool-search.ts",
     "gondolin.ts",
+    "remote-machines.ts",
     "hush.ts",
     "pippen-voice.ts",
 ];
@@ -83,7 +85,7 @@ export const BUILT_IN_MODULES: ReadonlySet<string> = new Set(
     ORDER.map((file) => file.replace(/\.ts$/, "")),
 );
 /** Modules the app cannot work without: always on. */
-const REQUIRED = new Set(["prompt.ts"]);
+const REQUIRED = new Set(["prompt.ts", "delegation.ts"]);
 /** Fallback for profiles with no saved choice. ConfigStore seeds new-profile defaults; drop-ins stay off. */
 const OFF_BY_DEFAULT = new Set([
     "guard.ts",
@@ -95,6 +97,7 @@ const OFF_BY_DEFAULT = new Set([
     "relay-triage.ts",
     "run-outcomes.ts",
     "gondolin.ts",
+    "remote-machines.ts",
     "hush.ts",
     "pippen-voice.ts",
     "antigravity.ts",
@@ -106,6 +109,7 @@ const TITLES: Record<string, string> = {
     "diagrams.ts": "Diagrams",
     "subagents.ts": "Subagents",
     "agent-teams.ts": "Agent Teams",
+    "delegation.ts": "Delegation",
     "schedules.ts": "Scheduled messages",
     "background.ts": "Background tasks",
     "antigravity.ts": "Antigravity",
@@ -131,6 +135,7 @@ const TITLES: Record<string, string> = {
     "design.ts": "Design",
     "tool-search.ts": "Tool search",
     "gondolin.ts": "Gondolin sandboxes",
+    "remote-machines.ts": "Remote machines",
     "hush.ts": "Hush",
     "pippen-voice.ts": "Pippen voice",
 };
@@ -154,6 +159,7 @@ export const BUILT_IN_TOOLS: ReadonlySet<string> = new Set([
     "browser",
     "subagent",
     "team",
+    "delegation",
     "schedule",
     "background",
     "antigravity",

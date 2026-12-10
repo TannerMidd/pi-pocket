@@ -338,6 +338,13 @@ export class Alerts {
                         continue;
                     }
 
+                    if (
+                        app.isSshGuardApproval(approval) &&
+                        (user.role !== "owner" || user.sessions !== undefined)
+                    ) {
+                        continue;
+                    }
+
                     const may = app.cannotAllow(user, approval) === undefined;
                     const message: PushMessage = {
                         title: `Pi needs approval · ${title}`,

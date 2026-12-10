@@ -1,0 +1,1179 @@
+/**
+ * Passive, bounded discovery and cryptographic instance-proof for an externally configured
+ * Tailscale Serve HTTPS endpoint fronting this local Pi Pocket server.
+ *
+ * Security invariants:
+ * - Zero subprocesses, zero tailscale CLI calls, zero privileged API/socket reads, and zero
+ *   reads of private host/Tailscale config files.
+ * - Inspects only local Tailscale overlay addresses (`100.64.0.0/10` excluding `100.100.100.100`,
+ *   and `fd7a:115c:a1e0::/48` excluding `fd7a:115c:a1e0::53`) from `os.networkInterfaces()`.
+ * - Requires forward-confirmed reverse DNS (FCrDNS) to a strict `*.ts.net` MagicDNS hostname
+ *   before any network probe, strictly bounded in address count, PTR count, candidate count,
+ *   probe count, per-call timeout, and total budget.
+ * - Probes ONLY `GET /peer/v1/descriptor` over `node:https` with strict TLS verification
+ *   (`rejectUnauthorized: true`, SNI `servername`, `agent: false`, no redirects, pinned single-IP
+ *   lookup, verified `socket.remoteAddress`, zero credentials, and bounded header/body sizes).
+ * - Accepts a candidate ONLY after pinning the returned descriptor against this server's own
+ *   `PeerPublicIdentity` AND verifying a single-use, request-and-response-bound ephemeral HMAC
+ *   self-probe proof bound to the exact candidate URL, peer id, and raw descriptor body bytes.
+ */
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import {
+    lookup as dnsLookup,
+    lookupService as dnsLookupService,
+    Resolver as DnsResolver,
+} from "node:dns/promises";
+import type { ClientRequest, IncomingMessage } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { isIP, type LookupFunction } from "node:net";
+import { type NetworkInterfaceInfo, networkInterfaces as osNetworkInterfaces } from "node:os";
+import { parseUntrustedDescriptor, pinPeerDescriptor } from "./descriptor.ts";
+import {
+    assertNoForbiddenPeerHeaders,
+    canonicalizeIpAddress,
+    isTailscaleOverlayIpv4,
+    isTailscaleOverlayIpv6,
+    matchesConnectedAddress,
+    normalizePeerEndpoint,
+    TAILSCALE_DNS_IPV4,
+    TAILSCALE_DNS_IPV6,
+} from "./endpoint.ts";
+import {
+    BoundedOsLookupGate,
+    EXTERNAL_SERVE_FORCE_REFRESH_MIN_INTERVAL_MS,
+    EXTERNAL_SERVE_MAX_PENDING_OS_LOOKUPS,
+    EXTERNAL_SERVE_POSITIVE_CACHE_TTL_MS,
+    ExternalServeDiscoveryCacheCore,
+    normalizeNonNegativeInt,
+} from "./external-serve-cache.ts";
+import {
+    type OsLookupGateLike,
+    scheduleExternalServeDiscovery,
+} from "./external-serve-scheduler.ts";
+import type { PeerPublicIdentity } from "./identity.ts";
+import {
+    type Clock,
+    MAX_DESCRIPTOR_BYTES,
+    MAX_PEER_RESPONSE_HEADER_BYTES,
+    SYSTEM_CLOCK,
+} from "./limits.ts";
+import type { DefaultPeerEndpoint } from "./pairing-defaults.ts";
+
+export {
+    BoundedOsLookupGate,
+    canonicalizeIpAddress,
+    EXTERNAL_SERVE_FORCE_REFRESH_MIN_INTERVAL_MS,
+    EXTERNAL_SERVE_MAX_PENDING_OS_LOOKUPS,
+    EXTERNAL_SERVE_POSITIVE_CACHE_TTL_MS,
+    isTailscaleOverlayIpv4,
+    isTailscaleOverlayIpv6,
+    TAILSCALE_DNS_IPV4,
+    TAILSCALE_DNS_IPV6,
+};
+
+export const EXTERNAL_SERVE_MAX_OVERLAY_ADDRESSES = 4;
+export const EXTERNAL_SERVE_MAX_CANDIDATES = 4;
+export const EXTERNAL_SERVE_MAX_PROBES = 4;
+export const EXTERNAL_SERVE_DNS_TIMEOUT_MS = 600;
+export const EXTERNAL_SERVE_PROBE_TIMEOUT_MS = 1_000;
+export const EXTERNAL_SERVE_TOTAL_BUDGET_MS = 1_800;
+export const PEER_SELF_PROBE_NONCE_HEADER = "x-peer-self-probe-nonce";
+export const PEER_SELF_PROBE_PROOF_HEADER = "x-peer-self-probe-proof";
+export const EXTERNAL_SERVE_MAX_PENDING_PROBES = 8;
+export const EXTERNAL_SERVE_MAX_PROBE_PROOF_TTL_MS = 2_000;
+
+const PRIORITY_INTERFACE_RE = /^(tailscale|utun|tun)/i;
+const DNS_LABEL_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+const MAX_DNS_NAME_LENGTH = 253;
+const MAX_PTR_INSPECT_CAP = 8;
+const DESCRIPTOR_PATH = "/peer/v1/descriptor";
+const PROBE_USER_AGENT = "pi-pocket-peer/1";
+const SELF_PROBE_DOMAIN = "pi-pocket-self-probe-v1";
+const SELF_PROBE_NONCE_RE = /^[0-9a-f]{32}$/;
+const SELF_PROBE_PROOF_RE = /^[0-9a-f]{64}$/;
+
+export interface LocalOverlayAddress {
+    readonly address: string;
+    readonly family: 4 | 6;
+    readonly interfaceName: string;
+}
+
+export interface VerifiedServeCandidate {
+    readonly hostname: string;
+    readonly url: string;
+    readonly address: string;
+    readonly family: 4 | 6;
+}
+
+export type ExternalServeConnectOverride = (target: {
+    readonly hostname: string;
+    readonly address: string;
+    readonly family: 4 | 6;
+    readonly port: number;
+}) => {
+    readonly address: string;
+    readonly family: 4 | 6;
+    readonly port: number;
+};
+
+export interface ExternalServeDiscoveryOptions {
+    readonly networkInterfaces?: () => NodeJS.Dict<NetworkInterfaceInfo[]>;
+    readonly osLookupService?: (
+        address: string,
+        port: number,
+    ) => Promise<{ hostname: string; service: string }>;
+    readonly osForwardLookup?: (hostname: string, family: 4 | 6) => Promise<readonly string[]>;
+    readonly systemReverse?: (address: string) => Promise<readonly string[]>;
+    readonly systemForward?: (hostname: string, family: 4 | 6) => Promise<readonly string[]>;
+    readonly tailscaleReverse?: (
+        address: string,
+        family: 4 | 6,
+        timeoutMs: number,
+    ) => Promise<readonly string[]>;
+    readonly tailscaleForward?: (
+        hostname: string,
+        family: 4 | 6,
+        timeoutMs: number,
+    ) => Promise<readonly string[]>;
+    readonly ca?: string | Buffer | readonly (string | Buffer)[];
+    readonly connectOverride?: ExternalServeConnectOverride;
+    readonly clock?: Clock;
+    readonly maxOverlayAddresses?: number;
+    readonly maxCandidates?: number;
+    readonly maxProbes?: number;
+    readonly dnsTimeoutMs?: number;
+    readonly probeTimeoutMs?: number;
+    readonly totalBudgetMs?: number;
+    readonly positiveCacheTtlMs?: number;
+    readonly negativeCacheTtlMs?: number;
+    readonly forceRefreshMinIntervalMs?: number;
+    readonly maxPendingOsLookups?: number;
+    readonly signal?: AbortSignal;
+}
+
+export interface SelfProbeAttemptHandle {
+    readonly nonce: string;
+    verifyResponse(
+        proofHeader: string | readonly string[] | undefined,
+        rawBody: Uint8Array,
+        peerId: string,
+    ): boolean;
+    dispose(): void;
+}
+
+export type BeginSelfProbeAttempt = (input: {
+    readonly candidateUrl: string;
+    readonly ttlMs: number;
+}) => SelfProbeAttemptHandle;
+
+export interface DiscoverExternalTailscaleServeInput {
+    readonly expectedIdentity: PeerPublicIdentity;
+    readonly beginSelfProbeAttempt: BeginSelfProbeAttempt;
+}
+
+export interface ExternalServeCacheResolveInput {
+    readonly expectedIdentity: PeerPublicIdentity | null;
+    readonly beginSelfProbeAttempt: BeginSelfProbeAttempt | null;
+    readonly forceRefresh?: boolean;
+}
+
+interface PendingSelfProbeEntry {
+    readonly nonce: string;
+    readonly secret: Buffer;
+    readonly candidateUrl: string;
+    readonly expiresAt: number;
+    readonly generation: number;
+    consumed: boolean;
+    verified: boolean;
+    revoked: boolean;
+}
+
+function computeSelfProbeProofDigest(
+    secret: Buffer,
+    nonce: string,
+    candidateUrl: string,
+    peerId: string,
+    rawBody: Uint8Array,
+): Buffer {
+    const bodyHashHex = createHash("sha256").update(rawBody).digest("hex");
+    const canonical = `${SELF_PROBE_DOMAIN}\0${nonce}\0${candidateUrl}\0${peerId}\0${bodyHashHex}`;
+
+    return createHmac("sha256", secret).update(canonical, "utf8").digest();
+}
+
+/**
+ * Strictly bounded coordinator for single-use, request-and-response-bound ephemeral self-probe
+ * proofs verifying that an external HTTPS endpoint fronts this exact running server instance.
+ */
+export class SelfProbeCoordinator {
+    readonly #clock: Clock;
+    readonly #maxPending: number;
+    readonly #maxTtlMs: number;
+    readonly #pending = new Map<string, PendingSelfProbeEntry>();
+    #generation = 0;
+
+    constructor(
+        options: {
+            readonly clock?: Clock;
+            readonly maxPending?: number;
+            readonly maxTtlMs?: number;
+        } = {},
+    ) {
+        this.#clock = options.clock ?? SYSTEM_CLOCK;
+        this.#maxPending = Math.max(
+            1,
+            normalizeNonNegativeInt(options.maxPending, EXTERNAL_SERVE_MAX_PENDING_PROBES),
+        );
+        this.#maxTtlMs = Math.max(
+            1,
+            normalizeNonNegativeInt(options.maxTtlMs, EXTERNAL_SERVE_MAX_PROBE_PROOF_TTL_MS),
+        );
+    }
+
+    get pendingCount(): number {
+        this.#pruneExpired(this.#clock.now());
+
+        return this.#pending.size;
+    }
+
+    beginAttempt(input: {
+        readonly candidateUrl: string;
+        readonly ttlMs: number;
+    }): SelfProbeAttemptHandle {
+        const now = this.#clock.now();
+
+        this.#pruneExpired(now);
+
+        while (this.#pending.size >= this.#maxPending) {
+            const oldestKey = this.#pending.keys().next().value;
+
+            if (oldestKey === undefined) {
+                break;
+            }
+
+            const oldest = this.#pending.get(oldestKey);
+
+            this.#pending.delete(oldestKey);
+
+            if (oldest !== undefined) {
+                oldest.revoked = true;
+                oldest.secret.fill(0);
+            }
+        }
+
+        const nonce = randomBytes(16).toString("hex");
+        const secret = randomBytes(32);
+        const rawTtl = Number.isNaN(input.ttlMs) ? this.#maxTtlMs : Math.floor(input.ttlMs);
+        const clampedTtl = Math.min(this.#maxTtlMs, Math.max(1, rawTtl));
+        const entry: PendingSelfProbeEntry = {
+            nonce,
+            secret,
+            candidateUrl: input.candidateUrl,
+            expiresAt: now + clampedTtl,
+            generation: this.#generation,
+            consumed: false,
+            verified: false,
+            revoked: false,
+        };
+
+        this.#pending.set(nonce, entry);
+
+        return {
+            nonce,
+            verifyResponse: (
+                proofHeader: string | readonly string[] | undefined,
+                rawBody: Uint8Array,
+                peerId: string,
+            ): boolean => {
+                this.#pending.delete(entry.nonce);
+
+                if (
+                    entry.verified ||
+                    entry.revoked ||
+                    entry.generation !== this.#generation ||
+                    !entry.consumed ||
+                    this.#clock.now() >= entry.expiresAt
+                ) {
+                    entry.revoked = true;
+                    entry.secret.fill(0);
+
+                    return false;
+                }
+
+                entry.verified = true;
+
+                try {
+                    if (typeof proofHeader !== "string" || !SELF_PROBE_PROOF_RE.test(proofHeader)) {
+                        return false;
+                    }
+
+                    const expected = computeSelfProbeProofDigest(
+                        entry.secret,
+                        entry.nonce,
+                        entry.candidateUrl,
+                        peerId,
+                        rawBody,
+                    );
+                    const received = Buffer.from(proofHeader, "hex");
+
+                    if (received.length !== expected.length) {
+                        return false;
+                    }
+
+                    return timingSafeEqual(expected, received);
+                } finally {
+                    entry.secret.fill(0);
+                }
+            },
+            dispose: (): void => {
+                this.#pending.delete(entry.nonce);
+                entry.revoked = true;
+                entry.secret.fill(0);
+            },
+        };
+    }
+
+    fulfillRequest(
+        nonceHeader: string | readonly string[] | undefined,
+        rawBody: Uint8Array,
+        peerId: string,
+    ): string | null {
+        if (this.#pending.size === 0) {
+            return null;
+        }
+
+        if (typeof nonceHeader !== "string") {
+            return null;
+        }
+
+        const nonce = nonceHeader.trim();
+
+        if (!SELF_PROBE_NONCE_RE.test(nonce)) {
+            return null;
+        }
+
+        const now = this.#clock.now();
+
+        this.#pruneExpired(now);
+
+        const entry = this.#pending.get(nonce);
+
+        if (entry === undefined) {
+            return null;
+        }
+
+        this.#pending.delete(nonce);
+
+        if (
+            entry.revoked ||
+            entry.consumed ||
+            entry.generation !== this.#generation ||
+            now >= entry.expiresAt
+        ) {
+            entry.revoked = true;
+            entry.secret.fill(0);
+
+            return null;
+        }
+
+        entry.consumed = true;
+
+        return computeSelfProbeProofDigest(
+            entry.secret,
+            entry.nonce,
+            entry.candidateUrl,
+            peerId,
+            rawBody,
+        ).toString("hex");
+    }
+
+    clear(): void {
+        this.#generation += 1;
+
+        for (const entry of this.#pending.values()) {
+            entry.revoked = true;
+            entry.secret.fill(0);
+        }
+
+        this.#pending.clear();
+    }
+
+    #pruneExpired(now: number): void {
+        for (const [nonce, entry] of this.#pending) {
+            if (entry.expiresAt <= now) {
+                this.#pending.delete(nonce);
+                entry.revoked = true;
+                entry.secret.fill(0);
+            }
+        }
+    }
+}
+
+/**
+ * List local non-internal Tailscale overlay IPv4/IPv6 addresses from network interfaces,
+ * deduplicated by canonical IP and ordered by Tailscale/tunnel interface priority, IPv4 before
+ * IPv6, and lexical interface name/address.
+ */
+export function listLocalTailscaleOverlayAddresses(
+    interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>,
+    maxOverlayAddresses: number = EXTERNAL_SERVE_MAX_OVERLAY_ADDRESSES,
+): readonly LocalOverlayAddress[] {
+    const cap = normalizeNonNegativeInt(maxOverlayAddresses, EXTERNAL_SERVE_MAX_OVERLAY_ADDRESSES);
+
+    if (cap === 0) {
+        return Object.freeze([]);
+    }
+
+    let ifaceMap: NodeJS.Dict<NetworkInterfaceInfo[]>;
+
+    if (interfaces !== undefined) {
+        ifaceMap = interfaces;
+    } else {
+        try {
+            ifaceMap = osNetworkInterfaces();
+        } catch {
+            return Object.freeze([]);
+        }
+    }
+
+    interface RankedOverlay {
+        readonly address: string;
+        readonly canonical: string;
+        readonly family: 4 | 6;
+        readonly interfaceName: string;
+        readonly priority: 0 | 1;
+    }
+
+    const collected: RankedOverlay[] = [];
+
+    for (const [interfaceName, entries] of Object.entries(ifaceMap)) {
+        if (!Array.isArray(entries)) {
+            continue;
+        }
+
+        const priority: 0 | 1 = PRIORITY_INTERFACE_RE.test(interfaceName) ? 0 : 1;
+
+        for (const entry of entries) {
+            if (entry === undefined || entry === null || entry.internal === true) {
+                continue;
+            }
+
+            if (typeof entry.address !== "string") {
+                continue;
+            }
+
+            let family: 4 | 6 | null = null;
+
+            if (isTailscaleOverlayIpv4(entry.address)) {
+                family = 4;
+            } else if (isTailscaleOverlayIpv6(entry.address)) {
+                family = 6;
+            }
+
+            if (family === null) {
+                continue;
+            }
+
+            const canonical = canonicalizeIpAddress(entry.address);
+
+            if (canonical === null) {
+                continue;
+            }
+
+            collected.push({
+                address: entry.address,
+                canonical,
+                family,
+                interfaceName,
+                priority,
+            });
+        }
+    }
+
+    collected.sort((a, b) => {
+        if (a.priority !== b.priority) {
+            return a.priority - b.priority;
+        }
+
+        if (a.family !== b.family) {
+            return a.family - b.family;
+        }
+
+        if (a.interfaceName !== b.interfaceName) {
+            return a.interfaceName < b.interfaceName ? -1 : 1;
+        }
+
+        if (a.canonical !== b.canonical) {
+            return a.canonical < b.canonical ? -1 : 1;
+        }
+
+        return a.address < b.address ? -1 : a.address > b.address ? 1 : 0;
+    });
+
+    const seenCanonical = new Set<string>();
+    const results: LocalOverlayAddress[] = [];
+
+    for (const item of collected) {
+        if (seenCanonical.has(item.canonical)) {
+            continue;
+        }
+
+        seenCanonical.add(item.canonical);
+        results.push(
+            Object.freeze({
+                address: item.address,
+                family: item.family,
+                interfaceName: item.interfaceName,
+            }),
+        );
+
+        if (results.length >= cap) {
+            break;
+        }
+    }
+
+    return Object.freeze(results);
+}
+
+/**
+ * Validate and normalize a Tailscale MagicDNS node hostname (`<node>.<tailnet>.ts.net`, at least
+ * 4 labels, strict DNS label syntax, valid non-loopback `https://` origin without
+ * port/path/userinfo).
+ */
+export function normalizeTailscaleMagicDnsHostname(
+    raw: string,
+): { readonly hostname: string; readonly url: string } | null {
+    if (typeof raw !== "string" || raw.length === 0 || /\s/.test(raw)) {
+        return null;
+    }
+
+    const lower = raw.toLowerCase();
+    const candidate = lower.endsWith(".") ? lower.slice(0, -1) : lower;
+
+    if (candidate.length === 0 || candidate.length > MAX_DNS_NAME_LENGTH || isIP(candidate) !== 0) {
+        return null;
+    }
+
+    const labels = candidate.split(".");
+
+    if (
+        labels.length < 4 ||
+        labels[labels.length - 2] !== "ts" ||
+        labels[labels.length - 1] !== "net"
+    ) {
+        return null;
+    }
+
+    for (const label of labels) {
+        if (!DNS_LABEL_RE.test(label)) {
+            return null;
+        }
+    }
+
+    try {
+        const normalized = normalizePeerEndpoint(`https://${candidate}`, {
+            allowLoopbackHttp: false,
+            allowTlsTerminatingTunnel: false,
+        });
+
+        if (
+            normalized.protocol !== "https:" ||
+            normalized.isLoopback ||
+            normalized.port !== "" ||
+            normalized.hostname !== candidate
+        ) {
+            return null;
+        }
+
+        return Object.freeze({
+            hostname: normalized.hostname,
+            url: normalized.url,
+        });
+    } catch {
+        return null;
+    }
+}
+
+const DEFAULT_REAL_OS_LOOKUP_GATE = new BoundedOsLookupGate(EXTERNAL_SERVE_MAX_PENDING_OS_LOOKUPS);
+
+function runCancellableDnsResolver<T>(
+    timeoutMs: number,
+    signal: AbortSignal,
+    servers: readonly string[] | undefined,
+    run: (resolver: DnsResolver) => Promise<T>,
+): Promise<T> {
+    if (signal.aborted) {
+        return Promise.reject(new Error("DNS query aborted"));
+    }
+
+    const resolver = new DnsResolver({
+        timeout: Math.max(1, Math.floor(timeoutMs)),
+        tries: 1,
+    });
+
+    if (servers !== undefined) {
+        resolver.setServers([...servers]);
+    }
+
+    const onAbort = (): void => {
+        try {
+            resolver.cancel();
+        } catch {
+            // Ignore cancel errors if c-ares has already settled.
+        }
+    };
+
+    signal.addEventListener("abort", onAbort, { once: true });
+
+    return run(resolver).finally(() => {
+        signal.removeEventListener("abort", onAbort);
+    });
+}
+
+async function defaultOsForwardLookup(hostname: string, family: 4 | 6): Promise<readonly string[]> {
+    const records = await dnsLookup(hostname, { all: true, family, verbatim: true });
+
+    return records.map((entry) => entry.address);
+}
+
+async function defaultSystemReverse(
+    address: string,
+    timeoutMs: number,
+    signal: AbortSignal,
+): Promise<readonly string[]> {
+    return await runCancellableDnsResolver(timeoutMs, signal, undefined, (resolver) =>
+        resolver.reverse(address),
+    );
+}
+
+async function defaultSystemForward(
+    hostname: string,
+    family: 4 | 6,
+    timeoutMs: number,
+    signal: AbortSignal,
+): Promise<readonly string[]> {
+    return await runCancellableDnsResolver(timeoutMs, signal, undefined, (resolver) =>
+        family === 4 ? resolver.resolve4(hostname) : resolver.resolve6(hostname),
+    );
+}
+
+async function defaultTailscaleReverse(
+    address: string,
+    family: 4 | 6,
+    timeoutMs: number,
+    signal: AbortSignal,
+): Promise<readonly string[]> {
+    const server = family === 4 ? TAILSCALE_DNS_IPV4 : TAILSCALE_DNS_IPV6;
+
+    return await runCancellableDnsResolver(timeoutMs, signal, [server], (resolver) =>
+        resolver.reverse(address),
+    );
+}
+
+async function defaultTailscaleForward(
+    hostname: string,
+    family: 4 | 6,
+    timeoutMs: number,
+    signal: AbortSignal,
+): Promise<readonly string[]> {
+    const server = family === 4 ? TAILSCALE_DNS_IPV4 : TAILSCALE_DNS_IPV6;
+
+    return await runCancellableDnsResolver(timeoutMs, signal, [server], (resolver) =>
+        family === 4 ? resolver.resolve4(hostname) : resolver.resolve6(hostname),
+    );
+}
+
+function createSinglePinnedLookup(address: string, family: 4 | 6): LookupFunction {
+    const entry = { address, family };
+
+    return ((_hostname: string, options: unknown, callback?: unknown) => {
+        const cb = (typeof options === "function" ? options : callback) as
+            ((err: NodeJS.ErrnoException | null, addr: unknown, fam?: number) => void) | undefined;
+
+        if (cb === undefined) {
+            return;
+        }
+
+        const all =
+            typeof options === "object" &&
+            options !== null &&
+            (options as { all?: boolean }).all === true;
+
+        queueMicrotask(() => {
+            if (all) {
+                cb(null, [entry]);
+            } else {
+                cb(null, entry.address, entry.family);
+            }
+        });
+    }) as LookupFunction;
+}
+
+interface HttpsDescriptorProbeResult {
+    readonly rawBody: Uint8Array;
+    readonly proofHeader: string | string[] | undefined;
+}
+
+async function probeHttpsDescriptor(
+    candidate: VerifiedServeCandidate,
+    probeNonce: string,
+    timeoutMs: number,
+    options: Pick<ExternalServeDiscoveryOptions, "ca" | "connectOverride">,
+    signal?: AbortSignal,
+): Promise<HttpsDescriptorProbeResult | null> {
+    if (timeoutMs <= 0 || signal?.aborted) {
+        return null;
+    }
+
+    let connectAddress = candidate.address;
+    let connectFamily = candidate.family;
+    let connectPort = 443;
+
+    if (options.connectOverride !== undefined) {
+        let overridden: {
+            readonly address: string;
+            readonly family: 4 | 6;
+            readonly port: number;
+        };
+
+        try {
+            overridden = options.connectOverride({
+                hostname: candidate.hostname,
+                address: candidate.address,
+                family: candidate.family,
+                port: 443,
+            });
+        } catch {
+            return null;
+        }
+
+        if (
+            typeof overridden.address !== "string" ||
+            (overridden.family !== 4 && overridden.family !== 6) ||
+            isIP(overridden.address) !== overridden.family ||
+            !Number.isInteger(overridden.port) ||
+            overridden.port < 1 ||
+            overridden.port > 65535
+        ) {
+            return null;
+        }
+
+        connectAddress = overridden.address;
+        connectFamily = overridden.family;
+        connectPort = overridden.port;
+    }
+
+    const pinnedLookup = createSinglePinnedLookup(connectAddress, connectFamily);
+    const ca = options.ca;
+
+    return await new Promise<HttpsDescriptorProbeResult | null>((resolve) => {
+        let settled = false;
+        let activeResponse: IncomingMessage | undefined;
+        let req: ClientRequest | undefined;
+        let timer: NodeJS.Timeout | undefined;
+
+        const onAbort = (): void => {
+            finish(null);
+        };
+
+        const finish = (value: HttpsDescriptorProbeResult | null): void => {
+            if (settled) {
+                return;
+            }
+
+            settled = true;
+
+            if (timer !== undefined) {
+                clearTimeout(timer);
+            }
+
+            if (signal !== undefined) {
+                signal.removeEventListener("abort", onAbort);
+            }
+
+            if (value === null) {
+                activeResponse?.destroy();
+                req?.destroy();
+            }
+
+            resolve(value);
+        };
+
+        if (signal !== undefined) {
+            signal.addEventListener("abort", onAbort, { once: true });
+
+            if (signal.aborted) {
+                finish(null);
+
+                return;
+            }
+        }
+
+        const onResponse = (res: IncomingMessage): void => {
+            activeResponse = res;
+
+            if (
+                !matchesConnectedAddress(res.socket?.remoteAddress, connectAddress, connectFamily)
+            ) {
+                finish(null);
+
+                return;
+            }
+
+            if (res.statusCode !== 200) {
+                finish(null);
+
+                return;
+            }
+
+            try {
+                assertNoForbiddenPeerHeaders(res.headers);
+            } catch {
+                finish(null);
+
+                return;
+            }
+
+            const rawEncoding = res.headers["content-encoding"];
+
+            if (rawEncoding !== undefined) {
+                const normalizedEncoding = Array.isArray(rawEncoding)
+                    ? rawEncoding.join(",").trim().toLowerCase()
+                    : rawEncoding.trim().toLowerCase();
+
+                if (normalizedEncoding !== "" && normalizedEncoding !== "identity") {
+                    finish(null);
+
+                    return;
+                }
+            }
+
+            const rawContentLength = res.headers["content-length"];
+
+            if (rawContentLength !== undefined) {
+                if (Array.isArray(rawContentLength) || !/^\d+$/.test(rawContentLength.trim())) {
+                    finish(null);
+
+                    return;
+                }
+
+                const declared = Number(rawContentLength.trim());
+
+                if (!Number.isSafeInteger(declared) || declared > MAX_DESCRIPTOR_BYTES) {
+                    finish(null);
+
+                    return;
+                }
+            }
+
+            const chunks: Buffer[] = [];
+            let total = 0;
+
+            res.on("data", (chunk: Buffer | Uint8Array) => {
+                if (settled) {
+                    return;
+                }
+
+                const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+
+                total += buf.length;
+
+                if (total > MAX_DESCRIPTOR_BYTES) {
+                    finish(null);
+
+                    return;
+                }
+
+                if (buf.length > 0) {
+                    chunks.push(buf);
+                }
+            });
+
+            res.on("end", () => {
+                if (settled) {
+                    return;
+                }
+
+                if (!res.complete) {
+                    finish(null);
+
+                    return;
+                }
+
+                const rawBody = total === 0 ? Buffer.alloc(0) : Buffer.concat(chunks, total);
+
+                finish({
+                    rawBody,
+                    proofHeader: res.headers[PEER_SELF_PROBE_PROOF_HEADER],
+                });
+            });
+
+            res.on("aborted", () => {
+                finish(null);
+            });
+
+            res.on("error", () => {
+                finish(null);
+            });
+        };
+
+        req = httpsRequest(
+            {
+                protocol: "https:",
+                hostname: candidate.hostname,
+                port: connectPort,
+                method: "GET",
+                path: DESCRIPTOR_PATH,
+                servername: candidate.hostname,
+                rejectUnauthorized: true,
+                agent: false,
+                lookup: pinnedLookup,
+                maxHeaderSize: MAX_PEER_RESPONSE_HEADER_BYTES,
+                headers: {
+                    host: candidate.hostname,
+                    accept: "application/json",
+                    "accept-encoding": "identity",
+                    "user-agent": PROBE_USER_AGENT,
+                    [PEER_SELF_PROBE_NONCE_HEADER]: probeNonce,
+                },
+                ...(ca === undefined
+                    ? {}
+                    : {
+                          ca: Array.isArray(ca) ? [...ca] : (ca as string | Buffer),
+                      }),
+            },
+            onResponse,
+        );
+
+        timer = setTimeout(() => {
+            finish(null);
+        }, timeoutMs);
+
+        timer.unref?.();
+
+        req.on("socket", (socket) => {
+            const verifyRemote = (): void => {
+                if (
+                    socket.remoteAddress !== undefined &&
+                    !matchesConnectedAddress(socket.remoteAddress, connectAddress, connectFamily)
+                ) {
+                    finish(null);
+                }
+            };
+
+            if (socket.remoteAddress !== undefined) {
+                verifyRemote();
+            } else {
+                socket.once("connect", verifyRemote);
+                socket.once("secureConnect", verifyRemote);
+            }
+        });
+
+        req.on("error", () => {
+            finish(null);
+        });
+
+        req.end();
+    });
+}
+
+interface DiscoverRuntimeContext {
+    readonly signal?: AbortSignal;
+    readonly osLookupGate?: OsLookupGateLike;
+}
+
+async function discoverExternalTailscaleServeInternal(
+    input: DiscoverExternalTailscaleServeInput,
+    options: ExternalServeDiscoveryOptions = {},
+    runtime: DiscoverRuntimeContext = {},
+): Promise<DefaultPeerEndpoint | null> {
+    const clock = options.clock ?? SYSTEM_CLOCK;
+    const signal = runtime.signal ?? options.signal;
+    const maxOverlayAddresses = normalizeNonNegativeInt(
+        options.maxOverlayAddresses,
+        EXTERNAL_SERVE_MAX_OVERLAY_ADDRESSES,
+    );
+    const maxCandidates = normalizeNonNegativeInt(
+        options.maxCandidates,
+        EXTERNAL_SERVE_MAX_CANDIDATES,
+    );
+    const maxProbes = normalizeNonNegativeInt(options.maxProbes, EXTERNAL_SERVE_MAX_PROBES);
+    const dnsTimeoutMs = normalizeNonNegativeInt(
+        options.dnsTimeoutMs,
+        EXTERNAL_SERVE_DNS_TIMEOUT_MS,
+    );
+    const probeTimeoutMs = normalizeNonNegativeInt(
+        options.probeTimeoutMs,
+        EXTERNAL_SERVE_PROBE_TIMEOUT_MS,
+    );
+    const totalBudgetMs = normalizeNonNegativeInt(
+        options.totalBudgetMs,
+        EXTERNAL_SERVE_TOTAL_BUDGET_MS,
+    );
+
+    if (
+        signal?.aborted ||
+        maxOverlayAddresses === 0 ||
+        maxCandidates === 0 ||
+        maxProbes === 0 ||
+        totalBudgetMs === 0
+    ) {
+        return null;
+    }
+
+    let ifaceMap: NodeJS.Dict<NetworkInterfaceInfo[]>;
+
+    try {
+        ifaceMap = (options.networkInterfaces ?? osNetworkInterfaces)();
+    } catch {
+        return null;
+    }
+
+    const localAddresses = listLocalTailscaleOverlayAddresses(ifaceMap, maxOverlayAddresses);
+
+    if (localAddresses.length === 0) {
+        return null;
+    }
+
+    const customSystemReverse = options.systemReverse;
+    const customSystemForward = options.systemForward;
+    const customTailscaleReverse = options.tailscaleReverse;
+    const customTailscaleForward = options.tailscaleForward;
+    const usesRealOsLookups =
+        options.osLookupService === undefined && options.osForwardLookup === undefined;
+    const osLookupGate =
+        runtime.osLookupGate ??
+        (usesRealOsLookups && options.maxPendingOsLookups === undefined
+            ? DEFAULT_REAL_OS_LOOKUP_GATE
+            : new BoundedOsLookupGate(options.maxPendingOsLookups));
+    const maxPtrInspect = Math.max(1, Math.min(MAX_PTR_INSPECT_CAP, maxCandidates * 2));
+
+    return await scheduleExternalServeDiscovery({
+        localAddresses,
+        maxCandidates,
+        maxProbes,
+        maxPtrInspect,
+        dnsTimeoutMs,
+        probeTimeoutMs,
+        totalBudgetMs,
+        clock,
+        signal,
+        osLookupGate,
+        canonicalizeIp: canonicalizeIpAddress,
+        normalizeHostname: normalizeTailscaleMagicDnsHostname,
+        osLookupService: options.osLookupService ?? dnsLookupService,
+        osForwardLookup: options.osForwardLookup ?? defaultOsForwardLookup,
+        systemReverse:
+            customSystemReverse !== undefined
+                ? (address) => customSystemReverse(address)
+                : defaultSystemReverse,
+        systemForward:
+            customSystemForward !== undefined
+                ? (hostname, family) => customSystemForward(hostname, family)
+                : defaultSystemForward,
+        tailscaleReverse:
+            customTailscaleReverse !== undefined
+                ? (address, family, timeoutMs) => customTailscaleReverse(address, family, timeoutMs)
+                : defaultTailscaleReverse,
+        tailscaleForward:
+            customTailscaleForward !== undefined
+                ? (hostname, family, timeoutMs) =>
+                      customTailscaleForward(hostname, family, timeoutMs)
+                : defaultTailscaleForward,
+        probeCandidate: async (candidate, thisProbeTimeout, probeSignal) => {
+            let attempt: SelfProbeAttemptHandle | undefined;
+
+            try {
+                attempt = input.beginSelfProbeAttempt({
+                    candidateUrl: candidate.url,
+                    ttlMs: thisProbeTimeout,
+                });
+
+                const probeResult = await probeHttpsDescriptor(
+                    candidate,
+                    attempt.nonce,
+                    thisProbeTimeout,
+                    options,
+                    probeSignal,
+                );
+
+                if (probeResult === null) {
+                    return null;
+                }
+
+                const untrusted = parseUntrustedDescriptor(probeResult.rawBody);
+                const pinned = pinPeerDescriptor(
+                    untrusted,
+                    input.expectedIdentity.fingerprint,
+                    clock,
+                );
+
+                if (
+                    pinned.peerId !== input.expectedIdentity.id ||
+                    pinned.publicKey !== input.expectedIdentity.publicKey
+                ) {
+                    return null;
+                }
+
+                if (
+                    !attempt.verifyResponse(
+                        probeResult.proofHeader,
+                        probeResult.rawBody,
+                        pinned.peerId,
+                    )
+                ) {
+                    return null;
+                }
+
+                return Object.freeze({
+                    url: candidate.url,
+                    source: "discovered",
+                    transportMode: "https",
+                    accessMode: "tailscale-serve",
+                    accessLabel: "Tailscale Serve",
+                    tlsTerminatingTunnel: null,
+                });
+            } catch {
+                return null;
+            } finally {
+                attempt?.dispose();
+            }
+        },
+    });
+}
+
+/**
+ * Passively discover an externally configured Tailscale Serve HTTPS endpoint fronting this exact
+ * Pi Pocket instance, verified by FCrDNS + strict TLS + descriptor fingerprint pin + single-use
+ * request-and-response-bound ephemeral self-probe proof. Always fails closed to `null`.
+ */
+export async function discoverExternalTailscaleServe(
+    input: DiscoverExternalTailscaleServeInput,
+    options: ExternalServeDiscoveryOptions = {},
+): Promise<DefaultPeerEndpoint | null> {
+    return await discoverExternalTailscaleServeInternal(input, options);
+}
+
+/**
+ * Generation-scoped, single-flight positive/negative cache with forced-refresh minimum-interval
+ * throttling and bounded pending OS-lookup gating for passive external Tailscale Serve discovery.
+ */
+export class ExternalServeDiscoveryCache extends ExternalServeDiscoveryCacheCore {
+    constructor(options: ExternalServeDiscoveryOptions = {}) {
+        super(
+            (runnerInput) =>
+                discoverExternalTailscaleServeInternal(
+                    {
+                        expectedIdentity: runnerInput.expectedIdentity,
+                        beginSelfProbeAttempt: runnerInput.beginSelfProbeAttempt,
+                    },
+                    options,
+                    {
+                        signal: runnerInput.signal,
+                        osLookupGate: runnerInput.osLookupGate,
+                    },
+                ),
+            options,
+        );
+    }
+}

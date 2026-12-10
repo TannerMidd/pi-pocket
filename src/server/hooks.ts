@@ -431,7 +431,7 @@ export class Hooks {
         }
 
         app.requireSee(user, target);
-        app.requireSteer(user);
+        app.requireSteerIn(target, user);
 
         if (app.sessionMeta(target) === undefined) {
             throw new HttpError(400, "Webhooks message sessions, or PiP.");
@@ -457,6 +457,7 @@ export class Hooks {
             instructions,
             target: Number(target),
             by: user.id,
+            instructionsBy: user.id,
             ...(request.signed === true ? { signed: true } : {}),
             ...(request.anyone === true ? { anyone: true } : {}),
             createdAt: app.now(),
@@ -499,7 +500,9 @@ export class Hooks {
                 throw new HttpError(404, "No such webhook");
             }
 
+            this.#app.requireSteerIn(item.target as unknown as ConversationId, user);
             item.instructions = text;
+            item.instructionsBy = user.id;
 
             return { ...item };
         }, context);
@@ -644,7 +647,8 @@ export class Hooks {
             person === undefined ||
             person.role === "viewer" ||
             meta === undefined ||
-            !app.canSee(person, target)
+            !app.canSee(person, target) ||
+            !app.maySteerConversation(target, person)
         ) {
             throw new HttpError(
                 410,
@@ -690,21 +694,32 @@ export class Hooks {
         // GitHub's event names are short: a longer one is not GitHub's, and does not get to fill the tag.
         const what = event === undefined ? "" : `GitHub ${attribute(event).slice(0, 60)}`;
         const { sent } = await app.inbox
-            .deliver(target, {
-                by: person.id,
-                via: `webhook ${label(hook.name)}`,
-                instructions: hook.instructions,
-                tag: PAYLOAD_TAG,
-                ...(what === "" ? {} : { attributes: { event: what } }),
-                // Raw: the inbox makes it safe between the tags and cuts it. A post that says how it lands carries its
-                // words alone, so the sender's envelope does not reach the session.
-                payload:
-                    (asked.mode === undefined ? undefined : askedText(content)) ??
-                    payloadRaw(content),
-                key,
-                ...(asked.mode === undefined ? {} : { mode: asked.mode }),
-                limit: { bucket: `hook:${hook.id}`, perHour: POSTS_PER_HOUR },
-            })
+            .deliver(
+                target,
+                {
+                    by: person.id,
+                    via: `webhook ${label(hook.name)}`,
+                    instructions: hook.instructions,
+                    tag: PAYLOAD_TAG,
+                    ...(what === "" ? {} : { attributes: { event: what } }),
+                    // Raw: the inbox makes it safe between the tags and cuts it. A post that says how it lands carries its
+                    // words alone, so the sender's envelope does not reach the session.
+                    payload:
+                        (asked.mode === undefined ? undefined : askedText(content)) ??
+                        payloadRaw(content),
+                    key,
+                    ...(asked.mode === undefined ? {} : { mode: asked.mode }),
+                    limit: { bucket: `hook:${hook.id}`, perHour: POSTS_PER_HOUR },
+                },
+                undefined,
+                undefined,
+                // Legacy hooks saved before `instructionsBy` existed cannot prove who wrote the current
+                // instructions (an owner could edit a guest's hook), so withhold standing ref attribution
+                // until a verified resave records `instructionsBy`.
+                hook.instructions !== "" && hook.instructionsBy !== undefined
+                    ? { channel: "webhook", authorId: hook.instructionsBy }
+                    : undefined,
+            )
             .catch((error: unknown) => {
                 // A webhook's own words for its limit, as before the inbox: a sender may match them.
                 if (error instanceof HttpError && error.status === 429) {

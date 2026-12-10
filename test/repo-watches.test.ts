@@ -48,9 +48,18 @@ const route: FauxResponseStep = (request) => {
     }
 
     if (text.startsWith("{")) {
-        const { tool: name, ...args } = JSON.parse(text) as { tool: string };
+        const { tool: name, ...args } = JSON.parse(text) as { tool: string } & Record<
+            string,
+            unknown
+        >;
 
-        return tool(name, args);
+        if (name === "session_start" && args.notes !== undefined && args.request === undefined) {
+            const refs = [...JSON.stringify(request).matchAll(/\[ref: (m\d+)\]/g)];
+
+            args.request = refs.length > 0 ? [refs.at(-1)![1]] : [];
+        }
+
+        return tool(name, args as Parameters<typeof fauxToolCall>[1]);
     }
 
     return fauxAssistantMessage([fauxText(`heard: ${text.slice(0, 60)}`)]);
@@ -533,7 +542,11 @@ test("nothing is watched, nor worked on, in a repository gh cannot push to", asy
     await say(
         app,
         id,
-        JSON.stringify({ tool: "session_start", repo: "stranger/x", message: "hello" }),
+        JSON.stringify({
+            tool: "session_start",
+            repo: "stranger/x",
+            notes: "hello",
+        }),
     );
     assert.match(await answer(id), /cannot push to stranger\/x/);
     assert.deepEqual(await watches(), []);

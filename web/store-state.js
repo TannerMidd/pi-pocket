@@ -80,6 +80,7 @@ export const emptyView = () => ({
     /** Pocket Surfaces by id (`surfaces.js`): the server sends a surface again only when its revision is new. */
     surfaces: {},
     subagents: [],
+    peerWorkers: [],
     authors: {},
     linkedPeers: {},
     reactions: {},
@@ -87,10 +88,16 @@ export const emptyView = () => ({
     turns: { on: false, asks: [] },
     decisions: {},
     plan: { on: false },
+    delegationPlans: [],
     schedules: [],
     goal: null,
     watch: null,
     branch: null,
+    workspaceRead: null,
+    workspaceWrite: null,
+    workspaceUnavailable: null,
+    steerBlocked: null,
+    uploads: null,
     subagentsHeld: null,
     linkedReportsHeld: null,
     held: [],
@@ -101,6 +108,109 @@ export const emptyView = () => ({
  * it call them through here, since they cannot import `store.js` back; `store.js` sets them as it loads.
  */
 export const transport = { connect() {}, reconnectNow() {} };
+
+/**
+ * Whether `path` is a workspace address (`ssh://host/path`, `gondolin://...`), matching `workspaceScheme` in
+ * `src/server/paths.ts` (a scheme of at least two characters followed by `://`).
+ */
+export const isWorkspaceUri = (path) =>
+    typeof path === "string" && /^[a-z][a-z0-9+.-]+:\/\//i.test(path);
+
+/** Whether the active session view is a remote workspace URI. */
+export const isRemoteWorkspace = (state = store.state) =>
+    isWorkspaceUri(state.view.agent?.cwd) || isWorkspaceUri(state.view.conversation?.cwd);
+
+/** Per-client read-only capability summary for the active remote room, or null. */
+export const remoteWorkspaceRead = (state = store.state) =>
+    isRemoteWorkspace(state) ? (state.view.workspaceRead ?? null) : null;
+
+/** Per-client operation-scoped remote write capabilities + generation, or null. */
+export const remoteWorkspaceWrite = (state = store.state) =>
+    isRemoteWorkspace(state) ? (state.view.workspaceWrite ?? null) : null;
+
+/** Current opaque machine/provider generation for a remote workspace, or `""`. */
+export const remoteWorkspaceGeneration = (state = store.state) =>
+    isRemoteWorkspace(state) ? (state.view.workspaceWrite?.generation ?? "") : "";
+
+/** Whether blanket local-style workspace writes (download, reveal, create/track branch) are allowed here. */
+export const workspaceWritable = (state = store.state) =>
+    !isRemoteWorkspace(state) || state.view.workspaceRead?.write === true;
+
+/** Whether reverting a single changed file is available on this room. */
+export const canRevertWorkspaceChange = (state = store.state) =>
+    isRemoteWorkspace(state)
+        ? Boolean(state.view.workspaceRead?.changes && state.view.workspaceWrite?.revertChange)
+        : true;
+
+/** Whether switching to an existing local branch is available on this room. */
+export const canSwitchLocalBranch = (state = store.state) =>
+    isRemoteWorkspace(state)
+        ? Boolean(
+              state.view.workspaceRead?.branches && state.view.workspaceWrite?.switchLocalBranch,
+          )
+        : true;
+
+/** Whether creating a new branch or tracking a remote branch is available on this room (local only). */
+export const canCreateOrTrackBranch = (state = store.state) => !isRemoteWorkspace(state);
+
+/** Whether explicit owner-only remote file upload into this session's private folder is available. */
+export const canUploadRemoteFile = (state = store.state) =>
+    isRemoteWorkspace(state) &&
+    Boolean(state.view.workspaceRead?.files && state.view.workspaceWrite?.uploadFile);
+
+/** Extract the machine/authority label of a workspace URI (`ssh://dev/srv/app` -> `dev`), or `""`. */
+export function remoteWorkspaceMachine(cwd) {
+    if (!isWorkspaceUri(cwd)) {
+        return "";
+    }
+
+    const match = /^[a-z][a-z0-9+.-]+:\/\/([^/]+)\//i.exec(cwd);
+
+    return match ? match[1] : "";
+}
+
+/** Extract the POSIX path component of a workspace URI (`ssh://id/a/b` -> `/a/b`), or `""`. */
+export function remoteWorkspacePath(cwd) {
+    if (!isWorkspaceUri(cwd)) {
+        return "";
+    }
+
+    const match = /^[a-z][a-z0-9+.-]+:\/\/[^/]+(\/.*)$/i.exec(cwd);
+
+    return match ? match[1] : "";
+}
+
+/**
+ * Convert a git-repo-relative `filePath` (under `repoRoot`) into a session-relative path for a
+ * remote workspace `cwd` without exposing absolute host/remote paths.
+ */
+export function remoteRelativePath(repoRoot, cwd, filePath) {
+    const cleanFile = String(filePath ?? "").replace(/^\/+/, "");
+    const sessionPath = remoteWorkspacePath(cwd).replace(/\/+$/, "");
+    const cleanRepo = String(repoRoot ?? "").replace(/\/+$/, "");
+
+    if (!sessionPath || !cleanRepo || sessionPath === cleanRepo) {
+        return cleanFile;
+    }
+
+    const combined = `${cleanRepo}/${cleanFile}`;
+
+    if (combined.startsWith(`${sessionPath}/`)) {
+        return combined.slice(sessionPath.length + 1);
+    }
+
+    return cleanFile;
+}
+
+/**
+ * Clear in-memory browser caches for files, folders, changes, and diffs. Pass a conversation id to
+ * drop one room's caches, or omit it to drop every room (on sign-out, grant/role change, or link switch).
+ */
+export function clearWorkspaceReadCaches(conversationId = null) {
+    if (typeof dispatchEvent === "function" && typeof CustomEvent === "function") {
+        dispatchEvent(new CustomEvent("pocket:workspaceClear", { detail: { conversationId } }));
+    }
+}
 
 export const store = {
     state: {

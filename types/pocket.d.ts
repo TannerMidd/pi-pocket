@@ -126,6 +126,211 @@ export interface ToolOptions {
 // ─── The host ────────────────────────────────────────────────────────────────
 
 /**
+ * Optional per-operation write capabilities advertised by an opted-in `WorkspaceProvider` /
+ * `WorkspaceAccess`.
+ * @since 0.34.0
+ * @experimental
+ */
+export interface WorkspaceWriteCapabilities {
+    readonly revertChange?: boolean;
+    readonly switchLocalBranch?: boolean;
+    readonly uploadFile?: boolean;
+}
+
+/**
+ * Bounded workspace access returned on demand by `WorkspaceProvider.workspaceAccess(cwd)`.
+ *
+ * Confinement is fail-closed owner-only by default: pathname-based checks provide best-effort
+ * path and portable-secret filtering rather than a descriptor-anchored security sandbox, so core
+ * restricts remote `WorkspaceAccess` to the live account owner before provider acquisition or
+ * network I/O.
+ * @since 0.34.0
+ * @experimental
+ */
+export interface WorkspaceAccess {
+    readonly writeCapabilities?: WorkspaceWriteCapabilities;
+    listDir(
+        path?: string,
+        options?: {
+            readonly maxEntries?: number;
+            readonly timeoutMs?: number;
+            readonly signal?: AbortSignal;
+        },
+    ): Promise<{
+        readonly path: string;
+        readonly display: string;
+        readonly entries: { readonly name: string; readonly dir: boolean }[];
+        readonly truncated: boolean;
+    }>;
+    listFiles(options?: {
+        readonly maxFiles?: number;
+        readonly timeoutMs?: number;
+        readonly signal?: AbortSignal;
+    }): Promise<{ readonly files: string[]; readonly truncated: boolean }>;
+    viewFile(
+        path: string,
+        options?: {
+            readonly maxBytes?: number;
+            readonly maxEntries?: number;
+            readonly timeoutMs?: number;
+            readonly signal?: AbortSignal;
+        },
+    ): Promise<
+        { readonly path: string; readonly display: string } & (
+            | { kind: "text"; size: number; text: string; truncated: boolean }
+            | { kind: "image" | "binary" | "other"; size: number }
+            | { kind: "folder"; entries: { name: string; dir: boolean }[]; truncated: boolean }
+        )
+    >;
+    readFile(
+        path: string,
+        options?: {
+            readonly maxBytes?: number;
+            readonly timeoutMs?: number;
+            readonly signal?: AbortSignal;
+        },
+    ): Promise<{
+        readonly path: string;
+        readonly display: string;
+        readonly bytes: Uint8Array;
+        readonly size: number;
+        readonly truncated: boolean;
+    }>;
+    gitHead(options?: {
+        readonly timeoutMs?: number;
+        readonly signal?: AbortSignal;
+    }): Promise<{ branch: string } | { detached: string } | undefined>;
+    gitChanges(options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal }): Promise<{
+        readonly root?: string;
+        readonly repo?: { readonly root: string; readonly branch?: string; readonly head?: string };
+        readonly files: {
+            readonly path: string;
+            readonly kind: "modified" | "added" | "deleted" | "renamed" | "new";
+            readonly added?: number;
+            readonly removed?: number;
+            readonly version?: string;
+        }[];
+        readonly more: number;
+    }>;
+    gitDiff(
+        path: string,
+        options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+    ): Promise<string>;
+    gitBranches(options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal }): Promise<{
+        head: { branch: string } | { detached: string } | undefined;
+        local: {
+            name: string;
+            current: boolean;
+            at?: number;
+            subject?: string;
+            upstream?: { name: string; ahead: number; behind: number; gone: boolean };
+            worktree?: string;
+        }[];
+        remote: { name: string; at: number; subject: string }[];
+        more: number;
+        changed: number;
+    }>;
+    gitRevertPreflight?(
+        path: string,
+        options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+    ): Promise<{
+        readonly supported: boolean;
+        readonly reason?: string;
+        readonly path: string;
+        readonly kind?: "modified" | "added" | "deleted" | "renamed" | "new";
+        readonly head?: { branch: string } | { detached: string };
+        readonly pin?: {
+            readonly repoId: string;
+            readonly headRef: string | null;
+            readonly headSha: string;
+            readonly path: string;
+            readonly statusCode: string;
+            readonly kind: "modified" | "deleted";
+            readonly headBlob: string;
+            readonly indexBlob: string | null;
+            readonly worktreeVersion: string | null;
+            readonly worktreeSha256: string | null;
+        };
+    }>;
+    gitRevertChange?(
+        request: {
+            readonly pin: {
+                readonly repoId: string;
+                readonly headRef: string | null;
+                readonly headSha: string;
+                readonly path: string;
+                readonly statusCode: string;
+                readonly kind: "modified" | "deleted";
+                readonly headBlob: string;
+                readonly indexBlob: string | null;
+                readonly worktreeVersion: string | null;
+                readonly worktreeSha256: string | null;
+            };
+            readonly beforeDispatch?: () => void;
+        },
+        options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+    ): Promise<{
+        readonly path: string;
+        readonly kind: "modified" | "deleted";
+        readonly deleted: false;
+    }>;
+    gitSwitchBranchPreflight?(
+        name: string,
+        options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+    ): Promise<{
+        readonly supported: boolean;
+        readonly reason?: string;
+        readonly name: string;
+        readonly currentHead?: { branch: string } | { detached: string };
+        readonly targetCommit?: string;
+        readonly targetSubject?: string;
+        readonly changedCount?: number;
+        readonly pin?: {
+            readonly repoId: string;
+            readonly headRef: string | null;
+            readonly headSha: string | null;
+            readonly branch: string;
+            readonly targetCommit: string;
+        };
+    }>;
+    gitSwitchLocalBranch?(
+        request: {
+            readonly pin: {
+                readonly repoId: string;
+                readonly headRef: string | null;
+                readonly headSha: string | null;
+                readonly branch: string;
+                readonly targetCommit: string;
+            };
+            readonly beforeDispatch?: () => void;
+        },
+        options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+    ): Promise<{
+        readonly branch: string;
+        readonly previousBranch?: string;
+        readonly head: { branch: string } | { detached: string };
+    }>;
+    uploadSessionFile?(
+        request: {
+            readonly sessionId: number;
+            readonly originalName: string;
+            readonly bytes: AsyncIterable<Uint8Array> | Uint8Array;
+            readonly maxBytes?: number;
+            readonly maxChunks?: number;
+            readonly beforePublish?: () => void;
+        },
+        options?: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+    ): Promise<{
+        readonly relativePath: string;
+        readonly folder: string;
+        readonly fileName: string;
+        readonly originalLabel: string;
+        readonly size: number;
+        readonly sha256: string;
+    }>;
+}
+
+/**
  * An execution provider for one workspace URI scheme.
  * @since 0.28.0
  * @experimental
@@ -136,9 +341,13 @@ export interface WorkspaceProvider {
     /** @experimental @since 0.28.0 */
     resolveCwd(cwd: string, signal?: AbortSignal): Promise<string>;
     /**
-     * Marks workspaces of this scheme as untrusted sandboxes enforced by core: blocks host tools and host browser,
-     * skips host `commandEnv` injection, restricts memory writes to session scope, and forbids moving across the
-     * isolation boundary.
+     * Whether workspaces of this scheme are isolated from host tools and host `commandEnv`: blocks host tools and host
+     * browser, skips host `commandEnv` injection, restricts memory writes to session scope, and forbids moving across
+     * the isolation boundary.
+     *
+     * Since 0.34.0 (breaking change of this experimental interface), workspace providers are isolated by default. A
+     * provider that intentionally needs host tools, the host browser, host `commandEnv`, or moving sessions across the
+     * boundary must explicitly set `isolated: false`.
      * @experimental @since 0.31.0
      */
     readonly isolated?: boolean;
@@ -154,6 +363,47 @@ export interface WorkspaceProvider {
      * @experimental @since 0.31.0
      */
     unavailable?(cwd: string): string | undefined;
+    /**
+     * Synchronous description of `cwd` (human-readable remote path and optional platform) from what the provider
+     * already knows. Core never awaits it; invalid values (non-strings, empty, multi-line, control characters, or over
+     * the length cap) or throws count as no answer.
+     * @experimental @since 0.34.0
+     */
+    describe?(cwd: string): { platform?: string; displayPath: string } | undefined;
+    /**
+     * Whether `user` may steer a session working in `cwd`. Missing means yes. When it throws, or while no provider is registered, only the owner may.
+     * @experimental @since 0.34.0
+     */
+    maySteer?(cwd: string, user: { id: string; role: string }): boolean;
+    /**
+     * Optional on-demand workspace access for Files, Changes, current branch, `@` suggestions, and
+     * explicitly opted-in owner-only Git write operations.
+     * Must return promptly without performing network I/O; return `undefined` when unavailable.
+     *
+     * Confinement is fail-closed owner-only by default: core checks live account-owner authority
+     * before calling this hook or performing network I/O.
+     * @experimental @since 0.34.0
+     */
+    workspaceAccess?(cwd: string): WorkspaceAccess | undefined;
+    /**
+     * Optional synchronous declaration of which bounded write operations this provider opts into
+     * for `cwd` (never performs network I/O). Missing or falsy entries keep writes disabled.
+     * @experimental @since 0.34.0
+     */
+    workspaceWriteCapabilities?(cwd: string): WorkspaceWriteCapabilities | undefined;
+    /**
+     * Optional synchronous opaque machine/trust generation token for `cwd` (never performs network
+     * I/O). Must change whenever machine identity, target configuration, or host trust changes.
+     * @experimental @since 0.34.0
+     */
+    workspaceGeneration?(cwd: string): string | undefined;
+    /**
+     * Called once during server shutdown, after the harness closes, for each provider that was registered when close
+     * began (even if the module's disposer unregistered it meanwhile). Bounded to 5 s; a throw is logged and shutdown
+     * continues.
+     * @experimental @since 0.34.0
+     */
+    shutdown?(): Promise<void> | void;
 }
 
 /**
@@ -286,6 +536,30 @@ export interface Host {
      * @experimental
      */
     registerWorkspaceProvider(scheme: string, provider: WorkspaceProvider): () => void;
+    /**
+     * Validated description of a workspace address from its active provider's `describe(cwd)` hook, or undefined for
+     * local folders, missing providers, or missing/invalid descriptions.
+     * @since 0.34.0
+     * @experimental
+     */
+    describeWorkspace?(cwd: string): { platform?: string; displayPath: string } | undefined;
+    /**
+     * Whether the server has begun shutting down (`app.close()`). Lets a module's `web.onDispose` distinguish a live
+     * reload (close resources now) from server shutdown (leave them for `WorkspaceProvider.shutdown()`).
+     * @since 0.34.0
+     * @experimental
+     */
+    closing(): boolean;
+    /**
+     * Appends one activity line to a session's chat through the same path the app uses. `text` is cleaned of control
+     * and direction characters, collapsed to one line, and capped at 200 characters. With `by` (a person's id), the
+     * line is theirs if that person exists and can see the session; otherwise nothing is written and it returns
+     * `false`. Without `by`, the line is the app's own ("Pi Pocket"). Never sends push notifications.
+     * Works even when the session's workspace is unavailable.
+     * @since 0.34.0
+     * @experimental
+     */
+    activity?(conversationId: ConversationId, text: string, by?: string): Promise<boolean>;
     /**
      * Shapes the request every model call sends: `shape` returns a replacement payload, or undefined to keep it. It runs
      * after Pi and the caller shaped the request, closest to the wire. The return value stops the shaping.
@@ -1213,18 +1487,25 @@ export interface LinkedSessions {
         source: ConversationId,
         request: {
             title?: string;
-            message: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
+            plan?: string;
+            slot?: string;
+            handoff?: string;
             model?: string;
             thinking?: string;
             cwd?: string;
             worktree?: boolean;
         },
         key: string,
+        signal?: AbortSignal,
     ): Promise<{
         session: ConversationId;
         address: string;
         answers?: boolean;
         worktree?: { path: string; branch: string };
+        delegation?: Record<string, unknown>;
     }>;
     /**
      * Sends `message` to the linked session at the address `to`: at its next pause (since 0.28.0; before, only with
@@ -1237,9 +1518,21 @@ export interface LinkedSessions {
      */
     send(
         source: ConversationId,
-        request: { to: string; message: string; steer?: boolean; interrupt?: boolean },
+        request: {
+            to: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
+            steer?: boolean;
+            interrupt?: boolean;
+        },
         key: string,
-    ): Promise<{ answers?: boolean; busy?: boolean; queued?: number }>;
+    ): Promise<{
+        answers?: boolean;
+        busy?: boolean;
+        queued?: number;
+        delegation?: Record<string, unknown>;
+    }>;
     /**
      * Stops the run of the linked session at the address `to`. Since 0.33.0 only the session that started it may, with
      * no turn, plan mode off, or room under a spend limit needed; the messages that agents queued there are withdrawn
@@ -1313,6 +1606,7 @@ export interface Sessions {
             message?: string;
         },
         key: string,
+        signal?: AbortSignal,
     ): Promise<{ session: ConversationId }>;
 }
 
@@ -3435,6 +3729,13 @@ export interface Pocket {
      * @since 0.14.0
      */
     readonly useReducer: typeof useReducer;
+    /**
+     * Register a layer with the app's back stack while `open` is true: Back calls `close`, which should make `open`
+     * false. Call inside a component, as with the other hooks.
+     * @since 0.34.0
+     * @experimental
+     */
+    useBack(open: boolean, close: () => void): void;
     /**
      * One of the app's icons, or an icon of your own.
      * @since 0.14.0

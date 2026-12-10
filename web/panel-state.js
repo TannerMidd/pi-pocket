@@ -1,6 +1,6 @@
 // Panels and sheets: the panel each session shows beside its conversation, kept for the tab and the device
 // (`panel-layout.js`), the People panel where it docks, and the sheet open.
-import { store } from "./store-state.js";
+import { isRemoteWorkspace, store } from "./store-state.js";
 import { personStorage } from "./person-storage.js";
 import {
     keptLayout,
@@ -229,13 +229,12 @@ export function filesShown(state = store.state) {
     // `browserAvailable()` (browser.js), which imports this module.
     const browsing =
         state.browserOpen && state.server?.extensions?.includes("pocket-browser") === true;
+    const allowed = isRemoteWorkspace(state)
+        ? Boolean(state.view.workspaceRead?.files)
+        : state.me?.role !== "viewer";
 
     return (
-        state.filesOpen &&
-        state.conversationId !== null &&
-        !state.missing &&
-        state.me?.role !== "viewer" &&
-        !browsing
+        state.filesOpen && state.conversationId !== null && !state.missing && allowed && !browsing
     );
 }
 

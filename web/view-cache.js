@@ -1,6 +1,12 @@
 // The views of sessions this tab left, kept in memory and on the device (`session-cache.js`), to show again at once, and
 // how the server's view of the session shown is applied over them.
-import { emptyView, store, transport } from "./store-state.js";
+import {
+    clearWorkspaceReadCaches,
+    emptyView,
+    isWorkspaceUri,
+    store,
+    transport,
+} from "./store-state.js";
 import { goesOn, loadedFrom, mergeView } from "./view-merge.js";
 import { fingerprint } from "./text-hash.js";
 import * as disk from "./session-cache.js";
@@ -47,6 +53,22 @@ function keepable(view) {
     );
 }
 
+/** Strip per-client remote capability, write generation, branch, and peer worker state before keeping or restoring a cached view. */
+function scrubRemoteReadState(view) {
+    const isRemote = isWorkspaceUri(view.agent?.cwd) || isWorkspaceUri(view.conversation?.cwd);
+    const needsPeerScrub = !Array.isArray(view.peerWorkers) || view.peerWorkers.length > 0;
+
+    if (!isRemote && !needsPeerScrub) {
+        return view;
+    }
+
+    return {
+        ...view,
+        ...(isRemote ? { workspaceRead: null, workspaceWrite: null, branch: null } : {}),
+        ...(needsPeerScrub ? { peerWorkers: [] } : {}),
+    };
+}
+
 /**
  * A view as it is kept: its newest entries (one whose earlier messages were all loaded, as Find does, keeps the ones it
  * opens with), where the reader was in it, as far up as its rows are kept, and the session as the list shows it.
@@ -54,7 +76,7 @@ function keepable(view) {
 function keptRecord(view) {
     const id = view.conversation.id;
     const { transcriptFrom, transcriptPlace } = store.state;
-    const kept = newestOf(view);
+    const kept = scrubRemoteReadState(newestOf(view));
 
     return {
         view: kept,
@@ -182,6 +204,7 @@ export function forgetKept() {
     lastSaved = null;
     // A read ahead from the device that is under way keeps nothing it read before this.
     warmedFor = null;
+    clearWorkspaceReadCaches();
     void disk.clear().catch(() => {});
 
     const { view } = store.state;
@@ -344,7 +367,11 @@ export function adopt(id, found, identity = store.state) {
         return undefined;
     }
 
-    keptViews.set(id, { ...found.record, size: found.info.size });
+    keptViews.set(id, {
+        ...found.record,
+        view: scrubRemoteReadState(found.record.view),
+        size: found.info.size,
+    });
 
     return keptView(id);
 }
@@ -423,7 +450,14 @@ export async function warmFromDevice() {
         }
 
         if (usable(found, info.id)) {
-            read.push([info.id, { ...found.record, size: found.info.size }]);
+            read.push([
+                info.id,
+                {
+                    ...found.record,
+                    view: scrubRemoteReadState(found.record.view),
+                    size: found.info.size,
+                },
+            ]);
         }
     }
 
@@ -591,12 +625,55 @@ export function applyView(data) {
         synced = data.conversation.id;
     }
 
+    let clearId = null;
+
     // A session held for its changes (`holdsFor`) shows with them.
-    store.set((state) => ({
-        view: mergeView(state.view, data),
-        missing: null,
-        holding: null,
-    }));
+    store.set((state) => {
+        const prev = state.view;
+        const next = mergeView(prev, data);
+        const prevCwd = prev.agent?.cwd ?? prev.conversation?.cwd ?? "";
+        const nextCwd = next.agent?.cwd ?? next.conversation?.cwd ?? "";
+        const nextRemote =
+            isWorkspaceUri(next.agent?.cwd) || isWorkspaceUri(next.conversation?.cwd);
+        const canFiles = nextRemote
+            ? Boolean(next.workspaceRead?.files)
+            : state.me?.role !== "viewer";
+        const canBranch = nextRemote
+            ? Boolean(next.workspaceRead?.branches)
+            : state.me?.role !== "viewer";
+
+        const prevGen = prev.workspaceWrite?.generation ?? null;
+        const nextGen = next.workspaceWrite?.generation ?? null;
+        const prevBranch = JSON.stringify(prev.branch ?? null);
+        const nextBranch = JSON.stringify(next.branch ?? null);
+
+        if (
+            prev.conversation?.id !== next.conversation?.id ||
+            prevCwd !== nextCwd ||
+            Boolean(prev.workspaceRead) !== Boolean(next.workspaceRead) ||
+            prevGen !== nextGen ||
+            JSON.stringify(prev.workspaceWrite ?? null) !==
+                JSON.stringify(next.workspaceWrite ?? null) ||
+            (nextRemote && prevBranch !== nextBranch)
+        ) {
+            clearId = next.conversation?.id ?? data.conversation.id;
+        }
+
+        const closeFileSheet = state.sheet?.type === "file" && !canFiles;
+        const closeBranchSheet = state.sheet?.type === "branch" && !canBranch;
+
+        return {
+            view: next,
+            missing: null,
+            holding: null,
+            ...(canFiles ? {} : { filesOpen: false, filesTarget: null }),
+            ...(closeFileSheet || closeBranchSheet ? { sheet: null } : {}),
+        };
+    });
+
+    if (clearId !== null) {
+        clearWorkspaceReadCaches(clearId);
+    }
 }
 
 /**

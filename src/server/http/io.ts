@@ -6,6 +6,7 @@ import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
 import { HttpError } from "../errors.ts";
 import { accepted, compressed, compressible, MIN_COMPRESS_BYTES } from "./compress.ts";
+import type { PeerIngressLimits } from "./peer-routes.ts";
 
 const MAX_JSON = 1_000_000;
 
@@ -21,6 +22,8 @@ export interface HttpOptions {
     listen: { host: string; port: number } | { socket: string };
     /** Restart the process (exit code 75 under the launcher). */
     restart(): void;
+    /** Optional overrides for `/peer/v1/*` ingress rate/timeout limits (for tests). */
+    peerIngress?: Partial<PeerIngressLimits>;
 }
 
 /** A signed-in API request, as each group of routes gets it. */
@@ -63,6 +66,44 @@ export function send(
 
 export function json(response: ServerResponse, status: number, value: unknown): void {
     send(response, status, JSON.stringify(value), "application/json");
+}
+
+/**
+ * An AbortSignal that aborts when the client disconnects before `response` finishes.
+ * Call `dispose()` once the caller stops using the signal so the listener is removed.
+ */
+export function disconnectSignal(
+    request: IncomingMessage,
+    response: ServerResponse,
+    onAbort?: () => void,
+): { signal: AbortSignal; dispose: () => void } {
+    const controller = new AbortController();
+
+    const abort = () => {
+        if (!controller.signal.aborted) {
+            controller.abort();
+            onAbort?.();
+        }
+    };
+
+    const onClose = () => {
+        if (!response.writableFinished) {
+            abort();
+        }
+    };
+
+    response.once("close", onClose);
+
+    if (response.destroyed || request.aborted) {
+        abort();
+    }
+
+    return {
+        signal: controller.signal,
+        dispose: () => {
+            response.off("close", onClose);
+        },
+    };
 }
 
 /** How long a JSON or form body may take to arrive: a client that stops sending must not hold the connection. */

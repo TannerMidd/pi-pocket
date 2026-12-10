@@ -21,6 +21,7 @@ import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { ChatDoc, ScheduleDoc } from "../src/server/docs.ts";
+import { isUserEntryKind } from "../src/server/entry-format.ts";
 
 /** "hold" keeps Pi at work in a tool call until the test removes its flag; anything else is answered at once. */
 const route: FauxResponseStep = (request) => {
@@ -59,7 +60,7 @@ async function scheduledTexts(id: ConversationId): Promise<string[]> {
     );
 
     return page.items
-        .filter((entry) => entry.kind === "pi.user")
+        .filter((entry) => isUserEntryKind(entry.kind))
         .map((entry) => JSON.stringify(entry.model))
         .filter((text) => text.includes("[scheduled] ping"));
 }

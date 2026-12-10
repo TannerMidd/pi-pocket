@@ -16,6 +16,7 @@ import {
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { isUserEntryKind } from "../src/server/entry-format.ts";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -83,7 +84,9 @@ async function entries(id: ConversationId): Promise<EntryRecord[]> {
 
 const texts = async (id: ConversationId) => (await modelTexts(app, id)).join("\n");
 const ofKind = async (id: ConversationId, kind: string) =>
-    (await entries(id)).filter((entry) => entry.kind === kind);
+    (await entries(id)).filter((entry) =>
+        kind === "pi.user" ? isUserEntryKind(entry.kind) : entry.kind === kind,
+    );
 
 /** A guest with steering rights, signed in as `name`. */
 const guest = (name: string, sessions?: string[]) =>

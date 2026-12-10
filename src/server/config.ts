@@ -132,6 +132,10 @@ interface PocketConfig {
      * setting with no value here has its default. Since 0.22.0; an older Pi Pocket ignores it.
      */
     extensionSettings?: Record<string, Record<string, string | number | boolean>>;
+    /** Whether peer-to-peer Pi Pocket links (P1) are enabled by the owner. Off by default (rule 52). */
+    peersEnabled?: boolean;
+    /** Opt-in B-owner canonical local folder bindings (`label -> realpath`) for future peer grants. */
+    peerFolderBindings?: Record<string, string>;
 }
 
 /** The hours a run waits for a model's limit to clear, until the owner says otherwise. */
@@ -162,6 +166,26 @@ export const MAX_INVITES = 50;
 export class ConfigStore {
     readonly file: string;
     #config: PocketConfig;
+    readonly #ownerChangeListeners = new Set<() => void>();
+
+    /** Subscribe to owner credential or authority changes (e.g. `rotateOwnerToken`). */
+    onOwnerChange(listener: () => void): () => void {
+        this.#ownerChangeListeners.add(listener);
+
+        return () => {
+            this.#ownerChangeListeners.delete(listener);
+        };
+    }
+
+    #notifyOwnerChanged(): void {
+        for (const listener of [...this.#ownerChangeListeners]) {
+            try {
+                listener();
+            } catch {
+                // Listeners must never block config updates.
+            }
+        }
+    }
 
     constructor(directory: string) {
         mkdirSync(directory, { recursive: true, mode: 0o700 });
@@ -239,6 +263,77 @@ export class ConfigStore {
         }
 
         this.save();
+    }
+
+    /** Whether peer-to-peer Pi Pocket links (P1) are enabled by the owner. Off by default. */
+    get peersEnabled(): boolean {
+        return this.#config.peersEnabled === true;
+    }
+
+    set peersEnabled(enabled: boolean) {
+        if (!enabled) {
+            delete this.#config.peersEnabled;
+            this.save();
+
+            return;
+        }
+
+        this.#config.peersEnabled = true;
+
+        try {
+            this.save();
+        } catch (error) {
+            delete this.#config.peersEnabled;
+
+            throw error;
+        }
+    }
+
+    /** Opt-in B-owner canonical local folder bindings (`label -> realpath`) for future peer grants. */
+    get peerFolderBindings(): Readonly<Record<string, string>> | undefined {
+        const raw = this.#config.peerFolderBindings;
+
+        if (raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
+            return undefined;
+        }
+
+        const out: Record<string, string> = {};
+
+        for (const [key, value] of Object.entries(raw)) {
+            if (typeof value === "string") {
+                out[key] = value;
+            }
+        }
+
+        return Object.freeze(out);
+    }
+
+    set peerFolderBindings(bindings: Readonly<Record<string, string>> | undefined) {
+        const previous = this.#config.peerFolderBindings;
+
+        if (bindings === undefined) {
+            delete this.#config.peerFolderBindings;
+        } else {
+            const next: Record<string, string> = {};
+
+            for (const key of Object.keys(bindings).sort()) {
+                next[key] = bindings[key]!;
+            }
+
+            this.#config.peerFolderBindings = next;
+        }
+
+        try {
+            this.save();
+        } catch (error) {
+            if (previous === undefined) {
+                delete this.#config.peerFolderBindings;
+            } else {
+                this.#config.peerFolderBindings = previous;
+            }
+
+            throw error;
+        }
     }
 
     /** The owner's values for a module's settings (`web.settings`): a copy, by name. */
@@ -630,6 +725,7 @@ export class ConfigStore {
         }
 
         this.save();
+        this.#notifyOwnerChanged();
 
         return token;
     }

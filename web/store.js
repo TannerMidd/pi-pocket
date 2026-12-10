@@ -13,12 +13,25 @@ import { personStorage } from "./person-storage.js";
 import { notesDrafts } from "./notes-drafts.js";
 import { layoutPatch } from "./panel-layout.js";
 import {
+    canCreateOrTrackBranch,
+    canRevertWorkspaceChange,
+    canSwitchLocalBranch,
+    canUploadRemoteFile,
+    clearWorkspaceReadCaches,
     emptyView,
+    isRemoteWorkspace,
     isUnread,
+    isWorkspaceUri,
     keptReply,
     openId,
     opened,
     peopleFor,
+    remoteRelativePath,
+    remoteWorkspaceGeneration,
+    remoteWorkspaceMachine,
+    remoteWorkspacePath,
+    remoteWorkspaceRead,
+    remoteWorkspaceWrite,
     routeConversation,
     routeOver,
     setUnread,
@@ -28,6 +41,7 @@ import {
     transport,
     uid,
     workspaceOrder,
+    workspaceWritable,
 } from "./store-state.js";
 import { api, changingAccount, stopRequests } from "./api-client.js";
 import { attempt, chatNotices, dismiss, holdNotice, notify } from "./notices.js";
@@ -108,10 +122,15 @@ export {
     actions,
     api,
     attempt,
+    canCreateOrTrackBranch,
+    canRevertWorkspaceChange,
     canSteer,
+    canSwitchLocalBranch,
     canToggleTurns,
+    canUploadRemoteFile,
     chatLogShown,
     chatReadStored,
+    clearWorkspaceReadCaches,
     closePeople,
     closeSheet,
     closeSignIn,
@@ -125,8 +144,10 @@ export {
     holdNotice,
     insertIntoComposer,
     isLoaded,
+    isRemoteWorkspace,
     isRow,
     isUnread,
+    isWorkspaceUri,
     loadedFrom,
     loadEarlier,
     markChatRead,
@@ -137,6 +158,12 @@ export {
     panelsBeside,
     peopleDocked,
     quoteReply,
+    remoteRelativePath,
+    remoteWorkspaceGeneration,
+    remoteWorkspaceMachine,
+    remoteWorkspacePath,
+    remoteWorkspaceRead,
+    remoteWorkspaceWrite,
     revealEntry,
     scoped,
     serverClockOffset,
@@ -154,6 +181,7 @@ export {
     uid,
     viewSynced,
     workspaceOrder,
+    workspaceWritable,
 };
 
 // The modules above reach the connection through `transport`: they cannot import this module.
@@ -179,6 +207,7 @@ function reloadAccount(to) {
     }
 
     stopRequests();
+    clearWorkspaceReadCaches();
     personStorage.identify(null);
     notesDrafts.clear();
     forgetInserts();
@@ -190,6 +219,7 @@ function reloadAccount(to) {
         pip: null,
         usage: null,
         pipOpen: false,
+        peerSession: null,
     });
 
     if (to === undefined) {
@@ -457,10 +487,19 @@ const handlers = {
     missing: (data) => {
         keptViews.delete(data.conversationId);
         dropFromDevice(data.conversationId);
+        clearWorkspaceReadCaches(data.conversationId);
         store.set((state) => ({
             // Said of a session this tab has since left (`show`), it is not what the tab shows.
             ...(state.conversationId === data.conversationId
-                ? { missing: data.message, holding: null }
+                ? {
+                      missing: data.message,
+                      holding: null,
+                      filesOpen: false,
+                      filesTarget: null,
+                      ...(state.sheet?.type === "file" || state.sheet?.type === "branch"
+                          ? { sheet: null }
+                          : {}),
+                  }
                 : {}),
             ...(state.view.conversation?.id === data.conversationId ? { view: emptyView() } : {}),
         }));
@@ -1102,10 +1141,10 @@ export function navigate(
         });
     }
 
-    // The subagents board and extensions' pages show in the conversation's place: going to one, even the one under it,
-    // closes them.
-    if (store.state.board || store.state.page) {
-        store.set({ board: false, boardAgents: null, page: null });
+    // The subagents board, extensions' pages, and relayed peer sessions show in the conversation's place:
+    // going to one, even the one under it, closes them.
+    if (store.state.board || store.state.page || store.state.peerSession) {
+        store.set({ board: false, boardAgents: null, page: null, peerSession: null });
     }
 
     if (route || family) {
@@ -1127,7 +1166,15 @@ export function navigate(
         return;
     }
 
+    const previousId = store.state.conversationId;
+    const leavingRemote = isRemoteWorkspace(store.state);
+
     keepView(store.state.view);
+
+    if (leavingRemote && previousId !== null) {
+        clearWorkspaceReadCaches(previousId);
+    }
+
     store.set((state) => ({
         ...(route ? { over } : {}),
         conversationId,
@@ -1135,6 +1182,7 @@ export function navigate(
         ...peopleFor(conversationId),
         ...keptReply(state, conversationId, route ? over : state.over),
         ...layoutPatch(layoutFor(conversationId)),
+        filesTarget: null,
         browser: null,
         history: null,
         missing: null,
@@ -1154,7 +1202,7 @@ export function openFamily(scope, query = "", origin = document.activeElement, f
         open &&
         ((query === "" && filter === "all") || (query === open.query && filter === open.filter))
     ) {
-        store.set({ board: false, page: null, drawer: false, sheet: null });
+        store.set({ board: false, page: null, peerSession: null, drawer: false, sheet: null });
 
         return;
     }

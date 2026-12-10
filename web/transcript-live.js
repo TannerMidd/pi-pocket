@@ -55,21 +55,24 @@ export function runStart(conversationId, entries, busy) {
 
 /** Whether this person can answer one of the approvals waiting: one who can steer, and for a call not of their own asking where that needs someone else. */
 function canAnswer(approvals) {
-    const { me, server, users } = store.state;
+    const { me, server, users, view } = store.state;
     const owner = users?.find?.((each) => each.role === "owner")?.id;
 
-    return (
-        canSteer() &&
-        approvals.some((approval) =>
-            // An ask (`host.ask`) is for the person Pi works for, or the owner when nobody is known.
-            approval.form
-                ? (approval.requestedBy ?? owner) === me?.id
-                : !(
-                      server?.approvalRule === "others" &&
+    if (!canSteer() || (view.steerBlocked ?? null) !== null) {
+        return false;
+    }
+
+    return approvals.some((approval) =>
+        // An ask (`host.ask`) is for the person Pi works for, or the owner when nobody is known.
+        approval.form
+            ? (approval.requestedBy ?? owner) === me?.id
+            : !(
+                  ((approval.ownerOnly === true || approval.ownerOnlyDecision === true) &&
+                      me?.role !== "owner") ||
+                  (server?.approvalRule === "others" &&
                       me?.role !== "owner" &&
-                      approval.requestedBy === me?.id
-                  ),
-        )
+                      approval.requestedBy === me?.id)
+              ),
     );
 }
 

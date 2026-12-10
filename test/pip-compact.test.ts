@@ -100,8 +100,42 @@ const route: FauxResponseStep = (request) => {
             return tool("session_read", { session: Number(first) });
         case "file":
             return tool("read", { path: first });
-        case "send":
-            return tool("session_send", { session: Number(first), message: rest.join(" ") });
+
+        case "send": {
+            const messages =
+                (request as { messages?: { role?: string; content?: unknown }[] }).messages ?? [];
+            let ref: string | undefined;
+
+            for (let i = messages.length - 1; i >= 0; i--) {
+                const msg = messages[i];
+
+                if (msg?.role !== "user") {
+                    continue;
+                }
+
+                const raw =
+                    typeof msg.content === "string"
+                        ? msg.content
+                        : Array.isArray(msg.content)
+                          ? (msg.content as { type?: string; text?: string }[])
+                                .map((part) => (part.type === "text" ? (part.text ?? "") : ""))
+                                .join("")
+                          : "";
+                const matched = /\[ref: (m\d+)\]/.exec(raw);
+
+                if (matched !== null) {
+                    ref = matched[1];
+                    break;
+                }
+            }
+
+            return tool("session_send", {
+                session: Number(first),
+                request: ref === undefined ? [] : [ref],
+                notes: rest.join(" "),
+            });
+        }
+
         // A long answer, still being written when PiP is turned off.
         case "slow":
             return fauxAssistantMessage([fauxText("Thinking it over. ".repeat(3000))]);

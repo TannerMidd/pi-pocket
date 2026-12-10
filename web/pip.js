@@ -31,6 +31,7 @@ import {
     uid,
 } from "./store.js";
 import { spendTap } from "./taps.js";
+import { TeamBar } from "./team-bar.js";
 import { prefs } from "./theme.js";
 import { memoryAvailable, PendingMemories } from "./sheets/memory.js";
 import { itemsOf, says, summarize } from "./turns.js";
@@ -649,16 +650,13 @@ function focusComposer() {
     });
 }
 
-/** A message in PiP's conversation without the "[from: Name]" a server with several people puts first. */
-const writtenPipText = (text) => text.replace(/^\[from: [^\]\n]{1,60}\] /, "");
-
 /** Whether an entry in PiP's conversation is a person's own message (not a report, schedule, webhook, or watch). */
 function isPipPersonMessage(entry) {
     if (entry?.kind !== "user") {
         return false;
     }
 
-    const body = writtenPipText(entry.text ?? "");
+    const body = entry.text ?? "";
 
     return (
         !body.startsWith(REPORT) &&
@@ -766,7 +764,7 @@ function Item({ item, last, busy, conversationId }) {
         if (entry.kind === "user") {
             // Reports, posts, and scheduled messages whole: what came from outside may hold anything, an attachment
             // heading too, and is read only as the plain data it is.
-            const body = writtenPipText(entry.text);
+            const body = entry.text ?? "";
 
             if (body.startsWith(REPORT)) {
                 const report = pipReport(body.slice(REPORT.length));
@@ -1259,9 +1257,6 @@ const pendingWhen = (item, busy) =>
           ? "PiP reads this at its next pause"
           : "PiP reads this when it finishes";
 
-/** Who sent a message, as the server writes it at the start when several people use Pi (`FROM_PREFIX`). */
-const FROM = /^\[from: [^\]\n]{1,60}\] /;
-
 /** Your messages in `view` (PiP's) that wait while PiP works: shown at once, as waiting, until PiP takes them. */
 function Waiting({ id, view, busy }) {
     const me = store.state.me;
@@ -1274,7 +1269,7 @@ function Waiting({ id, view, busy }) {
                     ${
                         typeof item.label === "string" && item.label !== ""
                             ? `▸ ${item.label}${item.summary ? `: ${item.summary}` : ""}`
-                            : (item.text ?? "").replace(FROM, "")
+                            : (item.text ?? "")
                     }
                 </div>
                 <div class="pip-pending-line">
@@ -1302,6 +1297,7 @@ export function PipBoardBox({ children }) {
 
     return html`<footer class="composer-wrap pip-board-box" data-part="composer">
         <div class="pip-waiting"><${Waiting} id=${pip?.id} view=${view} busy=${busy} /></div>
+        <${TeamBar} conversationId=${pip?.id} view=${view} />
         <${Composer} id=${pip?.id} busy=${busy} board=${true} />
         ${children}
     </footer>`;
@@ -1519,6 +1515,21 @@ function PipPanel({ leaving, scrim }) {
                 >
                     Review
                 </button>
+            </div>`
+        }
+        ${
+            ready &&
+            html`<div class="pip-work-bar">
+                <${TeamBar}
+                    conversationId=${id}
+                    view=${view}
+                    surface="pip"
+                    onOpenPeer=${() => {
+                        if (NARROW.matches) {
+                            closePip();
+                        }
+                    }}
+                />
             </div>`
         }
         <${Composer} id=${id} busy=${busy} />

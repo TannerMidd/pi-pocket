@@ -21,6 +21,7 @@ import {
     lstatSync,
     mkdirSync,
     readFileSync,
+    rmSync,
     symlinkSync,
     writeFileSync,
 } from "node:fs";
@@ -34,6 +35,7 @@ import {
     checkWorktreeDestination,
     createWorktree,
     discardWorktree,
+    parseDriverConfigKeys,
     setWorktreeGitForTest,
     type WorktreeDestProbe,
     worktreeReportFacts,
@@ -806,6 +808,754 @@ test("worktree per-repo gate keeps setup git reads exclusive with discard mutati
             discardWorktree(createdAfter.worktree),
             ...parallelMade.map((entry) => discardWorktree(entry.worktree)),
         ]);
+    } finally {
+        setWorktreeGitForTest();
+    }
+});
+
+test("transient sibling worktree commondir empty-read race retries once exclusively after settling, while persistent corruption, non-zero FS errors, unsafe paths, and partial own worktrees fail closed", async () => {
+    const raceRepo = join(root, "commondir-race-repo");
+    const outDir = join(root, "commondir-race-worktrees");
+
+    mkdirSync(raceRepo, { recursive: true });
+    writeFileSync(join(raceRepo, "file.txt"), "base\n");
+    execFileSync("git", ["init", "-q"], { cwd: raceRepo });
+    execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: raceRepo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: raceRepo });
+    execFileSync("git", ["add", "."], { cwd: raceRepo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: raceRepo });
+    // Leave a dirty tracked change so `stash apply` runs inside `withRepoRead`.
+    writeFileSync(join(raceRepo, "file.txt"), "dirty\n");
+
+    try {
+        // 1. Positive modeled macOS race: sibling holds `withRepoRead`, racer hits
+        //    `fatal: failed to read .git/worktrees/sib-worker/commondir: Undefined error: 0`,
+        //    waits for `withRepoLock` until sibling settles with a real non-empty commondir,
+        //    and retries `worktree add` once cleanly.
+        let releaseSibling!: () => void;
+        let siblingInApply!: () => void;
+        let racerHitRace!: () => void;
+        const siblingReady = new Promise<void>((resolve) => {
+            siblingInApply = resolve;
+        });
+        const siblingGate = new Promise<void>((resolve) => {
+            releaseSibling = resolve;
+        });
+        const racerFailedOnce = new Promise<void>((resolve) => {
+            racerHitRace = resolve;
+        });
+        let racerAddCalls = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "stash" && args[1] === "apply" && cwd.endsWith("sib-worker")) {
+                siblingInApply();
+                await siblingGate;
+            }
+
+            if (args[0] === "worktree" && args[1] === "add" && args[4]?.endsWith("racer-worker")) {
+                racerAddCalls++;
+
+                if (racerAddCalls === 1) {
+                    racerHitRace();
+
+                    throw new GitError(
+                        "fatal: failed to read .git/worktrees/sib-worker/commondir: Undefined error: 0",
+                        128,
+                    );
+                }
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        const siblingPromise = createWorktree(raceRepo, outDir, "sib", undefined, {
+            name: "sib-worker",
+        });
+
+        await siblingReady;
+
+        const racerPromise = createWorktree(raceRepo, outDir, "racer", undefined, {
+            name: "racer-worker",
+        });
+
+        await racerFailedOnce;
+
+        // Give the event loop several turns: racer MUST wait for withRepoLock rather than retrying while sibling is active.
+        for (let i = 0; i < 6; i++) {
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+
+        assert.equal(racerAddCalls, 1, "retry must wait for withRepoLock while sibling is active");
+
+        releaseSibling();
+
+        const [siblingRes, racerRes] = await Promise.all([siblingPromise, racerPromise]);
+
+        assert.equal(
+            racerAddCalls,
+            2,
+            "racer retries worktree add exactly once after sibling settles",
+        );
+        const restoredText = readFileSync(join(racerRes.worktree.path, "file.txt"), "utf8");
+
+        assert.equal(restoredText.replace(/\r\n/g, "\n"), "dirty\n");
+
+        setWorktreeGitForTest();
+        await Promise.all([
+            discardWorktree(siblingRes.worktree),
+            discardWorktree(racerRes.worktree),
+        ]);
+
+        // 2. Negative case: persistent 0-byte sibling commondir corruption on disk MUST NOT retry.
+        const corruptDir = join(raceRepo, ".git", "worktrees", "corrupt-wt");
+
+        mkdirSync(corruptDir, { recursive: true });
+        writeFileSync(join(corruptDir, "gitdir"), `${join(outDir, "corrupt-wt", ".git")}\n`);
+        writeFileSync(join(corruptDir, "commondir"), "");
+
+        let corruptCalls = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                corruptCalls++;
+
+                throw new GitError(
+                    "fatal: failed to read .git/worktrees/corrupt-wt/commondir: Undefined error: 0",
+                    128,
+                );
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        await assert.rejects(
+            createWorktree(raceRepo, outDir, "corrupt-check", undefined, { name: "corrupt-check" }),
+            /failed to read .*corrupt-wt.*commondir/,
+        );
+        assert.equal(corruptCalls, 1, "persistent 0-byte commondir corruption must NOT retry");
+        rmSync(corruptDir, { recursive: true, force: true });
+
+        // 3. Negative case: missing commondir inside an existing sibling admin dir MUST NOT retry.
+        const incompleteDir = join(raceRepo, ".git", "worktrees", "incomplete-wt");
+
+        mkdirSync(incompleteDir, { recursive: true });
+        writeFileSync(join(incompleteDir, "gitdir"), `${join(outDir, "incomplete-wt", ".git")}\n`);
+
+        let incompleteCalls = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                incompleteCalls++;
+
+                throw new GitError(
+                    "fatal: failed to read .git/worktrees/incomplete-wt/commondir: Undefined error: 0",
+                    128,
+                );
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        await assert.rejects(
+            createWorktree(raceRepo, outDir, "incomplete-check", undefined, {
+                name: "incomplete-check",
+            }),
+            /incomplete-wt/,
+        );
+        assert.equal(
+            incompleteCalls,
+            1,
+            "missing commondir in existing sibling dir must NOT retry",
+        );
+        rmSync(incompleteDir, { recursive: true, force: true });
+
+        // 4. Negative cases: real OS filesystem errors, unsafe/outside paths, and own-worktree error MUST NOT retry.
+        const nonRetryableMessages = [
+            "fatal: failed to read .git/worktrees/other-wt/commondir: Permission denied",
+            "fatal: failed to read .git/worktrees/other-wt/commondir: No such file or directory",
+            "fatal: failed to read .git/worktrees/../evil/commondir: Undefined error: 0",
+            "fatal: failed to read /nonexistent-repo/.git/worktrees/other-wt/commondir: Undefined error: 0",
+            "fatal: failed to read .git/worktrees/own-wt/commondir: Undefined error: 0",
+        ];
+
+        for (const [idx, message] of nonRetryableMessages.entries()) {
+            let calls = 0;
+
+            setWorktreeGitForTest(async (cwd, args, options) => {
+                if (args[0] === "worktree" && args[1] === "add") {
+                    calls++;
+
+                    throw new GitError(message, 128);
+                }
+
+                return await runGit(cwd, args, options);
+            });
+
+            await assert.rejects(
+                createWorktree(raceRepo, outDir, `neg-${String(idx)}`, undefined, {
+                    name: idx === 4 ? "own-wt" : `neg-${String(idx)}`,
+                }),
+                /failed to read/,
+            );
+            assert.equal(calls, 1, `must not retry non-race error: ${message}`);
+        }
+
+        // 5. Negative case: partially-created current worktree directory MUST NOT retry.
+        const partialPath = join(outDir, "partial-wt");
+        let partialCalls = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                partialCalls++;
+                mkdirSync(partialPath, { recursive: true });
+
+                throw new GitError(
+                    "fatal: failed to read .git/worktrees/other-wt/commondir: Undefined error: 0",
+                    128,
+                );
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        await assert.rejects(
+            createWorktree(raceRepo, outDir, "partial", undefined, { name: "partial-wt" }),
+            /failed to read/,
+        );
+        assert.equal(partialCalls, 1, "partially-created current worktree must NOT retry");
+        rmSync(partialPath, { recursive: true, force: true });
+    } finally {
+        setWorktreeGitForTest();
+    }
+});
+
+test("real git worktree add -b commondir race after branch creation retries exclusively with the created branch, handles Windows CRLF No error output, and fails closed on pre-existing or mismatched refs", async () => {
+    const realRaceRepo = join(root, "commondir-real-race-repo");
+    const outDir = join(root, "commondir-real-race-worktrees");
+
+    mkdirSync(realRaceRepo, { recursive: true });
+    writeFileSync(join(realRaceRepo, "file.txt"), "base\n");
+    execFileSync("git", ["init", "-q"], { cwd: realRaceRepo });
+    execFileSync("git", ["config", "--local", "core.autocrlf", "false"], { cwd: realRaceRepo });
+    execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: realRaceRepo });
+    execFileSync("git", ["config", "user.name", "Test"], { cwd: realRaceRepo });
+    execFileSync("git", ["add", "."], { cwd: realRaceRepo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: realRaceRepo });
+    const firstCommit = gitIn(realRaceRepo, "rev-parse", "HEAD");
+
+    writeFileSync(join(realRaceRepo, "file.txt"), "second\n");
+    execFileSync("git", ["add", "."], { cwd: realRaceRepo });
+    execFileSync("git", ["commit", "-q", "-m", "second"], { cwd: realRaceRepo });
+    const headCommit = gitIn(realRaceRepo, "rev-parse", "HEAD");
+
+    writeFileSync(join(realRaceRepo, "file.txt"), "dirty\n");
+
+    try {
+        // 1. Real git binary hits 0-byte sibling commondir AFTER `git worktree add -b` has
+        //    spawned `git branch` and created `refs/heads/pocket/racer-real`.
+        let releaseSibling!: () => void;
+        let siblingInApply!: () => void;
+        let racerFailedOnce!: () => void;
+        const siblingReady = new Promise<void>((resolve) => {
+            siblingInApply = resolve;
+        });
+        const siblingGate = new Promise<void>((resolve) => {
+            releaseSibling = resolve;
+        });
+        const racerFailedPromise = new Promise<void>((resolve) => {
+            racerFailedOnce = resolve;
+        });
+        const racerCalls: string[][] = [];
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "stash" && args[1] === "apply" && cwd.endsWith("sib-real")) {
+                siblingInApply();
+                await siblingGate;
+            }
+
+            const isRacerAdd =
+                args[0] === "worktree" &&
+                args[1] === "add" &&
+                args.some((arg) => arg.endsWith("racer-real"));
+
+            if (isRacerAdd) {
+                racerCalls.push([...args]);
+
+                try {
+                    return await runGit(cwd, args, options);
+                } catch (error) {
+                    if (racerCalls.length === 1) {
+                        racerFailedOnce();
+                    }
+
+                    throw error;
+                }
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        const siblingPromise = createWorktree(realRaceRepo, outDir, "sib-real", undefined, {
+            name: "sib-real",
+        });
+
+        await siblingReady;
+
+        // Truncate sibling's commondir to 0 bytes to reproduce the exact `O_CREAT|O_TRUNC` window.
+        const siblingCommonDir = join(realRaceRepo, ".git", "worktrees", "sib-real", "commondir");
+        const savedCommonDir = readFileSync(siblingCommonDir, "utf8");
+
+        writeFileSync(siblingCommonDir, "");
+
+        const racerPromise = createWorktree(realRaceRepo, outDir, "racer-real", undefined, {
+            name: "racer-real",
+        });
+
+        await racerFailedPromise;
+
+        // Real `git worktree add -b` already created `refs/heads/pocket/racer-real` before failing.
+        assert.equal(
+            readFileSync(
+                join(realRaceRepo, ".git", "refs", "heads", "pocket", "racer-real"),
+                "utf8",
+            ).trim(),
+            headCommit,
+        );
+        assert.equal(existsSync(join(outDir, "racer-real")), false);
+
+        for (let i = 0; i < 6; i++) {
+            await new Promise((resolve) => setImmediate(resolve));
+        }
+
+        assert.equal(
+            racerCalls.length,
+            1,
+            "racer must wait for withRepoLock while sibling holds withRepoRead",
+        );
+
+        writeFileSync(siblingCommonDir, savedCommonDir);
+        releaseSibling();
+
+        const [siblingRes, racerRes] = await Promise.all([siblingPromise, racerPromise]);
+
+        assert.equal(racerCalls.length, 2, "racer retries worktree add once after settling");
+        assert.equal(
+            racerCalls[1]!.includes("-b"),
+            false,
+            "retry reuses the branch created by the failed add -b without passing -b again",
+        );
+        assert.equal(
+            gitIn(racerRes.worktree.path, "rev-parse", "--abbrev-ref", "HEAD"),
+            "pocket/racer-real",
+        );
+        assert.equal(
+            readFileSync(join(racerRes.worktree.path, "file.txt"), "utf8").replace(/\r\n/g, "\n"),
+            "dirty\n",
+        );
+
+        setWorktreeGitForTest();
+        await Promise.all([
+            discardWorktree(siblingRes.worktree),
+            discardWorktree(racerRes.worktree),
+        ]);
+
+        // 2. Exact Windows CRLF multi-line stderr shape (`Preparing worktree ...` + `No error`).
+        let releaseWinSibling!: () => void;
+        let winSiblingInApply!: () => void;
+        let winRacerFailed!: () => void;
+        const winSiblingReady = new Promise<void>((resolve) => {
+            winSiblingInApply = resolve;
+        });
+        const winSiblingGate = new Promise<void>((resolve) => {
+            releaseWinSibling = resolve;
+        });
+        const winRacerFailedPromise = new Promise<void>((resolve) => {
+            winRacerFailed = resolve;
+        });
+        let winRacerCalls = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "stash" && args[1] === "apply" && cwd.endsWith("sib-win")) {
+                winSiblingInApply();
+                await winSiblingGate;
+            }
+
+            if (
+                args[0] === "worktree" &&
+                args[1] === "add" &&
+                args.some((arg) => arg.endsWith("win-racer"))
+            ) {
+                winRacerCalls++;
+
+                if (winRacerCalls === 1) {
+                    gitIn(realRaceRepo, "branch", "pocket/win-racer", headCommit);
+                    winRacerFailed();
+
+                    throw new GitError(
+                        "Preparing worktree (new branch 'pocket/win-racer')\r\nfatal: failed to read .git/worktrees/sib-win/commondir: No error\r\nhint: trailing",
+                        128,
+                    );
+                }
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        const winSibPromise = createWorktree(realRaceRepo, outDir, "sib-win", undefined, {
+            name: "sib-win",
+        });
+
+        await winSiblingReady;
+
+        const winRacerPromise = createWorktree(realRaceRepo, outDir, "win-racer", undefined, {
+            name: "win-racer",
+        });
+
+        await winRacerFailedPromise;
+        releaseWinSibling();
+
+        const [winSibRes, winRacerRes] = await Promise.all([winSibPromise, winRacerPromise]);
+
+        assert.equal(winRacerCalls, 2);
+        assert.equal(
+            gitIn(winRacerRes.worktree.path, "rev-parse", "--abbrev-ref", "HEAD"),
+            "pocket/win-racer",
+        );
+
+        setWorktreeGitForTest();
+        await Promise.all([
+            discardWorktree(winSibRes.worktree),
+            discardWorktree(winRacerRes.worktree),
+        ]);
+
+        // 3. Negative case: real persistent 0-byte commondir corruption MUST NOT retry even after
+        //    real `git worktree add -b` created the branch.
+        const corruptRealDir = join(realRaceRepo, ".git", "worktrees", "corrupt-real-wt");
+
+        mkdirSync(corruptRealDir, { recursive: true });
+        writeFileSync(
+            join(corruptRealDir, "gitdir"),
+            `${join(outDir, "corrupt-real-wt", ".git")}\n`,
+        );
+        writeFileSync(join(corruptRealDir, "commondir"), "");
+
+        let corruptRealCalls = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                corruptRealCalls++;
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        await assert.rejects(
+            createWorktree(realRaceRepo, outDir, "corrupt-real", undefined, {
+                name: "corrupt-real",
+            }),
+            /failed to read .*corrupt-real-wt.*commondir/,
+        );
+        assert.equal(
+            corruptRealCalls,
+            1,
+            "real persistent 0-byte commondir corruption must NOT retry",
+        );
+        rmSync(corruptRealDir, { recursive: true, force: true });
+        gitIn(realRaceRepo, "branch", "-D", "pocket/corrupt-real");
+
+        // 4. Negative case: pre-existing branch (already present before add) MUST NOT be reused.
+        gitIn(realRaceRepo, "branch", "pocket/preexisting-wt", headCommit);
+        let preexistingCalls = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                preexistingCalls++;
+
+                throw new GitError(
+                    "Preparing worktree (new branch 'pocket/preexisting-wt')\nfatal: failed to read .git/worktrees/other-wt/commondir: No error",
+                    128,
+                );
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        await assert.rejects(
+            createWorktree(realRaceRepo, outDir, "preexisting-wt", undefined, {
+                name: "preexisting-wt",
+            }),
+            /failed to read/,
+        );
+        assert.equal(preexistingCalls, 1, "pre-existing branch must NOT be reused on retry");
+        gitIn(realRaceRepo, "branch", "-D", "pocket/preexisting-wt");
+
+        // 5. Negative case: branch pointing to a different commit SHA than baseCommit MUST NOT retry.
+        let wrongOidCalls = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                wrongOidCalls++;
+                gitIn(realRaceRepo, "branch", "pocket/wrong-oid-wt", firstCommit);
+
+                throw new GitError(
+                    "Preparing worktree (new branch 'pocket/wrong-oid-wt')\nfatal: failed to read .git/worktrees/other-wt/commondir: No error",
+                    128,
+                );
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        await assert.rejects(
+            createWorktree(realRaceRepo, outDir, "wrong-oid-wt", undefined, {
+                name: "wrong-oid-wt",
+            }),
+            /failed to read/,
+        );
+        assert.equal(wrongOidCalls, 1, "mismatched branch OID must NOT be reused on retry");
+        gitIn(realRaceRepo, "branch", "-D", "pocket/wrong-oid-wt");
+
+        // 6. Negative case: partial `.git/worktrees/<ownName>` admin dir MUST NOT retry even when branch matches.
+        const partialAdminDir = join(realRaceRepo, ".git", "worktrees", "partial-admin-wt");
+        let partialAdminCalls = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                partialAdminCalls++;
+                gitIn(realRaceRepo, "branch", "pocket/partial-admin-wt", headCommit);
+                mkdirSync(partialAdminDir, { recursive: true });
+
+                throw new GitError(
+                    "Preparing worktree (new branch 'pocket/partial-admin-wt')\nfatal: failed to read .git/worktrees/other-wt/commondir: No error",
+                    128,
+                );
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        await assert.rejects(
+            createWorktree(realRaceRepo, outDir, "partial-admin-wt", undefined, {
+                name: "partial-admin-wt",
+            }),
+            /failed to read/,
+        );
+        assert.equal(partialAdminCalls, 1, "partial worktree admin dir must NOT retry");
+        rmSync(partialAdminDir, { recursive: true, force: true });
+        gitIn(realRaceRepo, "branch", "-D", "pocket/partial-admin-wt");
+    } finally {
+        setWorktreeGitForTest();
+    }
+});
+
+test("hardened worktree driver config inspection distinguishes empty config from errors, fails closed before checkout without leaking config, and preserves ordinary local worktrees", async () => {
+    // 1. Strict bounded machine-formatted key parser checks.
+    assert.deepEqual(
+        parseDriverConfigKeys(
+            "filter.noop.clean\0filter.my driver.smudge\0filter.dotted.name.process\0diff.doc.textconv\0",
+        ),
+        {
+            filters: ["noop", "my driver", "dotted.name"],
+            diffs: ["doc"],
+        },
+    );
+
+    for (const malformed of [
+        "",
+        "filter.noop.clean",
+        "\0",
+        "filter..smudge\0",
+        "filter.a=b.smudge\0",
+        "filter.bad\nname.clean\0",
+        "diff.bad=name.command\0",
+        "filter.noop.clean value\0",
+        "core.autocrlf\0",
+        `filter.${"x".repeat(257)}.clean\0`,
+        Array.from({ length: 513 }, (_, i) => `filter.d${String(i)}.clean`).join("\0") + "\0",
+        Array.from({ length: 129 }, (_, i) => `filter.d${String(i)}.clean`).join("\0") + "\0",
+    ]) {
+        assert.throws(() => parseDriverConfigKeys(malformed), {
+            status: 500,
+            message: /Worktree creation refused:/,
+        });
+    }
+
+    const driverRepo = join(root, "driver-check-repo");
+    const outDir = join(root, "driver-check-worktrees");
+
+    mkdirSync(driverRepo, { recursive: true });
+    writeFileSync(join(driverRepo, "hello.txt"), "clean-head\n");
+    gitIn(driverRepo, "init", "-q");
+    gitIn(driverRepo, "config", "--local", "core.autocrlf", "false");
+    gitIn(driverRepo, "config", "user.email", "t@example.com");
+    gitIn(driverRepo, "config", "user.name", "Test");
+    gitIn(driverRepo, "add", ".");
+    gitIn(driverRepo, "commit", "-qm", "init");
+
+    // 2. Genuine empty effective driver config (exit 1 with empty stdout/stderr) succeeds.
+    try {
+        let sawNameOnlyNull = false;
+        let worktreeAddCalls = 0;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "config") {
+                sawNameOnlyNull = args.includes("--name-only") && args.includes("--null");
+                assert.equal(options?.rejectStderr, true);
+                assert.equal(options?.allowExit, undefined);
+
+                throw new GitError("Command failed with exit code 1", 1, true);
+            }
+
+            if (args.includes("worktree") && args.includes("add")) {
+                worktreeAddCalls += 1;
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        const emptyOk = await createWorktree(driverRepo, outDir, "empty-drivers", undefined, {
+            requireRepoRoot: true,
+            hardened: true,
+            cleanFromHead: true,
+        });
+
+        assert.equal(sawNameOnlyNull, true);
+        assert.equal(worktreeAddCalls, 1);
+        await discardWorktree(emptyOk.worktree, undefined, { hardened: true });
+
+        // 3. Harmless no-op driver fixtures (including a driver name with a space) are neutralized by name only.
+        gitIn(driverRepo, "config", "--local", "filter.noop.clean", "cat");
+        gitIn(driverRepo, "config", "--local", "filter.my driver.smudge", "cat");
+        gitIn(driverRepo, "config", "--local", "diff.doc.textconv", "cat");
+
+        let capturedAddArgs: string[] = [];
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args.includes("worktree") && args.includes("add")) {
+                capturedAddArgs = [...args];
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        const noopOk = await createWorktree(driverRepo, outDir, "noop-drivers", undefined, {
+            requireRepoRoot: true,
+            hardened: true,
+            cleanFromHead: true,
+        });
+
+        assert.equal(capturedAddArgs.includes("filter.noop.clean="), true);
+        assert.equal(capturedAddArgs.includes("filter.my driver.smudge="), true);
+        assert.equal(capturedAddArgs.includes("diff.doc.textconv="), true);
+        await discardWorktree(noopOk.worktree, undefined, { hardened: true });
+
+        // 4. Every error/warning/oversize/unparseable config lookup fails closed BEFORE checkout and never leaks raw config.
+        const secretMarker = "SENTINEL_RAW_CONFIG_VALUE_DO_NOT_LEAK";
+        const injectedFailures: { label: string; run: () => Promise<string> }[] = [
+            {
+                label: "exit-128",
+                run: async () => {
+                    throw new GitError(`fatal: bad config line ${secretMarker}`, 128, false);
+                },
+            },
+            {
+                label: "exit-1-non-quiet-stderr",
+                run: async () => {
+                    throw new GitError(`warning: unable to access ${secretMarker}`, 1, false);
+                },
+            },
+            {
+                label: "oversize-max-buffer",
+                run: async () => {
+                    throw new GitError(
+                        `stdout maxBuffer length exceeded ${secretMarker}`,
+                        undefined,
+                        false,
+                    );
+                },
+            },
+            {
+                label: "unparseable-output",
+                run: async () => `filter.bad=driver.smudge\0`,
+            },
+            {
+                label: "truncated-without-nul",
+                run: async () => "filter.noop.clean",
+            },
+        ];
+
+        for (const failure of injectedFailures) {
+            let addAttempted = false;
+            const branch = `pocket/fail-${failure.label}`;
+            const targetPath = join(outDir, `fail-${failure.label}`);
+
+            setWorktreeGitForTest(async (cwd, args, options) => {
+                if (args[0] === "config") {
+                    return await failure.run();
+                }
+
+                if (args.includes("worktree") && args.includes("add")) {
+                    addAttempted = true;
+                }
+
+                return await runGit(cwd, args, options);
+            });
+
+            await assert.rejects(
+                createWorktree(driverRepo, outDir, failure.label, undefined, {
+                    requireRepoRoot: true,
+                    hardened: true,
+                    cleanFromHead: true,
+                    name: `fail-${failure.label}`,
+                    branch,
+                }),
+                (error: unknown) => {
+                    const msg = error instanceof Error ? error.message : String(error);
+
+                    assert.match(msg, /Worktree creation refused:/);
+                    assert.equal(
+                        msg.includes(secretMarker),
+                        false,
+                        "raw Git config or stderr must never appear in worktree error",
+                    );
+
+                    return true;
+                },
+            );
+            assert.equal(
+                addAttempted,
+                false,
+                `${failure.label}: must fail closed before git worktree add`,
+            );
+            assert.equal(existsSync(targetPath), false, `${failure.label}: no folder created`);
+            assert.equal(
+                gitIn(driverRepo, "branch", "--list", branch),
+                "",
+                `${failure.label}: no branch created`,
+            );
+        }
+
+        // 5. Ordinary local worktree (non-hardened) still works normally without running driver config lookup.
+        let configCalledForLocal = false;
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "config") {
+                configCalledForLocal = true;
+
+                throw new GitError("unexpected config call", 128, false);
+            }
+
+            return await runGit(cwd, args, options);
+        });
+
+        const localOk = await createWorktree(driverRepo, outDir, "ordinary-local");
+
+        assert.equal(configCalledForLocal, false);
+        assert.equal(
+            readFileSync(join(localOk.worktree.path, "hello.txt"), "utf8"),
+            "clean-head\n",
+        );
+        await discardWorktree(localOk.worktree);
     } finally {
         setWorktreeGitForTest();
     }

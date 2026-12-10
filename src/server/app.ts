@@ -7,11 +7,13 @@
  * `alerts.ts`, provider sign-ins in `providers.ts`, and each conversation's shared live view in `room.ts`.
  */
 import { type ManagedFolderProof, ManagedStorage } from "./managed-storage.ts";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { cpus, homedir, loadavg } from "node:os";
-import { join, resolve } from "node:path";
-import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { cpus, homedir, hostname, loadavg } from "node:os";
+import { basename, join, resolve } from "node:path";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import {
     getAgentDir,
     ModelRuntime,
@@ -20,6 +22,7 @@ import {
     SettingsManager,
     type Skill,
 } from "@earendil-works/pi-coding-agent";
+import type { TelemetryContext, TelemetrySpan } from "@earendil-works/pi-telemetry";
 import {
     AgentDoc,
     type AgentState,
@@ -31,7 +34,9 @@ import {
     defineExtension,
     type DocumentCommitChange,
     type EntryId,
+    GenerationTask,
     hook,
+    hookTask,
     ToolTask,
     Harness,
     type HarnessSettings,
@@ -43,6 +48,7 @@ import {
     type Registry,
     type Storage,
     type SubmissionRecord,
+    type TaskId,
     type Tx,
     UsageDoc,
     type UsageState,
@@ -58,8 +64,86 @@ import { createNodePhotonImages } from "@earendil-works/pi-durable/images/node";
 import { CodingTools, createCodingTools } from "@earendil-works/pi-durable/tools";
 import { Alerts } from "./alerts.ts";
 import { AssistantTurns } from "./assistant-turns.ts";
+import type {
+    PeerSandboxAvailability,
+    PeerSandboxProvisioner,
+} from "./extensions/gondolin/peer-sandbox.ts";
+import { createPeerIngress } from "./http/peer-routes.ts";
+import {
+    type ActiveDirectListenerEndpoint,
+    assertPeerModelAllowed,
+    assertPeerOriginNoWorkspace,
+    createAppReportSourceAdapter,
+    createNodePeerTransport,
+    createPeerPrincipal,
+    createPeerQueueTask,
+    createPeerSteerTask,
+    createPeerWorkerFollowTask,
+    evaluatePeerIncomingOperationAccess,
+    isPeerPrincipalId,
+    looksLikePeerAddress,
+    PEER_PRINCIPAL_PREFIX,
+    PeerAuditLog,
+    type PeerAuditRecord,
+    PeerClient,
+    PeerDirectListenerManager,
+    type PeerDirectListenerOptions,
+    PeerApprovalsBridge,
+    PeerEventFeed,
+    type PeerId,
+    peerIdsEqual,
+    arePeerLimitsTightened,
+    type PeerLifecycleEvent,
+    PeerMutationDelivery,
+    PeerTransferDestination,
+    type PeerPrincipal,
+    peerPrincipalId,
+    PeerProtocolError,
+    DEFAULT_LOCAL_PEER_CAPABILITIES,
+    isPeerOwnedSandboxCwd,
+    PEER_CAPABILITY_SANDBOX_ONLY_V1,
+    PEER_CAPABILITY_WORKTREE_V1,
+    type PeerPublicIdentity,
+    inspectAncestryPeerOrigin,
+    PeerAgentReadService,
+    PeerAgentSessionsService,
+    type PeerAgentSessionsLimits,
+    type PeerQueueLimits,
+    type PeerQueueTask,
+    type PeerSteerTask,
+    type PeerRelayLimits,
+    PeerRunOutcomesJournal,
+    type PeerRunOutcomesOptions,
+    PeerReportsInbox,
+    PeerReportSender,
+    type PeerReportSenderOptions,
+    PeerService,
+    type PeerServiceTimer,
+    type PeerSessionSubject,
+    type PeerTransport,
+    type PeerWorkerFollowOptions,
+    type PeerWorkerFollowTask,
+    type DefaultPeerEndpoint,
+    type DefaultPeerFolderResult,
+    type DefaultPeerModelPolicy,
+    deriveDefaultPeerFolder,
+    ExternalServeDiscoveryCache,
+    type ExternalServeDiscoveryOptions,
+    promoteSurvivingInbox,
+    pruneInvalidPeerQueues,
+    resolveDefaultPeerEndpoint,
+    resolveDefaultPeerModelPolicy,
+    resolvePeerAllowedModels,
+    resolvePeerQueueLimits,
+    type StoredIncomingLink,
+    type StoredOutgoingLink,
+    validatePeerDisplayName,
+    validatePeerFolderBindings,
+} from "./peers/index.ts";
+import { type PeerRequestOp, type PeerRequestRole, requestPerson } from "./requests.ts";
 import { sweepAssets } from "./artifacts.ts";
 import { Attribution, type Missing } from "./attribution.ts";
+import { Delegation, type RecoveredRefChanges } from "./delegation-service.ts";
 import { Browsers } from "./browser.ts";
 import type { BrowserState } from "./browser/page.ts";
 import { Collab, REACTIONS } from "./collab.ts";
@@ -67,6 +151,12 @@ import { Commands } from "./commands.ts";
 import { ExtensionCompaction } from "./extension-compaction.ts";
 import { ExtensionSessions } from "./extension-sessions.ts";
 import { isolatedToolBlock } from "./isolated-workspace.ts";
+import {
+    checkWorktreeDestinationSafety,
+    inspectEligibleLocalGitRepoRootSync,
+    type Worktree,
+    type WorktreeDestinationSafety,
+} from "./worktrees.ts";
 import { LinkedSessions } from "./linked-sessions.ts";
 import { removeAvatar, saveAvatar } from "./avatars.ts";
 import { APP_ROOT, ConfigStore, helloUser, modulesWith, type User } from "./config.ts";
@@ -79,9 +169,16 @@ import {
     ChatDoc,
     type ChatMessage,
     DecisionsDoc,
+    DelegationDoc,
+    type DelegationState,
     DeletedDoc,
     FolderFavoritesDoc,
     MemoryDoc,
+    PeerAdmissionDoc,
+    type PeerOrigin,
+    PeerQueueDoc,
+    PeerWorkerProxiesDoc,
+    RequestRefsDoc,
     RunFailureDoc,
     type RunStop,
     type RemovedSession,
@@ -103,6 +200,7 @@ import {
     type ApprovalRequest,
     Approvals,
     type ModelRequestShaper,
+    type PeerGuardContext,
     type WebAccess,
     type WorkspaceProvider,
 } from "./host.ts";
@@ -123,7 +221,12 @@ import { serverBuild } from "./build.ts";
 import { presentedBuild } from "./entry-presentation.ts";
 import { compactionReader, type ReserveModel } from "./compaction.ts";
 import { configureHttp } from "./net.ts";
-import { workspaceScheme } from "./paths.ts";
+import { workspaceBoundary, workspaceNamespace, workspaceScheme } from "./paths.ts";
+import {
+    isWorkspaceAccess,
+    type WorkspaceAccess,
+    type WorkspaceWriteCapabilities,
+} from "./workspace-access.ts";
 import { PiSessions } from "./pi-sessions.ts";
 import { Hooks } from "./hooks.ts";
 import { Inbox } from "./inbox.ts";
@@ -234,6 +337,11 @@ export type AccessInfo = {
 
 /** How long the server waits, when it stops, for extension modules' cleanups that wait. */
 const CLEANUP_LIMIT_MS = 3000;
+/** How long the server waits, after the harness closes, for each workspace provider's `shutdown()`. */
+const PROVIDER_SHUTDOWN_LIMIT_MS = 5000;
+const MAX_DESCRIBE_PATH = 1024;
+const MAX_DESCRIBE_PLATFORM = 64;
+const DESCRIBE_DISALLOWED = /[\u0000-\u001f\u007f\u2028\u2029]/;
 const BROWSER_EXTENSION = "pocket-browser";
 
 /**
@@ -248,6 +356,9 @@ export const MAX_PEEKS = 20;
  */
 const FAILED_RUN = new Set(["model_error", "no_model", "faulted", "interrupted"]);
 
+/** Generic refusal when a workspace provider's `maySteer` denies steering in a session. */
+const WORKSPACE_STEER_DENIED =
+    "You cannot steer this session: its workspace allows only some people to steer.";
 /** The session list goes to every tab on each change: these bound what it carries. */
 const FAILURE_TEXT = 120;
 
@@ -463,15 +574,175 @@ export interface OpenOptions {
     restart?: () => void;
     /** Where Pi Pocket's own code is, for its updates; tests give a checkout of their own. */
     appRoot?: string;
+    /** Tests inject a deterministic bounded peer transport for outbound peer calls (`peers/transport.ts`). */
+    peerTransport?: PeerTransport;
+    /** Optional outbound peer timeout overrides for tests (`peers/client.ts`). */
+    peerClientTimeouts?: {
+        readonly actionTimeoutMs?: number;
+        readonly probeTimeoutMs?: number;
+        readonly listTimeoutMs?: number;
+    };
+    /** Optional A-side relay concurrency/cache/backoff bounds for tests (`peers/client.ts`). */
+    peerRelayLimits?: PeerRelayLimits;
+    /** Explicit owner-configured local folder bindings (`label -> local path`) for peer start scope. Default-deny when absent. */
+    peerFolderBindings?: Readonly<Record<string, string>>;
+    /** Optional deterministic timer implementation for `PeerService`'s single bounded idle-expiry timer. */
+    peerTimers?: PeerServiceTimer;
+    /** Optional narrower durable peer queue caps (per conversation/link items, bytes, batch scan). */
+    peerQueueLimits?: Partial<PeerQueueLimits>;
+    /** Optional validated server display name for Peers (defaults to OS hostname). */
+    peerDisplayName?: string;
+    /** Optional durable B-side peer run-outcomes retention/clock overrides for tests. */
+    peerRunOutcomesOptions?: PeerRunOutcomesOptions;
+    /** Optional report-sender timing/cap overrides (primarily for deterministic tests). */
+    peerReportSenderOptions?: Partial<
+        Pick<
+            PeerReportSenderOptions,
+            | "retryBaseMs"
+            | "retryMaxMs"
+            | "maxAttempts"
+            | "maxQueuePerLink"
+            | "timeoutMs"
+            | "onDeliveryEvent"
+        >
+    >;
+    /** Optional durable A-side remote worker follower poll/backoff/cutoff overrides for tests. */
+    peerWorkerFollowOptions?: PeerWorkerFollowOptions;
+    /** Optional A-side pending-call / proxy admission cap overrides for tests. */
+    peerAgentSessionsLimits?: PeerAgentSessionsLimits;
+    /** Optional overrides for passive external Tailscale Serve discovery (primarily tests). */
+    peerExternalServeDiscoveryOptions?: ExternalServeDiscoveryOptions;
+    /** Optional configuration for the dedicated peer-protocol-only direct tailnet TLS 1.3 listener. */
+    peerDirectListenerOptions?: PeerDirectListenerOptions;
+    /** Test-only opt-in allowing loopback endpoints (`127.0.0.1` / `[::1]`) for `tailnet-pin` transport. */
+    peerAllowLoopbackPeerPin?: boolean;
 }
+
+type GenerationDispatchPermit =
+    | {
+          status: "pending";
+          readonly conversationId: ConversationId;
+          readonly taskId: TaskId;
+      }
+    | {
+          status: "denied";
+          readonly conversationId: ConversationId;
+          readonly taskId: TaskId;
+          readonly reason: string;
+      }
+    | {
+          status: "allowed";
+          readonly kind: "peer";
+          readonly conversationId: ConversationId;
+          readonly taskId: TaskId;
+          readonly linkId: string;
+          readonly principalId: string;
+          readonly callerPeerId: PeerId;
+          readonly role: PeerRequestRole;
+          readonly ops: readonly PeerRequestOp[];
+          readonly service: PeerService;
+          readonly generation: number;
+          readonly linkPolicyGeneration: number;
+      }
+    | {
+          status: "allowed";
+          readonly kind: "local";
+          readonly conversationId: ConversationId;
+          readonly taskId: TaskId;
+          readonly payer: string;
+          readonly requesters: readonly string[];
+      };
+
+const NOOP_GENERATION_SPAN: TelemetrySpan = {
+    startSpan: async (_options, callback) => callback(NOOP_GENERATION_SPAN),
+    addLink: () => {},
+    addEvent: () => {},
+    setAttributes: () => {},
+    setStatus: () => {},
+};
 
 export class PocketApp {
     readonly config: ConfigStore;
     /** Push subscriptions and their keys; undefined until the server opened. */
     pushStore: PushStore | undefined;
+    /** Single lazily-constructed peer lifecycle service; undefined while Peers has never been turned on. */
+    #peers: PeerService | undefined;
+    #peersStartupError: string | undefined;
+    readonly #peerTransport: PeerTransport | undefined;
+    readonly #peerAllowLoopbackPeerPin: boolean;
+    readonly #peerDirectListener: PeerDirectListenerManager;
+    readonly #peerExternalServeDiscovery: ExternalServeDiscoveryCache;
+    readonly #peerClientTimeouts:
+        | {
+              readonly actionTimeoutMs?: number;
+              readonly probeTimeoutMs?: number;
+              readonly listTimeoutMs?: number;
+          }
+        | undefined;
+    readonly #peerRelayLimits: PeerRelayLimits | undefined;
+    readonly #rawPeerFolderBindings: Readonly<Record<string, string>> | undefined;
+    readonly #peerTimers: PeerServiceTimer | undefined;
+    readonly #peerQueueLimits: PeerQueueLimits;
+    readonly #peerDisplayName: string | undefined;
+    readonly #peerRunOutcomesOptions: PeerRunOutcomesOptions | undefined;
+    readonly #peerReportSenderOptions:
+        | Partial<
+              Pick<
+                  PeerReportSenderOptions,
+                  | "retryBaseMs"
+                  | "retryMaxMs"
+                  | "maxAttempts"
+                  | "maxQueuePerLink"
+                  | "timeoutMs"
+                  | "onDeliveryEvent"
+              >
+          >
+        | undefined;
+    #peerFolderBindingsCache: ReadonlyMap<string, string> | undefined;
+    #peerClient: PeerClient | undefined;
+    readonly peerAgentRead = new PeerAgentReadService(this);
+    readonly peerAgentSessions: PeerAgentSessionsService;
+    #peerEvents: PeerEventFeed | undefined;
+    #peerApprovals: PeerApprovalsBridge | undefined;
+    #peerRunOutcomes: PeerRunOutcomesJournal | undefined;
+    #peerReportsInbox: PeerReportsInbox | undefined;
+    #peerReportSender: PeerReportSender | undefined;
+    /** Active `LiveDoc.run.inputs` submission IDs tracked per busy conversation for durable run-end journaling. */
+    readonly #activeRunSubmissions = new Map<ConversationId, readonly string[]>();
+    /** Lazily constructed internal B-side human peer start/message delivery adapter (no live HTTP route yet). */
+    #peerMutations: PeerMutationDelivery | undefined;
+    #peerTransferDestination: PeerTransferDestination | undefined;
+    /** Durable background courier draining conversation-scoped `PeerQueueDoc` one peer link at a time. */
+    readonly peerQueueTask: PeerQueueTask;
+    /** Durable `afterTools` task delivering exact-task-scoped same-link peer steers at safe tool boundaries. */
+    readonly peerSteerTask: PeerSteerTask;
+    /** Durable A-side outbound follower task pulling terminal outcomes and spend from B per remote worker. */
+    readonly peerWorkerFollowTask: PeerWorkerFollowTask;
+    /** Conversations currently holding queued peer inputs in `PeerQueueDoc`. */
+    readonly #peerQueued = new Set<ConversationId>();
+    /** Active B-side peer lifecycle cleanup promises tracked for flush and clean shutdown. */
+    readonly #peerLifecycleOps = new Set<Promise<void>>();
+    /** Incoming link ids currently inside an explicit `PocketApp` lifecycle call (avoids duplicate work). */
+    readonly #explicitPeerLifecycleLinks = new Set<string>();
+    /** True while inside explicit `pruneExpiredPeerLinks()` (avoids duplicate work). */
+    #inExplicitPeerExpiry = false;
+    /** Per-invocation authorization permits checked irrevocably at the provider dispatch boundary. */
+    readonly #dispatchPermits = new WeakMap<AbortSignal, GenerationDispatchPermit>();
+    /** Active `pi.generation` `request`/`poll` telemetry spans mapped to their phase and task id. */
+    readonly #generationPhaseSpans = new WeakMap<
+        object,
+        { readonly phase: "request" | "poll"; readonly taskId: number }
+    >();
+    /** Combined Harness telemetry context tracking both `SessionCompaction` and `GenerationTask` spans. */
+    readonly #harnessTelemetry: TelemetryContext;
+    /** True once `#open()` has called `harness.resume()` so deferred promotions never resume early. */
+    #resumed = false;
+    /** Surviving local inbox promotions deferred until `#open()` resumes the harness. */
+    readonly #pendingPromotions: { id: ConversationId; task?: TaskId }[] = [];
     readonly approvals = new Approvals(
         (id) => this.attribution.requesterOf(id),
         (id, by) => this.steeringUser(id, by) !== undefined,
+        (id, pinned) => this.isPeerGuardAuthorized(id, pinned),
     );
     readonly guard: LancetGuard;
     readonly localClassifier: LocalClassifier;
@@ -527,6 +798,8 @@ export class PocketApp {
     readonly spend = new Spend(this);
     /** Who Pi works for in each conversation, and who wrote and queued each message. */
     readonly attribution = new Attribution(this);
+    /** Authoritative human message refs and delegation provenance (`delegation-service.ts`). */
+    readonly delegation = new Delegation(this);
     /** The conversation's folder: files, the viewer, changes, and uploads. */
     readonly workspace = new Workspace(this);
     /** The conversation's stored history, as people read it. */
@@ -591,8 +864,13 @@ export class PocketApp {
     readonly #envs = new Map<string, ExecutionEnv>();
     readonly #workspaceProviders = new Map<
         string,
-        { token: symbol; provider: WorkspaceProvider }[]
+        { token: symbol; seq: number; provider: WorkspaceProvider }[]
     >();
+    #workspaceProviderSeq = 0;
+    #peerSandboxProvisioner:
+        { readonly token: symbol; readonly provisioner: PeerSandboxProvisioner } | undefined;
+    #peerSandboxAvailable = false;
+    #peerSandboxCheckSeq = 0;
     readonly #busy = new Map<ConversationId, NonNullable<LiveState["run"]>["taskId"]>();
     /** When each conversation's last run ended, since this server started: peek tiles show sessions done since a look. */
     readonly #endedAt = new Map<ConversationId, number>();
@@ -612,6 +890,14 @@ export class PocketApp {
     readonly #stopped = new Map<ConversationId, RunStop>();
     /** How many commands each session runs in the background now (`background.ts`): the list and status line show it. */
     readonly #background = new Map<ConversationId, number>();
+    /** Notify-enabled background tasks that exited but have not yet delivered `[background]` (`untold`). */
+    readonly #backgroundUntold = new Map<ConversationId, number>();
+    /** Pending Step 2 delegation plan expiry deadlines per conversation, sorted ascending. */
+    readonly #pendingPlanDeadlines = new Map<ConversationId, number[]>();
+    /** Next timer to durably expire overdue pending delegation plans without owner action. */
+    #planExpiryTimer: ReturnType<typeof setTimeout> | undefined;
+    /** Conversations whose `SubagentsDoc` currently has active reporters, courier, or queued outbox reports. */
+    readonly #subagentActivity = new Set<ConversationId>();
     /** When each busy conversation's run started: its first entry's time, so a restart keeps it. The Team bar shows it. */
     readonly #runAt = new Map<ConversationId, number>();
     /** The first entry of each busy conversation's run whose time `#runAt` holds, or is being read. */
@@ -655,12 +941,14 @@ export class PocketApp {
     #unsubscribeRunEnds: (() => void) | undefined;
     #unsubscribeApprovals: (() => void) | undefined;
     #unsubscribeBrowsers: (() => void) | undefined;
+    #unsubscribeOwnerChange: (() => void) | undefined;
     #lockFile: string;
     #releaseLock: (() => void) | undefined;
     #db: NodeSqliteDatabase | undefined;
     #dbPath: string | undefined;
     #openingStorage: Storage | undefined;
     #restoredThrough = 0;
+    #closingStarted = false;
     #closing: Promise<void> | undefined;
     readonly #log: (line: string) => void;
     readonly #configureModels: ((models: ModelRuntime) => void) | undefined;
@@ -695,6 +983,61 @@ export class PocketApp {
         this.dataDir = options.dataDir;
         this.defaultCwd = options.defaultCwd;
         this.supervised = options.supervised;
+        this.#peerTransport = options.peerTransport;
+        this.#peerAllowLoopbackPeerPin = options.peerAllowLoopbackPeerPin === true;
+        this.#peerDirectListener = new PeerDirectListenerManager({
+            dataDir: this.dataDir,
+            peerIngress: createPeerIngress(this),
+            nowMs: () => this.now(),
+            log: (line) => this.#log(line),
+            ...options.peerDirectListenerOptions,
+        });
+        this.#peerExternalServeDiscovery = new ExternalServeDiscoveryCache({
+            clock: { now: () => this.now() },
+            ...options.peerExternalServeDiscoveryOptions,
+        });
+        this.#peerClientTimeouts = options.peerClientTimeouts;
+        this.#peerRelayLimits = options.peerRelayLimits;
+        this.#rawPeerFolderBindings = options.peerFolderBindings;
+        this.#peerTimers = options.peerTimers;
+        this.#peerQueueLimits = resolvePeerQueueLimits(options.peerQueueLimits);
+        this.#peerDisplayName = options.peerDisplayName;
+        this.#peerRunOutcomesOptions = options.peerRunOutcomesOptions;
+        this.#peerReportSenderOptions = options.peerReportSenderOptions;
+        this.peerAgentSessions = new PeerAgentSessionsService(
+            this,
+            options.peerAgentSessionsLimits,
+        );
+        this.#harnessTelemetry = {
+            startSpan: async (spanOptions, callback) => {
+                if (
+                    spanOptions.name === "pi.durable.phase" &&
+                    spanOptions.attributes?.["task.name"] === "pi.generation" &&
+                    spanOptions.attributes?.kind === "run" &&
+                    (spanOptions.attributes?.phase === "request" ||
+                        spanOptions.attributes?.phase === "poll") &&
+                    typeof spanOptions.attributes?.["task.id"] === "number"
+                ) {
+                    const span: TelemetrySpan = {
+                        startSpan: async (_childOptions, childCallback) =>
+                            childCallback(NOOP_GENERATION_SPAN),
+                        addLink: () => {},
+                        addEvent: () => {},
+                        setAttributes: () => {},
+                        setStatus: () => {},
+                    };
+
+                    this.#generationPhaseSpans.set(span, {
+                        phase: spanOptions.attributes.phase,
+                        taskId: spanOptions.attributes["task.id"],
+                    });
+
+                    return callback(span);
+                }
+
+                return this.sessionCompaction.telemetry.startSpan(spanOptions, callback);
+            },
+        };
         this.updates = new Updates({
             appRoot: this.#appRoot,
             version: pocketVersion(),
@@ -714,8 +1057,17 @@ export class PocketApp {
                 : {}),
         });
         this.config = new ConfigStore(options.dataDir);
+        this.#unsubscribeOwnerChange = this.config.onOwnerChange(() =>
+            this.refreshPeerWorkerViews(true),
+        );
         this.managedStorage = new ManagedStorage(options.dataDir);
         this.canonicalDataDir = this.managedStorage.canonicalDataDir;
+        this.peerQueueTask = createPeerQueueTask(this);
+        this.peerSteerTask = createPeerSteerTask(this);
+        this.peerWorkerFollowTask = createPeerWorkerFollowTask(
+            this,
+            options.peerWorkerFollowOptions,
+        );
         this.#lockFile = join(options.dataDir, "harness.lock");
         this.#log = options.log ?? ((line) => console.log(line));
         this.cacheKeeper = new CacheKeeper({
@@ -859,6 +1211,9 @@ export class PocketApp {
             settings: (module) => this.config.extensionSettings(module),
         });
         this.#unsetComponents = setComponentSource(() => this.webs.surfaceComponents());
+        const resolveWorkspace = (cwd: string) =>
+            workspaceNamespace(cwd, (target) => this.describeWorkspace(target));
+
         this.secrets = new CoreSecrets({
             hidden: this.hidden,
             config: this.config,
@@ -866,8 +1221,10 @@ export class PocketApp {
             agentDir: getAgentDir(),
             settingsOf: (module) => this.webs.settingsOf(module),
             log: (line) => this.#log(line),
+            workspaceNamespace: resolveWorkspace,
         });
         this.guard = new LancetGuard(this.dataDir);
+        this.guard.workspaceNamespace = resolveWorkspace;
         this.guard.protect = (tool, args, cwd) => this.secrets.blocked(tool, args, cwd);
         this.localClassifier = new LocalClassifier(this.dataDir);
     }
@@ -1080,6 +1437,44 @@ export class PocketApp {
             this.#log(`Push notifications are off: ${describe(error)}`);
         }
 
+        if (this.config.peersEnabled) {
+            try {
+                const service = this.#ensurePeerService();
+
+                service.enable();
+                this.#peerEvents = new PeerEventFeed(this);
+                this.#peerApprovals = new PeerApprovalsBridge(this);
+                this.#peerRunOutcomes = new PeerRunOutcomesJournal(
+                    this,
+                    this.#peerRunOutcomesOptions,
+                );
+                this.#startPeerReports(service);
+                this.#peersStartupError = undefined;
+
+                if (
+                    this.peersEnabled &&
+                    !service.storageFaulted &&
+                    this.#peerDirectListener.hasPersistedState(service.publicIdentity().id)
+                ) {
+                    try {
+                        await this.#peerDirectListener.ensureStarted(service.localIdentity());
+                    } catch (directError) {
+                        this.#log(`Direct peer listener failed to start: ${describe(directError)}`);
+                    }
+                }
+            } catch (error) {
+                this.#peerEvents?.dispose();
+                this.#peerEvents = undefined;
+                this.#peerApprovals?.dispose();
+                this.#peerApprovals = undefined;
+                this.#peerRunOutcomes?.dispose();
+                this.#peerRunOutcomes = undefined;
+                this.#disposePeerReports();
+                this.#peersStartupError = describe(error);
+                this.#log(`Peers failed to start: ${this.#peersStartupError}`);
+            }
+        }
+
         this.settings = SettingsManager.create(this.defaultCwd);
 
         try {
@@ -1097,11 +1492,15 @@ export class PocketApp {
         installRequestShaping(this.models, this.#shapers, this.#log);
         this.providers.modelRefresh.watch(this.models);
         this.#configureModels?.(this.models);
+        // Inner irrevocable provider-boundary veto (right above the real/faux provider, inside LimitGate).
+        this.#installProviderDispatchVeto(this.models, true);
         measureModelStreams(this.models);
         // Outside the timing wrapper: each attempt is timed on its own, not the wait before it.
         this.limits.install(this.models);
         // Outermost: it sees each real request finish, and replays it through the wrappers below.
         this.cacheKeeper.install(this.models);
+        // Outer irrevocable provider-boundary veto: denied dispatches never enter LimitGate or CacheKeeper.
+        this.#installProviderDispatchVeto(this.models, false);
         // Shapes Pi Durable's ordinary-session `CompactionTask.summarize` input without altering its lifecycle.
         this.sessionCompaction.install(this.models);
         await this.models.getAvailable().catch(() => []);
@@ -1119,9 +1518,57 @@ export class PocketApp {
                     this.shell.task,
                     this.commands.followTask,
                     this.extensionCommands.task,
+                    this.peerQueueTask,
+                    this.peerSteerTask,
+                    this.peerWorkerFollowTask,
                 ],
-                // Core security hooks: isolate untrusted workspaces before tool execution, and hide secrets on results.
+                // Core security hooks: isolate untrusted workspaces before tool execution, enforce peer
+                // payer isolation / live authorization / spend limits before provider requests/tools,
+                // deliver verified exact-task same-link peer steers at safe post-tool boundaries,
+                // and hide secrets on results.
                 hooks: [
+                    hook(GenerationTask, {
+                        beforeRequest: async (_request, api, context) => {
+                            await this.#guardGenerationBeforeRequest(
+                                api.conversationId,
+                                api.taskId,
+                                context,
+                            );
+
+                            return undefined;
+                        },
+                        afterTools: async (_assistant, _results, api, hookContext) => {
+                            if (!this.peersEnabled || !this.hasPeerQueued(api.conversationId)) {
+                                return undefined;
+                            }
+
+                            const targetTaskId = Number(api.taskId);
+                            const peerQueue = await api.snapshot(
+                                PeerQueueDoc,
+                                api.conversationId,
+                                hookContext,
+                            );
+
+                            if (
+                                peerQueue === undefined ||
+                                !peerQueue.items.some(
+                                    (item) =>
+                                        item.mode === "steer" &&
+                                        item.targetRunTaskId === targetTaskId,
+                                )
+                            ) {
+                                return undefined;
+                            }
+
+                            return {
+                                tasks: [
+                                    hookTask(this.peerSteerTask, {
+                                        generationTaskId: targetTaskId,
+                                    }),
+                                ],
+                            };
+                        },
+                    }),
                     hook(ToolTask, {
                         beforeTool: async (call, api, context) => {
                             const agent = await api.snapshot(AgentDoc, api.conversationId, context);
@@ -1131,10 +1578,196 @@ export class PocketApp {
                                 this.isIsolatedWorkspace(cwd) ||
                                 this.isIsolatedConversation(api.conversationId)
                             ) {
-                                const block = isolatedToolBlock(call.name, call.arguments);
+                                const activeScheme = this.workspaceScheme(cwd);
+                                const activeSsh =
+                                    activeScheme === "ssh" && this.#workspaceProviders.has("ssh")
+                                        ? "ssh"
+                                        : undefined;
+                                const block = isolatedToolBlock(
+                                    call.name,
+                                    call.arguments,
+                                    activeSsh === undefined
+                                        ? undefined
+                                        : { workspaceScheme: activeSsh },
+                                );
 
                                 if (block !== undefined) {
                                     return { block };
+                                }
+                            }
+
+                            const requester = this.attribution.requesterOf(api.conversationId);
+                            const isPeerRequester = isPeerPrincipalId(requester);
+
+                            if (isPeerRequester) {
+                                if (!this.canPeerRunConversation(api.conversationId, requester)) {
+                                    return {
+                                        block: "The peer link that requested this turn is no longer authorized to run tools in this session.",
+                                    };
+                                }
+
+                                const spendWhy = this.spend.heldBack(api.conversationId, requester);
+
+                                if (spendWhy !== undefined) {
+                                    return { block: `Pi stopped: ${spendWhy}.` };
+                                }
+
+                                if (call.name === "memory") {
+                                    return {
+                                        block: "Peer-requested turns cannot read or modify server memory.",
+                                    };
+                                }
+
+                                if (call.name === "ask_someone") {
+                                    return {
+                                        block: "Peer-requested turns cannot create external share questions.",
+                                    };
+                                }
+
+                                if (call.name === "delegation") {
+                                    return {
+                                        block: "Peer-requested turns cannot propose or manage delegation plans.",
+                                    };
+                                }
+
+                                if (
+                                    this.attribution
+                                        .peerRolesOf(api.conversationId)
+                                        .includes("agent")
+                                ) {
+                                    const args =
+                                        call.arguments !== null &&
+                                        typeof call.arguments === "object" &&
+                                        !Array.isArray(call.arguments)
+                                            ? (call.arguments as Record<string, unknown>)
+                                            : {};
+
+                                    if (
+                                        call.name === "team" &&
+                                        (args.action === "start" ||
+                                            args.on !== undefined ||
+                                            looksLikePeerAddress(args.to))
+                                    ) {
+                                        return {
+                                            block: "Remote peer workers cannot delegate sessions or use peer links.",
+                                        };
+                                    }
+
+                                    if (call.name === "subagent" && args.action === "spawn") {
+                                        return {
+                                            block: "Remote peer workers cannot spawn subagents.",
+                                        };
+                                    }
+
+                                    if (call.name === "approvals") {
+                                        return {
+                                            block: "Remote peer workers cannot approve or manage approvals.",
+                                        };
+                                    }
+                                }
+                            }
+
+                            if (
+                                this.peerOriginOf(api.conversationId) !== undefined ||
+                                isPeerRequester
+                            ) {
+                                const args =
+                                    call.arguments !== null &&
+                                    typeof call.arguments === "object" &&
+                                    !Array.isArray(call.arguments)
+                                        ? (call.arguments as Record<string, unknown>)
+                                        : {};
+
+                                if (
+                                    (typeof args.cwd === "string" &&
+                                        this.workspaceScheme(args.cwd.trim()) !== undefined) ||
+                                    (typeof args.folder === "string" &&
+                                        this.workspaceScheme(args.folder.trim()) !== undefined)
+                                ) {
+                                    return {
+                                        block: "Peer-origin sessions cannot use remote or sandbox workspaces.",
+                                    };
+                                }
+
+                                if (
+                                    (call.name === "team" ||
+                                        call.name === "sessions" ||
+                                        call.name.startsWith("session_") ||
+                                        call.name === "approvals" ||
+                                        call.name === "repo_watch") &&
+                                    (args.on !== undefined ||
+                                        looksLikePeerAddress(args.to) ||
+                                        looksLikePeerAddress(args.handle))
+                                ) {
+                                    return {
+                                        block: "Peer-origin sessions cannot use remote peer machines.",
+                                    };
+                                }
+
+                                if (call.name === "delegation" && Array.isArray(args.slots)) {
+                                    for (const rawSlot of args.slots) {
+                                        const slot =
+                                            rawSlot !== null && typeof rawSlot === "object"
+                                                ? (rawSlot as Record<string, unknown>)
+                                                : undefined;
+
+                                        if (slot === undefined) {
+                                            continue;
+                                        }
+
+                                        if (typeof slot.on === "string" && slot.on.trim() !== "") {
+                                            return {
+                                                block: "Peer-origin sessions cannot use remote peer machines.",
+                                            };
+                                        }
+
+                                        if (
+                                            typeof slot.folder === "string" &&
+                                            this.workspaceScheme(slot.folder.trim()) !== undefined
+                                        ) {
+                                            return {
+                                                block: "Peer-origin sessions cannot use remote or sandbox workspaces.",
+                                            };
+                                        }
+                                    }
+                                }
+
+                                if (call.name.startsWith("peer")) {
+                                    return {
+                                        block: "Peer-origin sessions cannot use other peer links.",
+                                    };
+                                }
+                            } else {
+                                const args =
+                                    call.arguments !== null &&
+                                    typeof call.arguments === "object" &&
+                                    !Array.isArray(call.arguments)
+                                        ? (call.arguments as Record<string, unknown>)
+                                        : {};
+
+                                if (
+                                    (args.on !== undefined ||
+                                        looksLikePeerAddress(args.to) ||
+                                        looksLikePeerAddress(args.handle)) &&
+                                    (call.name === "team" ||
+                                        call.name === "sessions" ||
+                                        call.name.startsWith("session_") ||
+                                        call.name === "approvals" ||
+                                        call.name === "repo_watch")
+                                ) {
+                                    const ancestry = inspectAncestryPeerOrigin(
+                                        Number(this.rootOf(api.conversationId)),
+                                        this.#sessions,
+                                    );
+
+                                    if (ancestry !== "none") {
+                                        return {
+                                            block:
+                                                ancestry === "peer_origin"
+                                                    ? "Descendants of peer-origin sessions cannot use remote peer machines."
+                                                    : "Session ancestry could not be verified safely for remote peer access.",
+                                        };
+                                    }
                                 }
                             }
 
@@ -1256,7 +1889,7 @@ export class PocketApp {
                 models: this.models,
                 registry,
                 settings: this.#harnessSettings(),
-                telemetry: this.sessionCompaction.telemetry,
+                telemetry: this.#harnessTelemetry,
                 now: this.now,
                 env: ({ conversationId, cwd }) =>
                     this.#wrapped(conversationId, cwd ?? this.defaultCwd),
@@ -1265,6 +1898,8 @@ export class PocketApp {
                     await tx.doc(AuthorsDoc, conversation.id);
                     await tx.doc(ArtifactsDoc, conversation.id);
                     await tx.doc(SubagentsDoc, conversation.id);
+                    await tx.doc(RequestRefsDoc, conversation.id);
+                    await tx.doc(DelegationDoc, conversation.id);
                 },
                 onReport: (report) => {
                     if (this.isClosingError(report.error)) {
@@ -1282,6 +1917,7 @@ export class PocketApp {
 
         this.background.startSweeping();
         await this.spend.load(conversations);
+        await this.#peerRunOutcomes?.loadAndRecover(storage);
 
         // An observer that throws is detached for good: one commit's error must not stop the app hearing of the rest.
         const commits = this.harness.observeCommits({
@@ -1326,6 +1962,11 @@ export class PocketApp {
             this.assistantTurns.notify(id);
             this.#scheduleSessions();
             this.alerts.announceApprovals();
+            this.delegation.scheduleSettledCheck(id);
+
+            if (root !== id) {
+                this.delegation.scheduleSettledCheck(root);
+            }
         });
         // A browser page's address, title, and loading go to the tabs watching its conversation, as they change.
         this.#unsubscribeBrowsers = this.browsers.subscribe((id, state) => {
@@ -1355,7 +1996,22 @@ export class PocketApp {
         await this.pip.tuneAll((line) => this.#log(line));
         // A restart must not resume work for a person who no longer has steering access.
         await this.#cancelRevoked(conversations);
+
+        // Finish or cancel any two-phase peer stop/start interrupted before completion.
+        // Skip entirely when Peers is off so default-off startup never instantiates the admission
+        // coordinator or scans `PeerAdmissionDoc`.
+        if (this.peersEnabled) {
+            this.#pinPeerFolderBindingsIfPossible();
+            await this.recoverPendingPeerMutations({ waitForTask: false });
+        }
+
         this.harness.resume();
+        this.#resumed = true;
+
+        for (const pending of this.#pendingPromotions.splice(0)) {
+            void this.promoteSurvivingInbox(pending.id, pending.task);
+        }
+
         this.surfacePending.resume();
         this.#seenPruneTimer = setInterval(() => this.seen.prune(), 3_600_000);
         this.#seenPruneTimer.unref();
@@ -1387,6 +2043,7 @@ export class PocketApp {
         this.#rebuildLinkedChildren();
         const conversations: ConversationId[] = [];
         const unrecorded = new Map<ConversationId, Missing[]>();
+        const pendingRefs = new Map<ConversationId, RecoveredRefChanges>();
         let cursor: Cursor | undefined;
 
         do {
@@ -1401,6 +2058,10 @@ export class PocketApp {
 
                 if (live?.run !== undefined) {
                     this.#busy.set(id, live.run.taskId);
+                    this.#activeRunSubmissions.set(
+                        id,
+                        live.run.inputs.map((subId) => String(subId)),
+                    );
                     const started = await this.#storageEntryTime(storage, live.run.first);
 
                     if (started !== undefined) {
@@ -1435,26 +2096,60 @@ export class PocketApp {
                     storage,
                     id,
                     await this.harness.snapshot(AuthorsDoc, id, context),
+                    live,
                 );
 
                 if (missing.length > 0) {
                     unrecorded.set(id, missing);
                 }
 
+                const refChanges = await this.delegation.recover(
+                    storage,
+                    id,
+                    await this.harness.snapshot(RequestRefsDoc, id, context),
+                );
+
+                if (refChanges !== undefined) {
+                    pendingRefs.set(id, refChanges);
+                }
+
                 this.#noteSubagents(id, await this.harness.snapshot(SubagentsDoc, id, context));
                 this.#noteBackground(id, await this.harness.snapshot(BackgroundDoc, id, context));
+                const delegationSnap = await this.harness.snapshot(DelegationDoc, id, context);
+
+                this.delegation.seedRecovery(id, delegationSnap);
+                this.#noteDelegation(id, delegationSnap);
+
+                if (
+                    Object.values(delegationSnap?.handoffs ?? {}).some(
+                        (record) => record.target === "antigravity" && record.status === "running",
+                    )
+                ) {
+                    void this.delegation.reconcileAntigravityHandoffs(id).catch(() => {});
+                }
+
                 const surfaces = (await this.harness.snapshot(SurfacesDoc, id, context))?.items;
 
                 // An action a restart cut off between its record and its delivery.
                 this.surfacePending.note(id, surfaces);
                 this.#noteCards(id, surfaces);
                 this.#noteInbox(id, await this.harness.snapshot(InboxDoc, id, context));
+                const peerQueue = await this.harness.snapshot(PeerQueueDoc, id, context);
+
+                if ((peerQueue?.items.length ?? 0) > 0) {
+                    this.#peerQueued.add(id);
+                }
             }
 
             cursor = page.next;
         } while (cursor !== undefined);
 
         await this.attribution.repair(unrecorded);
+        await this.delegation.repair(pendingRefs);
+
+        for (const id of conversations) {
+            this.delegation.scheduleSettledCheck(id);
+        }
 
         return conversations;
     }
@@ -1468,6 +2163,16 @@ export class PocketApp {
         const abortedNow = new Set<ConversationId>();
         // The submissions this commit settled, and the conversations it touched: assistant turns wake after it.
         const settledNow = new Map<ConversationId, Set<number>>();
+        const settledDetailsNow = new Map<
+            ConversationId,
+            {
+                readonly id: number;
+                readonly status: "done" | "unanswered";
+                readonly entry?: number;
+                readonly answer?: number;
+                readonly requestId?: string;
+            }[]
+        >();
         const entryTimes = new Map<EntryId, number>();
         const touched = new Set<ConversationId>();
 
@@ -1495,6 +2200,22 @@ export class PocketApp {
 
                 settled.add(Number(change.value.id));
                 settledNow.set(change.value.conversationId, settled);
+                const details = settledDetailsNow.get(change.value.conversationId) ?? [];
+
+                details.push({
+                    id: Number(change.value.id),
+                    status: change.value.status,
+                    ...(change.value.entry === undefined
+                        ? {}
+                        : { entry: Number(change.value.entry) }),
+                    ...(change.value.status === "done"
+                        ? { answer: Number(change.value.answer) }
+                        : {}),
+                    ...(change.value.requestId === undefined
+                        ? {}
+                        : { requestId: change.value.requestId }),
+                });
+                settledDetailsNow.set(change.value.conversationId, details);
             }
 
             const text = failureText(change.value.status, change.value.reason, change.value.detail);
@@ -1514,10 +2235,18 @@ export class PocketApp {
                 change.record.kind === SpendDoc.definition.kind &&
                 change.kind === "change"
             ) {
-                this.spend.countedChanged(change.value as { people: Record<string, number> });
+                this.spend.countedChanged(
+                    change.value as {
+                        people: Record<string, number>;
+                        peerSessions?: Record<string, Record<string, number>>;
+                    },
+                );
                 alreadyPaid = true;
             }
         }
+
+        let usageOrRunChanged = false;
+        let handoffNeedsFlush = false;
 
         // Usage in a commit is from the work that was going on before it: it is counted before a message the same
         // commit places changes whom Pi works for.
@@ -1527,6 +2256,7 @@ export class PocketApp {
                 change.record.kind === UsageDoc.definition.kind &&
                 change.conversationId !== undefined
             ) {
+                usageOrRunChanged = true;
                 this.spend.usageChanged(
                     change.conversationId,
                     change.kind === "change" ? (change.value as UsageState) : null,
@@ -1546,15 +2276,76 @@ export class PocketApp {
             }
         }
 
+        const liveUpdates: { id: ConversationId; live: LiveState | undefined }[] = [];
+        const prevRequesters = new Map<ConversationId, string | undefined>();
+
+        const notePrevRequester = (id: ConversationId) => {
+            if (!prevRequesters.has(id)) {
+                prevRequesters.set(id, this.attribution.requesterOf(id));
+            }
+        };
+
         for (const change of publication.changes) {
             if (change.type === "document") {
+                if (change.record.kind === LiveDoc.definition.kind) {
+                    usageOrRunChanged = true;
+
+                    if (change.conversationId !== undefined) {
+                        notePrevRequester(change.conversationId);
+                        liveUpdates.push({
+                            id: change.conversationId,
+                            live:
+                                change.kind === "change" ? (change.value as LiveState) : undefined,
+                        });
+                    }
+                }
+
                 if (
-                    this.#documentCommitted(change, failedNow, abortedNow, settledNow, entryTimes)
+                    change.record.kind === PeerQueueDoc.definition.kind &&
+                    change.conversationId !== undefined
+                ) {
+                    const count =
+                        change.kind === "change"
+                            ? ((change.value as { items?: readonly unknown[] }).items?.length ?? 0)
+                            : 0;
+
+                    if (count > 0) {
+                        this.#peerQueued.add(change.conversationId);
+                    } else {
+                        this.#peerQueued.delete(change.conversationId);
+                    }
+                }
+
+                if (
+                    change.record.kind === PeerWorkerProxiesDoc.definition.kind &&
+                    change.conversationId !== undefined
+                ) {
+                    this.spend.remoteSpendChanged(
+                        change.conversationId,
+                        change.kind === "change"
+                            ? (change.value as {
+                                  items?: Readonly<Record<string, { countedSpendUsd?: number }>>;
+                              })
+                            : null,
+                    );
+                }
+
+                if (
+                    this.#documentCommitted(
+                        change,
+                        failedNow,
+                        abortedNow,
+                        settledNow,
+                        settledDetailsNow,
+                        entryTimes,
+                    )
                 ) {
                     sessionsChanged = true;
                 }
             } else if (change.type === "submission") {
+                notePrevRequester(change.value.conversationId);
                 this.attribution.submissionCommitted(change.value);
+                this.delegation.submissionCommitted(change.value);
 
                 // A run that failed because its provider's sign-in could not be renewed marks that provider; one that
                 // was answered shows its provider works, and a mark it had (signed in again in Pi's terminal app, say)
@@ -1583,6 +2374,32 @@ export class PocketApp {
                     sessionsChanged = true;
                 }
             }
+        }
+
+        for (const { id, live } of liveUpdates) {
+            this.attribution.liveChanged(id, live);
+        }
+
+        for (const [id, prevRequester] of prevRequesters) {
+            const nextRequester = this.attribution.requesterOf(id);
+
+            if (
+                prevRequester !== undefined &&
+                nextRequester !== prevRequester &&
+                this.spend.hasOwed(id)
+            ) {
+                handoffNeedsFlush = true;
+            }
+        }
+
+        if (handoffNeedsFlush) {
+            void this.spend
+                .flush()
+                .catch((error: unknown) => this.#log(`spend not counted: ${describe(error)}`));
+        }
+
+        if (usageOrRunChanged || alreadyPaid) {
+            this.spend.checkOverLimit();
         }
 
         if (sessionsChanged) {
@@ -1668,6 +2485,16 @@ export class PocketApp {
         failedNow: ReadonlyMap<ConversationId, string>,
         abortedNow: ReadonlySet<ConversationId>,
         settledNow: ReadonlyMap<ConversationId, ReadonlySet<number>>,
+        settledDetailsNow: ReadonlyMap<
+            ConversationId,
+            readonly {
+                readonly id: number;
+                readonly status: "done" | "unanswered";
+                readonly entry?: number;
+                readonly answer?: number;
+                readonly requestId?: string;
+            }[]
+        >,
         entryTimes: ReadonlyMap<EntryId, number>,
     ): boolean {
         const kind = change.record.kind;
@@ -1676,20 +2503,44 @@ export class PocketApp {
         const value = change.kind === "change" ? change.value : null;
         let sessionsChanged = false;
 
-        if (
-            kind === BackgroundDoc.definition.kind &&
-            id !== undefined &&
-            this.#noteBackground(id, value as { items: Record<string, BackgroundTask> } | null)
-        ) {
-            sessionsChanged = true;
+        if (kind === BackgroundDoc.definition.kind && id !== undefined) {
+            const bgValue = value as { items: Record<string, BackgroundTask> } | null;
+
+            if (this.#noteBackground(id, bgValue)) {
+                sessionsChanged = true;
+            }
+
+            if (
+                bgValue !== null &&
+                Object.values(bgValue.items).some(
+                    (item) =>
+                        item.key?.startsWith("antigravity:") === true &&
+                        item.status !== "running" &&
+                        item.status !== "starting",
+                )
+            ) {
+                void this.delegation.reconcileAntigravityHandoffs(id).catch(() => {});
+            }
+
+            this.delegation.scheduleSettledCheck(id);
+            const root = this.rootOf(id);
+
+            if (root !== id) {
+                this.delegation.scheduleSettledCheck(root);
+            }
         }
 
-        if (
-            kind === InboxDoc.definition.kind &&
-            id !== undefined &&
-            this.#noteInbox(id, value as InboxState | null)
-        ) {
-            sessionsChanged = true;
+        if (kind === InboxDoc.definition.kind && id !== undefined) {
+            if (this.#noteInbox(id, value as InboxState | null)) {
+                sessionsChanged = true;
+            }
+
+            this.delegation.scheduleSettledCheck(id);
+            const root = this.rootOf(id);
+
+            if (root !== id) {
+                this.delegation.scheduleSettledCheck(root);
+            }
         }
 
         // Why a run stops is stored before the stop, so the run's end below finds it here.
@@ -1708,8 +2559,14 @@ export class PocketApp {
             const wasBusy = this.#busy.has(id);
             const busy = run !== undefined;
 
+            const previousRunSubmissions = this.#activeRunSubmissions.get(id) ?? [];
+
             if (run !== undefined) {
                 this.#busy.set(id, run.taskId);
+                this.#activeRunSubmissions.set(
+                    id,
+                    run.inputs.map((subId) => String(subId)),
+                );
 
                 if (!wasBusy) {
                     this.#runAt.set(id, Date.now());
@@ -1718,6 +2575,7 @@ export class PocketApp {
                 this.#readRunStart(id, run, entryTimes);
             } else {
                 this.#busy.delete(id);
+                this.#activeRunSubmissions.delete(id);
                 this.#runAt.delete(id);
                 this.#runFirst.delete(id);
             }
@@ -1755,6 +2613,61 @@ export class PocketApp {
 
                     this.#endedAt.set(id, at);
                     this.#endedBy.set(id, { at, settled: settledNow.get(id) ?? new Set() });
+
+                    // Persist durable terminal outcome for peerOrigin root sessions (7d / 500 per link).
+                    const peerOrigin = this.#sessions[String(id)]?.peerOrigin;
+
+                    if (
+                        peerOrigin !== undefined &&
+                        this.#sessions[String(id)]?.pip === undefined &&
+                        this.#peerRunOutcomes !== undefined
+                    ) {
+                        const details = settledDetailsNow.get(id) ?? [];
+                        const subIds =
+                            previousRunSubmissions.length > 0
+                                ? previousRunSubmissions
+                                : details.map((item) => String(item.id));
+                        let answerEntryId: number | undefined;
+                        let lastInputEntryId: number | undefined;
+
+                        for (const item of details) {
+                            if (item.answer !== undefined) {
+                                answerEntryId =
+                                    answerEntryId === undefined
+                                        ? item.answer
+                                        : Math.max(answerEntryId, item.answer);
+                            }
+
+                            if (item.entry !== undefined) {
+                                lastInputEntryId =
+                                    lastInputEntryId === undefined
+                                        ? item.entry
+                                        : Math.max(lastInputEntryId, item.entry);
+                            }
+                        }
+
+                        const isPeerAttributed =
+                            subIds.length > 0 &&
+                            subIds.every((subStr) => {
+                                const subNum = Number(subStr);
+                                const detailReq = details.find((d) => d.id === subNum)?.requestId;
+                                const reqId = detailReq ?? this.attribution.requestIdOf(subNum);
+                                const parsed = requestPerson(reqId);
+
+                                return parsed?.peer === true && parsed.linkId === peerOrigin.linkId;
+                            });
+
+                        this.#peerRunOutcomes.scheduleRecordRunEnded({
+                            sessionId: Number(id),
+                            linkId: peerOrigin.linkId,
+                            outcome,
+                            submissionIds: subIds,
+                            ...(answerEntryId === undefined ? {} : { answerEntryId }),
+                            ...(lastInputEntryId === undefined ? {} : { lastInputEntryId }),
+                            ...(stop === undefined ? {} : { stopBy: stop.by }),
+                            isPeerAttributed,
+                        });
+                    }
                 }
 
                 // For extensions (`host.on`): PiP's runs are its person's alone.
@@ -1782,6 +2695,8 @@ export class PocketApp {
                     if (this.#sessions[String(id)] !== undefined) {
                         this.#movedUp(id, Date.now());
                     }
+
+                    this.delegation.noteWorkerRunning(String(id));
                 }
 
                 sessionsChanged = true;
@@ -1793,6 +2708,12 @@ export class PocketApp {
                     // No request follows the last tool call of a run that ended or was stopped (PiP's runs too).
                     this.cacheKeeper.runEnded(Number(id));
                     this.pipCompaction.runEnded(id);
+                    this.delegation.scheduleSettledCheck(id);
+                    const root = this.rootOf(id);
+
+                    if (root !== id) {
+                        this.delegation.scheduleSettledCheck(root);
+                    }
                 }
 
                 // A parent shows its subagents' busy state.
@@ -1888,10 +2809,34 @@ export class PocketApp {
                 if (this.#noteCards(id, items)) {
                     sessionsChanged = true;
                 }
+
+                this.delegation.scheduleSettledCheck(id);
+                const root = this.rootOf(id);
+
+                if (root !== id) {
+                    this.delegation.scheduleSettledCheck(root);
+                }
             } else if (kind === SubagentsDoc.definition.kind) {
                 this.#noteSubagents(id, value as SubagentsValue | null);
                 // The list counts each session's subagents, and the board lists them.
                 sessionsChanged = true;
+                this.delegation.scheduleSettledCheck(id);
+                const root = this.rootOf(id);
+
+                if (root !== id) {
+                    this.delegation.scheduleSettledCheck(root);
+                }
+            } else if (kind === DelegationDoc.definition.kind) {
+                if (this.#noteDelegation(id, value as DelegationState | null)) {
+                    sessionsChanged = true;
+                }
+
+                this.delegation.scheduleSettledCheck(id);
+                const root = this.rootOf(id);
+
+                if (root !== id) {
+                    this.delegation.scheduleSettledCheck(root);
+                }
             }
 
             void this.#rooms.get(id)?.then(
@@ -2019,7 +2964,15 @@ export class PocketApp {
 
         for (const [key, meta] of Object.entries(before)) {
             if (after[key] === undefined && meta.pip === undefined) {
-                this.events.emit("session.removed", { conversationId: Number(key) });
+                const conversationId = Number(key);
+
+                this.#peerEvents?.recordSessionRemoved(
+                    this.#peerRemovedSessionSubject(
+                        conversationId as unknown as ConversationId,
+                        meta,
+                    ),
+                );
+                this.events.emit("session.removed", { conversationId });
 
                 if (meta.cwd !== undefined) {
                     deactivated.add(meta.cwd);
@@ -2105,17 +3058,28 @@ export class PocketApp {
             (provider.isolated !== undefined && typeof provider.isolated !== "boolean") ||
             (provider.disposeWorkspace !== undefined &&
                 typeof provider.disposeWorkspace !== "function") ||
-            (provider.unavailable !== undefined && typeof provider.unavailable !== "function")
+            (provider.unavailable !== undefined && typeof provider.unavailable !== "function") ||
+            (provider.describe !== undefined && typeof provider.describe !== "function") ||
+            (provider.maySteer !== undefined && typeof provider.maySteer !== "function") ||
+            (provider.workspaceAccess !== undefined &&
+                typeof provider.workspaceAccess !== "function") ||
+            (provider.workspaceWriteCapabilities !== undefined &&
+                typeof provider.workspaceWriteCapabilities !== "function") ||
+            (provider.workspaceGeneration !== undefined &&
+                typeof provider.workspaceGeneration !== "function") ||
+            (provider.shutdown !== undefined && typeof provider.shutdown !== "function")
         ) {
             throw new Error("Invalid workspace provider registration");
         }
 
         const key = scheme.toLowerCase();
         const token = Symbol(key);
+        const seq = ++this.#workspaceProviderSeq;
         const registrations = this.#workspaceProviders.get(key) ?? [];
 
-        registrations.push({ token, provider });
+        registrations.push({ token, seq, provider });
         this.#workspaceProviders.set(key, registrations);
+        this.workspace.invalidateRemoteScheme(key);
         this.refreshViews();
 
         return () => {
@@ -2129,6 +3093,7 @@ export class PocketApp {
                     this.#workspaceProviders.delete(key);
                 }
 
+                this.workspace.invalidateRemoteScheme(key);
                 this.refreshViews();
             }
         };
@@ -2154,15 +3119,16 @@ export class PocketApp {
         if (provider === undefined) {
             return scheme === "gondolin"
                 ? "Gondolin sandboxes are turned off in Extensions."
-                : undefined;
+                : `The extension for ${scheme}:// workspaces is off or not installed. The owner can turn it on in Menu → Extensions.`;
         }
 
         return typeof provider.unavailable === "function" ? provider.unavailable(cwd) : undefined;
     }
 
     /**
-     * Whether `cwd` belongs to an isolated sandbox workspace. Unregistered URI schemes fail closed as isolated so
-     * disabling or reloading a sandbox provider never exposes host tools.
+     * Whether `cwd` belongs to an isolated sandbox workspace. Workspace providers are isolated by default unless they
+     * set `isolated: false`; unregistered URI schemes also fail closed as isolated so disabling or reloading a provider
+     * never exposes host tools.
      */
     isIsolatedWorkspace(cwd: string): boolean {
         const scheme = this.workspaceScheme(cwd);
@@ -2173,7 +3139,247 @@ export class PocketApp {
 
         const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
 
-        return provider === undefined || provider.isolated === true;
+        return provider === undefined || provider.isolated !== false;
+    }
+
+    /**
+     * Synchronous validated description of a workspace address from its active provider, or undefined for local
+     * folders, missing providers, missing hooks, throws, or invalid return values.
+     */
+    describeWorkspace(cwd: string): { platform?: string; displayPath: string } | undefined {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return undefined;
+        }
+
+        const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
+
+        if (provider?.describe === undefined) {
+            return undefined;
+        }
+
+        let raw: unknown;
+
+        try {
+            raw = provider.describe(cwd);
+        } catch {
+            return undefined;
+        }
+
+        if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+            return undefined;
+        }
+
+        const record = raw as Record<string, unknown>;
+        const displayPath = record.displayPath;
+
+        if (
+            typeof displayPath !== "string" ||
+            displayPath.trim().length === 0 ||
+            displayPath.length > MAX_DESCRIBE_PATH ||
+            DESCRIBE_DISALLOWED.test(displayPath)
+        ) {
+            return undefined;
+        }
+
+        const platform = record.platform;
+
+        if (platform !== undefined) {
+            if (
+                typeof platform !== "string" ||
+                platform.trim().length === 0 ||
+                platform.length > MAX_DESCRIBE_PLATFORM ||
+                DESCRIBE_DISALLOWED.test(platform)
+            ) {
+                return undefined;
+            }
+
+            return { displayPath, platform };
+        }
+
+        return { displayPath };
+    }
+
+    /**
+     * Registration token of the active workspace provider for `cwd`, or undefined for local
+     * folders or unregistered schemes. Changes whenever a provider is unregistered or replaced.
+     */
+    workspaceProviderToken(cwd: string): symbol | undefined {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return undefined;
+        }
+
+        return this.#workspaceProviders.get(scheme)?.at(-1)?.token;
+    }
+
+    /**
+     * Opaque, synchronous generation token combining the active provider registration sequence and
+     * any provider-supplied machine/trust generation (`workspaceGeneration`). Never performs
+     * network I/O; returns `undefined` when unavailable or when a provider's generation check fails
+     * closed.
+     */
+    workspaceGeneration(cwd: string): string | undefined {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return undefined;
+        }
+
+        const entry = this.#workspaceProviders.get(scheme)?.at(-1);
+
+        if (entry === undefined || this.workspaceUnavailable(cwd) !== undefined) {
+            return undefined;
+        }
+
+        if (typeof entry.provider.workspaceGeneration !== "function") {
+            return `p${entry.seq}`;
+        }
+
+        let raw: unknown;
+
+        try {
+            raw = entry.provider.workspaceGeneration(cwd);
+        } catch {
+            return undefined;
+        }
+
+        if (
+            typeof raw !== "string" ||
+            raw.length === 0 ||
+            raw.length > 128 ||
+            DESCRIBE_DISALLOWED.test(raw)
+        ) {
+            return undefined;
+        }
+
+        return `p${entry.seq}:${raw}`;
+    }
+
+    /**
+     * Synchronous declaration of which bounded write operations the active provider opts into for
+     * `cwd`, or `undefined` when absent, unavailable, or none are opted in.
+     */
+    workspaceWriteCapabilities(cwd: string): WorkspaceWriteCapabilities | undefined {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return undefined;
+        }
+
+        const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
+
+        if (
+            provider === undefined ||
+            typeof provider.workspaceAccess !== "function" ||
+            typeof provider.workspaceWriteCapabilities !== "function" ||
+            this.workspaceUnavailable(cwd) !== undefined
+        ) {
+            return undefined;
+        }
+
+        let raw: unknown;
+
+        try {
+            raw = provider.workspaceWriteCapabilities(cwd);
+        } catch {
+            return undefined;
+        }
+
+        if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+            return undefined;
+        }
+
+        const candidate = raw as Record<string, unknown>;
+        const revertChange = candidate.revertChange === true;
+        const switchLocalBranch = candidate.switchLocalBranch === true;
+        const uploadFile = candidate.uploadFile === true;
+
+        if (!revertChange && !switchLocalBranch && !uploadFile) {
+            return undefined;
+        }
+
+        return { revertChange, switchLocalBranch, uploadFile };
+    }
+
+    /**
+     * Whether the active workspace provider for `cwd` implements `workspaceAccess`.
+     * Purely synchronous; performs no provider acquisition or network I/O.
+     */
+    hasWorkspaceAccessProvider(cwd: string): boolean {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return false;
+        }
+
+        const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
+
+        return typeof provider?.workspaceAccess === "function";
+    }
+
+    /**
+     * On-demand read-only workspace access for a workspace URI from its active provider's
+     * `workspaceAccess(cwd)` hook, or undefined for local folders, missing/unavailable providers,
+     * providers without `workspaceAccess`, invalid return values, or throws. Never falls back to
+     * local filesystem paths.
+     */
+    workspaceAccess(cwd: string): WorkspaceAccess | undefined {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return undefined;
+        }
+
+        if (this.workspaceUnavailable(cwd) !== undefined) {
+            return undefined;
+        }
+
+        const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
+
+        if (provider?.workspaceAccess === undefined) {
+            return undefined;
+        }
+
+        try {
+            const access = provider.workspaceAccess(cwd);
+
+            return isWorkspaceAccess(access) ? access : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    /**
+     * Whether `user` may steer a session working in `cwd`. A local folder: yes. A workspace address: what its provider's
+     * `maySteer` says, and yes when the provider has none. When nobody can say (no provider is registered, or `maySteer`
+     * throws), only the owner may: such a session runs nothing, and the owner must still be able to stop, tidy, and
+     * archive it.
+     */
+    maySteerWorkspace(cwd: string, user: { id: string; role: string }): boolean {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return true;
+        }
+
+        const provider = this.#workspaceProviders.get(scheme)?.at(-1)?.provider;
+
+        if (provider === undefined) {
+            return user.role === "owner";
+        }
+
+        if (provider.maySteer === undefined) {
+            return true;
+        }
+
+        try {
+            return provider.maySteer(cwd, { id: user.id, role: user.role }) === true;
+        } catch {
+            return user.role === "owner";
+        }
     }
 
     /** Whether a conversation (or its root session, for subagents) runs in an isolated sandbox workspace. */
@@ -2186,14 +3392,129 @@ export class PocketApp {
         );
     }
 
+    /** Machine/sandbox boundary (`<scheme>://<authority>`) of a conversation's root session, or undefined when local. */
+    workspaceBoundaryOf(id: ConversationId): string | undefined {
+        return workspaceBoundary(this.cwdOf(this.rootOf(id)));
+    }
+
+    /** Whether a conversation (or its root session, for subagents) runs in an `ssh://` workspace. */
+    isSshConversation(id: ConversationId): boolean {
+        const root = this.rootOf(id);
+
+        return (
+            this.workspaceScheme(this.cwdOf(id)) === "ssh" ||
+            (root !== id && this.workspaceScheme(this.cwdOf(root)) === "ssh")
+        );
+    }
+
+    /** Whether `request` is an SSH Lancet Guard approval (never an interactive `host.ask` form). */
+    isSshGuardApproval(request: ApprovalRequest): boolean {
+        return request.form === undefined && this.isSshConversation(request.conversationId);
+    }
+
+    /** Whether `user` may steer in a conversation's workspace (checking both the conversation and its root session). */
+    maySteerConversation(id: ConversationId, user: { id: string; role: string }): boolean {
+        const root = this.rootOf(id);
+
+        return (
+            this.maySteerWorkspace(this.cwdOf(id), user) &&
+            (root === id || this.maySteerWorkspace(this.cwdOf(root), user))
+        );
+    }
+
+    /**
+     * Enforce a workspace boundary's steering or availability policy change (e.g. toggling
+     * per-machine SSH guest steering, disabling/removing a machine, or host-key changes).
+     * Prunes revoked queued/held inputs, aborts revoked active runs (including subagents) and
+     * `!` shell tasks on that boundary without affecting authorized owner work or other machines,
+     * and refreshes live views immediately.
+     */
+    async workspacePolicyChanged(boundary: string): Promise<void> {
+        const normalized = workspaceBoundary(`${boundary}/`) ?? boundary.toLowerCase();
+        const scheme = this.workspaceScheme(`${normalized}/`);
+        const affected: ConversationId[] = [];
+
+        for (const id of this.#agents.keys()) {
+            if (
+                workspaceBoundary(this.cwdOf(id)) === normalized ||
+                this.workspaceBoundaryOf(id) === normalized
+            ) {
+                affected.push(id);
+            }
+        }
+
+        if (scheme !== undefined) {
+            this.workspace.invalidateRemoteScheme(scheme);
+        }
+
+        if (affected.length > 0) {
+            await this.#cancelRevoked(affected, undefined, { live: true });
+        }
+
+        this.refreshViews();
+    }
+
+    /**
+     * Why `user` cannot steer in conversation `id` due to its workspace policy (not their global role), or undefined.
+     */
+    workspaceSteerBlocked(id: ConversationId, user: User): string | undefined {
+        if (user.role === "viewer") {
+            return undefined;
+        }
+
+        return this.maySteerConversation(id, user) ? undefined : WORKSPACE_STEER_DENIED;
+    }
+
+    /**
+     * Which attachments a conversation's workspace allows: local folders accept arbitrary files, available `ssh://`
+     * sessions accept model-only images (stored on this server, never uploaded to the remote), and all other workspace
+     * schemes accept none.
+     */
+    uploadMode(id: ConversationId, cwd = this.cwdOf(id)): "files" | "model-images" | "none" {
+        const scheme = this.workspaceScheme(cwd);
+
+        if (scheme === undefined) {
+            return "files";
+        }
+
+        if (scheme === "ssh" && this.workspaceUnavailable(cwd) === undefined) {
+            return "model-images";
+        }
+
+        return "none";
+    }
+
+    /** Which attachments `user` may upload in conversation `id`, accounting for role and workspace steering policy. */
+    canUploadIn(
+        id: ConversationId,
+        user: User,
+        cwd = this.cwdOf(id),
+    ): "files" | "model-images" | "none" {
+        if (user.role === "viewer" || !this.maySteerConversation(id, user)) {
+            return "none";
+        }
+
+        const mode = this.uploadMode(id, cwd);
+
+        if (mode === "model-images" && (user.role !== "owner" || user.sessions !== undefined)) {
+            return "none";
+        }
+
+        return mode;
+    }
+
     /** A workspace URI reaches a provider's machines and keys: they are the owner's. */
     requireWorkspaceOwner(user: User, cwd: string): void {
-        if (user.role !== "owner" && this.workspaceScheme(cwd.trim()) !== undefined) {
+        if (
+            (user.role !== "owner" || user.sessions !== undefined) &&
+            this.workspaceScheme(cwd.trim()) !== undefined
+        ) {
             throw new HttpError(403, "Only the owner can use a remote workspace.");
         }
     }
 
     async resolveCwd(cwd: string, signal?: AbortSignal): Promise<string> {
+        signal?.throwIfAborted();
         const scheme = this.workspaceScheme(cwd);
 
         if (scheme === undefined) {
@@ -2726,6 +4047,7 @@ export class PocketApp {
         const panel: Client = {
             id: tab.id,
             user: tab.user,
+            admittedTokenHash: tab.admittedTokenHash ?? tab.user.tokenHash,
             connection: tab.connection,
             conversationId: id,
             get visible() {
@@ -3139,9 +4461,381 @@ export class PocketApp {
         return person !== undefined &&
             (person.role === "owner" || person.role === "guest") &&
             this.sessionMeta(this.rootOf(id)) !== undefined &&
-            this.canSee(person, id)
+            this.canSee(person, id) &&
+            this.maySteerConversation(id, person)
             ? person
             : undefined;
+    }
+
+    /**
+     * Positive live unscoped-owner authority check for SSH tool execution (`remote-machines`
+     * `beforeTool` and `remote_mcp`). Inspects active `LiveDoc.run.inputs` first so a stale
+     * session author can never mask an unattributed, guest, scoped, or peer active input, while
+     * preserving legitimate owner turns, owner subagents, and owner continuations.
+     */
+    async resolveSshToolAuthority(
+        id: ConversationId,
+        hookContext?: Context,
+    ): Promise<
+        | {
+              readonly ok: true;
+              readonly ownerId: string;
+              readonly ownerName: string;
+              readonly ownerGeneration: string;
+              readonly providerToken: symbol;
+              readonly cwd: string;
+              readonly rootCwd: string;
+              readonly runTaskId: string;
+          }
+        | {
+              readonly ok: false;
+              readonly reason: string;
+          }
+    > {
+        const ctx = hookContext ?? context;
+        const root = this.rootOf(id);
+        const meta = this.sessionMeta(root);
+
+        if (meta === undefined) {
+            return { ok: false, reason: "This remote SSH session no longer exists." };
+        }
+
+        if (meta.pip !== undefined) {
+            return { ok: false, reason: "SSH remote tools are not available in PiP sessions." };
+        }
+
+        if (this.isPeerOriginConversation(id)) {
+            return {
+                ok: false,
+                reason: "SSH remote tools are not available in peer-origin sessions.",
+            };
+        }
+
+        const agent = await this.harness.snapshot(AgentDoc, id, ctx);
+        const cwd = agent?.cwd ?? this.cwdOf(id);
+        const rootAgent = root === id ? agent : await this.harness.snapshot(AgentDoc, root, ctx);
+        const rootCwd = root === id ? cwd : (rootAgent?.cwd ?? this.cwdOf(root));
+
+        if (this.workspaceScheme(cwd) !== "ssh" || this.workspaceScheme(rootCwd) !== "ssh") {
+            return {
+                ok: false,
+                reason: "This tool is only available inside an SSH remote session.",
+            };
+        }
+
+        const boundary = workspaceBoundary(cwd);
+        const rootBoundary = workspaceBoundary(rootCwd);
+
+        if (boundary === undefined || boundary !== rootBoundary) {
+            return {
+                ok: false,
+                reason: "SSH remote tool boundary does not match the session's root machine.",
+            };
+        }
+
+        const providerToken = this.workspaceProviderToken(cwd);
+
+        if (providerToken === undefined) {
+            return {
+                ok: false,
+                reason: "The SSH remote machines provider is not active.",
+            };
+        }
+
+        if (this.attribution.activeExclusivePeerRun(id) !== undefined) {
+            return {
+                ok: false,
+                reason: "Peer-requested turns cannot authorize SSH remote tools.",
+            };
+        }
+
+        const live = await this.harness.snapshot(LiveDoc, id, ctx);
+
+        if (live?.run === undefined) {
+            return {
+                ok: false,
+                reason: "No active authorized owner run was found for this SSH remote session.",
+            };
+        }
+
+        const inputs = live.run.inputs ?? [];
+
+        if (inputs.length === 0) {
+            return {
+                ok: false,
+                reason: "No attributed active owner input was found for this SSH remote session.",
+            };
+        }
+
+        let activeOwner: User | undefined;
+
+        for (const subId of inputs) {
+            const subNum = Number(subId);
+            const requestId =
+                this.attribution.requestIdOf(subNum) ??
+                (await (await this.harness.submission(subId, ctx))?.status(ctx))?.requestId;
+            const person = requestPerson(requestId);
+
+            if (person === undefined) {
+                return {
+                    ok: false,
+                    reason: "An unattributed input cannot authorize SSH remote tool execution.",
+                };
+            }
+
+            if (person.peer === true) {
+                return {
+                    ok: false,
+                    reason: "Peer-requested turns cannot authorize SSH remote tool execution.",
+                };
+            }
+
+            const candidate = this.config.userById(person.userId);
+
+            if (
+                candidate === undefined ||
+                candidate.role !== "owner" ||
+                candidate.sessions !== undefined ||
+                this.steeringUser(id, candidate.id) === undefined
+            ) {
+                return {
+                    ok: false,
+                    reason: "Only the live unscoped owner can authorize SSH remote tool execution.",
+                };
+            }
+
+            activeOwner = candidate;
+        }
+
+        if (activeOwner === undefined) {
+            return {
+                ok: false,
+                reason: "No active authorized owner requester was found for this SSH remote session.",
+            };
+        }
+
+        const currentRequester = this.attribution.requesterOf(id);
+
+        if (isPeerPrincipalId(currentRequester)) {
+            return {
+                ok: false,
+                reason: "Peer-requested turns cannot authorize SSH remote tool execution.",
+            };
+        }
+
+        const ownerGeneration = createHash("sha256")
+            .update(
+                `${activeOwner.id}\0${activeOwner.role}\0${activeOwner.tokenHash}\0${activeOwner.sessions === undefined ? "unscoped" : activeOwner.sessions.join(",")}`,
+            )
+            .digest("hex");
+
+        return {
+            ok: true,
+            ownerId: activeOwner.id,
+            ownerName: activeOwner.name,
+            ownerGeneration,
+            providerToken,
+            cwd,
+            rootCwd,
+            runTaskId: String(live.run.taskId),
+        };
+    }
+
+    /**
+     * Resolve whether a peer principal (`peer:<linkId>`) is currently authorized under its live
+     * link ceiling, scope, session fence/reach, non-workspace check, and allowed model list to
+     * continue running or keep queued work in `id`. Never returns a People `User`.
+     */
+    canPeerRunConversation(
+        id: ConversationId,
+        principalId: string | undefined,
+        requiredScope?: PeerRequestOp,
+        requiredRole?: PeerRequestRole,
+    ): boolean {
+        if (!isPeerPrincipalId(principalId)) {
+            return false;
+        }
+
+        const service = this.peerService();
+
+        if (service === undefined || service.storageFaulted) {
+            return false;
+        }
+
+        const linkId = principalId!.slice(PEER_PRINCIPAL_PREFIX.length);
+        const link = service.getIncomingLink(linkId);
+
+        if (link === undefined) {
+            return false;
+        }
+
+        const principal = createPeerPrincipal(link);
+        const scopes: readonly PeerRequestOp[] =
+            requiredScope !== undefined
+                ? [requiredScope]
+                : (() => {
+                      const activeScopes = this.attribution.peerScopesOf(id);
+
+                      return activeScopes.length > 0 ? activeScopes : ["message"];
+                  })();
+        const roles: readonly PeerRequestRole[] =
+            requiredRole !== undefined
+                ? [requiredRole]
+                : (() => {
+                      const activeRoles = this.attribution.peerRolesOf(id);
+
+                      return activeRoles.length > 0 ? activeRoles : ["person"];
+                  })();
+        const root = this.rootOf(id);
+        const subject = this.peerSessionSubject(root);
+
+        for (const role of roles) {
+            for (const scope of scopes) {
+                if (
+                    !evaluatePeerIncomingOperationAccess({
+                        principal,
+                        role,
+                        operation: scope,
+                        subject,
+                    }).allowed
+                ) {
+                    return false;
+                }
+            }
+        }
+
+        if (root !== id && this.workspaceScheme(this.cwdOf(id)) !== undefined) {
+            return false;
+        }
+
+        const agentModel = this.#agents.get(id)?.model;
+
+        if (agentModel === undefined) {
+            return false;
+        }
+
+        const modelSpec = `${agentModel.provider}/${agentModel.modelId}`;
+        const available = this.models
+            .getAvailableSnapshot()
+            .map((model) => `${model.provider}/${model.id}`);
+
+        return resolvePeerAllowedModels(principal.ceiling, available).includes(modelSpec);
+    }
+
+    /**
+     * Capture the current active peer turn context for a local Lancet Guard ask on B.
+     * Narrowly scoped to top-level peer turns; never widens `steeringUser` or `host.canSteer`.
+     */
+    capturePeerGuard(id: ConversationId): PeerGuardContext | undefined {
+        if (this.rootOf(id) !== id) {
+            return undefined;
+        }
+
+        const principalId = this.attribution.requesterOf(id);
+
+        if (!isPeerPrincipalId(principalId)) {
+            return undefined;
+        }
+
+        const scope = this.attribution.peerScopeOf(id);
+        const role = this.attribution.peerRoleOf(id) ?? "person";
+        const turnEntry = this.attribution.requesterEntryOf(id);
+
+        if (scope === undefined || turnEntry === undefined) {
+            return undefined;
+        }
+
+        const service = this.peerService();
+
+        if (service === undefined || service.storageFaulted) {
+            return undefined;
+        }
+
+        const linkId = principalId!.slice(PEER_PRINCIPAL_PREFIX.length);
+        const link = service.getIncomingLink(linkId);
+
+        if (link === undefined || !this.canPeerRunConversation(id, principalId, scope, role)) {
+            return undefined;
+        }
+
+        return Object.freeze({
+            principalId: principalId!,
+            peerId: link.peerId,
+            scope,
+            role,
+            turnEntry,
+        });
+    }
+
+    /**
+     * Verify that the originally captured peer link, pinned peer identity, scope, role, target
+     * session, and active turn/payer are still authorized right now for a local Lancet Guard decision on B.
+     */
+    isPeerGuardAuthorized(id: ConversationId, pinned: PeerGuardContext | undefined): boolean {
+        if (
+            pinned === undefined ||
+            this.rootOf(id) !== id ||
+            !isPeerPrincipalId(pinned.principalId) ||
+            (pinned.scope !== "start" && pinned.scope !== "message") ||
+            (pinned.role !== undefined && pinned.role !== "person" && pinned.role !== "agent") ||
+            !Number.isSafeInteger(pinned.turnEntry) ||
+            pinned.turnEntry < 0 ||
+            typeof pinned.peerId !== "string" ||
+            pinned.peerId.length === 0
+        ) {
+            return false;
+        }
+
+        const pinnedRole: PeerRequestRole = pinned.role ?? "person";
+
+        if (
+            this.attribution.requesterOf(id) !== pinned.principalId ||
+            this.attribution.peerScopeOf(id) !== pinned.scope ||
+            (this.attribution.peerRoleOf(id) ?? "person") !== pinnedRole ||
+            this.attribution.requesterEntryOf(id) !== pinned.turnEntry
+        ) {
+            return false;
+        }
+
+        const service = this.peerService();
+
+        if (service === undefined || service.storageFaulted) {
+            return false;
+        }
+
+        const linkId = pinned.principalId.slice(PEER_PRINCIPAL_PREFIX.length);
+        const link = service.getIncomingLink(linkId);
+
+        if (link === undefined) {
+            return false;
+        }
+
+        try {
+            if (!peerIdsEqual(link.peerId, pinned.peerId as PeerId)) {
+                return false;
+            }
+        } catch {
+            return false;
+        }
+
+        return this.canPeerRunConversation(id, pinned.principalId, pinned.scope, pinnedRole);
+    }
+
+    /**
+     * True when `by` is currently authorized to continue running or keep queued work in `id`:
+     * either a household People user (`steeringUser`), or an active peer link principal passing
+     * `canPeerRunConversation`. Keeps `steeringUser` strictly People-only.
+     */
+    canRunAsRequester(
+        id: ConversationId,
+        by: string | undefined,
+        peerScope?: PeerRequestOp,
+    ): boolean {
+        if (isPeerPrincipalId(by)) {
+            return this.canPeerRunConversation(id, by, peerScope);
+        }
+
+        return this.steeringUser(id, by) !== undefined;
     }
 
     requireSee(user: User, id: ConversationId): void {
@@ -3160,9 +4854,18 @@ export class PocketApp {
         }
     }
 
+    /** Require steering rights both globally (not a viewer) and in conversation `id`'s workspace. */
+    requireSteerIn(id: ConversationId, user: User): void {
+        this.requireSteer(user);
+
+        if (!this.maySteerConversation(id, user)) {
+            throw new HttpError(403, WORKSPACE_STEER_DENIED);
+        }
+    }
+
     /** While take turns is on, only the driver sends to Pi or changes its settings. */
     async requireDriver(id: ConversationId, user: User, tx?: Tx): Promise<void> {
-        this.requireSteer(user);
+        this.requireSteerIn(id, user);
         const root = this.rootOf(id);
         const turns =
             tx === undefined
@@ -3210,11 +4913,21 @@ export class PocketApp {
         doc: { items: Record<string, BackgroundTask> } | null | undefined,
     ): boolean {
         const watched = this.background.running;
-        const running = Object.values(doc?.items ?? {}).filter(
+        const items = Object.values(doc?.items ?? {});
+        const running = items.filter(
             (item) =>
                 (item.status === "running" || item.status === "starting") &&
                 (watched || this.background.alive(id, item)),
         ).length;
+        const untold = items.filter(
+            (item) => item.notify !== false && item.untold === true && item.toldAt === undefined,
+        ).length;
+
+        if (untold === 0) {
+            this.#backgroundUntold.delete(id);
+        } else {
+            this.#backgroundUntold.set(id, untold);
+        }
 
         if (running === (this.#background.get(id) ?? 0)) {
             return false;
@@ -3227,6 +4940,112 @@ export class PocketApp {
         }
 
         return true;
+    }
+
+    /** Track pending delegation plan deadlines in a conversation and schedule auto-expiry. */
+    #noteDelegation(id: ConversationId, doc: DelegationState | null | undefined): boolean {
+        const deadlines = Object.values(doc?.plans ?? {})
+            .filter((plan) => plan.status === "pending")
+            .map((plan) => plan.expiresAt)
+            .sort((a, b) => a - b);
+        const prev = this.#pendingPlanDeadlines.get(id);
+        const same =
+            prev !== undefined &&
+            prev.length === deadlines.length &&
+            prev.every((value, idx) => value === deadlines[idx]);
+
+        if (deadlines.length === 0) {
+            this.#pendingPlanDeadlines.delete(id);
+        } else {
+            this.#pendingPlanDeadlines.set(id, deadlines);
+        }
+
+        this.#schedulePlanExpiry();
+
+        if (same) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /** Whether `id` has at least one unexpired `pending` delegation plan right now. */
+    #hasLivePendingPlan(id: ConversationId): boolean {
+        const deadlines = this.#pendingPlanDeadlines.get(id);
+
+        if (deadlines === undefined || deadlines.length === 0) {
+            return false;
+        }
+
+        const now = this.now();
+
+        return deadlines.some((expiresAt) => now <= expiresAt);
+    }
+
+    #schedulePlanExpiry(): void {
+        clearTimeout(this.#planExpiryTimer);
+        this.#planExpiryTimer = undefined;
+
+        if (this.#closing !== undefined || this.#pendingPlanDeadlines.size === 0) {
+            return;
+        }
+
+        let earliest: number | undefined;
+
+        for (const deadlines of this.#pendingPlanDeadlines.values()) {
+            const first = deadlines[0];
+
+            if (first !== undefined && (earliest === undefined || first < earliest)) {
+                earliest = first;
+            }
+        }
+
+        if (earliest === undefined) {
+            return;
+        }
+
+        const delay = Math.max(1, Math.min(earliest - this.now() + 1, 2_147_483_647));
+
+        this.#planExpiryTimer = setTimeout(() => {
+            this.#planExpiryTimer = undefined;
+            void this.#expireOverduePlans();
+        }, delay);
+        this.#planExpiryTimer.unref();
+    }
+
+    async #expireOverduePlans(): Promise<void> {
+        if (this.#closing !== undefined) {
+            return;
+        }
+
+        const now = this.now();
+        const overdue: ConversationId[] = [];
+
+        for (const [id, deadlines] of this.#pendingPlanDeadlines) {
+            if (deadlines.some((expiresAt) => now > expiresAt)) {
+                overdue.push(id);
+            }
+        }
+
+        for (const id of overdue) {
+            if (this.#closing !== undefined) {
+                return;
+            }
+
+            try {
+                const expired = await this.delegation.expirePlans(id);
+
+                if (expired.length > 0) {
+                    this.delegation.scheduleSettledCheck(id);
+                }
+            } catch (error) {
+                if (!this.isClosingError(error)) {
+                    this.log(`delegation plan auto-expiry failed: ${describe(error)}`);
+                }
+            }
+        }
+
+        this.#schedulePlanExpiry();
     }
 
     /** Keep the oldest card Pi waits on in a conversation. True when what the list shows changed. */
@@ -3320,7 +5139,7 @@ export class PocketApp {
     }
 
     get closing(): boolean {
-        return this.#closing !== undefined;
+        return this.#closingStarted || this.#closing !== undefined;
     }
 
     isClosingError(error: unknown): boolean {
@@ -3341,8 +5160,12 @@ export class PocketApp {
         return this.#background.get(id) ?? 0;
     }
 
-    /** Whether a session (or any of its subagents) currently waits on a tool approval or an open waiting card. */
+    /** Whether a session (or any of its subagents) currently waits on a tool approval, an open waiting card, or a pending delegation plan. */
     waitingForPerson(id: ConversationId): boolean {
+        if (this.#hasLivePendingPlan(id)) {
+            return true;
+        }
+
         for (const approval of this.approvals.all()) {
             if (this.rootOf(approval.conversationId) === id) {
                 return true;
@@ -3356,6 +5179,86 @@ export class PocketApp {
         }
 
         return false;
+    }
+
+    /** Whether a conversation's last run ended with a recorded failure. */
+    runFailed(id: ConversationId): boolean {
+        return this.#failed.has(id);
+    }
+
+    /** Whether a conversation's last run was stopped (by lead, person, interrupt, spend, deadline, or access). */
+    runStopped(id: ConversationId): boolean {
+        return this.#stopped.has(id);
+    }
+
+    /**
+     * Step 2 settled-idle predicate (B8): true ONLY when a conversation is not running a turn,
+     * has no queued inbox items, no running or untold background tasks, no busy/queued/reporting/
+     * active-reporter/courier subagents anywhere in its tree, and is not waiting for a person.
+     */
+    isSettledIdle(id: ConversationId): boolean {
+        if (this.#busy.has(id)) {
+            return false;
+        }
+
+        if (this.inboxCount(id) > 0) {
+            return false;
+        }
+
+        if (this.backgroundCount(id) > 0 || (this.#backgroundUntold.get(id) ?? 0) > 0) {
+            return false;
+        }
+
+        if (this.waitingForPerson(id)) {
+            return false;
+        }
+
+        // Walk the conversation's subagent tree to ensure no helper is running, queued, reporting,
+        // or still between Reporter conclusion and Courier delivery.
+        const stack: ConversationId[] = [id];
+        const visited = new Set<ConversationId>();
+
+        while (stack.length > 0) {
+            const current = stack.pop()!;
+
+            if (visited.has(current)) {
+                continue;
+            }
+
+            visited.add(current);
+
+            if (this.#subagentActivity.has(current)) {
+                return false;
+            }
+
+            const sub = this.#subagents.get(current);
+
+            if (sub === undefined) {
+                continue;
+            }
+
+            if (sub.reporting.size > 0) {
+                return false;
+            }
+
+            for (const record of Object.values(sub.agents)) {
+                const child = record.conversationId;
+
+                if (
+                    this.#busy.has(child) ||
+                    this.inboxCount(child) > 0 ||
+                    this.backgroundCount(child) > 0 ||
+                    (this.#backgroundUntold.get(child) ?? 0) > 0 ||
+                    this.#hasLivePendingPlan(child)
+                ) {
+                    return false;
+                }
+
+                stack.push(child);
+            }
+        }
+
+        return true;
     }
 
     /** A subagent's name and stall record from the in-memory subagents index, in O(1) without reading storage. */
@@ -3494,6 +5397,21 @@ export class PocketApp {
             this.#subagents.delete(id);
         } else {
             this.#subagents.set(id, { agents: { ...agents }, reporting: reportingOf(doc) });
+        }
+
+        const rawDoc = doc as
+            | (SubagentsValue & { reporters?: Record<string, unknown>; courier?: unknown })
+            | null
+            | undefined;
+        const hasReporters =
+            rawDoc?.reporters !== undefined && Object.keys(rawDoc.reporters).length > 0;
+        const hasCourier = rawDoc?.courier !== undefined;
+        const hasReporting = reportingOf(doc).size > 0;
+
+        if (hasReporters || hasCourier || hasReporting) {
+            this.#subagentActivity.add(id);
+        } else {
+            this.#subagentActivity.delete(id);
         }
     }
 
@@ -3723,6 +5641,7 @@ export class PocketApp {
                           subagentModels: [...this.config.subagentModels],
                           classifierModel: this.config.classifierModel ?? null,
                           localClassifier: this.localClassifier.status(),
+                          peersEnabled: this.peersEnabled,
                       }
                     : {}),
                 // This person may have a PiP, the assistant over every screen (`pip.ts`).
@@ -4046,6 +5965,10 @@ export class PocketApp {
         return this.#busy.has(id);
     }
 
+    isCompacting(id: ConversationId): boolean {
+        return this.#compacting.has(id);
+    }
+
     /**
      * Why the session's last run failed, while it is idle after it: also a failure that left no failed answer, such as
      * a compaction that could not be written. Undefined once a run starts again.
@@ -4125,6 +6048,16 @@ export class PocketApp {
     /** The conversations with a run going. */
     busyConversations(): ConversationId[] {
         return [...this.#busy.keys()];
+    }
+
+    /** Captured active run task per busy conversation (`LiveDoc.run.taskId`). */
+    busyRuns(): ReadonlyMap<ConversationId, TaskId> {
+        return this.#busy;
+    }
+
+    /** Captured active run task id for `id`, if a run is currently going. */
+    busyRunTask(id: ConversationId): TaskId | undefined {
+        return this.#busy.get(id);
     }
 
     /** Whether a fork parent has a catalogue entry or a removal record. A missing link cannot grant file access. */
@@ -4373,8 +6306,8 @@ export class PocketApp {
     }
 
     /** A conversation's handle; 404 when it does not exist. */
-    async conversation(id: ConversationId): Promise<Conversation> {
-        const conversation = await this.harness.conversation(id, context);
+    async conversation(id: ConversationId, readContext: Context = context): Promise<Conversation> {
+        const conversation = await this.harness.conversation(id, readContext);
 
         if (conversation === undefined) {
             throw new HttpError(404, `Conversation ${String(id)} does not exist`);
@@ -4392,8 +6325,37 @@ export class PocketApp {
             return "You can view this session but not steer Pi.";
         }
 
+        if (!this.maySteerConversation(request.conversationId, user)) {
+            return WORKSPACE_STEER_DENIED;
+        }
+
         if (request.requestedBy === undefined) {
             return "Nobody is known to have asked for this call. It can only be declined.";
+        }
+
+        const peerGuard = this.approvals.peerGuardFor(request);
+
+        if (peerGuard !== undefined) {
+            if (request.form !== undefined || request.ownerOnly === true) {
+                return "Peer-requested turns cannot use interactive forms or owner-only prompts.";
+            }
+
+            if (
+                request.requestedBy !== peerGuard.principalId ||
+                !this.isPeerGuardAuthorized(request.conversationId, peerGuard)
+            ) {
+                return "The peer link that requested this call is no longer authorized here.";
+            }
+
+            if (
+                user.role !== "owner" ||
+                this.config.userById(user.id)?.role !== "owner" ||
+                !this.canSee(user, request.conversationId)
+            ) {
+                return "Only the owner can allow a peer-requested call.";
+            }
+
+            return undefined;
         }
 
         if (this.steeringUser(request.conversationId, request.requestedBy) === undefined) {
@@ -4407,7 +6369,13 @@ export class PocketApp {
                 : "Only the person Pi works for here can answer this.";
         }
 
-        if (request.ownerOnly === true && user.role !== "owner") {
+        if (
+            (request.ownerOnly === true || this.isSshGuardApproval(request)) &&
+            (user.role !== "owner" ||
+                user.sessions !== undefined ||
+                this.config.userById(user.id)?.role !== "owner" ||
+                this.config.userById(user.id)?.sessions !== undefined)
+        ) {
             return "Only the owner can allow this call.";
         }
 
@@ -4425,6 +6393,7 @@ export class PocketApp {
         allow: boolean,
         user: User,
         values?: unknown,
+        options?: { readonly actor?: "human" | "agent" },
     ): Promise<boolean> {
         const current = this.config.userById(user.id);
 
@@ -4437,6 +6406,26 @@ export class PocketApp {
 
         if (request === undefined || !this.canSee(current, request.conversationId)) {
             return false;
+        }
+
+        this.requireSteerIn(request.conversationId, current);
+
+        if (this.isSshGuardApproval(request)) {
+            if (options?.actor === "agent") {
+                throw new HttpError(
+                    403,
+                    "Only the human owner can decide Lancet Guard requests on an SSH machine.",
+                );
+            }
+
+            if (current.role !== "owner" || current.sessions !== undefined) {
+                throw new HttpError(
+                    403,
+                    allow
+                        ? "Only the owner can allow this call."
+                        : "Only the owner can decide Lancet Guard requests on an SSH machine.",
+                );
+            }
         }
 
         const refused = allow ? this.cannotAllow(current, request) : undefined;
@@ -4473,13 +6462,27 @@ export class PocketApp {
 
             await this.harness
                 .commit(async (tx) => {
-                    (await tx.doc(DecisionsDoc, conversationId)).calls[callId] = {
+                    const decisions = await tx.doc(DecisionsDoc, conversationId);
+
+                    decisions.calls[callId] = {
                         allow,
                         by: user.name,
                         userId: user.id,
                         at: Date.now(),
                         ...(request.form === undefined ? {} : { ask: true as const }),
                     };
+
+                    if (decisions.peerIntents !== undefined) {
+                        for (const [challenge, intent] of Object.entries(decisions.peerIntents)) {
+                            if (intent.approvalId === request.id || intent.callId === callId) {
+                                delete decisions.peerIntents[challenge];
+                            }
+                        }
+
+                        if (Object.keys(decisions.peerIntents).length === 0) {
+                            delete decisions.peerIntents;
+                        }
+                    }
                 }, context)
                 .catch((error: unknown) => this.#log(`decision not recorded: ${describe(error)}`));
         }
@@ -4499,11 +6502,14 @@ export class PocketApp {
     async #cancelRevoked(
         conversations: Iterable<ConversationId>,
         personId?: string,
+        options?: { readonly live?: boolean },
     ): Promise<void> {
-        const queues = this.commands.pruneQueued(conversations, personId);
-        const revoked = new Set(this.attribution.revokedRuns(this.#busy, personId));
+        const scope = new Set(conversations);
+        const queues = this.commands.pruneQueued(scope, personId, options);
+        const busyInScope = new Map([...this.#busy].filter(([id]) => scope.has(id)));
+        const revoked = new Set(this.attribution.revokedRuns(busyInScope, personId));
         const who = personId === undefined ? undefined : this.config.userById(personId)?.name;
-        const stops = [...this.#busy]
+        const stops = [...busyInScope]
             .filter(([, task]) => revoked.has(task))
             .map(async ([id, task]) => {
                 await this.noteStop(
@@ -4512,9 +6518,624 @@ export class PocketApp {
                     task,
                 );
                 await this.harness.abortTask(task, context);
+                void this.promoteSurvivingInbox(id, task);
             });
 
-        await Promise.all([queues, this.surfacePending.cancelRevoked(personId), ...stops]);
+        await Promise.all([
+            queues,
+            this.shell.abortRevoked(scope, personId),
+            this.surfacePending.cancelRevoked(personId, scope),
+            ...stops,
+        ]);
+    }
+
+    /** Whether conversation `id` currently has queued peer inputs in `PeerQueueDoc`. */
+    hasPeerQueued(id: ConversationId): boolean {
+        return this.#peerQueued.has(id);
+    }
+
+    /** Conversations currently holding queued peer inputs in `PeerQueueDoc`. */
+    peerQueuedConversations(): readonly ConversationId[] {
+        return [...this.#peerQueued];
+    }
+
+    /**
+     * Promote surviving local `InboxDoc` items after a captured run task was aborted by spend or
+     * revocation (since `abortTask` does not run Pi Durable's `applyBoundary`). Defers until
+     * `#open()` resumes the harness so startup recovery never resumes scheduling early.
+     */
+    async promoteSurvivingInbox(id: ConversationId, afterTask?: TaskId): Promise<void> {
+        if (this.#closing !== undefined) {
+            return;
+        }
+
+        if (!this.#resumed) {
+            this.#pendingPromotions.push({
+                id,
+                ...(afterTask === undefined ? {} : { task: afterTask }),
+            });
+
+            return;
+        }
+
+        if (afterTask !== undefined) {
+            await this.harness.waitForTask(afterTask, context).catch(() => {});
+        }
+
+        if (this.#closing !== undefined) {
+            return;
+        }
+
+        await promoteSurvivingInbox(this, id).catch((error: unknown) => {
+            if (!this.isClosingError(error)) {
+                this.#log(`could not promote surviving inbox ${String(id)}: ${describe(error)}`);
+            }
+        });
+    }
+
+    /** Bounded durable peer queue caps for this app instance. */
+    peerQueueLimits(): PeerQueueLimits {
+        return this.#peerQueueLimits;
+    }
+
+    /** Wait for any currently tracked asynchronous B-side peer lifecycle cleanup to settle. */
+    async flushPeerLifecycle(): Promise<void> {
+        while (this.#peerLifecycleOps.size > 0) {
+            await Promise.allSettled([...this.#peerLifecycleOps]);
+        }
+    }
+
+    /**
+     * Install the irrevocable fail-closed provider dispatch veto directly on `ModelRuntime`:
+     * even when Pi Durable's `hooks.each` swallows a `beforeRequest` failure, or `abortTask` is
+     * delayed/failed, or authority changes while waiting in `LimitGate`, forbidden provider calls
+     * throw synchronously before reaching the underlying provider.
+     */
+    #installProviderDispatchVeto(models: ModelRuntime, includeDeferred: boolean): void {
+        const underlyingStream = models.streamSimple.bind(models);
+
+        models.streamSimple = (model, transcriptContext, options) => {
+            this.#assertProviderDispatchAllowed(model, options, "request");
+
+            return underlyingStream(model, transcriptContext, options);
+        };
+
+        if (includeDeferred) {
+            const underlyingFetchDeferred = models.fetchDeferred.bind(models);
+
+            models.fetchDeferred = (model, handle, options) => {
+                this.#assertProviderDispatchAllowed(model, options, "poll");
+
+                return underlyingFetchDeferred(model, handle, options);
+            };
+        }
+    }
+
+    #assertProviderDispatchAllowed(
+        model: Model<Api>,
+        options: { readonly signal?: AbortSignal; readonly telemetry?: unknown } | undefined,
+        phase: "request" | "poll",
+    ): void {
+        const signal = options?.signal;
+
+        if (signal?.aborted) {
+            throw new Error("Provider request aborted before dispatch.");
+        }
+
+        const telemetry = options?.telemetry;
+        const spanInfo =
+            telemetry !== undefined && typeof telemetry === "object" && telemetry !== null
+                ? this.#generationPhaseSpans.get(telemetry)
+                : undefined;
+
+        if (phase === "request") {
+            const permit = signal === undefined ? undefined : this.#dispatchPermits.get(signal);
+
+            if (spanInfo?.phase === "request" && permit === undefined) {
+                throw new Error(
+                    "Provider request vetoed: missing generation authorization permit.",
+                );
+            }
+
+            if (permit === undefined) {
+                return;
+            }
+
+            if (permit.status !== "allowed") {
+                void this.promoteSurvivingInbox(permit.conversationId, permit.taskId);
+
+                throw new Error(
+                    permit.status === "denied"
+                        ? permit.reason
+                        : "Provider request vetoed before authorization completed.",
+                );
+            }
+
+            if (permit.kind === "peer") {
+                const denial = this.#recheckAllowedPeerPermitSync(permit, model);
+
+                if (denial !== undefined) {
+                    if (signal !== undefined) {
+                        this.#dispatchPermits.set(signal, {
+                            status: "denied",
+                            conversationId: permit.conversationId,
+                            taskId: permit.taskId,
+                            reason: denial,
+                        });
+                    }
+
+                    void this.#stopUnauthorizedGeneration(
+                        permit.conversationId,
+                        permit.taskId,
+                        denial,
+                        permit.principalId,
+                    ).catch(() => {});
+                    void this.promoteSurvivingInbox(permit.conversationId, permit.taskId);
+
+                    throw new Error(denial);
+                }
+
+                return;
+            }
+
+            for (const requesterId of permit.requesters) {
+                if (this.steeringUser(permit.conversationId, requesterId) === undefined) {
+                    const reason =
+                        "Provider request vetoed: the person who requested this turn can no longer steer this session.";
+
+                    if (signal !== undefined) {
+                        this.#dispatchPermits.set(signal, {
+                            status: "denied",
+                            conversationId: permit.conversationId,
+                            taskId: permit.taskId,
+                            reason,
+                        });
+                    }
+
+                    void this.#stopUnauthorizedGeneration(
+                        permit.conversationId,
+                        permit.taskId,
+                        reason,
+                        undefined,
+                    ).catch(() => {});
+                    void this.promoteSurvivingInbox(permit.conversationId, permit.taskId);
+
+                    throw new Error(reason);
+                }
+            }
+
+            const localSpendWhy = this.spend.heldBack(permit.conversationId, permit.payer);
+
+            if (localSpendWhy !== undefined) {
+                const reason = `Provider request vetoed: ${localSpendWhy}.`;
+
+                if (signal !== undefined) {
+                    this.#dispatchPermits.set(signal, {
+                        status: "denied",
+                        conversationId: permit.conversationId,
+                        taskId: permit.taskId,
+                        reason,
+                    });
+                }
+
+                void this.spend
+                    .stopOverLimitTask(permit.conversationId, permit.taskId, localSpendWhy)
+                    .catch(() => {});
+                void this.promoteSurvivingInbox(permit.conversationId, permit.taskId);
+
+                throw new Error(reason);
+            }
+
+            return;
+        }
+
+        // Deferred poll (`models.fetchDeferred`): verify active peer authority before polling provider.
+        if (spanInfo?.phase !== "poll") {
+            return;
+        }
+
+        let targetCid: ConversationId | undefined;
+        let targetTaskId: TaskId | undefined;
+
+        for (const [cid, taskId] of this.#busy) {
+            if (Number(taskId) === spanInfo.taskId) {
+                targetCid = cid;
+                targetTaskId = taskId;
+                break;
+            }
+        }
+
+        if (targetCid === undefined || targetTaskId === undefined) {
+            return;
+        }
+
+        const requester = this.attribution.requesterOf(targetCid);
+
+        if (!isPeerPrincipalId(requester)) {
+            if (requester !== undefined && this.steeringUser(targetCid, requester) === undefined) {
+                const reason =
+                    "The person who requested this turn can no longer steer this session.";
+
+                void this.#stopUnauthorizedGeneration(
+                    targetCid,
+                    targetTaskId,
+                    reason,
+                    undefined,
+                ).catch(() => {});
+                void this.promoteSurvivingInbox(targetCid, targetTaskId);
+
+                throw new Error(reason);
+            }
+
+            return;
+        }
+
+        let allowed = false;
+        let reason =
+            "The peer link that requested this turn is no longer authorized to poll the model provider.";
+
+        try {
+            const service = this.peerService();
+            const spendWhy = this.spend.heldBack(targetCid, requester);
+
+            if (spendWhy !== undefined) {
+                reason = `Deferred poll vetoed: ${spendWhy}.`;
+            } else if (
+                this.peersEnabled &&
+                service !== undefined &&
+                !service.storageFaulted &&
+                this.canPeerRunConversation(targetCid, requester)
+            ) {
+                allowed = true;
+            }
+        } catch {
+            allowed = false;
+            reason = "Deferred poll vetoed due to peer authorization fault.";
+        }
+
+        if (!allowed) {
+            void this.#stopUnauthorizedGeneration(targetCid, targetTaskId, reason, requester).catch(
+                () => {},
+            );
+            void this.promoteSurvivingInbox(targetCid, targetTaskId);
+
+            throw new Error(reason);
+        }
+    }
+
+    #recheckAllowedPeerPermitSync(
+        permit: Extract<GenerationDispatchPermit, { status: "allowed"; kind: "peer" }>,
+        model: Model<Api>,
+    ): string | undefined {
+        try {
+            if (!this.peersEnabled) {
+                return "Peer dispatch vetoed: Peers are disabled.";
+            }
+
+            const service = this.peerService();
+
+            if (
+                service === undefined ||
+                service !== permit.service ||
+                service.storageFaulted ||
+                service.generation !== permit.generation ||
+                service.linkPolicyGeneration(permit.linkId) !== permit.linkPolicyGeneration
+            ) {
+                return "Peer dispatch vetoed: peer link state changed before provider dispatch.";
+            }
+
+            const link = service.getIncomingLink(permit.linkId);
+
+            if (link === undefined || !peerIdsEqual(link.peerId, permit.callerPeerId)) {
+                return "Peer dispatch vetoed: peer link is no longer active.";
+            }
+
+            const authorized = permit.ops.every((op) =>
+                this.canPeerRunConversation(
+                    permit.conversationId,
+                    permit.principalId,
+                    op,
+                    permit.role,
+                ),
+            );
+
+            if (!authorized) {
+                return "Peer dispatch vetoed: peer link is no longer authorized for this session.";
+            }
+
+            const modelSpec = `${model.provider}/${model.id}`;
+            const available = this.models
+                .getAvailableSnapshot()
+                .map((entry) => `${entry.provider}/${entry.id}`);
+
+            if (!resolvePeerAllowedModels(link.ceiling, available).includes(modelSpec)) {
+                return "Peer dispatch vetoed: model is no longer allowed for this peer link.";
+            }
+
+            const spendWhy = this.spend.heldBack(permit.conversationId, permit.principalId);
+
+            if (spendWhy !== undefined) {
+                return `Peer dispatch vetoed: ${spendWhy}.`;
+            }
+
+            return undefined;
+        } catch {
+            return "Peer dispatch vetoed: peer authorization failed closed.";
+        }
+    }
+
+    /**
+     * Enforce peer payer isolation, live peer authorization/revocation, and B-observed spend limits
+     * right before `GenerationTask` dispatches a provider request (`streamResponse`). Always binds
+     * a fail-closed permit onto `hookContext.abortSignal` BEFORE awaiting so delayed/failed aborts
+     * or storage faults can never reach the provider.
+     */
+    async #guardGenerationBeforeRequest(
+        id: ConversationId,
+        taskId: TaskId,
+        hookContext: Context,
+    ): Promise<void> {
+        const signal = hookContext.abortSignal;
+
+        if (signal !== undefined) {
+            this.#dispatchPermits.set(signal, { status: "pending", conversationId: id, taskId });
+        }
+
+        const deny = async (reason: string, aborting: Promise<void>): Promise<never> => {
+            if (signal !== undefined) {
+                this.#dispatchPermits.set(signal, {
+                    status: "denied",
+                    conversationId: id,
+                    taskId,
+                    reason,
+                });
+            }
+
+            return this.#abortTaskBeforeRequest(aborting, reason, hookContext, id, taskId);
+        };
+
+        try {
+            const live = await this.harness.snapshot(LiveDoc, id, hookContext);
+            const inputs = live?.run?.inputs ?? [];
+            const peerOpsByPrincipal = new Map<string, Set<PeerRequestOp>>();
+            const peerRolesByPrincipal = new Map<string, Set<PeerRequestRole>>();
+            let hasLocal = false;
+            let localPayer: string | undefined;
+            const localRequesters = new Set<string>();
+
+            for (const subId of inputs) {
+                const subNum = Number(subId);
+                const requestId =
+                    this.attribution.requestIdOf(subNum) ??
+                    (await (await this.harness.submission(subId, hookContext))?.status(hookContext))
+                        ?.requestId;
+                const person = requestPerson(requestId);
+
+                if (person?.peer === true) {
+                    const ops = peerOpsByPrincipal.get(person.userId) ?? new Set<PeerRequestOp>();
+                    const roles =
+                        peerRolesByPrincipal.get(person.userId) ?? new Set<PeerRequestRole>();
+
+                    ops.add(person.peerOp);
+                    roles.add(person.peerRole);
+                    peerOpsByPrincipal.set(person.userId, ops);
+                    peerRolesByPrincipal.set(person.userId, roles);
+                } else {
+                    hasLocal = true;
+
+                    if (person !== undefined) {
+                        localPayer = person.userId;
+                        localRequesters.add(person.userId);
+                    }
+                }
+            }
+
+            // Fail closed if mixed payer authorities ever enter the same GenerationTask run.
+            if (peerOpsByPrincipal.size > 1 || (peerOpsByPrincipal.size === 1 && hasLocal)) {
+                const reason = "Mixed payer inputs cannot share a model request.";
+
+                await deny(reason, this.#stopUnauthorizedGeneration(id, taskId, reason, undefined));
+            }
+
+            if (peerOpsByPrincipal.size === 1) {
+                const [firstPeer] = peerOpsByPrincipal.entries();
+                const [principalId, ops] = firstPeer!;
+                const roles = peerRolesByPrincipal.get(principalId) ?? new Set<PeerRequestRole>();
+
+                if (roles.size !== 1) {
+                    const reason =
+                        "Mixed person and agent peer inputs cannot share a model request.";
+
+                    await deny(
+                        reason,
+                        this.#stopUnauthorizedGeneration(id, taskId, reason, principalId),
+                    );
+                }
+
+                const [role] = roles;
+                const linkId = principalId.slice(PEER_PRINCIPAL_PREFIX.length);
+                const service = this.peerService();
+                const link =
+                    this.peersEnabled && service !== undefined && !service.storageFaulted
+                        ? service.getIncomingLink(linkId)
+                        : undefined;
+                const authorized =
+                    link !== undefined &&
+                    [...ops].every((op) => this.canPeerRunConversation(id, principalId, op, role));
+
+                if (!authorized || service === undefined || link === undefined) {
+                    const reason =
+                        "The peer link that requested this turn is no longer authorized to run in this session.";
+
+                    await deny(
+                        reason,
+                        this.#stopUnauthorizedGeneration(id, taskId, reason, principalId),
+                    );
+                }
+
+                const spendWhy = this.spend.heldBack(id, principalId);
+
+                if (spendWhy !== undefined) {
+                    await deny(
+                        `Aborted due to spend limit: ${spendWhy}`,
+                        this.spend.stopOverLimitTask(id, taskId, spendWhy),
+                    );
+                }
+
+                if (signal !== undefined) {
+                    this.#dispatchPermits.set(signal, {
+                        status: "allowed",
+                        kind: "peer",
+                        conversationId: id,
+                        taskId,
+                        linkId,
+                        principalId,
+                        callerPeerId: link!.peerId,
+                        role: role!,
+                        ops: [...ops],
+                        service: service!,
+                        generation: service!.generation,
+                        linkPolicyGeneration: service!.linkPolicyGeneration(linkId),
+                    });
+                }
+
+                return;
+            }
+
+            if (localRequesters.size === 0) {
+                const currentRequester = this.attribution.requesterOf(id);
+
+                if (currentRequester !== undefined && !isPeerPrincipalId(currentRequester)) {
+                    localRequesters.add(currentRequester);
+                }
+            }
+
+            for (const requesterId of localRequesters) {
+                if (this.steeringUser(id, requesterId) === undefined) {
+                    const reason =
+                        "The person who requested this turn can no longer steer this session.";
+
+                    await deny(
+                        reason,
+                        this.#stopUnauthorizedGeneration(id, taskId, reason, undefined),
+                    );
+                }
+            }
+
+            const effectiveLocalPayer = localPayer ?? this.spend.payer(id);
+            const spendWhy = this.spend.heldBack(id, effectiveLocalPayer);
+
+            if (spendWhy !== undefined) {
+                await deny(
+                    `Aborted due to spend limit: ${spendWhy}`,
+                    this.spend.stopOverLimitTask(id, taskId, spendWhy),
+                );
+            }
+
+            if (signal !== undefined) {
+                this.#dispatchPermits.set(signal, {
+                    status: "allowed",
+                    kind: "local",
+                    conversationId: id,
+                    taskId,
+                    payer: effectiveLocalPayer,
+                    requesters: [...localRequesters],
+                });
+            }
+        } catch (error) {
+            if (signal !== undefined && this.#dispatchPermits.get(signal)?.status !== "denied") {
+                const reason = "Authorization check failed before provider dispatch.";
+
+                this.#dispatchPermits.set(signal, {
+                    status: "denied",
+                    conversationId: id,
+                    taskId,
+                    reason,
+                });
+                void this.#stopUnauthorizedGeneration(id, taskId, reason, undefined).catch(
+                    () => {},
+                );
+            }
+
+            throw error;
+        }
+    }
+
+    async #stopUnauthorizedGeneration(
+        id: ConversationId,
+        taskId: TaskId,
+        note: string,
+        revokedPeerPrincipalId: string | undefined,
+    ): Promise<void> {
+        await this.noteStop(id, { by: "access", note }, taskId).catch(() => {});
+
+        if (revokedPeerPrincipalId !== undefined && this.hasPeerQueued(id)) {
+            await this.commands.pruneQueued([id], revokedPeerPrincipalId).catch(() => {});
+        }
+
+        try {
+            await this.harness.abortTask(taskId, context);
+        } finally {
+            void this.promoteSurvivingInbox(id, taskId);
+        }
+    }
+
+    async #abortTaskBeforeRequest(
+        aborting: Promise<void>,
+        reason: string,
+        hookContext: Context,
+        id: ConversationId,
+        taskId: TaskId,
+    ): Promise<never> {
+        const signal = hookContext.abortSignal;
+
+        if (signal?.aborted) {
+            throw signal.reason ?? new Error(reason);
+        }
+
+        // Never leave `aborting` rejections unhandled; even if `abortTask` is delayed or fails and
+        // Pi Durable's `hooks.each` swallows the throw, `#installProviderDispatchVeto` irrevocably
+        // blocks the provider call on the denied permit bound to `signal`.
+        await new Promise<void>((resolve) => {
+            let settled = false;
+            let fallback: NodeJS.Timeout | undefined;
+
+            const finish = () => {
+                if (settled) {
+                    return;
+                }
+
+                settled = true;
+                clearTimeout(fallback);
+                signal?.removeEventListener("abort", onAbort);
+                resolve();
+            };
+
+            const onAbort = () => finish();
+
+            signal?.addEventListener("abort", onAbort, { once: true });
+            fallback = setTimeout(() => finish(), 50);
+            fallback.unref?.();
+
+            void aborting.then(
+                () => {
+                    if (signal === undefined || signal.aborted) {
+                        finish();
+                    }
+                },
+                (error: unknown) => {
+                    if (!this.isClosingError(error)) {
+                        this.#log(
+                            `could not abort unauthorized generation task ${String(taskId)} in ${String(id)}: ${describe(error)}`,
+                        );
+                    }
+
+                    finish();
+                },
+            );
+        });
+
+        throw signal?.reason ?? new Error(reason);
     }
 
     #accessChanged(personId: string): Promise<void> {
@@ -4621,6 +7242,7 @@ export class PocketApp {
      */
     setReach(access: AccessInfo | undefined): void {
         this.access = access;
+        this.#peerExternalServeDiscovery.invalidate();
         let current: string | undefined;
 
         try {
@@ -4691,6 +7313,23 @@ export class PocketApp {
             if (client.board === true) {
                 client.boardSent = undefined;
                 this.#sendBoard(client, this.subagents(user));
+            }
+
+            // Re-push the open room view so per-client capabilities (such as workspaceRead and
+            // remote branch) update immediately when a user's role or scope changes.
+            if (client.conversationId !== undefined) {
+                const pendingRoom = this.#rooms.get(client.conversationId);
+
+                if (pendingRoom !== undefined) {
+                    void pendingRoom.then(
+                        (room) => {
+                            if (room.clients.has(client)) {
+                                room.push(client, false);
+                            }
+                        },
+                        () => {},
+                    );
+                }
             }
         }
     }
@@ -4865,14 +7504,1897 @@ export class PocketApp {
         return { conversationId: Number(conversationId), ...state };
     }
 
+    async #shutdownWorkspaceProviders(providers: ReadonlySet<WorkspaceProvider>): Promise<void> {
+        if (providers.size === 0) {
+            return;
+        }
+
+        await Promise.all(
+            [...providers].map(async (provider) => {
+                let timer: NodeJS.Timeout | undefined;
+                const run = Promise.resolve()
+                    .then(() => provider.shutdown?.())
+                    .catch((error: unknown) => {
+                        this.#log(
+                            `[warning] Workspace provider shutdown failed: ${describe(error)}`,
+                        );
+                    });
+                const timeout = new Promise<void>((resolve) => {
+                    timer = setTimeout(() => {
+                        this.#log(
+                            `[warning] Workspace provider shutdown timed out after ${PROVIDER_SHUTDOWN_LIMIT_MS} ms`,
+                        );
+                        resolve();
+                    }, PROVIDER_SHUTDOWN_LIMIT_MS);
+                });
+
+                await Promise.race([run, timeout]);
+                clearTimeout(timer);
+            }),
+        );
+    }
+
+    // ─── Peers (P1 lifecycle) ───────────────────────────────────────────────
+
+    get peersEnabled(): boolean {
+        return this.config.peersEnabled && this.#peers?.enabled === true;
+    }
+
+    /** Internal B-side human peer start/message delivery adapter (lazily instantiated on first use). */
+    get peerMutations(): PeerMutationDelivery {
+        this.#peerMutations ??= new PeerMutationDelivery(this);
+
+        return this.#peerMutations;
+    }
+
+    /** B-side human peer session transfer destination admission adapter (lazily instantiated). */
+    get peerTransferDestination(): PeerTransferDestination {
+        this.#peerTransferDestination ??= new PeerTransferDestination(this);
+
+        return this.#peerTransferDestination;
+    }
+
+    /**
+     * Run pending two-phase peer stop/start recovery when Peers is currently enabled and healthy.
+     * No-op with zero admission instantiation or ledger scan while Peers is disabled.
+     */
+    async recoverPendingPeerMutations(
+        options: { readonly waitForTask?: boolean } = {},
+    ): Promise<void> {
+        const service = this.peerService();
+
+        if (service === undefined || service.storageFaulted) {
+            return;
+        }
+
+        await this.peerMutations
+            .recoverPendingMutations(undefined, options)
+            .catch((error: unknown) =>
+                this.#log(`Pending peer mutations could not be recovered: ${describe(error)}`),
+            );
+    }
+
+    /**
+     * Run pending two-commit peer start recovery when Peers is currently enabled and healthy.
+     * No-op with zero admission instantiation or ledger scan while Peers is disabled.
+     */
+    async recoverPendingPeerStarts(): Promise<void> {
+        const service = this.peerService();
+
+        if (service === undefined || service.storageFaulted) {
+            return;
+        }
+
+        await this.peerMutations
+            .recoverPendingStarts()
+            .catch((error: unknown) =>
+                this.#log(`Pending peer starts could not be recovered: ${describe(error)}`),
+            );
+    }
+
+    #pinPeerFolderBindingsIfPossible(): void {
+        if (
+            this.#rawPeerFolderBindings === undefined ||
+            this.#peerFolderBindingsCache !== undefined
+        ) {
+            return;
+        }
+
+        try {
+            this.peerFolderBindings();
+        } catch {
+            // Leave cache unset so subsequent folder checks fail closed without aborting startup.
+        }
+    }
+
+    /** Active `PeerService` when Peers is enabled, or `undefined` when off (never touches disk when off). */
+    peerService(): PeerService | undefined {
+        return this.config.peersEnabled && this.#peers?.enabled === true ? this.#peers : undefined;
+    }
+
+    /** Allow-listed owner-operated outbound peer client for home server A (inert when Peers is off). */
+    peerClient(): PeerClient {
+        this.#peerClient ??= new PeerClient({
+            getService: () => this.peerService(),
+            transport:
+                this.#peerTransport ??
+                createNodePeerTransport({
+                    allowLoopbackPeerPin: this.#peerAllowLoopbackPeerPin,
+                    clock: { now: () => this.now() },
+                }),
+            clock: { now: () => this.now() },
+            hiddenValues: this.hidden,
+            actionTimeoutMs: this.#peerClientTimeouts?.actionTimeoutMs,
+            probeTimeoutMs: this.#peerClientTimeouts?.probeTimeoutMs,
+            listTimeoutMs: this.#peerClientTimeouts?.listTimeoutMs,
+            relayLimits: this.#peerRelayLimits,
+            onLinkStateChange: () => this.refreshPeerWorkerViews(),
+        });
+
+        return this.#peerClient;
+    }
+
+    /**
+     * Re-schedule open rooms whose `view.peerWorkers` projection may have changed (e.g. after Peers
+     * is toggled on/off, an outgoing link changes state, or an inbound status report lands).
+     * When `allRooms` is false (default), only rooms currently holding peer workers are scheduled.
+     */
+    refreshPeerWorkerViews(allRooms = false): void {
+        for (const pending of this.#rooms.values()) {
+            void pending.then(
+                (room) => {
+                    if (allRooms || Object.keys(room.peerWorkers).length > 0) {
+                        room.schedule();
+                    }
+                },
+                () => {},
+            );
+        }
+    }
+
+    /** Non-secret owner-facing summary of Peers state; never writes to disk. */
+    peerState(): {
+        readonly enabled: boolean;
+        readonly configuredEnabled: boolean;
+        readonly storageFaulted: boolean;
+        readonly identity: PeerPublicIdentity | null;
+        readonly error: string | undefined;
+    } {
+        const active = this.peerService();
+
+        return {
+            enabled: active !== undefined,
+            configuredEnabled: this.config.peersEnabled,
+            storageFaulted: active?.storageFaulted ?? false,
+            identity:
+                active !== undefined && !active.storageFaulted ? active.publicIdentity() : null,
+            error: this.#peersStartupError,
+        };
+    }
+
+    /** Build owner-only safe local pairing defaults from a resolved endpoint candidate. */
+    #buildPeerPairingDefaults(endpoint: DefaultPeerEndpoint | null): {
+        readonly machineName: string;
+        readonly endpoint: DefaultPeerEndpoint | null;
+        readonly accessMode: string | null;
+        readonly folder: DefaultPeerFolderResult;
+        readonly modelPolicy: DefaultPeerModelPolicy;
+    } {
+        let machineName = this.#peers?.displayName ?? "Pi Pocket";
+
+        if (this.#peers === undefined) {
+            try {
+                machineName = validatePeerDisplayName(
+                    this.#peerDisplayName ?? hostname(),
+                    "Server display name",
+                );
+            } catch {
+                machineName = "Pi Pocket";
+            }
+        }
+
+        const localDefault = this.commands.defaultModel().model;
+        const localDefaultModel =
+            localDefault === undefined
+                ? undefined
+                : `${localDefault.provider}/${localDefault.modelId}`;
+        const availableModelIds = this.models
+            .getAvailableSnapshot()
+            .map((model) => `${model.provider}/${model.id}`);
+
+        return {
+            machineName,
+            endpoint,
+            accessMode: typeof this.access?.mode === "string" ? this.access.mode : null,
+            folder: deriveDefaultPeerFolder({
+                defaultCwd: this.defaultCwd,
+                homeDir: this.#home,
+                isWorkspaceUri: (path) => this.workspaceScheme(path) !== undefined,
+                checkLocalDirectory: (path) => this.workspace.checkDirectory(path),
+            }),
+            modelPolicy: resolveDefaultPeerModelPolicy({
+                subagentModels: this.config.subagentModels,
+                localDefaultModel,
+                availableModelIds,
+            }),
+        };
+    }
+
+    #toDirectDefaultEndpoint(active: ActiveDirectListenerEndpoint): DefaultPeerEndpoint {
+        return Object.freeze({
+            url: active.url,
+            source: "direct-tailnet",
+            transportMode: "tailnet-pin",
+            accessMode: "tailnet-direct",
+            accessLabel: "Tailscale direct (peer-pinned TLS)",
+            tlsTerminatingTunnel: null,
+        });
+    }
+
+    /** Currently active direct tailnet TLS 1.3 peer endpoint, or `null` when Peers is off or unbound. */
+    activePeerDirectEndpoint(): ActiveDirectListenerEndpoint | null {
+        const active = this.peerService();
+
+        if (active === undefined || active.storageFaulted) {
+            return null;
+        }
+
+        return this.#peerDirectListener.activeEndpoint();
+    }
+
+    /** Lazily start and return the dedicated direct tailnet TLS 1.3 peer endpoint, or `null`. */
+    async ensurePeerDirectEndpoint(): Promise<ActiveDirectListenerEndpoint | null> {
+        const active = this.peerService();
+
+        if (active === undefined || active.storageFaulted) {
+            return null;
+        }
+
+        const expectedId = active.publicIdentity().id;
+        const started = await this.#peerDirectListener.ensureStarted(active.localIdentity());
+        const current = this.peerService();
+
+        if (
+            current === undefined ||
+            current.storageFaulted ||
+            current.publicIdentity().id !== expectedId
+        ) {
+            await this.#peerDirectListener.stop();
+
+            return null;
+        }
+
+        return started;
+    }
+
+    /** Owner-only safe local pairing defaults for this server (never sent over `/peer/v1/*`). */
+    peerPairingDefaults(): {
+        readonly machineName: string;
+        readonly endpoint: DefaultPeerEndpoint | null;
+        readonly accessMode: string | null;
+        readonly folder: DefaultPeerFolderResult;
+        readonly modelPolicy: DefaultPeerModelPolicy;
+    } {
+        const configured = resolveDefaultPeerEndpoint(this.access);
+
+        if (configured !== null) {
+            return this.#buildPeerPairingDefaults(configured);
+        }
+
+        const active = this.peerService();
+        const expectedFingerprint =
+            active !== undefined && !active.storageFaulted
+                ? active.publicIdentity().fingerprint
+                : null;
+        const cached = this.#peerExternalServeDiscovery.peek(expectedFingerprint);
+
+        if (cached !== null) {
+            return this.#buildPeerPairingDefaults(cached);
+        }
+
+        const direct =
+            active !== undefined && !active.storageFaulted
+                ? this.#peerDirectListener.activeEndpoint()
+                : null;
+
+        return this.#buildPeerPairingDefaults(
+            direct === null ? null : this.#toDirectDefaultEndpoint(direct),
+        );
+    }
+
+    /** Synchronous alias for `peerPairingDefaults()`. */
+    peekPeerPairingDefaults(): ReturnType<PocketApp["peerPairingDefaults"]> {
+        return this.peerPairingDefaults();
+    }
+
+    /**
+     * Owner-only safe local pairing defaults, with priority:
+     * configured HTTPS > verified external Tailscale Serve > dedicated direct-tailnet TLS 1.3
+     * listener (lazily started only when neither configured nor discovered HTTPS exists) > null.
+     */
+    async resolvePeerPairingDefaults(
+        options: { readonly forceRefresh?: boolean; readonly signal?: AbortSignal } = {},
+    ): Promise<{
+        readonly machineName: string;
+        readonly endpoint: DefaultPeerEndpoint | null;
+        readonly accessMode: string | null;
+        readonly folder: DefaultPeerFolderResult;
+        readonly modelPolicy: DefaultPeerModelPolicy;
+    }> {
+        const configured = resolveDefaultPeerEndpoint(this.access);
+
+        if (configured !== null) {
+            return this.#buildPeerPairingDefaults(configured);
+        }
+
+        const active = this.peerService();
+
+        if (active === undefined || active.storageFaulted) {
+            return this.#buildPeerPairingDefaults(null);
+        }
+
+        if (options.signal?.aborted) {
+            throw new PeerProtocolError(
+                "TRANSPORT_ABORTED",
+                503,
+                "Pairing defaults lookup was cancelled.",
+            );
+        }
+
+        const expectedIdentity = active.publicIdentity();
+        const discovered = await this.#peerExternalServeDiscovery.resolve({
+            expectedIdentity,
+            beginSelfProbeAttempt: (attemptInput) => active.beginSelfProbeAttempt(attemptInput),
+            forceRefresh: options.forceRefresh,
+        });
+
+        const configuredNow = resolveDefaultPeerEndpoint(this.access);
+
+        if (configuredNow !== null) {
+            return this.#buildPeerPairingDefaults(configuredNow);
+        }
+
+        const activeNow = this.peerService();
+        const stillMatches =
+            activeNow !== undefined &&
+            !activeNow.storageFaulted &&
+            activeNow.publicIdentity().fingerprint === expectedIdentity.fingerprint;
+
+        if (!stillMatches) {
+            return this.#buildPeerPairingDefaults(null);
+        }
+
+        if (discovered !== null) {
+            return this.#buildPeerPairingDefaults(discovered);
+        }
+
+        if (options.signal?.aborted) {
+            throw new PeerProtocolError(
+                "TRANSPORT_ABORTED",
+                503,
+                "Pairing defaults lookup was cancelled.",
+            );
+        }
+
+        const hadPersistedDirect = this.#peerDirectListener.hasPersistedState(expectedIdentity.id);
+        let direct: ActiveDirectListenerEndpoint | null = null;
+
+        try {
+            direct = await this.ensurePeerDirectEndpoint();
+        } catch (directError) {
+            this.#log(`Direct peer listener failed to start: ${describe(directError)}`);
+        }
+
+        const configuredAfterDirect = resolveDefaultPeerEndpoint(this.access);
+
+        if (configuredAfterDirect !== null) {
+            if (!hadPersistedDirect) {
+                await this.#peerDirectListener.stop();
+            }
+
+            return this.#buildPeerPairingDefaults(configuredAfterDirect);
+        }
+
+        const activeAfterDirect = this.peerService();
+        const stillMatchesAfterDirect =
+            activeAfterDirect !== undefined &&
+            !activeAfterDirect.storageFaulted &&
+            activeAfterDirect.publicIdentity().fingerprint === expectedIdentity.fingerprint;
+
+        if (!stillMatchesAfterDirect) {
+            await this.#peerDirectListener.stop();
+
+            return this.#buildPeerPairingDefaults(null);
+        }
+
+        return this.#buildPeerPairingDefaults(
+            direct !== null ? this.#toDirectDefaultEndpoint(direct) : null,
+        );
+    }
+
+    /** Active P1 peer event feed when Peers is enabled, or `undefined` when off. */
+    peerEvents(): PeerEventFeed | undefined {
+        return this.peersEnabled ? this.#peerEvents : undefined;
+    }
+
+    /** Active B-side human approval relay bridge when Peers is enabled, or `undefined` when off. */
+    peerApprovals(): PeerApprovalsBridge | undefined {
+        return this.peersEnabled ? this.#peerApprovals : undefined;
+    }
+
+    /** Active durable B-side peer run-outcomes journal when Peers is enabled, or `undefined` when off. */
+    peerRunOutcomes(): PeerRunOutcomesJournal | undefined {
+        return this.peersEnabled ? this.#peerRunOutcomes : undefined;
+    }
+
+    /** Active A-side persisted report inbox when Peers is enabled, or `undefined` when off. */
+    peerReportsInbox(): PeerReportsInbox | undefined {
+        return this.peersEnabled ? this.#peerReportsInbox : undefined;
+    }
+
+    /** Active B-side opt-in report sender when Peers is enabled, or `undefined` when off. */
+    peerReportSender(): PeerReportSender | undefined {
+        return this.peersEnabled ? this.#peerReportSender : undefined;
+    }
+
+    /** Immutable `peerOrigin` stamp for a session, its subagents, or any fork/linked ancestor. */
+    peerOriginOf(id: ConversationId): PeerOrigin | undefined {
+        const root = this.rootOf(id);
+        const direct =
+            this.#sessions[String(root)]?.peerOrigin ?? this.#sessions[String(id)]?.peerOrigin;
+
+        if (direct !== undefined) {
+            return direct;
+        }
+
+        const visited = new Set<number>([Number(root), Number(id)]);
+        const queue: number[] = [];
+        const startMeta = this.#sessions[String(root)] ?? this.#sessions[String(id)];
+
+        if (startMeta?.linkedFrom !== undefined) {
+            queue.push(startMeta.linkedFrom.id);
+        }
+
+        if (startMeta?.forkedFrom !== undefined) {
+            queue.push(startMeta.forkedFrom.id);
+        }
+
+        let hops = 0;
+
+        while (queue.length > 0 && hops < 64) {
+            const nextId = queue.shift()!;
+
+            hops += 1;
+
+            if (visited.has(nextId)) {
+                continue;
+            }
+
+            visited.add(nextId);
+
+            const ancestor = this.#sessions[String(nextId)];
+
+            if (ancestor === undefined) {
+                continue;
+            }
+
+            if (ancestor.peerOrigin !== undefined) {
+                return ancestor.peerOrigin;
+            }
+
+            if (ancestor.linkedFrom !== undefined) {
+                queue.push(ancestor.linkedFrom.id);
+            }
+
+            if (ancestor.forkedFrom !== undefined) {
+                queue.push(ancestor.forkedFrom.id);
+            }
+        }
+
+        return undefined;
+    }
+
+    /** True iff `id` (or its root session) originated from a peer link. */
+    isPeerOriginConversation(id: ConversationId): boolean {
+        return this.peerOriginOf(id) !== undefined;
+    }
+
+    /** Refuse workspace provider addresses on any `peerOrigin` session or descendant (rule 39). */
+    assertPeerOriginNoWorkspace(id: ConversationId, cwd: string): void {
+        try {
+            assertPeerOriginNoWorkspace(
+                this.peerOriginOf(id),
+                this.workspaceScheme(cwd.trim()) !== undefined,
+            );
+        } catch (error) {
+            if (error instanceof PeerProtocolError) {
+                throw new HttpError(403, error.message);
+            }
+
+            throw error;
+        }
+    }
+
+    /**
+     * Refuse model selection outside the originating link's stored allowed model scope; fails closed
+     * when the originating link is missing, expired, or Peers is off. Never falls back to current
+     * server-wide `subagentModels`.
+     */
+    assertPeerOriginModelAllowed(origin: PeerOrigin, modelSpec: string): void {
+        const link = this.peerService()?.getIncomingLink(origin.linkId);
+
+        if (link === undefined) {
+            throw new HttpError(
+                403,
+                "Cannot select a model on a peer-origin session while its peer link is inactive.",
+            );
+        }
+
+        const availableIds = this.models
+            .getAvailableSnapshot()
+            .map((model) => `${model.provider}/${model.id}`);
+
+        try {
+            assertPeerModelAllowed(link.ceiling, modelSpec, availableIds);
+        } catch (error) {
+            if (error instanceof PeerProtocolError) {
+                throw new HttpError(403, error.message);
+            }
+
+            throw error;
+        }
+    }
+
+    /**
+     * Refuse model changes outside the link's allowed model scope on any `peerOrigin` session or
+     * descendant; no-op with zero peer lookups for ordinary sessions without a `peerOrigin` stamp.
+     */
+    assertPeerOriginModelChangeAllowed(id: ConversationId, modelSpec: string): void {
+        const origin = this.peerOriginOf(id);
+
+        if (origin === undefined) {
+            return;
+        }
+
+        this.assertPeerOriginModelAllowed(origin, modelSpec);
+    }
+
+    /** True iff `cwd` is a non-empty string naming a workspace provider URI. */
+    #isWorkspaceCwd(cwd: string | undefined): boolean {
+        return typeof cwd === "string" && this.workspaceScheme(cwd.trim()) !== undefined;
+    }
+
+    /**
+     * True iff either the stored session metadata `cwd` or the actual `AgentDoc` `cwd` (or fallback
+     * `cwdOf` when neither is present) names a workspace URI. Discrepancies always fail closed.
+     */
+    #isWorkspaceSession(id: ConversationId, meta: SessionMeta | undefined): boolean {
+        const metaCwd = typeof meta?.cwd === "string" ? meta.cwd.trim() : "";
+        const agentCwd = this.#agents.get(id)?.cwd?.trim() ?? "";
+
+        if (this.#isWorkspaceCwd(metaCwd) || this.#isWorkspaceCwd(agentCwd)) {
+            return true;
+        }
+
+        return metaCwd === "" && agentCwd === "" ? this.#isWorkspaceCwd(this.cwdOf(id)) : false;
+    }
+
+    /**
+     * Register the narrow internal Gondolin peer-sandbox provisioner (B-selected sandbox-only
+     * peer links). Never widens `requireWorkspaceOwner` or exposes owner sandboxes to peers.
+     */
+    registerPeerSandboxProvisioner(provisioner: PeerSandboxProvisioner): () => void {
+        const token = Symbol("peer-sandbox-provisioner");
+
+        this.#peerSandboxProvisioner = { token, provisioner };
+        this.#peerSandboxAvailable = false;
+        this.#peerSandboxCheckSeq += 1;
+
+        return () => {
+            if (this.#peerSandboxProvisioner?.token === token) {
+                this.#peerSandboxProvisioner = undefined;
+                this.#peerSandboxAvailable = false;
+                this.#peerSandboxCheckSeq += 1;
+            }
+        };
+    }
+
+    /** Current registered B-side internal peer-sandbox provisioner, if Gondolin is active. */
+    peerSandboxProvisioner(): PeerSandboxProvisioner | undefined {
+        if (
+            this.#peerSandboxProvisioner === undefined ||
+            !this.#workspaceProviders.has("gondolin")
+        ) {
+            return undefined;
+        }
+
+        return this.#peerSandboxProvisioner.provisioner;
+    }
+
+    /** True iff Gondolin peer sandboxes are registered and passed the latest availability check. */
+    peerSandboxAvailable(): boolean {
+        return (
+            this.#peerSandboxProvisioner !== undefined &&
+            this.#workspaceProviders.has("gondolin") &&
+            this.#peerSandboxAvailable
+        );
+    }
+
+    /**
+     * Probe live Gondolin peer-sandbox availability fail-closed and cache the result for
+     * `peerAdvertisedCapabilities()`. Stale probes from replaced/unregistered providers are ignored.
+     */
+    async refreshPeerSandboxAvailability(): Promise<PeerSandboxAvailability> {
+        const entry = this.#peerSandboxProvisioner;
+
+        if (entry === undefined || !this.#workspaceProviders.has("gondolin")) {
+            this.#peerSandboxAvailable = false;
+
+            return {
+                available: false,
+                reason: "Gondolin sandboxes are not enabled on this server.",
+            };
+        }
+
+        const seq = ++this.#peerSandboxCheckSeq;
+
+        let result: PeerSandboxAvailability;
+
+        try {
+            result = await entry.provisioner.checkAvailability();
+        } catch {
+            result = {
+                available: false,
+                reason: "Gondolin sandbox availability check failed.",
+            };
+        }
+
+        if (
+            this.#peerSandboxProvisioner?.token === entry.token &&
+            this.#peerSandboxCheckSeq === seq &&
+            this.#workspaceProviders.has("gondolin")
+        ) {
+            this.#peerSandboxAvailable = result.available;
+        } else if (this.#peerSandboxProvisioner?.token !== entry.token) {
+            return {
+                available: false,
+                reason: "Gondolin sandbox provider changed during availability check.",
+            };
+        }
+
+        return result;
+    }
+
+    /**
+     * Verify whether a session's workspace URI is an exact B-server-issued own-link Gondolin
+     * sandbox binding backed by the live registered provisioner. Returns the owning `linkId` ONLY
+     * when every invariant holds; otherwise returns `undefined` (fail closed).
+     */
+    verifyPeerSandboxSessionBinding(
+        sessionId: number,
+        meta: Pick<SessionMeta, "peerOrigin" | "peerSandbox" | "cwd"> | undefined,
+        options: {
+            readonly metaCwd?: string;
+            readonly agentCwd?: string;
+            readonly allowProvisioning?: boolean;
+        } = {},
+    ): string | undefined {
+        if (meta?.peerOrigin === undefined || meta.peerSandbox === undefined) {
+            return undefined;
+        }
+
+        const provisioner = this.peerSandboxProvisioner();
+
+        if (provisioner === undefined) {
+            return undefined;
+        }
+
+        const metaCwd = (options.metaCwd ?? meta.cwd ?? "").trim();
+        const cid = sessionId as unknown as ConversationId;
+        const agentCwd = (options.agentCwd ?? this.#agents.get(cid)?.cwd ?? "").trim();
+
+        if (!isPeerOwnedSandboxCwd(metaCwd, meta.peerOrigin, meta.peerSandbox)) {
+            return undefined;
+        }
+
+        if (agentCwd !== "" && agentCwd !== metaCwd) {
+            return undefined;
+        }
+
+        const verified = provisioner.verifyBinding({
+            sandboxId: meta.peerSandbox.sandboxId,
+            cwd: metaCwd,
+            linkId: meta.peerOrigin.linkId,
+            operationKey: meta.peerSandbox.operationKey,
+            ...(options.allowProvisioning === true ? {} : { sessionId }),
+        });
+
+        if (verified === null) {
+            return undefined;
+        }
+
+        if (options.allowProvisioning !== true && verified.state !== "bound") {
+            return undefined;
+        }
+
+        return verified.linkId;
+    }
+
+    /**
+     * Reconcile orphan peer-managed Gondolin sandboxes on startup/recovery, preserving only
+     * sandboxes attached to live non-deleted sessions whose incoming link is still active.
+     */
+    async reconcileOrphanPeerSandboxes(): Promise<{
+        readonly cleaned: number;
+        readonly retained: number;
+        readonly failed: number;
+    }> {
+        const provisioner = this.peerSandboxProvisioner();
+
+        if (provisioner === undefined) {
+            return { cleaned: 0, retained: 0, failed: 0 };
+        }
+
+        const service = this.peerService();
+        const sessionsSnap = await this.harness.snapshot(SessionsDoc, context);
+        const deletedSnap = await this.harness.snapshot(DeletedDoc, context);
+        const sessions = sessionsSnap?.items ?? {};
+        const deleted = deletedSnap?.items ?? {};
+
+        // First bind any crashed-after-Commit-1 session whose metadata already carries peerSandbox.
+        for (const [sidStr, meta] of Object.entries(sessions)) {
+            if (Object.hasOwn(deleted, sidStr)) {
+                continue;
+            }
+
+            if (meta.peerOrigin === undefined || meta.peerSandbox === undefined) {
+                continue;
+            }
+
+            if (service?.getIncomingLink(meta.peerOrigin.linkId) === undefined) {
+                continue;
+            }
+
+            const sessionId = Number(sidStr);
+
+            if (!Number.isSafeInteger(sessionId) || sessionId < 1) {
+                continue;
+            }
+
+            const existing = provisioner.verifyBinding({
+                sandboxId: meta.peerSandbox.sandboxId,
+                cwd: meta.cwd,
+                linkId: meta.peerOrigin.linkId,
+                operationKey: meta.peerSandbox.operationKey,
+            });
+
+            if (existing !== null && existing.state === "provisioning") {
+                try {
+                    provisioner.bindSession({
+                        sandboxId: meta.peerSandbox.sandboxId,
+                        linkId: meta.peerOrigin.linkId,
+                        operationKey: meta.peerSandbox.operationKey,
+                        sessionId,
+                    });
+                } catch {
+                    // Fail closed: leave for orphan cleanup if mismatched.
+                }
+            }
+        }
+
+        return provisioner.reconcileOrphans((binding) => {
+            if (binding.state !== "bound" || binding.sessionId === undefined) {
+                return false;
+            }
+
+            const sidKey = String(binding.sessionId);
+
+            if (Object.hasOwn(deleted, sidKey) || !Object.hasOwn(sessions, sidKey)) {
+                return false;
+            }
+
+            const meta = sessions[sidKey]!;
+
+            if (service?.getIncomingLink(binding.linkId) === undefined) {
+                return false;
+            }
+
+            return (
+                meta.peerOrigin?.linkId === binding.linkId &&
+                meta.peerSandbox?.sandboxId === binding.sandboxId &&
+                meta.peerSandbox?.operationKey === binding.operationKey &&
+                meta.cwd === binding.cwd
+            );
+        });
+    }
+
+    /**
+     * Build B's last authoritative pre-removal fence classification from pre-removal `SessionMeta`
+     * and live `AgentDoc` cwd (never a stale event cache). Returns `undefined` if no authoritative
+     * classification remains so removal notices fail closed.
+     */
+    #peerRemovedSessionSubject(
+        id: ConversationId,
+        preRemovalMeta: SessionMeta | undefined,
+    ): PeerSessionSubject | undefined {
+        if (preRemovalMeta === undefined) {
+            return undefined;
+        }
+
+        const metaCwd = typeof preRemovalMeta.cwd === "string" ? preRemovalMeta.cwd.trim() : "";
+        const agentCwd = this.#agents.get(id)?.cwd?.trim() ?? "";
+
+        if (metaCwd === "" && agentCwd === "") {
+            return undefined;
+        }
+
+        const peerSandboxLinkId = this.verifyPeerSandboxSessionBinding(Number(id), preRemovalMeta, {
+            metaCwd,
+            agentCwd,
+        });
+
+        return Object.freeze({
+            sessionId: Number(id),
+            exists: true,
+            removed: false,
+            isSubagentOrInternal: this.#parents.has(id),
+            isPip: preRemovalMeta.pip !== undefined,
+            isWorkspace: this.#isWorkspaceCwd(metaCwd) || this.#isWorkspaceCwd(agentCwd),
+            peerOrigin: preRemovalMeta.peerOrigin,
+            ...(peerSandboxLinkId === undefined ? {} : { peerSandboxLinkId }),
+        });
+    }
+
+    /** Build the fence subject describing one conversation on B for `evaluatePeerSessionAccess`. */
+    peerSessionSubject(id: ConversationId): PeerSessionSubject {
+        const key = String(id);
+        const root = this.rootOf(id);
+        const meta = this.#sessions[key];
+        const removed = this.#removed.has(key) || this.#removed.has(String(root));
+        const isSubagentOrInternal =
+            this.#parents.has(id) || (meta === undefined && this.#agents.has(id));
+        const peerSandboxLinkId =
+            !removed && !isSubagentOrInternal && meta?.pip === undefined
+                ? this.verifyPeerSandboxSessionBinding(Number(id), meta)
+                : undefined;
+
+        return Object.freeze({
+            sessionId: Number(id),
+            exists: meta !== undefined || removed || isSubagentOrInternal,
+            removed,
+            isSubagentOrInternal,
+            isPip: meta?.pip !== undefined,
+            isWorkspace: this.#isWorkspaceSession(id, meta),
+            peerOrigin: meta?.peerOrigin,
+            ...(peerSandboxLinkId === undefined ? {} : { peerSandboxLinkId }),
+        });
+    }
+
+    /** Verify B's managed `worktrees/` destination confinement and private permissions (`0700`). */
+    peerWorktreeDestinationSafety(): WorktreeDestinationSafety {
+        return checkWorktreeDestinationSafety(this.managedStorage);
+    }
+
+    /**
+     * Advertised capabilities for `GET /peer/v1/descriptor`.
+     * Keeps `peer.worktree.v1` OFF whenever B's managed worktree destination safety cannot be guaranteed,
+     * and dynamically adds `peer.sandbox.only.v1` ONLY when Gondolin peer sandboxes are active and verified.
+     */
+    peerAdvertisedCapabilities(): readonly string[] {
+        const worktreeSafe = this.peerWorktreeDestinationSafety().safe;
+        const sandboxAvailable = this.peerSandboxAvailable();
+
+        if (worktreeSafe && !sandboxAvailable) {
+            return DEFAULT_LOCAL_PEER_CAPABILITIES;
+        }
+
+        const caps = worktreeSafe
+            ? [...DEFAULT_LOCAL_PEER_CAPABILITIES]
+            : DEFAULT_LOCAL_PEER_CAPABILITIES.filter((cap) => cap !== PEER_CAPABILITY_WORKTREE_V1);
+
+        if (sandboxAvailable) {
+            caps.push(PEER_CAPABILITY_SANDBOX_ONLY_V1);
+            caps.sort();
+        }
+
+        return Object.freeze(caps);
+    }
+
+    /** Verify that a B-managed peer worktree folder stays pinned inside `ManagedStorage`'s `worktrees/` root. */
+    verifyPeerWorktreeFolder(worktree: Pick<Worktree, "path">): string {
+        const safety = this.peerWorktreeDestinationSafety();
+
+        if (!safety.safe) {
+            throw new PeerProtocolError(
+                "STORAGE_DAMAGED",
+                503,
+                "Worktree destination safety cannot be guaranteed on this server.",
+            );
+        }
+
+        const name = basename(worktree.path);
+
+        if (
+            !name ||
+            name === "." ||
+            name === ".." ||
+            (worktree.path !== join(this.dataDir, "worktrees", name) &&
+                worktree.path !== join(safety.root, name))
+        ) {
+            throw new PeerProtocolError(
+                "FOLDER_FORBIDDEN",
+                403,
+                "Worktree path is outside the managed worktrees directory.",
+            );
+        }
+
+        let verified: string | undefined;
+
+        try {
+            verified = this.managedStorage.folder("worktrees", name);
+        } catch {
+            throw new PeerProtocolError(
+                "STORAGE_DAMAGED",
+                503,
+                "Managed worktree directory identity could not be verified.",
+            );
+        }
+
+        if (verified === undefined) {
+            throw new PeerProtocolError(
+                "FOLDER_FORBIDDEN",
+                403,
+                "Managed worktree directory is missing.",
+            );
+        }
+
+        return verified;
+    }
+
+    /** Explicit owner-configured startup local folder bindings for peer `start` scope (default-deny: empty). */
+    peerFolderBindings(): ReadonlyMap<string, string> {
+        this.#peerFolderBindingsCache ??= validatePeerFolderBindings(this.#rawPeerFolderBindings, {
+            isWorkspaceUri: (path) => this.workspaceScheme(path) !== undefined,
+            checkLocalDirectory: (path) => this.workspace.checkDirectory(path),
+        });
+
+        return this.#peerFolderBindingsCache;
+    }
+
+    /**
+     * Resolve effective local folder bindings for one incoming peer principal:
+     * - If the link carries persisted B-pinned `folderBindings`, use ONLY those (intersected with
+     *   its ceiling labels) so later server-wide config edits can NEVER silently remap or widen it.
+     * - Older links without per-link `folderBindings` safely fall back ONLY to explicit startup
+     *   `OpenOptions.peerFolderBindings` (never to dynamically added `config.peerFolderBindings`).
+     */
+    peerFolderBindingsFor(
+        principal: Pick<PeerPrincipal, "ceiling" | "folderBindings">,
+    ): ReadonlyMap<string, string> {
+        if (principal.ceiling.sandboxOnly === true) {
+            return new Map();
+        }
+
+        if (principal.folderBindings !== undefined) {
+            const allowed = new Set(principal.ceiling.folders);
+            const map = new Map<string, string>();
+
+            for (const [label, canonicalPath] of Object.entries(principal.folderBindings)) {
+                if (allowed.has(label)) {
+                    map.set(label, canonicalPath);
+                }
+            }
+
+            return map;
+        }
+
+        return this.peerFolderBindings();
+    }
+
+    /** Persisted opt-in B-owner canonical folder bindings configured for future peer grants. */
+    configuredPeerFolderBindings(): ReadonlyMap<string, string> | undefined {
+        const raw = this.config.peerFolderBindings;
+
+        if (raw === undefined) {
+            return undefined;
+        }
+
+        const out = new Map<string, string>();
+
+        for (const [label, canonicalPath] of Object.entries(raw)) {
+            out.set(label, canonicalPath);
+        }
+
+        return out;
+    }
+
+    /**
+     * Persist opt-in B-owner canonical local folder bindings (`label -> realpath`) for future peer
+     * offers and confirmations. Never remaps or widens already-confirmed incoming links.
+     */
+    setPeerFolderBindings(
+        bindings: Readonly<Record<string, string>>,
+    ): Readonly<Record<string, string>> {
+        const validated = validatePeerFolderBindings(bindings, {
+            isWorkspaceUri: (path) => this.workspaceScheme(path) !== undefined,
+            checkLocalDirectory: (path) => this.workspace.checkDirectory(path),
+        });
+        const sorted: Record<string, string> = {};
+
+        for (const label of [...validated.keys()].sort()) {
+            sorted[label] = validated.get(label)!;
+        }
+
+        this.config.peerFolderBindings = Object.keys(sorted).length === 0 ? undefined : sorted;
+
+        return Object.freeze(sorted);
+    }
+
+    /** Explicitly enable Peers (owner-only): verifies/initializes storage BEFORE persisting enabled. */
+    enablePeers(): PeerPublicIdentity {
+        const service = this.#ensurePeerService();
+        const identity = service.enable();
+
+        try {
+            this.config.peersEnabled = true;
+        } catch (error) {
+            service.dispose();
+
+            throw error;
+        }
+
+        this.#peerEvents?.dispose();
+        this.#peerEvents = new PeerEventFeed(this);
+        this.#peerApprovals?.dispose();
+        this.#peerApprovals = new PeerApprovalsBridge(this);
+        this.#peerRunOutcomes?.dispose();
+        this.#peerRunOutcomes = new PeerRunOutcomesJournal(this, this.#peerRunOutcomesOptions);
+        this.#startPeerReports(service);
+
+        if (this.harness !== undefined) {
+            void this.#peerRunOutcomes.loadAndRecover().catch(() => {});
+        }
+
+        this.#peersStartupError = undefined;
+        this.#peerExternalServeDiscovery.invalidate();
+        this.#pinPeerFolderBindingsIfPossible();
+
+        if (this.#peerDirectListener.hasPersistedState(identity.id)) {
+            void this.ensurePeerDirectEndpoint().catch((error) => {
+                if (!this.isClosingError(error)) {
+                    this.#log(`Direct peer listener failed to restart: ${describe(error)}`);
+                }
+            });
+        }
+
+        void this.#refreshClients((user) => user.role === "owner");
+        this.refreshPeerWorkerViews(true);
+
+        return identity;
+    }
+
+    /**
+     * Live B-side owner narrowing for an incoming link: persists the narrowed ceiling, aborts open
+     * requests/polls for the link, prunes ONLY newly-invalid queued items in `PeerQueueDoc` (keeping
+     * still-valid items of this link, other links, and local work intact), and promptly retires or
+     * repairs eligible pending mutations for the link.
+     */
+    async narrowIncomingPeerLink(
+        linkId: string,
+        nextCeiling: unknown,
+    ): Promise<StoredIncomingLink> {
+        const { link } = await this.narrowIncomingPeerLinkDetailed(linkId, nextCeiling);
+
+        return link;
+    }
+
+    /**
+     * Same as `narrowIncomingPeerLink`, also reporting whether async post-narrow cleanup succeeded
+     * (persisted narrowing is never undone if async cleanup partially fails).
+     */
+    async narrowIncomingPeerLinkDetailed(
+        linkId: string,
+        nextCeiling: unknown,
+        options: { readonly signal?: AbortSignal } = {},
+    ): Promise<{
+        readonly link: StoredIncomingLink;
+        readonly cleanupComplete: boolean;
+        readonly cleanupFailures: readonly ("queue_prune" | "pending_recovery")[];
+    }> {
+        if (options.signal?.aborted) {
+            throw new PeerProtocolError(
+                "TRANSPORT_ABORTED",
+                503,
+                "Peer link narrowing was cancelled.",
+            );
+        }
+
+        const service = this.peerService();
+
+        if (service === undefined) {
+            throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+        }
+
+        const existingLink = service.listIncomingLinks().find((link) => link.linkId === linkId);
+        const requestsSandboxOnly =
+            nextCeiling !== null &&
+            typeof nextCeiling === "object" &&
+            !Array.isArray(nextCeiling) &&
+            (nextCeiling as { sandboxOnly?: unknown }).sandboxOnly === true;
+
+        if (
+            existingLink !== undefined &&
+            existingLink.ceiling.sandboxOnly !== true &&
+            requestsSandboxOnly
+        ) {
+            const availability = await this.refreshPeerSandboxAvailability();
+
+            if (options.signal?.aborted) {
+                throw new PeerProtocolError(
+                    "TRANSPORT_ABORTED",
+                    503,
+                    "Peer link narrowing was cancelled.",
+                );
+            }
+
+            if (!availability.available) {
+                throw new PeerProtocolError(
+                    "SANDBOX_UNAVAILABLE",
+                    503,
+                    availability.reason ?? "Gondolin sandboxes are unavailable on this server.",
+                );
+            }
+        }
+
+        if (options.signal?.aborted) {
+            throw new PeerProtocolError(
+                "TRANSPORT_ABORTED",
+                503,
+                "Peer link narrowing was cancelled.",
+            );
+        }
+
+        let updated: StoredIncomingLink;
+
+        this.#explicitPeerLifecycleLinks.add(linkId);
+
+        try {
+            updated = service.narrowIncomingLink(linkId, nextCeiling);
+        } finally {
+            this.#explicitPeerLifecycleLinks.delete(linkId);
+        }
+
+        this.#peerEvents?.abortLinkPollers(updated.linkId);
+        this.#peerApprovals?.invalidateLink(updated.linkId);
+        this.#peerRunOutcomes?.abortLinkPollers(updated.linkId);
+
+        const cleanupFailures: ("queue_prune" | "pending_recovery")[] = [];
+
+        if (this.#closing !== undefined || this.#closingStarted || this.harness === undefined) {
+            cleanupFailures.push("queue_prune", "pending_recovery");
+        } else {
+            await this.#trackPeerLifecycleOp(async () => {
+                try {
+                    await pruneInvalidPeerQueues(this, { linkId: updated.linkId });
+                } catch (error) {
+                    cleanupFailures.push("queue_prune");
+
+                    if (!this.isClosingError(error)) {
+                        this.#log(
+                            `Peer queue prune failed after narrowing ${updated.linkId}: ${describe(error)}`,
+                        );
+                    }
+                }
+
+                const recovered = await this.#recoverPendingPeerMutationsIfAny(updated.linkId, {
+                    waitForTask: false,
+                });
+
+                if (!recovered) {
+                    cleanupFailures.push("pending_recovery");
+                }
+            });
+        }
+
+        return {
+            link: updated,
+            cleanupComplete: cleanupFailures.length === 0,
+            cleanupFailures,
+        };
+    }
+
+    /**
+     * Receiver-owner-only update for an incoming link's numeric limits (`maxSpendUsd`,
+     * `maxRunningSessions`, `maxStartsPerHour`, `maxMessagesPerHour`). Never widens scopes, reach,
+     * folders, models, or opt-in modes. Runs post-tightening queue/mutation cleanup when any limit
+     * was lowered or added.
+     */
+    async updateIncomingPeerLinkLimits(
+        linkId: string,
+        limits: unknown,
+        options: { readonly signal?: AbortSignal } = {},
+    ): Promise<{
+        readonly link: StoredIncomingLink;
+        readonly cleanupComplete: boolean;
+        readonly cleanupFailures: readonly ("queue_prune" | "pending_recovery")[];
+    }> {
+        if (options.signal?.aborted) {
+            throw new PeerProtocolError(
+                "TRANSPORT_ABORTED",
+                503,
+                "Peer link limit update was cancelled.",
+            );
+        }
+
+        const service = this.peerService();
+
+        if (service === undefined) {
+            throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+        }
+
+        const existingLink = service.listIncomingLinks().find((link) => link.linkId === linkId);
+        let updated: StoredIncomingLink;
+
+        this.#explicitPeerLifecycleLinks.add(linkId);
+
+        try {
+            updated = service.updateIncomingLinkLimits(linkId, limits);
+        } finally {
+            this.#explicitPeerLifecycleLinks.delete(linkId);
+        }
+
+        const tightened =
+            existingLink !== undefined &&
+            arePeerLimitsTightened(existingLink.ceiling, updated.ceiling);
+
+        if (!tightened) {
+            return {
+                link: updated,
+                cleanupComplete: true,
+                cleanupFailures: [],
+            };
+        }
+
+        this.#peerEvents?.abortLinkPollers(updated.linkId);
+        this.#peerApprovals?.invalidateLink(updated.linkId);
+        this.#peerRunOutcomes?.abortLinkPollers(updated.linkId);
+
+        const cleanupFailures: ("queue_prune" | "pending_recovery")[] = [];
+
+        if (this.#closing !== undefined || this.#closingStarted || this.harness === undefined) {
+            cleanupFailures.push("queue_prune", "pending_recovery");
+        } else {
+            await this.#trackPeerLifecycleOp(async () => {
+                try {
+                    await pruneInvalidPeerQueues(this, { linkId: updated.linkId });
+                } catch (error) {
+                    cleanupFailures.push("queue_prune");
+
+                    if (!this.isClosingError(error)) {
+                        this.#log(
+                            `Peer queue prune failed after updating limits for ${updated.linkId}: ${describe(error)}`,
+                        );
+                    }
+                }
+
+                const recovered = await this.#recoverPendingPeerMutationsIfAny(updated.linkId, {
+                    waitForTask: false,
+                });
+
+                if (!recovered) {
+                    cleanupFailures.push("pending_recovery");
+                }
+            });
+        }
+
+        return {
+            link: updated,
+            cleanupComplete: cleanupFailures.length === 0,
+            cleanupFailures,
+        };
+    }
+
+    /**
+     * Live B-side incoming-link revocation (rule 50): immediately revokes the key, aborts open
+     * requests/polls for the link, prunes ONLY this link's queued items from `PeerQueueDoc`,
+     * promptly retires/repairs pending mutations for the link, and optionally stops currently active
+     * captured runs of THIS link's `peerOrigin` sessions (`stopPeerOriginRuns`, default `true`)
+     * without ever aborting unrelated ordinary/local runs, other-link runs, or replacement tasks.
+     *
+     * Immediate durable authorization revocation is never undone if async cleanup partially fails;
+     * `cleanupComplete`, `cleanupFailures`, and `failedRunStops` explicitly report partial cleanup.
+     */
+    async revokeIncomingPeerLink(
+        linkId: string,
+        options: { readonly stopPeerOriginRuns?: boolean } = {},
+    ): Promise<{
+        readonly revoked: boolean;
+        readonly stopPeerOriginRuns: boolean;
+        readonly stoppedRuns: number;
+        readonly cleanupComplete: boolean;
+        readonly cleanupFailures: readonly ("queue_prune" | "pending_recovery" | "stop_runs")[];
+        readonly failedRunStops: number;
+    }> {
+        const service = this.peerService();
+
+        if (service === undefined) {
+            throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
+        }
+
+        const stopPeerOriginRuns = options.stopPeerOriginRuns ?? true;
+        let revoked: boolean;
+
+        this.#explicitPeerLifecycleLinks.add(linkId);
+
+        try {
+            revoked = service.revokeIncomingLink(linkId);
+        } finally {
+            this.#explicitPeerLifecycleLinks.delete(linkId);
+        }
+
+        if (!revoked) {
+            return {
+                revoked: false,
+                stopPeerOriginRuns,
+                stoppedRuns: 0,
+                cleanupComplete: true,
+                cleanupFailures: [],
+                failedRunStops: 0,
+            };
+        }
+
+        // Capture ONLY currently busy runs of THIS link's `peerOrigin` sessions synchronously right
+        // after revocation so no unrelated ordinary/local, other-link, or replacement task is targeted.
+        const expectedPrincipal = peerPrincipalId(linkId);
+        const peerOriginTargets: { readonly id: ConversationId; readonly taskId: TaskId }[] = [];
+
+        if (stopPeerOriginRuns) {
+            for (const [id, taskId] of this.#busy) {
+                const origin = this.peerOriginOf(id);
+
+                if (origin?.linkId === linkId && origin.principalId === expectedPrincipal) {
+                    peerOriginTargets.push({ id, taskId });
+                }
+            }
+        }
+
+        this.#peerEvents?.abortLinkPollers(linkId);
+        this.#peerApprovals?.invalidateLink(linkId);
+        this.#peerRunOutcomes?.abortLinkPollers(linkId);
+
+        let stoppedRuns = 0;
+        let failedRunStops = 0;
+        const cleanupFailures: ("queue_prune" | "pending_recovery" | "stop_runs")[] = [];
+
+        if (this.#closing !== undefined || this.#closingStarted || this.harness === undefined) {
+            cleanupFailures.push("queue_prune", "pending_recovery");
+
+            if (peerOriginTargets.length > 0) {
+                failedRunStops = peerOriginTargets.length;
+                cleanupFailures.push("stop_runs");
+            }
+        } else {
+            await this.#trackPeerLifecycleOp(async () => {
+                try {
+                    await pruneInvalidPeerQueues(this, { linkId });
+                } catch (error) {
+                    cleanupFailures.push("queue_prune");
+
+                    if (!this.isClosingError(error)) {
+                        this.#log(
+                            `Peer queue prune failed after revoking ${linkId}: ${describe(error)}`,
+                        );
+                    }
+                }
+
+                const recovered = await this.#recoverPendingPeerMutationsIfAny(linkId, {
+                    waitForTask: false,
+                });
+
+                await this.#peerRunOutcomes?.retireLink(linkId);
+
+                if (!recovered) {
+                    cleanupFailures.push("pending_recovery");
+                }
+
+                for (const target of peerOriginTargets) {
+                    await this.noteStop(
+                        target.id,
+                        {
+                            by: "access",
+                            note: "Stopped because the originating peer link was revoked.",
+                        },
+                        target.taskId,
+                    ).catch(() => {});
+
+                    try {
+                        await this.harness.abortTask(target.taskId, context);
+
+                        const after = await this.harness.getTask(target.taskId, context);
+
+                        if (
+                            after?.abortRequested === true ||
+                            (after?.state.status === "terminal" &&
+                                after.state.outcome.status === "aborted")
+                        ) {
+                            stoppedRuns += 1;
+                        }
+                    } catch (error) {
+                        failedRunStops += 1;
+
+                        if (!this.isClosingError(error)) {
+                            this.#log(
+                                `could not stop peer-origin task ${String(target.taskId)} in ${String(target.id)}: ${describe(error)}`,
+                            );
+                        }
+                    } finally {
+                        void this.promoteSurvivingInbox(target.id, target.taskId);
+                    }
+                }
+
+                if (failedRunStops > 0) {
+                    cleanupFailures.push("stop_runs");
+                }
+
+                const sandboxProvisioner = this.peerSandboxProvisioner();
+
+                if (sandboxProvisioner !== undefined) {
+                    await sandboxProvisioner.cleanupLink(linkId, "link_revoked").catch((error) => {
+                        if (!this.isClosingError(error)) {
+                            this.#log(
+                                `Peer sandbox cleanup failed after revoking ${linkId}: ${describe(error)}`,
+                            );
+                        }
+                    });
+                }
+            });
+        }
+
+        return {
+            revoked: true,
+            stopPeerOriginRuns,
+            stoppedRuns,
+            cleanupComplete: cleanupFailures.length === 0,
+            cleanupFailures,
+            failedRunStops,
+        };
+    }
+
+    /**
+     * Expire overdue idle links immediately and enforce B-side cleanup (abort open polls, prune
+     * invalid queued items, and retire/repair eligible pending mutations) for every expired incoming link.
+     */
+    async pruneExpiredPeerLinks(): Promise<{
+        readonly incoming: readonly StoredIncomingLink[];
+        readonly outgoing: readonly StoredOutgoingLink[];
+    }> {
+        const service = this.peerService();
+
+        if (service === undefined || service.storageFaulted) {
+            return { incoming: [], outgoing: [] };
+        }
+
+        let expired: {
+            readonly incoming: readonly StoredIncomingLink[];
+            readonly outgoing: readonly StoredOutgoingLink[];
+        };
+
+        this.#inExplicitPeerExpiry = true;
+
+        try {
+            expired = service.pruneExpiredLinks();
+        } finally {
+            this.#inExplicitPeerExpiry = false;
+        }
+
+        if (expired.incoming.length > 0) {
+            for (const link of expired.incoming) {
+                this.#peerEvents?.abortLinkPollers(link.linkId);
+                this.#peerApprovals?.invalidateLink(link.linkId);
+                this.#peerRunOutcomes?.abortLinkPollers(link.linkId);
+            }
+
+            await this.#trackPeerLifecycleOp(async () => {
+                for (const link of expired.incoming) {
+                    await pruneInvalidPeerQueues(this, { linkId: link.linkId });
+                    await this.#recoverPendingPeerMutationsIfAny(link.linkId, {
+                        waitForTask: false,
+                    });
+                    await this.#peerRunOutcomes?.retireLink(link.linkId);
+                    await this.peerSandboxProvisioner()
+                        ?.cleanupLink(link.linkId, "link_expired")
+                        .catch(() => {});
+                }
+            });
+        }
+
+        return expired;
+    }
+
+    /** Immediately disable Peers (owner-only): persists off, aborts live link work, wipes volatile state. */
+    disablePeers(): void {
+        try {
+            this.config.peersEnabled = false;
+        } finally {
+            this.#peersStartupError = undefined;
+            this.#peerEvents?.dispose();
+            this.#peerEvents = undefined;
+            this.#peerApprovals?.dispose();
+            this.#peerApprovals = undefined;
+            this.#peerRunOutcomes?.dispose();
+            this.#peerRunOutcomes = undefined;
+            this.#disposePeerReports();
+            this.#peerClient?.clearCaches();
+            this.#peerExternalServeDiscovery.invalidate();
+            this.#stopPeerDirectListener();
+            this.peerAgentRead.clear();
+            this.#peers?.disable();
+            void this.#refreshClients((user) => user.role === "owner");
+            this.refreshPeerWorkerViews(true);
+        }
+    }
+
+    /** Read recent peer audit entries without creating any files when Peers is off. */
+    readPeerAudit(limit?: number): readonly PeerAuditRecord[] {
+        if (this.#peers !== undefined) {
+            return this.#peers.readAudit(limit);
+        }
+
+        return new PeerAuditLog({
+            dataDir: this.dataDir,
+            clock: { now: () => this.now() },
+            hiddenValues: this.hidden,
+        }).readRecent(limit);
+    }
+
+    #trackPeerLifecycleOp(run: () => Promise<void>): Promise<void> {
+        if (this.#closing !== undefined || this.#closingStarted || this.harness === undefined) {
+            return Promise.resolve();
+        }
+
+        const op = (async () => {
+            try {
+                await run();
+            } catch (error) {
+                if (!this.isClosingError(error)) {
+                    this.#log(`Peer lifecycle enforcement failed: ${describe(error)}`);
+                }
+            }
+        })();
+
+        this.#peerLifecycleOps.add(op);
+        void op.finally(() => {
+            this.#peerLifecycleOps.delete(op);
+        });
+
+        return op;
+    }
+
+    async #recoverPendingPeerMutationsIfAny(
+        linkId?: string,
+        options: {
+            readonly waitForTask?: boolean;
+            readonly repairOrExpireOnly?: boolean;
+        } = {},
+    ): Promise<boolean> {
+        if (this.#closing !== undefined || this.#closingStarted || this.harness === undefined) {
+            return false;
+        }
+
+        try {
+            const snapshot = await this.harness.snapshot(PeerAdmissionDoc, context);
+
+            if (snapshot === undefined) {
+                return true;
+            }
+
+            let hasPending =
+                snapshot.stagedWorktrees !== undefined &&
+                Object.values(snapshot.stagedWorktrees).some(
+                    (entry) => linkId === undefined || entry.linkId === linkId,
+                );
+
+            for (const [entryLinkId, state] of Object.entries(snapshot.links)) {
+                if (hasPending) {
+                    break;
+                }
+
+                if (linkId !== undefined && entryLinkId !== linkId) {
+                    continue;
+                }
+
+                if (
+                    Object.values(state.receipts).some((receipt) => receipt.status === "pending") ||
+                    Object.values(state.stopReceipts).some(
+                        (receipt) => receipt.status === "pending",
+                    )
+                ) {
+                    hasPending = true;
+                    break;
+                }
+            }
+
+            if (!hasPending) {
+                return true;
+            }
+
+            await this.peerMutations.recoverPendingMutations(linkId, options);
+
+            return true;
+        } catch (error) {
+            if (!this.isClosingError(error)) {
+                this.#log(`Pending peer mutations could not be reconciled: ${describe(error)}`);
+            }
+
+            return false;
+        }
+    }
+
+    #stopPeerDirectListener(): void {
+        const op = this.#peerDirectListener.stop().catch((error) => {
+            if (!this.isClosingError(error)) {
+                this.#log(`Direct peer listener stop failed: ${describe(error)}`);
+            }
+        });
+
+        this.#peerLifecycleOps.add(op);
+        void op.finally(() => {
+            this.#peerLifecycleOps.delete(op);
+        });
+    }
+
+    #onPeerLifecycleEvent(event: PeerLifecycleEvent): void {
+        if (event.kind === "service.disabled" || event.kind === "service.faulted") {
+            this.#stopPeerDirectListener();
+        }
+
+        if (this.#closing !== undefined || this.#closingStarted || this.harness === undefined) {
+            return;
+        }
+
+        if (event.kind === "service.enabled") {
+            return;
+        }
+
+        if (event.kind === "service.disabled") {
+            this.#peerExternalServeDiscovery.invalidate();
+            this.#peerEvents?.dispose();
+            this.#peerEvents = undefined;
+            this.#peerApprovals?.dispose();
+            this.#peerApprovals = undefined;
+            this.#peerRunOutcomes?.dispose();
+            this.#peerRunOutcomes = undefined;
+            this.#peerReportSender?.handleLifecycleEvent(event);
+            this.#disposePeerReports();
+            this.refreshPeerWorkerViews(true);
+            void this.#trackPeerLifecycleOp(async () => {
+                if (this.peersEnabled || this.#peers?.generation !== event.generation) {
+                    return;
+                }
+
+                await pruneInvalidPeerQueues(this);
+
+                if (this.peersEnabled || this.#peers?.generation !== event.generation) {
+                    return;
+                }
+
+                await this.#recoverPendingPeerMutationsIfAny(undefined, {
+                    waitForTask: false,
+                    repairOrExpireOnly: true,
+                });
+            });
+
+            return;
+        }
+
+        if (event.kind === "service.faulted") {
+            this.#peerExternalServeDiscovery.invalidate();
+            this.#peerEvents?.abortAllPollers();
+            this.#peerApprovals?.dispose();
+            this.#peerApprovals = undefined;
+            this.#peerRunOutcomes?.abortAllPollers();
+            this.#peerReportSender?.handleLifecycleEvent(event);
+            this.#disposePeerReports();
+            this.refreshPeerWorkerViews(true);
+            void this.#trackPeerLifecycleOp(async () => {
+                if (
+                    this.#peers?.generation !== event.generation ||
+                    this.#peers.storageFaulted !== true
+                ) {
+                    return;
+                }
+
+                await pruneInvalidPeerQueues(this);
+
+                if (
+                    this.#peers?.generation !== event.generation ||
+                    this.#peers.storageFaulted !== true
+                ) {
+                    return;
+                }
+
+                await this.#recoverPendingPeerMutationsIfAny(undefined, {
+                    waitForTask: false,
+                    repairOrExpireOnly: true,
+                });
+            });
+
+            return;
+        }
+
+        if (event.kind === "link.limits_updated") {
+            if (!event.tightened) {
+                return;
+            }
+
+            this.#peerEvents?.abortLinkPollers(event.linkId);
+            this.#peerApprovals?.invalidateLink(event.linkId);
+            this.#peerRunOutcomes?.abortLinkPollers(event.linkId);
+
+            if (!this.#explicitPeerLifecycleLinks.has(event.linkId)) {
+                void this.#trackPeerLifecycleOp(async () => {
+                    if (this.#peers?.generation !== event.generation) {
+                        return;
+                    }
+
+                    await pruneInvalidPeerQueues(this, { linkId: event.linkId });
+                });
+            }
+
+            return;
+        }
+
+        if (event.kind === "link.narrowed" || event.kind === "link.revoked") {
+            this.#peerEvents?.abortLinkPollers(event.linkId);
+            this.#peerApprovals?.invalidateLink(event.linkId);
+            this.#peerRunOutcomes?.abortLinkPollers(event.linkId);
+            this.#peerReportSender?.handleLifecycleEvent(event);
+
+            if (!this.#explicitPeerLifecycleLinks.has(event.linkId)) {
+                void this.#trackPeerLifecycleOp(async () => {
+                    if (this.#peers?.generation !== event.generation) {
+                        return;
+                    }
+
+                    await pruneInvalidPeerQueues(this, { linkId: event.linkId });
+
+                    if (event.kind === "link.revoked") {
+                        await this.#peerRunOutcomes?.retireLink(event.linkId);
+                    }
+                });
+            }
+
+            return;
+        }
+
+        if (event.kind === "link.expired") {
+            this.#peerEvents?.abortLinkPollers(event.linkId);
+            this.#peerApprovals?.invalidateLink(event.linkId);
+            this.#peerRunOutcomes?.abortLinkPollers(event.linkId);
+            this.#peerReportSender?.handleLifecycleEvent(event);
+
+            if (!this.#inExplicitPeerExpiry) {
+                void this.#trackPeerLifecycleOp(async () => {
+                    if (this.#peers?.generation !== event.generation) {
+                        return;
+                    }
+
+                    await pruneInvalidPeerQueues(this, { linkId: event.linkId });
+                    await this.#peerRunOutcomes?.retireLink(event.linkId);
+
+                    if (event.triggeredByTimer && this.#peers?.generation === event.generation) {
+                        await this.#recoverPendingPeerMutationsIfAny(event.linkId, {
+                            waitForTask: false,
+                        });
+                    }
+                });
+            }
+
+            return;
+        }
+
+        if (event.kind === "outgoing.revoked" || event.kind === "outgoing.expired") {
+            this.#peerReportsInbox?.purgeLink(event.linkId);
+            this.refreshPeerWorkerViews();
+        }
+    }
+
+    #startPeerReports(service: PeerService): void {
+        this.#disposePeerReports();
+
+        const localPeerId = service.publicIdentity().id;
+
+        this.#peerReportsInbox = new PeerReportsInbox({
+            dataDir: this.dataDir,
+            localPeerId,
+            clock: { now: () => this.now() },
+        });
+        this.#peerReportSender = new PeerReportSender({
+            dataDir: this.dataDir,
+            service,
+            transport:
+                this.#peerTransport ??
+                createNodePeerTransport({
+                    allowLoopbackPeerPin: this.#peerAllowLoopbackPeerPin,
+                    clock: { now: () => this.now() },
+                }),
+            source: createAppReportSourceAdapter(this),
+            clock: { now: () => this.now() },
+            timers: this.#peerTimers,
+            ...this.#peerReportSenderOptions,
+        });
+    }
+
+    #disposePeerReports(): void {
+        this.#peerReportSender?.dispose();
+        this.#peerReportSender = undefined;
+        this.#peerReportsInbox?.dispose();
+        this.#peerReportsInbox = undefined;
+    }
+
+    #ensurePeerService(): PeerService {
+        if (this.#peers === undefined) {
+            let displayName = "Pi Pocket";
+
+            try {
+                displayName = validatePeerDisplayName(
+                    this.#peerDisplayName ?? hostname(),
+                    "Server display name",
+                );
+            } catch {
+                // Fall back to a safe one-line default if the OS hostname contains invalid chars.
+            }
+
+            this.#peers = new PeerService({
+                dataDir: this.dataDir,
+                displayName,
+                clock: { now: () => this.now() },
+                allowLoopbackPeerPin: this.#peerAllowLoopbackPeerPin,
+                ...(this.#peerTimers === undefined ? {} : { timers: this.#peerTimers }),
+                hiddenValues: this.hidden,
+                defaultModels: () => this.config.subagentModels,
+                validateFolderBindings: (bindings) =>
+                    validatePeerFolderBindings(bindings, {
+                        isWorkspaceUri: (path) => this.workspaceScheme(path) !== undefined,
+                        checkLocalDirectory: (path) => this.workspace.checkDirectory(path),
+                    }),
+                defaultFolderBindings: () => this.configuredPeerFolderBindings(),
+                fallbackStartupFolderBindings: () => this.peerFolderBindings(),
+                inspectWorktreeRepoRoot: (dir) => inspectEligibleLocalGitRepoRootSync(dir).eligible,
+                onLifecycleEvent: (event) => this.#onPeerLifecycleEvent(event),
+            });
+        }
+
+        return this.#peers;
+    }
+
     // ─── Shutdown ───────────────────────────────────────────────────────────
 
+    /** Whether `close()` has started tearing down this server. */
+    get isClosing(): boolean {
+        return this.#closingStarted;
+    }
+
     close(): Promise<void> {
+        this.#closingStarted = true;
+        this.#pendingPromotions.length = 0;
         this.#closing ??= (async () => {
+            // Snapshot registered providers before `loader.close()`, which may unregister them during module dispose.
+            const providersToShutdown = new Set<WorkspaceProvider>();
+
+            for (const registrations of this.#workspaceProviders.values()) {
+                for (const { provider } of registrations) {
+                    if (typeof provider.shutdown === "function") {
+                        providersToShutdown.add(provider);
+                    }
+                }
+            }
+
             clearTimeout(this.#sessionsTimer);
             clearTimeout(this.#usageTimer);
             clearTimeout(this.#pipTuneTimer);
             clearTimeout(this.#moveUpTimer);
+            clearTimeout(this.#planExpiryTimer);
             this.#pendingMoveUp.clear();
             clearInterval(this.#seenPruneTimer);
             this.#stopWebWatch?.();
@@ -4887,8 +9409,22 @@ export class PocketApp {
             this.#unsetComponents?.();
             this.#unsubscribeApprovals?.();
             this.#unsubscribeBrowsers?.();
+            this.#unsubscribeOwnerChange?.();
             this.guard.close();
             this.localClassifier.close();
+            this.#peerEvents?.dispose();
+            this.#peerEvents = undefined;
+            this.#peerApprovals?.dispose();
+            this.#peerApprovals = undefined;
+            await this.#peerRunOutcomes?.flushPendingWrites();
+            this.#peerRunOutcomes?.dispose();
+            this.#peerRunOutcomes = undefined;
+            this.#disposePeerReports();
+            this.#peerClient?.clearCaches();
+            this.#peerExternalServeDiscovery.invalidate();
+            await this.#peerDirectListener.stop();
+            this.peerAgentRead.clear();
+            this.#peers?.dispose();
 
             // Modules' cleanups may wait (closing a connection), but not for long: the rest must close too.
             const cleaned = this.loader?.close();
@@ -4913,7 +9449,7 @@ export class PocketApp {
             let limit: NodeJS.Timeout | undefined;
 
             await Promise.race([
-                cleaned,
+                Promise.all([cleaned, this.flushPeerLifecycle()]),
                 new Promise<void>((resolve) => {
                     limit = setTimeout(resolve, CLEANUP_LIMIT_MS);
                 }),
@@ -4939,7 +9475,9 @@ export class PocketApp {
                     await env.cleanup(context);
                 }
             } finally {
-                // After the harness: a browser call cut off by the stop resumes as interrupted, not as failed.
+                // After the harness: a workspace tool call or browser call cut off by the stop resumes as interrupted,
+                // not as failed.
+                await this.#shutdownWorkspaceProviders(providersToShutdown);
                 await this.browsers.closeAll({ final: true }).catch(() => {});
 
                 if (storageClosed) {

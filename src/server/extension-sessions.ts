@@ -54,6 +54,7 @@ export class ExtensionSessions implements SessionsApi {
             message?: string;
         },
         key: string,
+        signal?: AbortSignal,
     ): Promise<{ session: ConversationId }> {
         const app = this.#app;
 
@@ -83,12 +84,23 @@ export class ExtensionSessions implements SessionsApi {
         let sender = user;
 
         if (session === undefined) {
+            if (request.cwd !== undefined) {
+                app.assertPeerOriginNoWorkspace(source, request.cwd);
+            }
+
             const chosen = await this.#chosen(request.model, request.thinking);
+
+            if (chosen?.model !== undefined) {
+                app.assertPeerOriginModelChangeAllowed(
+                    source,
+                    `${chosen.model.provider}/${chosen.model.modelId}`,
+                );
+            }
 
             // Before anything is made: a source past its spend limit starts nothing.
             app.spend.check(user, source);
             // A repeat that lost the race aborts its own creation and returns the session the winner recorded.
-            session = await this.#create(source, user, request, chosen, token).catch(
+            session = await this.#create(source, user, request, chosen, token, signal).catch(
                 async (error) => {
                     if (!(error instanceof AlreadyStarted)) {
                         throw error;
@@ -171,9 +183,11 @@ export class ExtensionSessions implements SessionsApi {
         request: { title?: string; cwd?: string; message?: string },
         chosen: { model?: ModelRef; thinking?: ModelThinkingLevel } | undefined,
         token: string,
+        signal?: AbortSignal,
     ): Promise<ConversationId> {
         const app = this.#app;
         const now = Date.now();
+        const sourceOrigin = app.peerOriginOf(source);
         let session: ConversationId | undefined;
         const { id } = await app.commands.createSession(
             user,
@@ -184,6 +198,8 @@ export class ExtensionSessions implements SessionsApi {
             {
                 ...(chosen?.model === undefined ? {} : { model: chosen.model }),
                 ...(chosen?.thinking === undefined ? {} : { thinkingLevel: chosen.thinking }),
+                ...(signal === undefined ? {} : { signal }),
+                ...(sourceOrigin === undefined ? {} : { peerOrigin: sourceOrigin }),
                 init: async (tx, made) => {
                     const agent = await tx.doc(AgentDoc, made);
                     const model =
@@ -272,6 +288,7 @@ export class ExtensionSessions implements SessionsApi {
                 }
             },
             (tx) => app.requireDriver(id, user, tx),
+            { authoritative: false },
         );
     }
 }

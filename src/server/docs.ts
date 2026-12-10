@@ -40,6 +40,27 @@ const rebasedOnDelete = {
         ),
 };
 
+/**
+ * Immutable provenance stamp for sessions started through a peer link and all of their descendants
+ * (forks, linked sessions, and subagents via root lookup). Never carries host paths, URLs, or tokens.
+ */
+export type PeerOrigin = {
+    readonly linkId: string;
+    readonly principalId: string;
+};
+
+/**
+ * B-internal binding for a server-provisioned private offline Gondolin sandbox created under a
+ * B-selected `sandboxOnly` peer link. Never exposed on the wire or selectable by peer A.
+ */
+export type PeerSandboxBinding = {
+    readonly kind: "gondolin";
+    readonly sandboxId: string;
+    readonly linkId: string;
+    readonly operationKey: string;
+    readonly networkMode: "off";
+};
+
 export type SessionMeta = {
     title?: string;
     cwd: string;
@@ -47,6 +68,10 @@ export type SessionMeta = {
     updatedAt: number;
     createdBy?: string;
     archived?: boolean;
+    /** Immutable peer provenance stamp; absent for ordinary local sessions. */
+    peerOrigin?: PeerOrigin;
+    /** B-internal exact own-link sandbox binding for a sandbox-only peer session. */
+    peerSandbox?: PeerSandboxBinding;
     /** The session this one was forked from, and the last entry it inherited; no entry: forked before the first message. */
     forkedFrom?: { id: number; entryId?: number };
     /** Exact uploads on the inherited inputs or the input this fork was created to resend. */
@@ -147,9 +172,9 @@ export const InterruptsDoc = defineDoc<{ pending: Record<string, number> }>({
     initial: () => ({ pending: {} }),
 });
 
-/** A message that Stop took out of the queue: it waits, and goes to Pi only when someone sends it. */
+/** A paused queued message: it goes to Pi only when someone sends it. */
 export type HeldMessage = {
-    /** The id of the queued message it was. */
+    /** Stable key for editing or dropping this held message. */
     key: string;
     /** Pi Durable's `UserInput`, as it was queued. */
     content: JsonValue;
@@ -163,7 +188,7 @@ export type HeldMessage = {
     heldAt: number;
 };
 
-/** The messages a Stop kept from the queue, in their order (`Commands.abort`, `Commands.sendHeld`). */
+/** Messages kept from the queue by a Stop or an Interrupt, in their order. */
 export const HeldDoc = defineDoc<{ items: HeldMessage[] }>({
     kind: "pocket.held",
     version: 1,
@@ -609,8 +634,33 @@ export const TurnsDoc = defineDoc<Turns>({
 /** `ask`: an extension's question (`host.ask`), answered or declined rather than allowed or denied. Since 0.22.0. */
 export type Decision = { allow: boolean; by: string; userId: string; at: number; ask?: true };
 
+/**
+ * Durable pre-consume intent for an in-flight remote peer approval decision.
+ * NOT an effective grant on replay, restart, replacement, or revocation: binds the exact
+ * challenge, origin, session, task, call, and peer principal before releasing the live guard,
+ * and is cleared once settled. Never carries command text, guard reason, or secrets.
+ */
+export type PeerApprovalIntent = {
+    readonly challenge: string;
+    readonly linkId: string;
+    readonly peerId: string;
+    readonly principalId: string;
+    readonly by: string;
+    readonly sessionId: number;
+    readonly approvalId: string;
+    readonly taskId: number;
+    readonly callId: string;
+    readonly tool: string;
+    readonly allow: boolean;
+    readonly payloadHash: string;
+    readonly at: number;
+};
+
 /** Who allowed or denied each tool call Lancet Guard asked about, by tool call id. */
-export const DecisionsDoc = defineDoc<{ calls: Record<string, Decision> }>({
+export const DecisionsDoc = defineDoc<{
+    calls: Record<string, Decision>;
+    peerIntents?: Record<string, PeerApprovalIntent>;
+}>({
     kind: "pocket.decisions",
     version: 1,
     ...rebased,
@@ -833,6 +883,11 @@ export const GoalDoc = defineDoc<{ goal?: Goal }>({
 export const SpendDoc = defineDoc<{
     people: Record<string, number>;
     counted: Record<string, number>;
+    /**
+     * Exact durable per-peer-link, per-root-session cumulative peer-paid USD (`linkId -> rootSessionId -> usd`),
+     * updated atomically with `counted` and `people` for `peer:<linkId>` work in own `peerOrigin` sessions.
+     */
+    peerSessions?: Record<string, Record<string, number>>;
 }>({
     kind: "pocket.spend",
     version: 1,
@@ -1073,6 +1128,8 @@ export type Hook = {
     name: string;
     /** What Pi should do with each post: the message's first part. */
     instructions: string;
+    /** User id of who authored the current `instructions` (distinct from creator `by` after an edit). */
+    instructionsBy?: string;
     /** The session (or PiP) it messages. */
     target: number;
     /**
@@ -1220,4 +1277,819 @@ export const SurfacesDoc = defineDoc<SurfacesState>({
     history: "latest",
     fork: "initial",
     initial: () => ({ seq: 0, items: {} }),
+});
+
+/** Fixed human peer-mutation operations admitted on server B (M3 slice 3b.1, §E, rules 45 and 47). */
+export type PeerMutationOp = "start" | "message" | "stop" | "archive";
+
+/** Compact start receipt payload (never stores prompt text, host paths, or credentials). */
+export type PeerStartReceiptResult = {
+    op: "start";
+    sessionId: number;
+    submissionId?: string;
+    /** Safe B-controlled `pocket/...` branch name when started in a B-managed git worktree. */
+    worktreeBranch?: string;
+    /** True when started in a B-provisioned private offline Gondolin sandbox (never exposes sandboxId). */
+    sandboxed?: true;
+};
+
+/** Compact message receipt payload (never stores message text or credentials). */
+export type PeerMessageReceiptResult = {
+    op: "message";
+    sessionId: number;
+    submissionId: string;
+};
+
+/** Compact stop receipt payload. */
+export type PeerStopReceiptResult = {
+    op: "stop";
+    sessionId: number;
+    stopped: boolean;
+    withdrawn: number;
+};
+
+/** Compact archive receipt payload. */
+export type PeerArchiveReceiptResult = {
+    op: "archive";
+    sessionId: number;
+    archived: boolean;
+    repeating: number;
+};
+
+/** Compact transfer receipt payload (never stores transcript text, patches, or host paths). */
+export type PeerTransferReceiptResult = {
+    op: "transfer";
+    sessionId: number;
+    importedEntries: number;
+    /** Safe B-controlled `pocket/...` branch name when transferred with a B-managed git worktree. */
+    worktreeBranch?: string;
+};
+
+export type PeerAdmissionOp = PeerMutationOp | "transfer";
+
+export type PeerMutationReceiptResult =
+    | PeerStartReceiptResult
+    | PeerMessageReceiptResult
+    | PeerStopReceiptResult
+    | PeerArchiveReceiptResult;
+
+export type PeerAdmissionReceiptResult = PeerMutationReceiptResult | PeerTransferReceiptResult;
+
+/** Explicit durable recovery state for two-phase operations whose side effect spans commits. */
+export type PeerPendingRecovery =
+    | {
+          op: "start";
+          sessionId: number;
+          initialRequestId: string;
+      }
+    | {
+          op: "stop";
+          sessionId: number;
+          targetRunTaskId: number | null;
+          /** Queued submission ids snapshotted at stop admission so recovery never touches replacements. */
+          targetQueuedIds: number[];
+          /** Count of queued submissions withdrawn at the acceptance boundary. */
+          withdrawn?: number;
+          /** Pinned caller peer id so startup/explicit recovery verifies identity without A resending. */
+          callerPeerId?: string;
+          /** Pinned caller role (`"person"` or `"agent"`) bound to this pending stop. */
+          role?: "person" | "agent";
+          /** Exact controlled submission IDs bound to this stop (for successor-round verification). */
+          expectedSubmissionIds?: string[];
+      };
+
+/** One durable peer mutation receipt keyed by `sha256(callerPeerId, linkId, canonicalOpKey)` inside `pocket.sqlite`. */
+export type PeerMutationReceipt = {
+    op: PeerAdmissionOp;
+    /** Pinned caller role (`"person"` or `"agent"`); omitted on legacy M3 human receipts (defaults to `"person"`). */
+    role?: "person" | "agent";
+    targetSessionId: number | null;
+    issuedAtMs: number;
+    acceptedAtMs: number;
+    intentHash: string;
+    status: "pending" | "completed" | "cancelled";
+    pending?: PeerPendingRecovery;
+    result?: PeerAdmissionReceiptResult;
+};
+
+/** Durable running-session reservation / active slot tracked per peer link inside `pocket.sqlite`. */
+export type PeerActiveSlot = {
+    sessionId: number;
+    reservedAtMs: number;
+    /** Durable operation key that most recently claimed this slot (or `"live"` if discovered active). */
+    reservationKey: string;
+    /** True once a live Pi Durable run or queued inbox input has been observed for this slot. */
+    trackLive: boolean;
+};
+
+/** Per-link cumulative accounting metadata retained alongside B-observed `SpendDoc` balances. */
+export type PeerLinkAccounting = {
+    principalId: string;
+    startsTotal: number;
+    messagesTotal: number;
+    stopsTotal: number;
+    archivesTotal: number;
+    transfersTotal?: number;
+    lastAdmittedAtMs: number | null;
+};
+
+/** Per-link admission, receipt, rate, and running-session state stored inside `PeerAdmissionDoc`. */
+export type PeerLinkAdmissionState = {
+    principalId: string;
+    receipts: Record<string, PeerMutationReceipt>;
+    stopReceipts: Record<string, PeerMutationReceipt>;
+    /** Unified minimum `issuedAtMs` accepted across all ops/buckets after bounded stop eviction. */
+    minIssuedAtMs: number;
+    activeSlots: Record<string, PeerActiveSlot>;
+    startTimestampsMs: number[];
+    messageTimestampsMs: number[];
+    accounting: PeerLinkAccounting;
+};
+
+/** Staged B-managed peer worktree tracked between pre-creation and Commit 1 for crash-safe orphan cleanup. */
+export type PeerStagedWorktree = {
+    name: string;
+    branch: string;
+    path: string;
+    source: string;
+    linkId: string;
+    durableKey: string;
+    createdAtMs: number;
+};
+
+export type PeerAdmissionState = {
+    /** Persisted server-side monotone clock watermark (never moves backward across restarts). */
+    monotoneNowMs: number;
+    links: Record<string, PeerLinkAdmissionState>;
+    /** B-managed worktrees staged before Commit 1 and removed atomically on session attach or orphan sweep. */
+    stagedWorktrees?: Record<string, PeerStagedWorktree>;
+};
+
+/**
+ * Durable B-side peer mutation receipts, monotone clock watermark, running-session slots, and
+ * sliding-hour rate state. Lives in `pocket.sqlite` so receipts and effects commit atomically.
+ * Stored data: never rename the kind or change its scope.
+ */
+export const PeerAdmissionDoc = defineDoc<PeerAdmissionState>({
+    kind: "pocket.peer-admission",
+    version: 1,
+    ...rebased,
+    scope: "session",
+    initial: () => ({ monotoneNowMs: 0, links: {} }),
+});
+
+/**
+ * Pending initial user message for a two-commit peer `start`, stored separately from `PeerAdmissionDoc`
+ * receipts (which never carry prompts or host paths). Scoped to the newly created conversation with
+ * `fork: "initial"` so forks never inherit it, and cleared atomically on completion, repair, or cancellation.
+ */
+export type PeerPendingStartInput = {
+    linkId: string;
+    callerPeerId: string;
+    /** Pinned caller role (`"person"` or `"agent"`); omitted on legacy M3 human records (defaults to `"person"`). */
+    role?: "person" | "agent";
+    durableKey: string;
+    initialRequestId: string;
+    folderLabel: string;
+    canonicalCwd: string;
+    model: string;
+    /** B-formatted, machine-marked, defanged initial user message text. */
+    content: string;
+    createdAtMs: number;
+    /** True when this start created a B-managed git worktree (never falls back to source cwd). */
+    worktree?: boolean;
+    /** Safe B-controlled `pocket/...` branch name for a worktree start. */
+    worktreeBranch?: string;
+    /** B-only pinned canonical git repository root for a worktree start. */
+    worktreeSource?: string;
+    /** True when this start provisioned a B-internal offline Gondolin sandbox. */
+    sandbox?: boolean;
+    /** B-internal Gondolin sandbox identifier bound to this start operation. */
+    sandboxId?: string;
+};
+
+/**
+ * Conversation-scoped durable work item holding the intended initial peer start input between Commit 1
+ * and Commit 2 so startup or explicit recovery can complete without A resupplying the prompt.
+ * Stored data: never rename the kind or change these settings.
+ */
+export const PeerStartInputDoc = defineDoc<{ pending?: PeerPendingStartInput }>({
+    kind: "pocket.peer-start-input",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({}),
+});
+
+/**
+ * One peer-originated input waiting on the conversation's serialized peer-only delivery line.
+ * Kept separate from Pi Durable's `InboxDoc` so peer inputs can never be batched into a model
+ * request with a local household payer or a different peer link under `followUpMode: "all"` or
+ * `steeringMode: "all"`.
+ */
+export type PeerQueuedItem = {
+    /** Real Pi Durable submission id created in `status: "queued"` at admission. */
+    submissionId: number;
+    /** Exact peer request id (`peer:<linkId>:<start|msg|astart|amsg>.<key>`). */
+    requestId: string;
+    linkId: string;
+    principalId: string;
+    callerPeerId: string;
+    /** Pinned caller role (`"person"` or `"agent"`); omitted on legacy M3 human records (defaults to `"person"`). */
+    role?: "person" | "agent";
+    op: "start" | "message";
+    mode: "followUp" | "steer";
+    /** B-formatted, machine-marked, defanged peer message text. */
+    content: string;
+    queuedAtMs: number;
+    /**
+     * Exact active `GenerationTask` id verified as exclusively belonging to this same live pinned
+     * link at steer admission. Only consumed at that exact task's verified safe post-tool boundary;
+     * otherwise falls back safely to the normal serialized peer queue after the run ends.
+     */
+    targetRunTaskId?: number;
+};
+
+/**
+ * Conversation-scoped durable peer-only input queue drained by `pocket.peer-queue` one payer
+ * authority at a time, with `fork: "initial"` so forks never inherit queued peer inputs.
+ * Stored data: never rename the kind or change these settings.
+ */
+export const PeerQueueDoc = defineDoc<{
+    items: PeerQueuedItem[];
+    /** Background courier task draining `items` into Pi Durable when safe. */
+    courier?: number;
+}>({
+    kind: "pocket.peer-queue",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ items: [] }),
+});
+
+/**
+ * Durable A-side source-family proxy record for one remote worker session started by this A source
+ * conversation on a paired peer B. Never leaks B's numeric session id into A's transcript; `fork: "initial"`
+ * ensures forks start clean and never inherit another conversation's remote workers.
+ */
+export type PeerWorkerProxy = {
+    /** Opaque durable source-bound worker address (`peerw:<16-hex>`). */
+    address: string;
+    /** Source class that created this proxy (`linked_session` or `pip`). */
+    sourceClass: "linked_session" | "pip";
+    /** Owner user id on A who originated this worker. */
+    requesterId: string;
+    /** Pinned outgoing link id on A (32 lowercase hex). */
+    linkId: string;
+    /** Pinned remote peer id on B. */
+    peerId: string;
+    /** Sanitized one-line display name of B (display text only; never authorization authority). */
+    peerName: string;
+    /** Remote session id on B (internal only; never emitted as local `/s/ID`). */
+    remoteSessionId: number;
+    /** B-approved folder label used to start this worker (no host path). */
+    folder: string;
+    /** B-approved model spec used to start this worker. */
+    model: string;
+    /** Sanitized one-line title of the worker. */
+    title: string;
+    createdAt: number;
+    updatedAt: number;
+    /** Cached archive flag updated on archive calls or live list refresh. */
+    archived?: boolean;
+    /**
+     * Whether this source initiated a run that may still be active on B. Always cross-checked
+     * against live B run identity (`controlledSubmissionIds`) before allowing controlled-run Stop.
+     */
+    controlledRunActive?: boolean;
+    /** Exact unsettled B submission IDs originated by this source (verifiable run identity). */
+    controlledSubmissionIds?: string[];
+    /** Submission IDs explicitly stopped by manual lead `team stop` (suppresses redundant stop report). */
+    suppressedStopSubmissionIds?: string[];
+    /**
+     * Partial-withdrawal stop records (`0 < withdrawn < tracked`) reconciled once the remaining
+     * non-withdrawn IDs in `submissionIds` settle independently via `run.ended`.
+     */
+    pendingWithdrawnStops?: {
+        submissionIds: string[];
+        withdrawn: number;
+    }[];
+    /** Durable A-side follower task id (`pocket.peer-worker-follow`), when live. */
+    followTaskId?: number;
+    /** Durable B event cursor persisted by this worker's follower across restarts. */
+    followCursor?: string;
+    /** Whether automatic run-end reports are enabled for this worker. */
+    reportEnabled?: boolean;
+    /** Monotonic cumulative B-attributed USD spend already counted against this source's budget on A. */
+    countedSpendUsd?: number;
+    /** Bounded recent durable report delivery keys already delivered to this source (once-only dedup). */
+    deliveredReportKeys?: string[];
+    /** Durable terminal follower failure reason once ended permanently (e.g. 401/revoke or 24h offline). */
+    followTerminalError?: string;
+    /** Timestamp when this worker's peer first became unreachable in the current outage streak. */
+    offlineSince?: number;
+    /** Best-effort cached status from the last live observation. */
+    lastStatus?: "working" | "waiting" | "failed" | "stopped" | "idle";
+    /** Safe B-controlled `pocket/...` branch name when started in a B-managed git worktree (never a B path). */
+    worktreeBranch?: string;
+};
+
+/**
+ * Conversation-scoped durable A-side registry of owned remote worker proxies (`fork: "initial"`).
+ * Stored data: never rename the kind or change these settings.
+ */
+export const PeerWorkerProxiesDoc = defineDoc<{
+    items: Record<string, PeerWorkerProxy>;
+}>({
+    kind: "pocket.peer-worker-proxies",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ items: {} }),
+});
+
+/** Compact A-side settled result for a per-tool peer worker mutation (no prompt text or secrets). */
+export type PeerWorkerCallResult =
+    | {
+          op: "start";
+          address: string;
+          machine: string;
+          folder: string;
+          model: string;
+          title: string;
+          submissionId?: string;
+          worktreeBranch?: string;
+      }
+    | {
+          op: "message";
+          address: string;
+          machine: string;
+          submissionId: string;
+      }
+    | {
+          op: "stop";
+          address: string;
+          machine: string;
+          stopped: boolean;
+          withdrawn: number;
+      }
+    | {
+          op: "archive";
+          address: string;
+          machine: string;
+          archived: boolean;
+          repeating: number;
+      };
+
+/**
+ * Durable A-side per-tool invocation receipt binding `(sourceConversationId, surface, callKey)` to
+ * one canonical B operation key, intent hash, pinned link/peer/worker, and compact settled result.
+ * Persisted BEFORE any network call so crashes, timeouts, and restarts reuse the exact same key.
+ */
+export type PeerWorkerCallRecord = {
+    op: PeerMutationOp;
+    surface: "team" | "pip";
+    requesterId: string;
+    linkId: string;
+    peerId: string;
+    /** Canonical `<issuedAtMs>.<id>` operation key sent to B; reused across retries/restarts. */
+    operationKey: string;
+    /** SHA-256 intent digest binding role, source, surface, link, peer, op, target, and payload. */
+    intentHash: string;
+    /** Pre-allocated or target durable proxy address (`peerw:<16-hex>`). */
+    proxyAddress: string;
+    /** Known target remote session id (filled on `start` completion). */
+    remoteSessionId?: number;
+    /** Immutable stop execution parameters saved at reservation for safe retry/recovery. */
+    stopIntent?: {
+        expectedSubmissionIds: string[];
+        requireControlledRun: boolean;
+        /** Whether this Team stop currently holds a `suppressedStopSubmissionIds` reservation. */
+        suppressReport?: boolean;
+    };
+    /** Whether the reserved `start`/`message` wire call carries structured `delegation` (pinned across retries). */
+    useDelegation?: boolean;
+    status: "pending" | "completed";
+    createdAt: number;
+    updatedAt: number;
+    result?: PeerWorkerCallResult;
+};
+
+/**
+ * Conversation-scoped durable A-side per-tool peer invocation receipts (`fork: "initial"`).
+ * Stored data: never rename the kind or change these settings.
+ */
+export const PeerWorkerCallsDoc = defineDoc<{
+    items: Record<string, PeerWorkerCallRecord>;
+}>({
+    kind: "pocket.peer-worker-calls",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ items: {} }),
+});
+
+/** Safe closed enum describing why a remote worker run was aborted on server B. */
+export type PeerRunStopBy =
+    "person" | "lead" | "spend" | "interrupt" | "access" | "deadline" | "unknown";
+
+/**
+ * One durable B-side terminal run outcome retained per link (7 days / newest 500 per link) for
+ * agent orchestration followers (§F, rules 43, 45, 46). Never stores raw tool outputs, tool args,
+ * thinking blocks, host paths, or raw provider error strings.
+ */
+export type PeerDurableRunOutcome = {
+    /** Monotonic per-link sequence number (1, 2, ...), durable across B restarts. */
+    seq: number;
+    /** Remote session id on B (own-origin only for agent followers). */
+    sessionId: number;
+    /** Effective monotone timestamp when the run ended. */
+    at: number;
+    outcome: "done" | "failed" | "aborted";
+    /** Stable entry anchor on B (answer entry id or last input entry id) for once-only delivery keys. */
+    entryId: number | null;
+    /** Exact B submission IDs that belonged to this run (verifiable run identity). */
+    submissionIds: string[];
+    /** Safe closed stop-actor enum when `outcome === "aborted"`. */
+    stopBy?: PeerRunStopBy;
+    /** Bounded assistant text captured at run end (re-redacted against current HiddenValues at read time). */
+    finalText?: string;
+    /** Whether `finalText` exceeded the bounded capture cap. */
+    finalTextTruncated?: boolean;
+    /** Non-negative attributed USD cost spent during this run. */
+    runCostUsd: number;
+    /** Monotonic cumulative B-attributed USD spend of this session for this link as of run end. */
+    sessionSpendUsd: number;
+};
+
+/** Per-link durable terminal run-outcome journal on server B. */
+export type PeerLinkRunOutcomeJournal = {
+    /** Durable random epoch per link lifetime (survives B restarts). */
+    epoch: string;
+    /** Last assigned sequence number for this link (starts at 0). */
+    nextSeq: number;
+    /** Highest sequence number evicted by retention (7-day TTL or 500-entry cap); 0 if none. */
+    prunedThroughSeq: number;
+    /** Retained terminal outcomes, ascending by `seq`. */
+    items: PeerDurableRunOutcome[];
+    /** Per-session cumulative peer-attributed USD spend tracked for non-negative deltas. */
+    sessionSpend: Record<string, number>;
+    /**
+     * Pre-upgrade durable peer-paid baseline per session (`sessionId -> usd`) for sessions whose
+     * historical `sessionSpend` predated atomic `SpendDoc.peerSessions` tracking (0 for new sessions).
+     */
+    legacySessionSpendBase?: Record<string, number>;
+    /** Bounded recent recorded run anchors (`<sessionId>:<anchor>`) preventing duplicate recovery writes. */
+    recordedRuns: string[];
+};
+
+export type PeerRunOutcomesState = {
+    /** Persisted server-side monotone clock watermark (immune to backward clock jumps). */
+    monotoneNowMs: number;
+    links: Record<string, PeerLinkRunOutcomeJournal>;
+};
+
+/**
+ * Durable B-side per-link terminal run outcomes, spend watermarks, and cursor state (7 days /
+ * newest 500 per link). Stored data: never rename the kind or change its scope.
+ */
+export const PeerRunOutcomesDoc = defineDoc<PeerRunOutcomesState>({
+    kind: "pocket.peer-run-outcomes",
+    version: 1,
+    ...rebased,
+    scope: "session",
+    initial: () => ({ monotoneNowMs: 0, links: {} }),
+});
+
+/** Real Pi Pocket steering roles (`config.ts`: viewers never steer). */
+export type DelegationRole = "owner" | "guest";
+
+/** Where a referenced human request came from. Step 1 writes only `"web"` and `"relay"`. */
+export type RequestChannel = "web" | "relay" | "schedule" | "watch" | "webhook";
+
+/**
+ * Zero-copy pointer to one authoritative person message in this conversation (`delegation.ts`).
+ * Never copies message body text into `RequestRefsDoc`: text is sliced from the immutable entry.
+ */
+export type RequestRef = {
+    ref: string;
+    submissionId: number;
+    entryId?: number;
+    by: string;
+    name: string;
+    role: DelegationRole;
+    channel: RequestChannel;
+    connector?: string;
+    at: number;
+    textStart: number;
+    textEnd: number;
+    attachmentCount: number;
+    cut?: true;
+    expanded?: true;
+    redacted?: true;
+    trimmed?: true;
+    normalized?: true;
+    omittedContext?: true;
+    /** Set while a queued message is held or moving through an Interrupt task before re-admission. */
+    requeuing?: true;
+};
+
+/** Unanswered ref dropped when the active batch exceeded `MAX_REQUEST_REFS`; tracked until settled/answered. */
+export type DroppedActiveRef = {
+    submissionId: number;
+    role: DelegationRole;
+    entryId?: number;
+    /** Original ref id (`mN`) so Hold/Interrupt requeue, rebind, and genuine discard track this marker. */
+    ref?: string;
+    /** Set while a dropped queued ref is moving through Hold or Interrupt before re-admission. */
+    requeuing?: true;
+};
+
+/** Per-conversation index of message refs (`m1`, `m2`, …) and the answered-entry watermark. */
+export type RequestRefsState = {
+    next: number;
+    lastAnsweredEntryId?: number;
+    droppedActiveCount?: number;
+    droppedActiveOwnerCount?: number;
+    /** Exact dropped unanswered submissions tracked through placement/answer/abort. */
+    droppedActive?: DroppedActiveRef[];
+    /** Overflow counts if more than `MAX_DROPPED_ACTIVE` unanswered refs are evicted at once. */
+    droppedActiveOverflow?: { count: number; ownerCount: number };
+    items: RequestRef[];
+};
+
+/**
+ * Index of human-authored messages in a conversation (`delegation.ts`), with character offsets
+ * into the immutable stored entries. `fork: "current"` copies the ref index on fork; entries past
+ * the fork point are filtered when reading through `Transcripts.visibleEntry`. Stored data: never
+ * rename the kind or change these settings.
+ */
+export const RequestRefsDoc = defineDoc<RequestRefsState>({
+    kind: "pocket.request-refs",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "current",
+    initial: () => ({ next: 1, items: [] }),
+});
+
+/** Resolved verbatim message read from a stored entry or inherited from a lead session. */
+export type ResolvedMessage = {
+    ref: string;
+    from: string;
+    role: DelegationRole;
+    channel: RequestChannel;
+    connector?: string;
+    at: number;
+    text: string;
+    attachmentCount: number;
+    cut?: true;
+    expanded?: true;
+    redacted?: true;
+    trimmed?: true;
+    normalized?: true;
+    omittedContext?: true;
+    /** Internal Pocket user ID of the original author for consistent cross-hop role checks (never rendered). */
+    by?: string;
+    /** Internal opaque source identity for cross-sender deduplication (never rendered in envelopes). */
+    origin?: string;
+    /** Source-local ref before target-local aliasing (never rendered in envelopes). */
+    originRef?: string;
+};
+
+/** Read-only provenance passed from a lead session to a delegated worker session. */
+export type InheritedProvenance = {
+    messages: ResolvedMessage[];
+    at: number;
+    omitted?: number;
+    omittedChars?: number;
+    /** Maps internal opaque source identities to non-colliding local aliases (`lead`, `lead2`, …). */
+    sourceAliases?: Record<string, string>;
+};
+
+/** Supported delegated handoff targets gated by Step 2. */
+export type HandoffTarget = "team" | "antigravity" | "session";
+
+/** Lifecycle state of a tracked handoff worker. */
+export type HandoffStatus = "running" | "finished" | "failed" | "stopped";
+
+/** Lifecycle state of a Step 2 delegation plan. */
+export type PlanStatus =
+    "pending" | "approved" | "cancelled" | "superseded" | "completed" | "expired";
+
+/** Durable record of a single active or settled delegated handoff in this conversation. */
+export type HandoffRecord = {
+    workerId: string;
+    callKey: string;
+    target: HandoffTarget;
+    requestRefs: string[];
+    notes?: string;
+    planId?: string;
+    slot?: string;
+    /** Set when an unconfirmed follow-up wakes a previously settled planned worker. */
+    activeWake?: true;
+    status: HandoffStatus;
+    startedAt: number;
+    endedAt?: number;
+};
+
+/** Input specification for one worker slot inside a proposed delegation plan. */
+export type PlanSlotInput = {
+    slot: string;
+    target: HandoffTarget;
+    title: string;
+    request?: string[];
+    notes?: string;
+    dependsOn?: string[];
+    on?: string;
+    peerLinkId?: string;
+    peerId?: string;
+    model?: string;
+    thinking?: string;
+    folder?: string;
+    worktree?: boolean;
+};
+
+/** Approved execution settings pinned on a plan slot and stored on planned call receipts. */
+export type ApprovedSlotConfig = {
+    target: HandoffTarget;
+    on?: string;
+    peerLinkId?: string;
+    peerId?: string;
+    folder?: string;
+    model?: string;
+    thinking?: string;
+    worktree: boolean;
+};
+
+export type SlotStatus = "pending" | HandoffStatus;
+
+/** Durable state for one worker slot inside a delegation plan. */
+export type PlanSlot = PlanSlotInput & {
+    status: SlotStatus;
+    dispatchedKey?: string;
+    workerId?: string;
+    startedAt?: number;
+    endedAt?: number;
+    /** Number of retries used after `failed` or `stopped` (at most 1 retry). */
+    retries?: number;
+    /** Previous status before the latest retry reservation, so a failed spawn can roll back cleanly. */
+    priorStatus?: "pending" | HandoffStatus;
+    /** Set once the slot's first real dispatch was recorded, so retry cannot alter stage handoff. */
+    firstDispatched?: true;
+    /** Exact stage handoff text pinned by the slot's first dispatch for its single retry. */
+    firstStageHandoff?: string;
+};
+
+/** Verified relay delivery receipt binding a plan to the exact outbound message that carried it. */
+export type PlanRelayState = {
+    connector: string;
+    routeRevision: string;
+    channel: string;
+    thread?: string;
+    msgId?: string;
+    deliveryMode: "inline" | "attachment" | "web_only";
+    deliveredFull: boolean;
+    sentAt: number;
+};
+
+/** Durable Step 2 delegation plan awaiting or holding explicit human confirmation. */
+export type DelegationPlan = {
+    id: string;
+    /** Tool call key (`${taskId}:${callId}`) for idempotent `delegation(action: "propose")` replay. */
+    callKey?: string;
+    status: PlanStatus;
+    summary: string;
+    requestRefs: string[];
+    planHash: string;
+    slots: PlanSlot[];
+    requestedBy: string;
+    ownerOnly?: true;
+    duplicateWarning?: string;
+    proposedAt: number;
+    expiresAt: number;
+    decidedAt?: number;
+    decidedBy?: string;
+    decidedByName?: string;
+    decidedVia?: "web" | "relay";
+    /** Optional client operation id recorded on web approval for idempotent retries after commit. */
+    approveRequestId?: string;
+    /** Optional client operation id recorded on web cancellation for idempotent retries after commit. */
+    cancelRequestId?: string;
+    relay?: PlanRelayState;
+    /** Zero-copy own-ref entry pointers pinned at proposal time so approved slots survive >200 newer refs. */
+    pinnedOwnRefs?: RequestRef[];
+    /** Inherited message metadata pinned at proposal time so approved slots survive inherited rotation. */
+    pinnedInherited?: ResolvedMessage[];
+    /** Source conversation origin pinned at proposal time for resolving pinnedOwnRefs. */
+    sourceOrigin?: string;
+};
+
+/** Stored replay receipt for a handoff call keyed by `${taskId}:${callId}`. */
+export type DelegationCallRecord = {
+    refs: string[];
+    /** Zero-copy ref pointers captured at dispatch so replay survives >200 newer messages. */
+    ownRefs?: RequestRef[];
+    /** Inherited messages captured at dispatch so replay stays stable if inherited rotates. */
+    inheritedMessages?: ResolvedMessage[];
+    sourceOrigin?: string;
+    notes?: string;
+    workerId?: string;
+    target?: HandoffTarget;
+    planId?: string;
+    slot?: string;
+    planIndex?: string;
+    planSummary?: string;
+    planTitle?: string;
+    approvedBy?: string;
+    approvedVia?: "web" | "relay";
+    approvedSlot?: ApprovedSlotConfig;
+    stageHandoff?: string;
+    ownerOnly?: true;
+    omittedGuestCount?: number;
+    omittedInherited?: { messages: number; chars: number };
+    droppedActiveCount?: number;
+    at: number;
+};
+
+/** Per-conversation delegation provenance, call receipts, active handoffs, and plans (`delegation.ts`). */
+export type DelegationState = {
+    inherited?: InheritedProvenance;
+    calls: Record<string, DelegationCallRecord>;
+    /** Evicted call keys that must fail closed rather than dispatch altered retries. */
+    retiredCalls?: string[];
+    /**
+     * Highest durable `taskId` evicted from `retiredCalls`: any uncached `<taskId>:<callId>` at or
+     * below this floor fails closed in O(1) storage.
+     */
+    retiredTaskFloor?: number;
+    /**
+     * Set if a non-monotonic (opaque) call key overflowed `retiredCalls`: uncached opaque keys fail
+     * closed because prior dispatch can no longer be ruled out.
+     */
+    retiredOpaqueOverflow?: true;
+    /** Monotonic counter for Step 2 plan IDs (`p1`, `p2`, …). */
+    nextPlan?: number;
+    /** Tracked active and recently settled handoffs in this conversation (bounded to 128). */
+    handoffs?: Record<string, HandoffRecord>;
+    /** Proposed, approved, and terminal delegation plans (bounded to 32). */
+    plans?: Record<string, DelegationPlan>;
+    /** Evicted plan proposal call keys that must fail closed rather than create a duplicate plan or supersede a pending one. */
+    retiredPlanCalls?: string[];
+    /**
+     * Highest durable `taskId` evicted from `retiredPlanCalls`: any uncached `<taskId>:<callId>`
+     * proposal key at or below this floor fails closed in O(1) storage.
+     */
+    retiredPlanTaskFloor?: number;
+    /**
+     * Set if a non-monotonic (opaque) plan proposal call key overflowed `retiredPlanCalls`:
+     * uncached opaque proposal keys fail closed because prior proposal can no longer be ruled out.
+     */
+    retiredPlanOpaqueOverflow?: true;
+    /** Idempotency records for typed web approve/cancel decisions keyed by client `requestId` (bounded to 32). */
+    typedDecisions?: Record<
+        string,
+        {
+            planId: string;
+            decision: "approve" | "cancel";
+            wakeText: string;
+            at: number;
+        }
+    >;
+    /** Idempotency records for relay approve/cancel decisions keyed by relay `eventId` (bounded to 32). */
+    relayDecisions?: Record<
+        string,
+        {
+            planId: string;
+            decision: "approve" | "cancel";
+            reply: string;
+            wakeMessage: string;
+            at: number;
+        }
+    >;
+};
+
+/**
+ * Per-conversation delegation state (`delegation.ts`): inherited request provenance on delegated
+ * sessions and idempotent handoff call receipts (extended additively in step 2). `fork: "initial"`:
+ * a fork starts with no handoff or plan state. Stored data: never rename the kind or change these
+ * settings.
+ */
+export const DelegationDoc = defineDoc<DelegationState>({
+    kind: "pocket.delegation",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "initial",
+    initial: () => ({ calls: {} }),
 });

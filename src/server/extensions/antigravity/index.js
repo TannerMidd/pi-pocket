@@ -154,6 +154,10 @@ export default function setup(pocket) {
                     return args.resume ? "continue antigravity" : "antigravity";
                 }
 
+                if (args.action === "steer") {
+                    return "steer antigravity";
+                }
+
                 if (args.action === "output") {
                     return "read antigravity";
                 }
@@ -170,10 +174,24 @@ export default function setup(pocket) {
             },
             subject: (args) => {
                 if (args.action === "start") {
-                    const task = oneLine(args.task, 100);
-                    const prefix = args.folder ? `${oneLine(args.folder, 30)} · ` : "";
+                    const refs =
+                        Array.isArray(args.request) && args.request.length > 0
+                            ? args.request.join(", ")
+                            : "";
+                    const notes = oneLine(args.notes ?? args.task, 100);
+                    const folder = args.folder ? oneLine(args.folder, 30) : "";
 
-                    return `${prefix}${task}`;
+                    return [folder, refs, notes].filter(Boolean).join(" · ");
+                }
+
+                if (args.action === "steer") {
+                    const refs =
+                        Array.isArray(args.request) && args.request.length > 0
+                            ? args.request.join(", ")
+                            : "";
+                    const notes = oneLine(args.notes ?? args.message, 80);
+
+                    return [oneLine(args.id, 24), refs, notes].filter(Boolean).join(" · ");
                 }
 
                 if (args.action === "output" || args.action === "stop") {
@@ -188,6 +206,10 @@ export default function setup(pocket) {
                         verb: args.resume ? "continued" : "started",
                         noun: "Antigravity run",
                     };
+                }
+
+                if (args.action === "steer") {
+                    return { verb: "steered", noun: "Antigravity run", by: "id" };
                 }
 
                 if (args.action === "output") {

@@ -105,6 +105,7 @@ export function mergeView(current, data) {
         artifactsEnded: data.artifactsEnded ?? base.artifactsEnded,
         surfaces: mergeSurfaces(base.surfaces, data),
         subagents: data.subagents ?? base.subagents,
+        peerWorkers: data.peerWorkers ?? base.peerWorkers,
         authors: data.authors ?? base.authors,
         linkedPeers: data.linkedPeers ?? base.linkedPeers,
         reactions: data.reactions ?? base.reactions,
@@ -112,6 +113,7 @@ export function mergeView(current, data) {
         turns: data.turns ?? base.turns,
         decisions: data.decisions ?? base.decisions,
         plan: data.plan ?? base.plan,
+        delegationPlans: data.delegationPlans ?? base.delegationPlans,
         schedules: data.schedules ?? base.schedules,
         // What a Stop held out of the queue: it waits until someone sends it.
         held: data.held ?? base.held,
@@ -126,6 +128,18 @@ export function mergeView(current, data) {
             data.linkedReportsHeld === undefined ? base.linkedReportsHeld : data.linkedReportsHeld,
         // What the folder has checked out: `{ branch }` or `{ detached }`, and null outside a repository.
         branch: data.branch === undefined ? base.branch : data.branch,
+        // Per-client read-only capability summary for remote workspaces, or null.
+        workspaceRead: data.workspaceRead === undefined ? base.workspaceRead : data.workspaceRead,
+        // Per-client operation-scoped remote write capabilities + generation, or null.
+        workspaceWrite:
+            data.workspaceWrite === undefined ? base.workspaceWrite : data.workspaceWrite,
+        // Why a workspace session is unavailable or read-only for this person, or null.
+        workspaceUnavailable:
+            data.workspaceUnavailable === undefined
+                ? base.workspaceUnavailable
+                : data.workspaceUnavailable,
+        steerBlocked: data.steerBlocked === undefined ? base.steerBlocked : data.steerBlocked,
+        uploads: data.uploads === undefined ? base.uploads : data.uploads,
     };
 }
 

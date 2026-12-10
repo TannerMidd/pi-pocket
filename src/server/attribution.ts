@@ -9,6 +9,7 @@ import type {
     ConversationId,
     Cursor,
     EntryId,
+    LiveState,
     Storage,
     SubmissionId,
     SubmissionRecord,
@@ -17,7 +18,8 @@ import type {
 import type { PocketApp } from "./app.ts";
 import { AuthorsDoc } from "./docs.ts";
 import { describe } from "./errors.ts";
-import { requestPerson } from "./requests.ts";
+import { isPeerPrincipalId } from "./peers/fence.ts";
+import { type PeerRequestOp, type PeerRequestRole, requestPerson } from "./requests.ts";
 import type { Room } from "./room.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -51,8 +53,32 @@ export class Attribution {
      * later (after a restart, say) does not take that back.
      */
     readonly #lastAuthorEntry = new Map<ConversationId, number>();
+    /** When `#lastAuthor` is a peer principal (`peer:<linkId>`), which peer mutation op originated that turn. */
+    readonly #lastPeerScope = new Map<ConversationId, PeerRequestOp>();
+    /** When `#lastAuthor` is a peer principal (`peer:<linkId>`), which caller role (`person` vs `agent`) originated that turn. */
+    readonly #lastPeerRole = new Map<ConversationId, PeerRequestRole>();
+    /** Active peer run authority derived directly from `LiveDoc.run.inputs` so a later write cannot hijack it. */
+    readonly #activePeerRun = new Map<
+        ConversationId,
+        {
+            principalId: string;
+            linkId: string;
+            peerOp: PeerRequestOp;
+            peerOps: readonly PeerRequestOp[];
+            peerRole: PeerRequestRole;
+            peerRoles: readonly PeerRequestRole[];
+            /** True ONLY when EVERY active input in `LiveDoc.run.inputs` belongs to this exact `(linkId, peerRole)`. */
+            exclusive: boolean;
+            submissionIds: readonly string[];
+            entry?: number;
+        }
+    >();
     /** Who sent each submission, for queued messages. Filled from commits, or looked up once when missing. */
     readonly #submitters = new Map<number, string>();
+    /** Request id of each observed submission, for active-run and dispatch payer checks without extra reads. */
+    readonly #requestIds = new Map<number, string>();
+    /** Transcript entry id of each observed placed/settled submission. */
+    readonly #submissionEntries = new Map<number, number>();
     /** The submissions whose sender was looked up already, found or not. */
     readonly #lookups = new Set<number>();
 
@@ -69,25 +95,43 @@ export class Attribution {
         id: ConversationId,
         authorsDoc:
             { entries: Record<string, string>; requesters?: Record<string, string> } | undefined,
+        live?: LiveState,
     ): Promise<Missing[]> {
         const known: Record<string, string> = {
             ...authorsDoc?.requesters,
             ...authorsDoc?.entries,
         };
-        const missing = await this.#unrecordedAuthors(storage, id, known);
+        const { missing, peerScopes, peerRoles, writeEntries, unattributedInputs } =
+            await this.#unrecordedAuthors(storage, id, known);
 
         for (const { entry, userId } of missing) {
             known[String(entry)] = userId;
         }
 
-        const newest = Object.entries(known).reduce<[string, string] | undefined>(
-            (best, each) => (best === undefined || Number(each[0]) > Number(best[0]) ? each : best),
-            undefined,
-        );
+        const timeline = new Map<number, string | undefined>();
 
-        if (newest !== undefined) {
-            this.#track(id, Number(newest[0]), newest[1]);
+        for (const [entryKey, userId] of Object.entries(known)) {
+            timeline.set(Number(entryKey), userId);
         }
+
+        for (const entryNum of unattributedInputs) {
+            timeline.set(entryNum, undefined);
+        }
+
+        const ordered = [...timeline.entries()].sort((a, b) => a[0] - b[0]);
+
+        for (const [entryNum, userId] of ordered) {
+            this.#track(
+                id,
+                entryNum,
+                userId,
+                peerScopes.get(entryNum),
+                peerRoles.get(entryNum),
+                writeEntries.has(entryNum),
+            );
+        }
+
+        this.liveChanged(id, live);
 
         // Their authors are known: a message settling after the restart is not noted again.
         for (const entry of Object.keys(known)) {
@@ -97,14 +141,47 @@ export class Attribution {
         return missing;
     }
 
-    #track(id: ConversationId, entry: number, by: string | undefined): void {
+    #track(
+        id: ConversationId,
+        entry: number,
+        by: string | undefined,
+        peerOp?: PeerRequestOp,
+        peerRole?: PeerRequestRole,
+        isWrite = false,
+    ): void {
+        // A once-valid peer input cannot become local (or another principal) by a later passive write.
+        if (isWrite && isPeerPrincipalId(this.#lastAuthor.get(id))) {
+            return;
+        }
+
         if (entry > (this.#lastAuthorEntry.get(id) ?? -1)) {
             this.#lastAuthorEntry.set(id, entry);
 
+            const active = this.#activePeerRun.get(id);
+
+            if (
+                !isWrite &&
+                active !== undefined &&
+                by !== active.principalId &&
+                (active.entry === undefined || entry > active.entry)
+            ) {
+                this.#activePeerRun.delete(id);
+            }
+
             if (by === undefined) {
                 this.#lastAuthor.delete(id);
+                this.#lastPeerScope.delete(id);
+                this.#lastPeerRole.delete(id);
             } else {
                 this.#lastAuthor.set(id, by);
+
+                if (peerOp === undefined) {
+                    this.#lastPeerScope.delete(id);
+                    this.#lastPeerRole.delete(id);
+                } else {
+                    this.#lastPeerScope.set(id, peerOp);
+                    this.#lastPeerRole.set(id, peerRole ?? "person");
+                }
             }
         }
     }
@@ -155,8 +232,18 @@ export class Attribution {
         storage: Storage,
         id: ConversationId,
         known: Readonly<Record<string, string>>,
-    ): Promise<{ entry: EntryId; userId: string; wrote: boolean }[]> {
+    ): Promise<{
+        missing: { entry: EntryId; userId: string; wrote: boolean }[];
+        peerScopes: Map<number, PeerRequestOp>;
+        peerRoles: Map<number, PeerRequestRole>;
+        writeEntries: Set<number>;
+        unattributedInputs: Set<number>;
+    }> {
         const missing: { entry: EntryId; userId: string; wrote: boolean }[] = [];
+        const peerScopes = new Map<number, PeerRequestOp>();
+        const peerRoles = new Map<number, PeerRequestRole>();
+        const writeEntries = new Set<number>();
+        const unattributedInputs = new Set<number>();
         let cursor: Cursor | undefined;
 
         do {
@@ -168,39 +255,67 @@ export class Attribution {
             );
 
             for (const record of page.items) {
+                const subNum = Number(record.id);
+
+                if (record.requestId !== undefined) {
+                    this.#requestIds.set(subNum, record.requestId);
+                }
+
                 // Writes too: a `!` command Pi sees, or a note, is its person's (`shell.ts`, `Commands.note`).
                 const entry = record.entry;
                 const person = requestPerson(record.requestId);
 
-                if (record.type === "input" && entry !== undefined && person === undefined) {
-                    this.#track(id, Number(entry), undefined);
-                }
+                if (entry !== undefined) {
+                    const entryNum = Number(entry);
 
-                if (
-                    entry !== undefined &&
-                    person !== undefined &&
-                    known[String(entry)] === undefined
-                ) {
-                    missing.push({ entry, ...person });
+                    this.#submissionEntries.set(subNum, entryNum);
+
+                    if (record.type === "write") {
+                        writeEntries.add(entryNum);
+                    }
+
+                    if (person?.peer === true) {
+                        peerScopes.set(entryNum, person.peerOp);
+                        peerRoles.set(entryNum, person.peerRole);
+                    }
+
+                    if (record.type === "input" && person === undefined) {
+                        unattributedInputs.add(entryNum);
+                    }
+
+                    if (person !== undefined && known[String(entry)] === undefined) {
+                        missing.push({ entry, userId: person.userId, wrote: person.wrote });
+                    }
                 }
             }
 
             cursor = page.next;
         } while (cursor !== undefined);
 
-        return missing;
+        return { missing, peerScopes, peerRoles, writeEntries, unattributedInputs };
     }
 
     /** A message or write to Pi was placed or settled: who sent it, and whose work it is. */
     submissionCommitted(record: SubmissionRecord): void {
+        const subNum = record.id as unknown as number;
+
+        if (record.requestId !== undefined) {
+            this.#requestIds.set(subNum, record.requestId);
+        }
+
+        if (record.entry !== undefined) {
+            this.#submissionEntries.set(subNum, Number(record.entry));
+        }
+
         const person = requestPerson(record.requestId);
 
         if (person?.wrote === true) {
-            this.#submitters.set(record.id as unknown as number, person.userId);
+            this.#submitters.set(subNum, person.userId);
         }
 
         // A message's submission changes as it is placed and answered; its author is noted once, when it enters.
-        // A write that is a person's (a `!` command Pi sees, a note) counts as theirs too: it speaks to Pi.
+        // A write that is a person's (a `!` command Pi sees, a note) counts as theirs too: it speaks to Pi,
+        // except it can never overwrite an active or newest peer principal.
         const key = `${record.conversationId}:${String(record.entry)}`;
 
         if (
@@ -211,12 +326,125 @@ export class Attribution {
             const conversationId = record.conversationId;
 
             this.#authored.add(key);
-            this.#track(conversationId, Number(record.entry), person?.userId);
+            this.#track(
+                conversationId,
+                Number(record.entry),
+                person?.userId,
+                person?.peer === true ? person.peerOp : undefined,
+                person?.peer === true ? person.peerRole : undefined,
+                record.type === "write",
+            );
 
             if (person !== undefined) {
                 this.#noteAuthor(conversationId, record.entry, person.userId, person.wrote);
             }
         }
+    }
+
+    /** Keep active peer-run authority pinned directly to `LiveDoc.run.inputs`. */
+    liveChanged(id: ConversationId, live: LiveState | undefined): void {
+        const inputs = live?.run?.inputs;
+
+        if (inputs === undefined || inputs.length === 0) {
+            this.#activePeerRun.delete(id);
+
+            return;
+        }
+
+        let peerPrincipal: string | undefined;
+        let peerLinkId: string | undefined;
+        let latestOp: PeerRequestOp | undefined;
+        let latestRole: PeerRequestRole | undefined;
+        let latestEntry: number | undefined;
+        let exclusive = true;
+        const ops = new Set<PeerRequestOp>();
+        const roles = new Set<PeerRequestRole>();
+        const submissionIds: string[] = [];
+
+        for (let at = inputs.length - 1; at >= 0; at--) {
+            const subNum = Number(inputs[at]);
+            const person = requestPerson(this.#requestIds.get(subNum));
+
+            submissionIds.push(String(subNum));
+
+            if (person?.peer === true) {
+                if (peerPrincipal === undefined) {
+                    peerPrincipal = person.userId;
+                    peerLinkId = person.linkId;
+                    latestOp = person.peerOp;
+                    latestRole = person.peerRole;
+                    latestEntry = this.#submissionEntries.get(subNum);
+                }
+
+                if (person.userId === peerPrincipal) {
+                    ops.add(person.peerOp);
+                    roles.add(person.peerRole);
+
+                    if (person.peerRole !== latestRole) {
+                        exclusive = false;
+                    }
+                } else {
+                    exclusive = false;
+                }
+            } else {
+                exclusive = false;
+            }
+        }
+
+        if (
+            peerPrincipal !== undefined &&
+            peerLinkId !== undefined &&
+            latestOp !== undefined &&
+            latestRole !== undefined
+        ) {
+            submissionIds.reverse();
+            this.#activePeerRun.set(id, {
+                principalId: peerPrincipal,
+                linkId: peerLinkId,
+                peerOp: latestOp,
+                peerOps: [...ops],
+                peerRole: latestRole,
+                peerRoles: [...roles],
+                exclusive,
+                submissionIds: Object.freeze(submissionIds),
+                ...(latestEntry === undefined ? {} : { entry: latestEntry }),
+            });
+
+            return;
+        }
+
+        this.#activePeerRun.delete(id);
+    }
+
+    /**
+     * Exact active peer run info when EVERY input in `LiveDoc.run.inputs` belongs exclusively to
+     * one `(linkId, role)` peer principal; undefined for idle, local, or mixed runs.
+     */
+    activeExclusivePeerRun(id: ConversationId):
+        | {
+              readonly linkId: string;
+              readonly principalId: string;
+              readonly role: PeerRequestRole;
+              readonly submissionIds: readonly string[];
+          }
+        | undefined {
+        const active = this.#activePeerRun.get(id);
+
+        if (active === undefined || !active.exclusive || active.submissionIds.length === 0) {
+            return undefined;
+        }
+
+        return {
+            linkId: active.linkId,
+            principalId: active.principalId,
+            role: active.peerRole,
+            submissionIds: active.submissionIds,
+        };
+    }
+
+    /** Known request id of a submission from commits or startup scan, if seen. */
+    requestIdOf(submissionId: number): string | undefined {
+        return this.#requestIds.get(submissionId);
     }
 
     /**
@@ -279,10 +507,9 @@ export class Attribution {
         for (const [id, task] of busy) {
             const by = this.requesterOf(id);
 
-            if (
-                (personId === undefined || by === personId) &&
-                this.#app.steeringUser(id, by) === undefined
-            ) {
+            const allowed = this.#app.canRunAsRequester(id, by);
+
+            if ((personId === undefined || by === personId) && !allowed) {
                 revoked.push(task);
             }
         }
@@ -291,10 +518,64 @@ export class Attribution {
     }
 
     /**
-     * Who Pi works for in a conversation: the last person who wrote to it, or, for a subagent, whoever its parent worked
-     * for when it sent the subagent its last message.
+     * Who Pi works for in a conversation: the active peer run's principal when a peer run is active,
+     * else the last person who wrote to it, or, for a subagent, whoever its parent worked for when
+     * it sent the subagent its last message.
      */
     requesterOf(id: ConversationId): string | undefined {
-        return this.#lastAuthor.get(id);
+        return this.#activePeerRun.get(id)?.principalId ?? this.#lastAuthor.get(id);
+    }
+
+    /** When `requesterOf(id)` is a peer principal, the peer op (`start` or `message`) that originated the turn. */
+    peerScopeOf(id: ConversationId): PeerRequestOp | undefined {
+        const active = this.#activePeerRun.get(id);
+
+        if (active !== undefined) {
+            return active.peerOp;
+        }
+
+        return this.#lastPeerScope.get(id);
+    }
+
+    /** All peer ops (`start` / `message`) present in the active peer run (or newest tracked peer scope). */
+    peerScopesOf(id: ConversationId): readonly PeerRequestOp[] {
+        const active = this.#activePeerRun.get(id);
+
+        if (active !== undefined) {
+            return active.peerOps;
+        }
+
+        const last = this.#lastPeerScope.get(id);
+
+        return last === undefined ? [] : [last];
+    }
+
+    /** When `requesterOf(id)` is a peer principal, the caller role (`person` or `agent`) that originated the turn. */
+    peerRoleOf(id: ConversationId): PeerRequestRole | undefined {
+        const active = this.#activePeerRun.get(id);
+
+        if (active !== undefined) {
+            return active.peerRole;
+        }
+
+        return this.#lastPeerRole.get(id);
+    }
+
+    /** All peer caller roles (`person` / `agent`) present in the active peer run (or newest tracked peer role). */
+    peerRolesOf(id: ConversationId): readonly PeerRequestRole[] {
+        const active = this.#activePeerRun.get(id);
+
+        if (active !== undefined) {
+            return active.peerRoles;
+        }
+
+        const last = this.#lastPeerRole.get(id);
+
+        return last === undefined ? [] : [last];
+    }
+
+    /** Entry number of the message that set `requesterOf(id)`, or undefined when none is tracked. */
+    requesterEntryOf(id: ConversationId): number | undefined {
+        return this.#activePeerRun.get(id)?.entry ?? this.#lastAuthorEntry.get(id);
     }
 }

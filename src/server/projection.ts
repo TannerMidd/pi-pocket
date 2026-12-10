@@ -8,11 +8,15 @@ import {
     COMMAND_ENTRY,
     type CommandData,
     CONTEXT_BLOCK,
+    type DelegationCardData,
+    extractUserHeader,
     FILE_BLOCK,
     FROM_PI_ENTRY,
-    FROM_PREFIX,
     type FromPiData,
     NOTE_ENTRY,
+    readDelegationCard,
+    readInputStamp,
+    STAMPED_INPUT,
     TURN_NOTE_ENTRY,
     UPLOAD_INPUT,
     type TurnNoteData,
@@ -58,6 +62,8 @@ export type ClientEntry =
           at?: number;
           /** Set while a module presents this input. Nothing here is stored. */
           presentation?: EntryPresentationView;
+          /** Server-authored delegation card metadata (`STAMPED_INPUT` / `UPLOAD_INPUT` only). */
+          delegation?: DelegationCardData;
       }
     | {
           id: number;
@@ -422,13 +428,73 @@ function projectBlocks(content: unknown, full = false): ClientBlock[] {
     return blocks;
 }
 
-function projectDetails(details: unknown, full: boolean): unknown {
+const DELEGATION_RESULT_TOOLS = new Set([
+    "team",
+    "antigravity",
+    "session_start",
+    "session_send",
+    "subagent",
+]);
+
+function clipDelegationCard(
+    card: DelegationCardData,
+    full: boolean,
+): { card: DelegationCardData; clipped: number } {
+    if (full) {
+        return { card, clipped: 0 };
+    }
+
+    let clippedChars = 0;
+
+    const clipField = (value: string): string => {
+        const res = clip(value, OUTPUT_LIMIT);
+
+        if (res.clipped !== undefined) {
+            clippedChars += res.clipped;
+        }
+
+        return res.text;
+    };
+
+    const requests = card.requests.map((item) => ({
+        ...item,
+        text: clipField(item.text),
+    }));
+    const plan =
+        card.plan === undefined
+            ? undefined
+            : {
+                  ...card.plan,
+                  summary: clipField(card.plan.summary),
+                  title: clipField(card.plan.title),
+              };
+
+    return {
+        card: {
+            ...card,
+            requests,
+            ...(card.notes === undefined ? {} : { notes: clipField(card.notes) }),
+            ...(card.task === undefined ? {} : { task: clipField(card.task) }),
+            ...(card.stageHandoff === undefined
+                ? {}
+                : { stageHandoff: clipField(card.stageHandoff) }),
+            ...(plan === undefined ? {} : { plan }),
+        },
+        clipped: clippedChars,
+    };
+}
+
+function projectDetailsWithClip(
+    details: unknown,
+    full: boolean,
+    toolName?: string,
+): { details: unknown; clipped: number } {
     if (details === undefined || details === null) {
-        return undefined;
+        return { details: undefined, clipped: 0 };
     }
 
     if (typeof details !== "object") {
-        return details;
+        return { details, clipped: 0 };
     }
 
     const record = details as Record<string, unknown>;
@@ -436,28 +502,77 @@ function projectDetails(details: unknown, full: boolean): unknown {
     if (typeof record.diff === "string") {
         const { patch: _patch, ...rest } = record;
 
-        return full ? rest : { ...rest, diff: clip(record.diff, 20000).text };
+        if (full) {
+            return { details: rest, clipped: 0 };
+        }
+
+        const clippedDiff = clip(record.diff, 20000);
+
+        return {
+            details: { ...rest, diff: clippedDiff.text },
+            clipped: clippedDiff.clipped ?? 0,
+        };
+    }
+
+    if ("delegation" in record) {
+        const { delegation: rawDelegation, ...rest } = record;
+        const verified =
+            toolName !== undefined && DELEGATION_RESULT_TOOLS.has(toolName)
+                ? readDelegationCard({ delegation: rawDelegation })
+                : undefined;
+
+        if (verified !== undefined) {
+            const projected = clipDelegationCard(verified, full);
+
+            return {
+                details: {
+                    ...rest,
+                    delegation: projected.card,
+                },
+                clipped: projected.clipped,
+            };
+        }
+
+        if (Object.keys(rest).length === 0) {
+            return { details: undefined, clipped: 0 };
+        }
+
+        const restJson = JSON.stringify(rest);
+
+        return {
+            details: full || restJson.length < 4000 ? rest : undefined,
+            clipped: 0,
+        };
     }
 
     const json = JSON.stringify(details);
 
     if (full || json.length < 4000) {
-        return details;
+        return { details, clipped: 0 };
     }
 
     // A long codemode script keeps its list of calls, without their errors: the transcript shows it, and the Changes
     // sheet finds the script's writes in it.
     if (Array.isArray(record.calls)) {
         return {
-            calls: (record.calls as Record<string, unknown>[]).map(({ name, status, path }) => ({
-                name,
-                status,
-                ...(typeof path === "string" ? { path } : {}),
-            })),
+            details: {
+                calls: (record.calls as Record<string, unknown>[]).map(
+                    ({ name, status, path }) => ({
+                        name,
+                        status,
+                        ...(typeof path === "string" ? { path } : {}),
+                    }),
+                ),
+            },
+            clipped: 0,
         };
     }
 
-    return undefined;
+    return { details: undefined, clipped: 0 };
+}
+
+function projectDetails(details: unknown, full: boolean, toolName?: string): unknown {
+    return projectDetailsWithClip(details, full, toolName).details;
 }
 
 /** When a message was made, as `{ at }`, or nothing when it does not say. */
@@ -512,9 +627,12 @@ function projectUserMessage(
     full: boolean,
     spec: RegisteredPresentation | undefined,
     prefixed: boolean,
+    stamp?: ReturnType<typeof readInputStamp>,
+    delegation?: DelegationCardData,
 ): ClientEntry {
-    const from = spec === undefined ? FROM_PREFIX.exec(pieces.raw) : null;
-    const text = from === null ? pieces.raw : pieces.raw.slice(from[0].length);
+    const header =
+        spec === undefined ? extractUserHeader(pieces.raw, { stamp }) : { text: pieces.raw };
+    const text = header.text;
     const shown = spec === undefined || full ? { text } : clip(text, OUTPUT_LIMIT);
     const summary = spec === undefined ? undefined : presentationSummary(data);
     const named = pieces.files === undefined ? {} : { files: pieces.files };
@@ -524,9 +642,10 @@ function projectUserMessage(
         kind: "user",
         text: shown.text,
         images: pieces.images,
-        ...(from === null ? {} : { from: from[1]! }),
+        ...(header.from === undefined ? {} : { from: header.from }),
         ...named,
         ...madeAt(message),
+        ...(delegation === undefined ? {} : { delegation }),
         ...(spec === undefined
             ? {}
             : {
@@ -556,9 +675,12 @@ export function projectEntry(
 
     switch (entry.kind) {
         case UPLOAD_INPUT:
+        case STAMPED_INPUT:
 
         case "pi.user": {
             const pieces = userPieces(message);
+            const stamp = readInputStamp(entry);
+            const delegation = readDelegationCard(entry);
             const spec =
                 options?.authored === true ? undefined : matchPrefix(pieces.raw, presentations);
 
@@ -570,6 +692,8 @@ export function projectEntry(
                 full,
                 spec,
                 spec !== undefined,
+                stamp,
+                delegation,
             );
         }
 
@@ -593,17 +717,24 @@ export function projectEntry(
         }
 
         case "pi.tool-result": {
-            const { text, clipped } = full
+            const { text, clipped: textClipped } = full
                 ? { text: textOfContent(message?.content), clipped: undefined }
                 : clip(textOfContent(message?.content), OUTPUT_LIMIT);
-            const details = projectDetails(message?.details, full);
+            const toolName = String(message?.toolName ?? "?");
+            const { details, clipped: detailsClipped } = projectDetailsWithClip(
+                message?.details,
+                full,
+                toolName,
+            );
+            const totalClipped = (textClipped ?? 0) + detailsClipped;
+            const clipped = totalClipped > 0 ? totalClipped : undefined;
             const images = countImages(message?.content);
 
             return {
                 id,
                 kind: "toolResult",
                 callId: String(message?.toolCallId ?? ""),
-                name: String(message?.toolName ?? "?"),
+                name: toolName,
                 text,
                 isError: message?.isError === true,
                 ...(details === undefined ? {} : { details }),
@@ -753,7 +884,9 @@ export function projectLive(live: LiveState | undefined): ClientLive {
             status: slot.status,
             ...(slot.taskId === undefined ? {} : { taskId: slot.taskId as unknown as number }),
             ...(slot.output === undefined ? {} : { output: tail(slot.output, LIVE_OUTPUT_LIMIT) }),
-            ...(slot.details === undefined ? {} : { details: projectDetails(slot.details, false) }),
+            ...(slot.details === undefined
+                ? {}
+                : { details: projectDetails(slot.details, false, slot.name) }),
         }));
     }
 
@@ -1006,8 +1139,18 @@ export function entryText(entry: ClientEntry): string {
     if (entry.kind === "user") {
         const [written, files] = splitAttachments(entry.text);
 
-        // A message of files alone says so: a quote or a pin of it is not empty.
-        return written.trim() === "" && files !== undefined ? "(attachments)" : written;
+        // A message of files or images alone says so: a quote or a pin of it is not empty.
+        if (written.trim() === "") {
+            if (files !== undefined) {
+                return "(attachments)";
+            }
+
+            if (entry.images > 0) {
+                return entry.images === 1 ? "(image)" : "(images)";
+            }
+        }
+
+        return written;
     }
 
     if (entry.kind === "assistant") {
@@ -1112,6 +1255,27 @@ export function peekLines(
                         label,
                         ...(summary === undefined ? {} : { summary: snippet(summary, PEEK_TEXT) }),
                     });
+                    break;
+                }
+
+                if (entry.delegation !== undefined) {
+                    const summaryText =
+                        entry.delegation.requests[0]?.text ??
+                        entry.delegation.task ??
+                        entry.delegation.notes ??
+                        "";
+                    const text = snippet(summaryText, PEEK_TEXT);
+
+                    if (text !== "") {
+                        lines.push({
+                            kind: "user",
+                            text,
+                            ...(entry.delegation.requests[0]?.from === undefined
+                                ? {}
+                                : { from: entry.delegation.requests[0].from }),
+                        });
+                    }
+
                     break;
                 }
 

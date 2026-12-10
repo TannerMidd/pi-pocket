@@ -20,11 +20,25 @@ import {
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
-import { HeldDoc, type HeldMessage, InterruptsDoc, RunFailureDoc, SubagentsDoc } from "../docs.ts";
+import type { StampPlan } from "../delegation-service.ts";
+import {
+    HeldDoc,
+    type HeldMessage,
+    InterruptsDoc,
+    PeerQueueDoc,
+    RunFailureDoc,
+    SubagentsDoc,
+} from "../docs.ts";
 import { describe, HttpError } from "../errors.ts";
+import { isPeerPrincipalId, PEER_PRINCIPAL_PREFIX } from "../peers/fence.ts";
+import { isPeerRunInTx, pruneInvalidPeerQueues } from "../peers/queue.ts";
 import { ownRequest, requestPerson } from "../requests.ts";
 import { canRequeue, type CanSteer, type Interrupt, type Requeue } from "../resend.ts";
-import type { Attachment } from "../upload-references.ts";
+import {
+    type Attachment,
+    isModelOnlyUpload,
+    requireSshModelImagesTx,
+} from "../upload-references.ts";
 import { editableInput } from "./message-prep.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -57,7 +71,7 @@ export class RunQueue {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         const conversation = await app.conversation(id);
         const busy = app.isBusy(id);
 
@@ -130,27 +144,77 @@ export class RunQueue {
     }
 
     /** Drop revoked people's queued and held inputs before recovery resumes or revoked runs stop. */
-    async pruneQueued(ids: Iterable<ConversationId>, personId?: string): Promise<void> {
+    async pruneQueued(
+        ids: Iterable<ConversationId>,
+        personId?: string,
+        options?: { readonly live?: boolean },
+    ): Promise<void> {
         if (personId !== undefined) {
+            if (isPeerPrincipalId(personId)) {
+                const targetIds = [...ids];
+
+                await Promise.all([
+                    pruneInvalidPeerQueues(this.#app, {
+                        linkId: personId.slice(PEER_PRINCIPAL_PREFIX.length),
+                        conversationIds: targetIds,
+                    }),
+                    ...targetIds.map((id) =>
+                        this.#canSteer(id, personId)
+                            ? undefined
+                            : this.#pruneQueue(id, personId, true, true, false),
+                    ),
+                ]);
+
+                return;
+            }
+
             // Join the mutation line synchronously, before a later boundary can select the queued inputs.
             await Promise.all(
                 Array.from(ids, (id) =>
                     this.#canSteer(id, personId)
                         ? undefined
-                        : this.#pruneQueue(id, personId, true, true),
+                        : this.#pruneQueue(id, personId, true, true, false),
                 ),
             );
 
             return;
         }
 
-        // Startup runs with the harness paused. Do not create inbox or held documents for empty sessions.
+        // Live boundary revocation (e.g. turning off per-machine guest steering) must join the
+        // mutation line synchronously so a racing boundary cannot admit queued guest inputs.
+        if (options?.live === true) {
+            await Promise.all(
+                Array.from(ids, (id) =>
+                    this.#pruneQueue(
+                        id,
+                        undefined,
+                        true,
+                        true,
+                        this.#app.hasPeerQueued?.(id) === true,
+                    ),
+                ),
+            );
+
+            return;
+        }
+
+        // Startup runs with the harness paused. Do not create inbox, held, or peer queue documents for empty sessions.
         for (const id of ids) {
             const inbox = (await this.#app.harness.snapshot(InboxDoc, id, context))?.items.length;
             const held = (await this.#app.harness.snapshot(HeldDoc, id, context))?.items.length;
+            const peerQueue =
+                this.#app.hasPeerQueued?.(id) === true
+                    ? (await this.#app.harness.snapshot(PeerQueueDoc, id, context))?.items.length
+                    : 0;
 
-            if (inbox || held) {
-                await this.#pruneQueue(id, undefined, Boolean(inbox), Boolean(held));
+            if (inbox || held || peerQueue) {
+                await this.#pruneQueue(
+                    id,
+                    undefined,
+                    Boolean(inbox),
+                    Boolean(held),
+                    Boolean(peerQueue),
+                );
             }
         }
     }
@@ -160,6 +224,7 @@ export class RunQueue {
         personId: string | undefined,
         hasInbox: boolean,
         hasHeld: boolean,
+        hasPeerQueue = false,
     ): Promise<void> {
         const drop = (requestId: string | undefined) =>
             personId === undefined
@@ -171,7 +236,10 @@ export class RunQueue {
                 const held = await tx.doc(HeldDoc, id);
 
                 for (let at = held.items.length - 1; at >= 0; at--) {
-                    if (drop(held.items[at]!.requestId)) {
+                    const item = held.items[at]!;
+
+                    if (drop(item.requestId)) {
+                        await this.#app.delegation?.dropEntryRefInTx(tx, id, item.entry);
                         held.items.splice(at, 1);
                     }
                 }
@@ -180,18 +248,48 @@ export class RunQueue {
             if (hasInbox) {
                 const inbox = await tx.doc(InboxDoc, id);
                 const removed = new Set<SubmissionId>();
+                const droppedEntries: unknown[] = [];
 
                 for (const item of inbox.items) {
                     if (item.mode !== "write" && drop((await tx.submission(item.id))?.requestId)) {
                         removed.add(item.id);
+                        droppedEntries.push(item.entry);
                     }
                 }
 
                 if (removed.size > 0) {
                     inbox.items = inbox.items.filter((item) => !removed.has(item.id));
 
+                    for (const entry of droppedEntries) {
+                        await this.#app.delegation?.dropEntryRefInTx(tx, id, entry);
+                    }
+
                     for (const item of removed) {
                         tx.settleSubmission(item, { status: "unanswered", reason: "aborted" });
+                    }
+                }
+            }
+
+            if (hasPeerQueue) {
+                const peerQueue = await tx.doc(PeerQueueDoc, id);
+                const removedPeer = new Set<number>();
+
+                for (const item of peerQueue.items) {
+                    if (drop(item.requestId)) {
+                        removedPeer.add(item.submissionId);
+                    }
+                }
+
+                if (removedPeer.size > 0) {
+                    peerQueue.items = peerQueue.items.filter(
+                        (item) => !removedPeer.has(item.submissionId),
+                    );
+
+                    for (const subId of removedPeer) {
+                        tx.settleSubmission(subId as unknown as SubmissionId, {
+                            status: "unanswered",
+                            reason: "aborted",
+                        });
                     }
                 }
             }
@@ -219,8 +317,21 @@ export class RunQueue {
                     : await tx.submissionByRequest(id, subagents.sending.request);
             const now = app.now();
             const taken = new Set<SubmissionId>();
+            const heldIds: number[] = [];
+            const droppedEntries: unknown[] = [];
             const adding: HeldMessage[] = [];
             let withdrawn = 0;
+            const peerQueue =
+                app.hasPeerQueued?.(id) === true ? await tx.doc(PeerQueueDoc, id) : undefined;
+
+            if (peerQueue !== undefined && peerQueue.items.length > 0) {
+                for (const queuedPeer of peerQueue.items) {
+                    taken.add(queuedPeer.submissionId as unknown as SubmissionId);
+                    withdrawn += 1;
+                }
+
+                peerQueue.items = [];
+            }
 
             for (const item of items) {
                 if (item.mode === "write" || item.id === batch?.id) {
@@ -234,13 +345,20 @@ export class RunQueue {
 
                 if (agentsOut && person?.wrote !== true) {
                     withdrawn += 1;
+                    droppedEntries.push(item.entry);
                     continue;
                 }
 
-                if (first === undefined || !canRequeue(id, first, this.#canSteer)) {
+                if (
+                    first === undefined ||
+                    person?.peer === true ||
+                    !canRequeue(id, first, this.#canSteer)
+                ) {
+                    droppedEntries.push(item.entry);
                     continue;
                 }
 
+                heldIds.push(Number(item.id));
                 adding.push({
                     key: String(item.id),
                     content: copyJson(item.content) as JsonValue,
@@ -269,6 +387,14 @@ export class RunQueue {
                 (await tx.doc(HeldDoc, id)).items.push(...adding);
             }
 
+            for (const heldId of heldIds) {
+                await app.delegation?.markRequeuingInTx(tx, id, heldId);
+            }
+
+            for (const entry of droppedEntries) {
+                await app.delegation?.dropEntryRefInTx(tx, id, entry);
+            }
+
             for (const item of taken) {
                 tx.settleSubmission(item, { status: "unanswered", reason: "aborted" });
             }
@@ -286,7 +412,7 @@ export class RunQueue {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         await app.requireDriver(id, user);
 
         if (app.pip.ownerOf(id) !== undefined && !app.pip.available(user)) {
@@ -296,6 +422,9 @@ export class RunQueue {
         app.spend.check(user, id);
         const conversation = await app.conversation(id);
         const held = (await app.harness.snapshot(HeldDoc, id, context))?.items ?? [];
+        const expectedCwd = held.some((item) => isModelOnlyUpload(item.entry))
+            ? app.cwdOf(id)
+            : undefined;
         let sent = 0;
 
         for (const { key } of held) {
@@ -309,18 +438,44 @@ export class RunQueue {
                 }
 
                 app.spend.check(this.requireRequester(id, user.id), id);
-                const allowed = canRequeue(id, item.requestId, this.#canSteer);
+                const itemPerson = requestPerson(item.requestId);
+                const allowed =
+                    canRequeue(id, item.requestId, this.#canSteer) &&
+                    (itemPerson?.peer !== true ||
+                        app.spend.heldBack(id, itemPerson.userId) === undefined);
 
                 if (allowed) {
-                    await conversation.admit(tx, {
-                        type: "input",
+                    if (isModelOnlyUpload(item.entry)) {
+                        await requireSshModelImagesTx(app, tx, id, {
+                            expectedCwd,
+                            unsupportedModelMessage:
+                                "The current model does not accept images. Switch to an image-capable model or remove the attached images.",
+                        });
+                    }
+
+                    const mode =
+                        item.mode === "steer" &&
+                        (await isPeerRunInTx(tx, (await tx.doc(LiveDoc, id)).run))
+                            ? ("followUp" as const)
+                            : item.mode;
+
+                    const draft = {
+                        type: "input" as const,
                         content: item.content as unknown as UserInput,
-                        whenBusy: item.mode,
+                        whenBusy: mode,
                         requestId: item.requestId,
                         ...(item.entry === undefined
                             ? {}
                             : { entry: item.entry as unknown as InputEntry }),
-                    });
+                    };
+
+                    if (app.delegation !== undefined) {
+                        await app.delegation.rebindInTx(tx, conversation, draft);
+                    } else {
+                        await conversation.admit(tx, draft);
+                    }
+                } else {
+                    await app.delegation?.dropEntryRefInTx(tx, id, item.entry);
                 }
 
                 doc.items = doc.items.filter((each) => each.key !== key);
@@ -347,7 +502,7 @@ export class RunQueue {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         const item = await this.#heldItem(id, key);
 
         if (item.by !== user.id) {
@@ -372,7 +527,7 @@ export class RunQueue {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         const item = await this.#heldItem(id, key);
 
         if (item.by !== user.id) {
@@ -401,11 +556,17 @@ export class RunQueue {
     async #unhold(id: ConversationId, key: string): Promise<void> {
         const gone = await this.#app.harness.commit(async (tx) => {
             const doc = await tx.doc(HeldDoc, id);
-            const before = doc.items.length;
+            const index = doc.items.findIndex((item) => item.key === key);
 
-            doc.items = doc.items.filter((item) => item.key !== key);
+            if (index < 0) {
+                return false;
+            }
 
-            return doc.items.length < before;
+            const [removed] = doc.items.splice(index, 1);
+
+            await this.#app.delegation?.dropEntryRefInTx(tx, id, removed?.entry);
+
+            return true;
         }, context);
 
         if (!gone) {
@@ -444,7 +605,7 @@ export class RunQueue {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         const by = await app.attribution.submitter(submissionId);
 
         if (by !== user.id) {
@@ -475,7 +636,7 @@ export class RunQueue {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
 
         if (!Number.isInteger(submissionId) || submissionId <= 0) {
             throw new HttpError(400, "Say which queued message to edit.");
@@ -524,7 +685,7 @@ export class RunQueue {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
 
         if (!Number.isInteger(submissionId) || submissionId <= 0) {
             throw new HttpError(400, "Say which queued message to move.");
@@ -547,6 +708,16 @@ export class RunQueue {
 
         if (mode !== "interrupt") {
             const moved = await app.harness.commit(async (tx) => {
+                if (
+                    mode === "steer" &&
+                    (await isPeerRunInTx(tx, (await tx.doc(LiveDoc, id)).run))
+                ) {
+                    throw new HttpError(
+                        409,
+                        "Cannot steer an active peer turn; stop or interrupt it instead.",
+                    );
+                }
+
                 const item = (await tx.doc(InboxDoc, id)).items.find(
                     (entry) => Number(entry.id) === submissionId,
                 );
@@ -579,9 +750,11 @@ export class RunQueue {
     async interrupt(
         id: ConversationId,
         input: { requestId: string } & (
-            { content: UserInput; entry?: InputEntry } | { submissionId: number }
+            | { content: UserInput; entry?: InputEntry; stampPlan?: StampPlan }
+            | { submissionId: number }
         ),
         admissionContext: Context = context,
+        expectedCwd?: string,
     ): Promise<{ submissionId: SubmissionId } | { task: TaskId; started: boolean }> {
         const app = this.#app;
         const conversation = await app.conversation(id);
@@ -623,22 +796,37 @@ export class RunQueue {
                     ? undefined
                     : await tx.submissionByRequest(id, subagents.sending.request);
             const live = await tx.doc(LiveDoc, id);
+            const interruptingEntry = "content" in input ? input.entry : item?.entry;
+
+            if (isModelOnlyUpload(interruptingEntry)) {
+                await requireSshModelImagesTx(app, tx, id, {
+                    expectedCwd,
+                    unsupportedModelMessage:
+                        "The current model does not accept images. Switch to an image-capable model or remove the attached images.",
+                });
+            }
 
             if (live.run === undefined && "content" in input) {
                 check();
 
-                return {
-                    submissionId: await conversation.admit(tx, {
-                        type: "input",
-                        content: input.content,
-                        ...(input.entry === undefined ? {} : { entry: input.entry }),
-                        requestId: input.requestId,
-                    }),
+                const draft = {
+                    type: "input" as const,
+                    content: input.content,
+                    ...(input.entry === undefined ? {} : { entry: input.entry }),
+                    requestId: input.requestId,
                 };
+                const admitted =
+                    input.stampPlan !== undefined && app.delegation !== undefined
+                        ? await app.delegation.admitInTx(tx, conversation, draft, input.stampPlan)
+                        : { submissionId: await conversation.admit(tx, draft) };
+
+                return { submissionId: admitted.submissionId };
             }
 
             const others: Requeue[] = [];
             const stay = new Set<SubmissionId>();
+            const requeuedIds: number[] = [];
+            const droppedEntries: unknown[] = [];
 
             for (const other of items) {
                 // Writes stay in the queue by themselves; the reports go back to their courier when withdrawn.
@@ -647,13 +835,20 @@ export class RunQueue {
                 }
 
                 const first = (await tx.submission(other.id))?.requestId;
+                const person = requestPerson(first);
 
                 stay.add(other.id);
 
-                if (first === undefined || !canRequeue(id, first, this.#canSteer)) {
+                if (
+                    first === undefined ||
+                    person?.peer === true ||
+                    !canRequeue(id, first, this.#canSteer)
+                ) {
+                    droppedEntries.push(other.entry);
                     continue;
                 }
 
+                requeuedIds.push(Number(other.id));
                 others.push({
                     content: copyJson(other.content) as UserInput,
                     mode: other.mode,
@@ -668,7 +863,12 @@ export class RunQueue {
             const content =
                 "content" in input ? input.content : (copyJson(item!.content) as UserInput);
             const entry = "content" in input ? input.entry : item?.entry;
+            const stampPlan = "content" in input ? input.stampPlan : undefined;
             const run = live.run === undefined ? undefined : Number(live.run.taskId);
+            const imageCwd =
+                isModelOnlyUpload(entry) || others.some((other) => isModelOnlyUpload(other.entry))
+                    ? (expectedCwd ?? app.cwdOf(id))
+                    : undefined;
 
             // Taken out of the queue here, so the stop's withdrawal cannot reach them: the task puts them back.
             for (let at = items.length - 1; at >= 0; at--) {
@@ -699,7 +899,16 @@ export class RunQueue {
             check();
 
             if (item !== undefined) {
+                await app.delegation?.markRequeuingInTx(tx, id, Number(item.id));
                 tx.settleSubmission(item.id, { status: "unanswered", reason: "aborted" });
+            }
+
+            for (const requeuedId of requeuedIds) {
+                await app.delegation?.markRequeuingInTx(tx, id, requeuedId);
+            }
+
+            for (const droppedEntry of droppedEntries) {
+                await app.delegation?.dropEntryRefInTx(tx, id, droppedEntry);
             }
 
             for (const taken of stay) {
@@ -715,7 +924,12 @@ export class RunQueue {
                     content,
                     requestId: input.requestId,
                     ...(entry === undefined ? {} : { entry: copyJson(entry) as InputEntry }),
+                    ...(stampPlan === undefined ? {} : { stampPlan }),
                     ...(run === undefined ? {} : { run }),
+                    ...(imageCwd === undefined ? {} : { expectedCwd: imageCwd }),
+                    ...(item === undefined || !isModelOnlyUpload(item.entry)
+                        ? {}
+                        : { queuedMode: item.mode }),
                     others,
                 },
                 { ownership: { kind: "conversation" }, background: true, conversationId: id },

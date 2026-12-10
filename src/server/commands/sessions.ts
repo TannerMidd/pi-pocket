@@ -6,11 +6,12 @@
 import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { ConversationId, ModelRef, Tx } from "@earendil-works/pi-durable";
+import { AgentDoc, type ConversationId, type ModelRef, type Tx } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
-import { SessionsDoc } from "../docs.ts";
+import { type PeerOrigin, SessionsDoc } from "../docs.ts";
 import { describe, HttpError, optionalText } from "../errors.ts";
+import { validatePeerOrigin } from "../peers/fence.ts";
 import { homePath } from "../paths.ts";
 import { writePiSession } from "../pi-sessions.ts";
 import { globalModelSettings, projectModelDefault, rememberedLevel } from "../project-model.ts";
@@ -49,6 +50,8 @@ export class SessionCommands {
             model,
             thinkingLevel,
             init,
+            signal,
+            peerOrigin,
         }: {
             projectDefaults?: boolean;
             /** A model the caller already checked: it replaces the default, in the commit that makes the session. */
@@ -56,6 +59,10 @@ export class SessionCommands {
             thinkingLevel?: ModelThinkingLevel;
             /** Runs in the commit that makes the session, after its entry is written. */
             init?: (tx: Tx, id: ConversationId) => Promise<void>;
+            /** Optional abort signal forwarded to `resolveCwd` (for example from an HTTP request). */
+            signal?: AbortSignal;
+            /** Trusted internal provenance stamp (never accepted from browser or model request bodies). */
+            peerOrigin?: PeerOrigin;
         } = {},
     ): Promise<{ id: ConversationId }> {
         const app = this.#app;
@@ -66,6 +73,7 @@ export class SessionCommands {
             throw new HttpError(403, "You were invited to one session and cannot start new ones.");
         }
 
+        const stampedOrigin = peerOrigin === undefined ? undefined : validatePeerOrigin(peerOrigin);
         const given = optionalText(request.title, "title");
         const title = (given === undefined ? undefined : oneLine(given)) || undefined;
         const requested = optionalText(request.cwd, "cwd") ?? app.defaultCwd;
@@ -73,11 +81,26 @@ export class SessionCommands {
         app.requireWorkspaceOwner(user, requested);
         const remote = app.workspaceScheme(requested) !== undefined;
 
+        if (stampedOrigin !== undefined && remote) {
+            throw new HttpError(
+                403,
+                "Peer-origin sessions cannot use remote or sandbox workspaces.",
+            );
+        }
+
         if (remote && request.worktree === true) {
             throw new HttpError(400, "Remote workspaces do not support worktrees.");
         }
 
-        const folder = await app.resolveCwd(requested);
+        const folder = await app.resolveCwd(requested, signal);
+
+        if (stampedOrigin !== undefined && app.workspaceScheme(folder) !== undefined) {
+            throw new HttpError(
+                403,
+                "Peer-origin sessions cannot use remote or sandbox workspaces.",
+            );
+        }
+
         const now = Date.now();
 
         return this.inPlace(
@@ -107,6 +130,17 @@ export class SessionCommands {
                                   : { thinkingLevel: initial.thinkingLevel }),
                         },
                         init: async (tx, id) => {
+                            if (stampedOrigin !== undefined) {
+                                const createdAgent = await tx.doc(AgentDoc, id);
+
+                                if (createdAgent.model !== undefined) {
+                                    app.assertPeerOriginModelAllowed(
+                                        stampedOrigin,
+                                        `${createdAgent.model.provider}/${createdAgent.model.modelId}`,
+                                    );
+                                }
+                            }
+
                             const sessions = await tx.doc(SessionsDoc);
 
                             sessions.items[String(id)] = {
@@ -114,6 +148,9 @@ export class SessionCommands {
                                 createdAt: now,
                                 updatedAt: now,
                                 createdBy: user.id,
+                                ...(stampedOrigin === undefined
+                                    ? {}
+                                    : { peerOrigin: { ...stampedOrigin } }),
                                 ...(title === undefined ? {} : { title }),
                                 ...(worktree === undefined ? {} : { worktree }),
                             };
@@ -387,7 +424,7 @@ export class SessionCommands {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         optionalText(patch.title, "title");
 
         if (patch.archived !== undefined && typeof patch.archived !== "boolean") {

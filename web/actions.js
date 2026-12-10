@@ -41,9 +41,13 @@ export const actions = {
     /** What changed in the session's folder: git's uncommitted changes, and Pi's edits. */
     changes: (id = current()) => api(`c/${id}/changes`),
     branches: () => api(`c/${current()}/branches`),
+    switchBranchPreflight: (name) => api(`c/${current()}/branch/preflight`, { name }),
     switchBranch: (target) => api(`c/${current()}/branch`, target),
-    /** Undo the uncommitted changes to one file. */
-    revert: (path) => api(`c/${current()}/changes/revert`, { path }),
+    /** Preflight a remote file revert (returns pinned identity or withholding reason). */
+    revertPreflight: (path) => api(`c/${current()}/changes/revert/preflight`, { path }),
+    /** Undo the uncommitted changes to one file (passes `confirm` pin on remote workspaces). */
+    revert: (path, confirm = undefined) =>
+        api(`c/${current()}/changes/revert`, confirm === undefined ? { path } : { path, confirm }),
     abort: () => api(`c/${current()}/abort`, {}),
     /** Send the request of a run that waits for its provider's limit now, not at its time. */
     retryLimit: (id = current()) => api(`c/${id}/limit/retry`, {}),
@@ -148,11 +152,26 @@ export const actions = {
             allow,
             ...(values ? { values } : {}),
         }),
+    /** Approve (bound to `planHash`) or cancel a Step 2 delegation plan. */
+    decideDelegationPlan: (planId, decision, planHash, requestId = uid()) =>
+        api(`c/${current()}/delegation-plans/${encodeURIComponent(planId)}/decide`, {
+            decision,
+            ...(planHash === undefined ? {} : { planHash }),
+            ...(requestId === undefined ? {} : { requestId }),
+        }),
     /** `worktree`: the session works in a git worktree of its own, made from the folder. */
     createSession: (cwd, { worktree = false } = {}) =>
         api("sessions", { cwd, ...(worktree ? { worktree } : {}) }),
     updateSession: (id, patch) => api(`sessions/${id}`, patch),
-    upload: (file) => api(`c/${current()}/upload?name=${encodeURIComponent(file.name)}`, file),
+    upload: (file, id = current()) =>
+        api(`c/${id}/upload?name=${encodeURIComponent(file.name)}`, file),
+    /** Explicit owner-only file upload into an idle POSIX remote session's private upload folder. */
+    remoteUpload: (file, { cwd, generation }, { signal, id = current() } = {}) =>
+        api(
+            `c/${id}/remote-upload?confirm=1&cwd=${encodeURIComponent(cwd)}&generation=${encodeURIComponent(generation)}&name=${encodeURIComponent(file.name || "upload")}`,
+            file,
+            signal ? { signal } : {},
+        ),
     fullEntry: (entryId) => api(`c/${current()}/entry/${entryId}`),
     /** Show a path in the server machine's file manager: the owner's only. */
     reveal: (path) => api(`c/${current()}/reveal`, { path }),

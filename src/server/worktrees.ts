@@ -5,12 +5,22 @@
  * are: the last commit, uncommitted changes, and new files. Ignored files, such as node_modules, are not copied.
  */
 import { randomUUID } from "node:crypto";
-import { constants, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import {
+    chmodSync,
+    constants,
+    existsSync,
+    lstatSync,
+    mkdirSync,
+    readFileSync,
+    realpathSync,
+    statSync,
+} from "node:fs";
 import { copyFile, lstat, mkdir, readFile, symlink } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { inflateSync } from "node:zlib";
 import { describe, HttpError } from "./errors.ts";
-import { git as runGit, GitError } from "./git.ts";
+import { git as runGit, GitError, type GitOptions } from "./git.ts";
+import type { ManagedStorage } from "./managed-storage.ts";
 import { workspaceScheme } from "./paths.ts";
 
 let git = runGit;
@@ -217,6 +227,235 @@ function snapshotSource(cwd: string): Promise<SourceSnapshot> {
 }
 
 const LOCK_RACE = /\b(?:index|packed-refs|config)\.lock\b|Unable to create .*\.lock/i;
+
+/**
+ * Concurrent `git worktree add` sibling-registration race: sibling B has created
+ * `.git/worktrees/<B>/commondir` (`O_CREAT|O_TRUNC`) before writing `../..\n` when sibling A's
+ * `add_worktree()` -> `get_worktrees()` reads 0 bytes with `errno == 0` in
+ * `setup.c:get_common_dir_noenv()`.
+ * Matches ONLY `errno == 0` (`LC_ALL=C` messages) — never real filesystem errors like EACCES/ENOENT.
+ */
+const WORKTREE_COMMONDIR_EMPTY_READ_RACE =
+    /^fatal: failed to read (.+?)[/\\]worktrees[/\\]([^/\\\r\n:'"]+)[/\\]commondir: (?:Undefined error: 0|Success|No error|No error information)\r?$/m;
+
+function parseSiblingCommondirRace(
+    error: unknown,
+    root: string,
+    gitDir: string,
+    ownName: string,
+): string | undefined {
+    if (!(error instanceof GitError) || error.exitCode !== 128) {
+        return undefined;
+    }
+
+    const match = WORKTREE_COMMONDIR_EMPTY_READ_RACE.exec(describe(error));
+
+    if (match === null) {
+        return undefined;
+    }
+
+    const matchedGitDir = match[1]!;
+    const sibling = match[2]!;
+
+    if (sibling === "." || sibling === ".." || sibling.toLowerCase() === ownName.toLowerCase()) {
+        return undefined;
+    }
+
+    if (realStrict(resolve(root, matchedGitDir)) !== gitDir) {
+        return undefined;
+    }
+
+    return sibling;
+}
+
+type LooseBranchRefState =
+    | { readonly kind: "missing" }
+    | { readonly kind: "loose"; readonly oid: string }
+    | { readonly kind: "invalid" };
+
+type WorktreeAddRetryMode = "create-branch" | "existing-branch";
+
+function inspectLooseBranchRefSync(gitDir: string, branch: string): LooseBranchRefState {
+    const parts = branch.split("/");
+
+    if (
+        parts.length === 0 ||
+        parts.some(
+            (part) =>
+                part === "" ||
+                part === "." ||
+                part === ".." ||
+                part.includes("\\") ||
+                /[\x00-\x1f\x7f]/.test(part),
+        )
+    ) {
+        return { kind: "invalid" };
+    }
+
+    try {
+        const looseRef = join(gitDir, "refs", "heads", ...parts);
+        const stat = lstatSync(looseRef, { throwIfNoEntry: false });
+
+        if (stat === undefined) {
+            return { kind: "missing" };
+        }
+
+        if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 256) {
+            return { kind: "invalid" };
+        }
+
+        const realRef = realStrict(looseRef);
+
+        if (realRef === undefined || !withinDir(gitDir, realRef)) {
+            return { kind: "invalid" };
+        }
+
+        const oid = readFileSync(looseRef, "utf8").trim();
+
+        return SHA_RE.test(oid) ? { kind: "loose", oid } : { kind: "invalid" };
+    } catch {
+        return { kind: "invalid" };
+    }
+}
+
+function branchExistsInPackedRefsSync(gitDir: string, branch: string): boolean {
+    try {
+        const packedPath = join(gitDir, "packed-refs");
+        const packedStat = lstatSync(packedPath, { throwIfNoEntry: false });
+
+        if (packedStat === undefined) {
+            return false;
+        }
+
+        if (
+            packedStat.isSymbolicLink() ||
+            !packedStat.isFile() ||
+            packedStat.size > MAX_PACKED_REFS_BYTES
+        ) {
+            return true;
+        }
+
+        const targetRef = `refs/heads/${branch}`;
+        const packed = readFileSync(packedPath, "utf8");
+
+        for (const rawLine of packed.split(/\r?\n/)) {
+            const line = rawLine.trim();
+
+            if (line === "" || line.startsWith("#") || line.startsWith("^")) {
+                continue;
+            }
+
+            const space = line.indexOf(" ");
+
+            if (space <= 0) {
+                continue;
+            }
+
+            if (line.slice(space + 1).trim() === targetRef) {
+                return true;
+            }
+        }
+
+        return false;
+    } catch {
+        return true;
+    }
+}
+
+/**
+ * Verify that a failed `git worktree add -b` left neither `worktree.path` nor
+ * `.git/worktrees/<ownName>`. Because Git spawns `git branch <branch> <baseCommit>` before
+ * `add_worktree()` calls `get_worktrees()`, a sibling `commondir` empty-read race leaves
+ * `refs/heads/<branch>` pointing at `baseCommit`. Allows reusing that branch ONLY when
+ * `allowCreatedBranch` is true, the branch did not exist before this attempt, and it resolves as
+ * a confined loose ref pointing to `baseCommit`; fails closed on any partial worktree or
+ * unexpected ref state.
+ */
+function classifyWorktreeAddRetryState(
+    gitDir: string,
+    worktree: Worktree,
+    ownName: string,
+    baseCommit: string,
+    branchExistedBeforeAdd: boolean,
+    allowCreatedBranch: boolean,
+): WorktreeAddRetryMode | undefined {
+    try {
+        if (
+            lstatSync(worktree.path, { throwIfNoEntry: false }) !== undefined ||
+            lstatSync(join(gitDir, "worktrees", ownName), { throwIfNoEntry: false }) !== undefined
+        ) {
+            return undefined;
+        }
+
+        const branchState = inspectLooseBranchRefSync(gitDir, worktree.branch);
+
+        if (branchState.kind === "missing") {
+            return "create-branch";
+        }
+
+        if (
+            allowCreatedBranch &&
+            !branchExistedBeforeAdd &&
+            branchState.kind === "loose" &&
+            branchState.oid.toLowerCase() === baseCommit.toLowerCase()
+        ) {
+            return "existing-branch";
+        }
+
+        return undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function isSiblingCommondirRaceSettled(gitDir: string, sibling: string): boolean {
+    try {
+        const worktreesDir = join(gitDir, "worktrees");
+        const worktreesStat = lstatSync(worktreesDir, { throwIfNoEntry: false });
+
+        if (worktreesStat === undefined) {
+            return true;
+        }
+
+        if (worktreesStat.isSymbolicLink() || !worktreesStat.isDirectory()) {
+            return false;
+        }
+
+        const realWorktrees = realStrict(worktreesDir);
+
+        if (realWorktrees === undefined || !withinDir(gitDir, realWorktrees)) {
+            return false;
+        }
+
+        const siblingDir = join(worktreesDir, sibling);
+        const siblingStat = lstatSync(siblingDir, { throwIfNoEntry: false });
+
+        if (siblingStat === undefined) {
+            return true;
+        }
+
+        if (siblingStat.isSymbolicLink() || !siblingStat.isDirectory()) {
+            return false;
+        }
+
+        const commondirPath = join(siblingDir, "commondir");
+        const commondirStat = lstatSync(commondirPath, { throwIfNoEntry: false });
+
+        if (
+            commondirStat === undefined ||
+            commondirStat.isSymbolicLink() ||
+            !commondirStat.isFile() ||
+            commondirStat.size === 0 ||
+            commondirStat.size > MAX_GIT_HEAD_BYTES
+        ) {
+            return false;
+        }
+
+        return readFileSync(commondirPath, "utf8").trim() !== "";
+    } catch {
+        return false;
+    }
+}
 
 /** Find the common `.git` folder of `dir` without spawning git, so initial reads can join the repo gate. */
 function findGitCommonDirSync(dir: string): string | undefined {
@@ -441,16 +680,21 @@ async function repositoryOf(cwd: string): Promise<string | undefined> {
 /** Inspect repository root, subdir prefix, common git dir, and HEAD in one git invocation. */
 async function inspectRepo(
     cwd: string,
+    gitOpts: GitOptions = {},
 ): Promise<{ root: string; within: string; gitDir: string; head: string }> {
     try {
-        const out = await git(cwd, [
-            "rev-parse",
-            "--show-toplevel",
-            "--show-prefix",
-            "--git-common-dir",
-            "--verify",
-            "HEAD",
-        ]);
+        const out = await git(
+            cwd,
+            [
+                "rev-parse",
+                "--show-toplevel",
+                "--show-prefix",
+                "--git-common-dir",
+                "--verify",
+                "HEAD",
+            ],
+            gitOpts,
+        );
         const lines = out.replace(/\r\n/g, "\n").split("\n");
 
         if (lines.length >= 4 && lines[0]!.trim() !== "" && lines[3]!.trim() !== "") {
@@ -465,7 +709,10 @@ async function inspectRepo(
         // Fall through to distinguish "not a git repository" from "no commits yet".
     }
 
-    const root = await repositoryOf(cwd);
+    const root = await git(cwd, ["rev-parse", "--show-toplevel"], gitOpts).then(
+        (found) => found.trim(),
+        () => undefined,
+    );
 
     if (root === undefined) {
         throw new HttpError(
@@ -475,6 +722,625 @@ async function inspectRepo(
     }
 
     throw new HttpError(400, "The repository has no commits yet: commit once, then try again.");
+}
+
+const MAX_GIT_HEAD_BYTES = 4 * 1024;
+const MAX_GIT_CONFIG_BYTES = 256 * 1024;
+const MAX_PACKED_REFS_BYTES = 8 * 1024 * 1024;
+const SHA_RE = /^[0-9a-f]{40,64}$/i;
+const SAFE_WORKTREE_NAME_RE = /^[a-z0-9][a-z0-9-]{0,79}$/;
+const SAFE_WORKTREE_BRANCH_RE = /^pocket\/[a-z0-9][a-z0-9-]{0,79}$/;
+
+export type EligibleGitRepoRootResult =
+    | {
+          readonly eligible: true;
+          readonly root: string;
+          readonly gitDir: string;
+          readonly hasHeadCommit: boolean;
+      }
+    | {
+          readonly eligible: false;
+          readonly reason: string;
+      };
+
+function resolveHeadCommitPureFsSync(dotGit: string): boolean {
+    try {
+        const headPath = join(dotGit, "HEAD");
+        const headStat = lstatSync(headPath);
+
+        if (headStat.isSymbolicLink() || !headStat.isFile() || headStat.size > MAX_GIT_HEAD_BYTES) {
+            return false;
+        }
+
+        const head = readFileSync(headPath, "utf8").trim();
+
+        if (SHA_RE.test(head)) {
+            return true;
+        }
+
+        if (!head.startsWith("ref:")) {
+            return false;
+        }
+
+        const ref = head.slice(4).trim();
+
+        if (
+            !ref.startsWith("refs/") ||
+            ref.includes("..") ||
+            ref.includes("\\") ||
+            /[\x00-\x1f\x7f]/.test(ref)
+        ) {
+            return false;
+        }
+
+        const parts = ref.split("/");
+
+        if (parts.some((part) => part === "" || part === "." || part === "..")) {
+            return false;
+        }
+
+        const looseRef = join(dotGit, ...parts);
+
+        try {
+            const looseStat = lstatSync(looseRef);
+
+            if (!looseStat.isSymbolicLink() && looseStat.isFile() && looseStat.size <= 256) {
+                const realRef = realStrict(looseRef);
+
+                if (realRef !== undefined && withinDir(dotGit, realRef)) {
+                    const value = readFileSync(looseRef, "utf8").trim();
+
+                    if (SHA_RE.test(value)) {
+                        return true;
+                    }
+                }
+            }
+        } catch {
+            // Fall through to packed-refs lookup.
+        }
+
+        const packedPath = join(dotGit, "packed-refs");
+        const packedStat = lstatSync(packedPath, { throwIfNoEntry: false });
+
+        if (
+            packedStat === undefined ||
+            packedStat.isSymbolicLink() ||
+            !packedStat.isFile() ||
+            packedStat.size > MAX_PACKED_REFS_BYTES
+        ) {
+            return false;
+        }
+
+        const packed = readFileSync(packedPath, "utf8");
+
+        for (const rawLine of packed.split(/\r?\n/)) {
+            const line = rawLine.trim();
+
+            if (line === "" || line.startsWith("#") || line.startsWith("^")) {
+                continue;
+            }
+
+            const space = line.indexOf(" ");
+
+            if (space <= 0) {
+                continue;
+            }
+
+            const oid = line.slice(0, space);
+            const name = line.slice(space + 1).trim();
+
+            if (name === ref && SHA_RE.test(oid)) {
+                return true;
+            }
+        }
+
+        return false;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Pure-filesystem check verifying `canonicalDir` is an exact, non-bare, standalone local Git
+ * repository root (`.git` is a real directory directly inside `canonicalDir`, never a subfolder,
+ * symlink, linked worktree, or submodule). Spawns ZERO `git` subprocesses so pairing and folder
+ * discovery never execute repository hooks, filters, or config commands.
+ */
+export function inspectEligibleLocalGitRepoRootSync(
+    canonicalDir: string,
+): EligibleGitRepoRootResult {
+    try {
+        if (workspaceScheme(canonicalDir) !== undefined || !isAbsolute(canonicalDir)) {
+            return { eligible: false, reason: "Folder must be a local absolute directory." };
+        }
+
+        const dirStat = lstatSync(canonicalDir);
+
+        if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+            return { eligible: false, reason: "Folder must be a real local directory." };
+        }
+
+        const realDir = realStrict(canonicalDir);
+
+        if (realDir === undefined || realDir !== canonicalDir) {
+            return { eligible: false, reason: "Folder path is not canonical." };
+        }
+
+        const dotGit = join(canonicalDir, ".git");
+        const dotGitStat = lstatSync(dotGit, { throwIfNoEntry: false });
+
+        if (dotGitStat === undefined) {
+            return {
+                eligible: false,
+                reason: "Folder is not a git repository root (subfolders of a parent repository are not eligible).",
+            };
+        }
+
+        if (dotGitStat.isSymbolicLink() || !dotGitStat.isDirectory()) {
+            return {
+                eligible: false,
+                reason: "Repository .git must be a real directory directly inside the granted root.",
+            };
+        }
+
+        const realDotGit = realStrict(dotGit);
+
+        if (realDotGit === undefined || realDotGit !== dotGit) {
+            return { eligible: false, reason: "Repository .git path is not canonical." };
+        }
+
+        const headStat = lstatSync(join(dotGit, "HEAD"), { throwIfNoEntry: false });
+
+        if (
+            headStat === undefined ||
+            headStat.isSymbolicLink() ||
+            !headStat.isFile() ||
+            headStat.size > MAX_GIT_HEAD_BYTES
+        ) {
+            return { eligible: false, reason: "Repository .git/HEAD is missing or invalid." };
+        }
+
+        for (const sub of ["objects", "refs"] as const) {
+            const subPath = join(dotGit, sub);
+            const subStat = lstatSync(subPath, { throwIfNoEntry: false });
+
+            if (subStat === undefined || subStat.isSymbolicLink() || !subStat.isDirectory()) {
+                return { eligible: false, reason: `Repository .git/${sub} is missing or invalid.` };
+            }
+
+            const realSub = realStrict(subPath);
+
+            if (realSub === undefined || !withinDir(dotGit, realSub)) {
+                return { eligible: false, reason: `Repository .git/${sub} escapes .git.` };
+            }
+        }
+
+        const configPath = join(dotGit, "config");
+        const configStat = lstatSync(configPath, { throwIfNoEntry: false });
+
+        if (configStat !== undefined) {
+            if (
+                configStat.isSymbolicLink() ||
+                !configStat.isFile() ||
+                configStat.size > MAX_GIT_CONFIG_BYTES
+            ) {
+                return { eligible: false, reason: "Repository .git/config is invalid." };
+            }
+
+            const configText = readFileSync(configPath, "utf8");
+            let inCoreSection = false;
+
+            for (const rawLine of configText.split(/\r?\n/)) {
+                const trimmed = rawLine.trim();
+
+                if (trimmed === "" || trimmed.startsWith("#") || trimmed.startsWith(";")) {
+                    continue;
+                }
+
+                if (trimmed.startsWith("[")) {
+                    inCoreSection = /^\[\s*core\s*\]$/i.test(trimmed);
+                    continue;
+                }
+
+                if (!inCoreSection) {
+                    continue;
+                }
+
+                const clean = trimmed.replace(/\s*[#;].*$/, "").trim();
+                const bareMatch = /^bare\s*=\s*(.+)$/i.exec(clean);
+
+                if (bareMatch !== null) {
+                    const value = bareMatch[1]!.trim().toLowerCase();
+
+                    if (value === "true" || value === "yes" || value === "1" || value === "on") {
+                        return {
+                            eligible: false,
+                            reason: "Bare git repositories are not eligible for worktree starts.",
+                        };
+                    }
+                }
+
+                if (/^worktree\s*=/i.test(clean)) {
+                    return {
+                        eligible: false,
+                        reason: "Repositories with custom core.worktree are not eligible for worktree starts.",
+                    };
+                }
+            }
+        }
+
+        return {
+            eligible: true,
+            root: canonicalDir,
+            gitDir: dotGit,
+            hasHeadCommit: resolveHeadCommitPureFsSync(dotGit),
+        };
+    } catch {
+        return { eligible: false, reason: "Folder could not be verified as a local git root." };
+    }
+}
+
+export type WorktreeDestinationSafety =
+    | { readonly safe: true; readonly root: string }
+    | { readonly safe: false; readonly reason: string };
+
+export interface WorktreeDestinationSafetyEnv {
+    readonly platform?: NodeJS.Platform;
+    readonly getuid?: (() => number) | undefined;
+}
+
+let worktreeSafetyEnvForTest: WorktreeDestinationSafetyEnv | undefined;
+
+/** Test-only hook to simulate platform or missing POSIX uid checks in destination safety. */
+export function setWorktreeSafetyEnvForTest(env?: WorktreeDestinationSafetyEnv): void {
+    worktreeSafetyEnvForTest = env;
+}
+
+/**
+ * Verify that B's managed `worktrees/` destination is pinned, real, non-symlinked, owned by the
+ * current user, and privately confined (`0700` on POSIX, non-group/world-writable dataDir).
+ * Fails closed on Windows (where NTFS owner/ACL privacy is not verified) and on any host without
+ * a verifiable POSIX user ID; `peer.worktree.v1` stays off while ordinary non-worktree peer
+ * sessions remain available.
+ */
+export function checkWorktreeDestinationSafety(
+    managedStorage: ManagedStorage,
+    env?: WorktreeDestinationSafetyEnv,
+): WorktreeDestinationSafety {
+    const effectiveEnv = env ?? worktreeSafetyEnvForTest;
+    const platform = effectiveEnv?.platform ?? process.platform;
+    const getuid =
+        effectiveEnv !== undefined && "getuid" in effectiveEnv
+            ? effectiveEnv.getuid
+            : typeof process.getuid === "function"
+              ? () => process.getuid!()
+              : undefined;
+
+    if (platform === "win32") {
+        return Object.freeze({
+            safe: false,
+            reason: "Isolated peer Git worktrees are unavailable on Windows because Pi Pocket cannot verify NTFS owner/ACL privacy for managed worktree storage. Ordinary (non-worktree) peer sessions remain available.",
+        });
+    }
+
+    if (typeof getuid !== "function") {
+        return Object.freeze({
+            safe: false,
+            reason: "Managed worktrees directory ownership cannot be verified on this platform (no POSIX user ID check available). Ordinary (non-worktree) peer sessions remain available.",
+        });
+    }
+
+    let uid: number;
+
+    try {
+        uid = getuid();
+    } catch {
+        return Object.freeze({
+            safe: false,
+            reason: "Managed worktrees directory ownership could not be verified for the current user.",
+        });
+    }
+
+    if (!Number.isInteger(uid) || uid < 0) {
+        return Object.freeze({
+            safe: false,
+            reason: "Managed worktrees directory ownership could not be verified for the current user.",
+        });
+    }
+
+    let root: string;
+
+    try {
+        root = managedStorage.root("worktrees");
+    } catch {
+        return Object.freeze({
+            safe: false,
+            reason: "Managed worktrees directory failed identity or confinement verification.",
+        });
+    }
+
+    const expectedRoot = join(managedStorage.canonicalDataDir, "worktrees");
+
+    if (root !== expectedRoot || workspaceScheme(root) !== undefined) {
+        return Object.freeze({
+            safe: false,
+            reason: "Managed worktrees directory is outside the canonical data folder.",
+        });
+    }
+
+    const realRoot = realStrict(root);
+
+    if (realRoot === undefined || realRoot !== root) {
+        return Object.freeze({
+            safe: false,
+            reason: "Managed worktrees directory is not a canonical real directory.",
+        });
+    }
+
+    try {
+        const dataStat = lstatSync(managedStorage.canonicalDataDir);
+
+        if (dataStat.isSymbolicLink() || !dataStat.isDirectory()) {
+            return Object.freeze({
+                safe: false,
+                reason: "Data directory is not a real directory.",
+            });
+        }
+
+        if (dataStat.uid !== uid) {
+            return Object.freeze({
+                safe: false,
+                reason: "Data directory is not owned by the current user.",
+            });
+        }
+
+        if ((dataStat.mode & 0o022) !== 0) {
+            return Object.freeze({
+                safe: false,
+                reason: "Data directory must not be group- or world-writable.",
+            });
+        }
+
+        const rootStat = lstatSync(root);
+
+        if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+            return Object.freeze({
+                safe: false,
+                reason: "Managed worktrees directory must be a real directory, not a symlink.",
+            });
+        }
+
+        if (rootStat.uid !== uid) {
+            return Object.freeze({
+                safe: false,
+                reason: "Managed worktrees directory is not owned by the current user.",
+            });
+        }
+
+        if ((rootStat.mode & 0o077) !== 0) {
+            return Object.freeze({
+                safe: false,
+                reason: "Managed worktrees directory must have private (0700) permissions.",
+            });
+        }
+    } catch {
+        return Object.freeze({
+            safe: false,
+            reason: "Managed worktrees directory permissions could not be inspected.",
+        });
+    }
+
+    return Object.freeze({ safe: true, root });
+}
+
+/** Max byte length of NUL-separated effective filter/diff driver config key names. */
+const MAX_DRIVER_CONFIG_BYTES = 64 * 1024;
+/** Max number of matching filter/diff driver config keys tolerated before failing closed. */
+const MAX_DRIVER_CONFIG_KEYS = 512;
+/** Max number of distinct filter/diff drivers neutralized via `-c` before failing closed. */
+const MAX_DRIVER_COUNT = 128;
+/** Max length of a single filter/diff driver subsection name. */
+const MAX_DRIVER_NAME_LENGTH = 256;
+
+/** Bounded timeout for inspecting effective Git driver configuration. */
+export const DRIVER_CONFIG_TIMEOUT_MS = 10_000;
+/** POSIX ERE matching only effective filter and diff driver configuration key names. */
+const DRIVER_CONFIG_KEY_REGEX =
+    "^(filter\\..*\\.(clean|smudge|process|required)|diff\\..*\\.(textconv|command))$";
+
+function isSafeGitDriverName(name: string): boolean {
+    return (
+        name.length > 0 &&
+        name.length <= MAX_DRIVER_NAME_LENGTH &&
+        !name.includes("=") &&
+        !/[\x00-\x1f\x7f]/.test(name)
+    );
+}
+
+/**
+ * Parse bounded, NUL-terminated machine-formatted key names returned by
+ * `git config --includes --name-only --null --get-regexp`. Fails closed on
+ * empty, truncated, oversize, or unparseable output, or driver names that cannot
+ * be unambiguously overridden via `-c`. Never includes raw config text in errors.
+ */
+export function parseDriverConfigKeys(out: string): {
+    readonly filters: readonly string[];
+    readonly diffs: readonly string[];
+} {
+    if (
+        out === "" ||
+        !out.endsWith("\0") ||
+        Buffer.byteLength(out, "utf8") > MAX_DRIVER_CONFIG_BYTES
+    ) {
+        throw new HttpError(
+            500,
+            "Worktree creation refused: effective Git driver configuration could not be verified.",
+        );
+    }
+
+    const keys = out.slice(0, -1).split("\0");
+
+    if (keys.length === 0 || keys.length > MAX_DRIVER_CONFIG_KEYS) {
+        throw new HttpError(
+            500,
+            "Worktree creation refused: effective Git driver configuration exceeds safety limits.",
+        );
+    }
+
+    const filters = new Set<string>();
+    const diffs = new Set<string>();
+
+    for (const key of keys) {
+        if (key === "") {
+            throw new HttpError(
+                500,
+                "Worktree creation refused: effective Git driver configuration could not be parsed.",
+            );
+        }
+
+        const filterMatch = /^filter\.(.+)\.(clean|smudge|process|required)$/.exec(key);
+
+        if (filterMatch !== null) {
+            const name = filterMatch[1]!;
+
+            if (!isSafeGitDriverName(name)) {
+                throw new HttpError(
+                    500,
+                    "Worktree creation refused: unsupported Git filter driver configuration.",
+                );
+            }
+
+            filters.add(name);
+            continue;
+        }
+
+        const diffMatch = /^diff\.(.+)\.(textconv|command)$/.exec(key);
+
+        if (diffMatch !== null) {
+            const name = diffMatch[1]!;
+
+            if (!isSafeGitDriverName(name)) {
+                throw new HttpError(
+                    500,
+                    "Worktree creation refused: unsupported Git diff driver configuration.",
+                );
+            }
+
+            diffs.add(name);
+            continue;
+        }
+
+        throw new HttpError(
+            500,
+            "Worktree creation refused: effective Git driver configuration could not be parsed.",
+        );
+    }
+
+    if (filters.size + diffs.size > MAX_DRIVER_COUNT) {
+        throw new HttpError(
+            500,
+            "Worktree creation refused: effective Git driver configuration exceeds safety limits.",
+        );
+    }
+
+    return {
+        filters: [...filters],
+        diffs: [...diffs],
+    };
+}
+
+export interface ReadGitDriverDisableFlagsOptions {
+    readonly wrapGit?: <T>(promise: Promise<T>) => Promise<T>;
+    readonly onInspectError: (error: unknown) => never;
+    readonly onParseError?: (error: unknown) => never;
+}
+
+/**
+ * Discover every effective `filter.<name>.*` and `diff.<name>.*` driver key name in Git config
+ * (names only, NUL-delimited, never reading config values) and return `-c` overrides that
+ * neutralize them so hardened Git commands cannot invoke external drivers.
+ * Distinguishes a genuine empty config (exit 1 with empty stdout and stderr) from any error,
+ * warning, timeout, oversize, or unparseable result and fails closed.
+ */
+export async function readGitDriverDisableFlags(
+    repoPath: string,
+    options: ReadGitDriverDisableFlagsOptions,
+): Promise<string[]> {
+    let out: string;
+
+    try {
+        const run = git(
+            repoPath,
+            [
+                "config",
+                "--includes",
+                "--name-only",
+                "--null",
+                "--get-regexp",
+                DRIVER_CONFIG_KEY_REGEX,
+            ],
+            {
+                hardened: true,
+                maxBuffer: MAX_DRIVER_CONFIG_BYTES,
+                timeoutMs: DRIVER_CONFIG_TIMEOUT_MS,
+                rejectStderr: true,
+            },
+        );
+
+        out = await (options.wrapGit ? options.wrapGit(run) : run);
+    } catch (error) {
+        // Git exits 1 with completely empty stdout and stderr when effective config parsed
+        // cleanly and matched zero driver keys. Every other failure fails closed.
+        if (error instanceof GitError && error.exitCode === 1 && error.quiet) {
+            return [];
+        }
+
+        options.onInspectError(error);
+    }
+
+    let parsed: { readonly filters: readonly string[]; readonly diffs: readonly string[] };
+
+    try {
+        parsed = parseDriverConfigKeys(out);
+    } catch (error) {
+        if (options.onParseError) {
+            options.onParseError(error);
+        }
+
+        throw error;
+    }
+
+    const flags: string[] = [];
+
+    for (const name of parsed.filters) {
+        flags.push(
+            "-c",
+            `filter.${name}.clean=`,
+            "-c",
+            `filter.${name}.smudge=`,
+            "-c",
+            `filter.${name}.process=`,
+            "-c",
+            `filter.${name}.required=false`,
+        );
+    }
+
+    for (const name of parsed.diffs) {
+        flags.push("-c", `diff.${name}.textconv=`, "-c", `diff.${name}.command=`);
+    }
+
+    return flags;
+}
+
+async function disableFilterFlags(repoPath: string): Promise<string[]> {
+    return readGitDriverDisableFlags(repoPath, {
+        onInspectError: () => {
+            throw new HttpError(
+                500,
+                "Worktree creation refused: effective Git driver configuration could not be verified.",
+            );
+        },
+    });
 }
 
 export type WorktreeDestProbe =
@@ -713,9 +1579,10 @@ async function copyNewFiles(
         return [];
     }
 
+    const realRoot = realStrict(root);
     const realInto = realStrict(into);
 
-    if (realInto === undefined) {
+    if (realRoot === undefined || realInto === undefined) {
         return [];
     }
 
@@ -728,10 +1595,50 @@ async function copyNewFiles(
         }
 
         const parts = path.split("/");
-        const from = join(root, path);
+
+        if (
+            parts.some((part) => part === "" || part === "." || part === "..") ||
+            parts[0] === ".git"
+        ) {
+            continue;
+        }
+
+        let parentEscaped = false;
+        let current = realRoot;
+
+        for (let i = 0; i < parts.length - 1; i++) {
+            current = join(current, parts[i]!);
+            const parentStat = await lstat(current).catch(() => undefined);
+
+            if (
+                parentStat === undefined ||
+                parentStat.isSymbolicLink() ||
+                !parentStat.isDirectory()
+            ) {
+                parentEscaped = true;
+                break;
+            }
+        }
+
+        if (parentEscaped) {
+            continue;
+        }
+
+        const from = resolve(realRoot, ...parts);
+
+        if (!withinDir(realRoot, from)) {
+            continue;
+        }
+
         const stats = await lstat(from).catch(() => undefined);
 
-        if (stats === undefined || !stats.isFile()) {
+        if (stats === undefined || stats.isSymbolicLink() || !stats.isFile()) {
+            continue;
+        }
+
+        const resolvedFrom = realStrict(from);
+
+        if (resolvedFrom === undefined || !withinDir(realRoot, resolvedFrom)) {
             continue;
         }
 
@@ -746,11 +1653,28 @@ async function copyNewFiles(
             continue;
         }
 
-        await copyFile(from, dest, constants.COPYFILE_EXCL);
+        await copyFile(resolvedFrom, dest, constants.COPYFILE_EXCL);
         copied += stats.size;
     }
 
     return skipped;
+}
+
+export interface CreateWorktreeOptions {
+    /** Require `cwd` to be an exact standalone git repository root (never climb to a parent repo). */
+    readonly requireRepoRoot?: boolean;
+    /** Run git commands with repository hooks, filters, submodules, and protocols disabled. */
+    readonly hardened?: boolean;
+    /** Start cleanly from committed HEAD only (skip dirty stash, untracked files, and `.worktreeinclude`). */
+    readonly cleanFromHead?: boolean;
+    /** Set private `0700` permissions on the newly created worktree directory on POSIX. */
+    readonly privateMode?: boolean;
+    /** Explicit pre-allocated single-segment worktree folder name. */
+    readonly name?: string;
+    /** Explicit pre-allocated `pocket/...` branch name. */
+    readonly branch?: string;
+    /** Explicit locally present 40-hex commit SHA to check out instead of current HEAD (requires `cleanFromHead`). */
+    readonly startPoint?: string;
 }
 
 /**
@@ -762,24 +1686,115 @@ export async function createWorktree(
     folder: string,
     label: string,
     guard?: { root(): void; created(tree: Worktree): void; check(tree: Worktree): void },
+    options: CreateWorktreeOptions = {},
 ): Promise<{ worktree: Worktree; cwd: string; skipped: string[] }> {
     if (workspaceScheme(cwd) !== undefined) {
         throw new HttpError(400, "Remote workspaces do not support worktrees.");
     }
 
-    const { root, within, gitDir, head, changes, untracked } = await snapshotSource(cwd);
+    const hardened = options.hardened === true;
+    const requireRepoRoot = options.requireRepoRoot === true;
+    const cleanFromHead = options.cleanFromHead === true;
+    const gitOpts: GitOptions = hardened ? { hardened: true } : {};
+
+    if (requireRepoRoot) {
+        const canonicalCwd = realStrict(cwd);
+
+        if (canonicalCwd === undefined) {
+            throw new HttpError(400, "Folder is not an accessible local git repository root.");
+        }
+
+        const precheck = inspectEligibleLocalGitRepoRootSync(canonicalCwd);
+
+        if (!precheck.eligible) {
+            throw new HttpError(400, precheck.reason);
+        }
+
+        if (!precheck.hasHeadCommit) {
+            throw new HttpError(
+                400,
+                "The repository has no commits yet: commit once, then try again.",
+            );
+        }
+    }
+
+    let root: string;
+    let within: string;
+    let gitDir: string;
+    let head: string;
+    let changes = "";
+    let untracked: readonly string[] = [];
+
+    if (cleanFromHead || hardened || requireRepoRoot) {
+        const inspected = await inspectRepo(cwd, gitOpts);
+
+        root = inspected.root;
+        within = inspected.within;
+        gitDir = inspected.gitDir;
+        head = inspected.head;
+
+        if (requireRepoRoot) {
+            const canonicalCwd = real(cwd);
+
+            if (
+                within !== "" ||
+                real(root) !== canonicalCwd ||
+                real(gitDir) !== join(canonicalCwd, ".git")
+            ) {
+                throw new HttpError(
+                    400,
+                    "Worktree starts are only allowed at the exact pinned git repository root.",
+                );
+            }
+        }
+
+        if (!cleanFromHead) {
+            const snap = await withRepoRead(gitDir, () =>
+                readSourceSnapshot(root, within, gitDir, head),
+            );
+
+            changes = snap.changes;
+            untracked = snap.untracked;
+        }
+    } else {
+        ({ root, within, gitDir, head, changes, untracked } = await snapshotSource(cwd));
+    }
+
     const slug =
         label
             .toLowerCase()
             .replace(/[^a-z0-9]+/g, "-")
             .replace(/^-+|-+$/g, "")
             .slice(0, 40) || "session";
-    const name = `${slug}-${randomUUID().slice(0, 6)}`;
+    const name = options.name ?? `${slug}-${randomUUID().slice(0, 6)}`;
+    const branch = options.branch ?? `pocket/${name}`;
+
+    if (
+        options.name !== undefined &&
+        (!SAFE_WORKTREE_NAME_RE.test(name) || basename(name) !== name)
+    ) {
+        throw new HttpError(400, "Invalid worktree directory name.");
+    }
+
+    if (options.branch !== undefined && !SAFE_WORKTREE_BRANCH_RE.test(branch)) {
+        throw new HttpError(400, "Invalid worktree branch name.");
+    }
+
+    let baseCommit = head;
+
+    if (options.startPoint !== undefined) {
+        if (!cleanFromHead || !/^[0-9a-f]{40}$/.test(options.startPoint)) {
+            throw new HttpError(400, "Invalid worktree startPoint commit SHA.");
+        }
+
+        baseCommit = options.startPoint;
+    }
+
     const worktree: Worktree = {
         path: join(folder, name),
-        branch: `pocket/${name}`,
+        branch,
         source: cwd,
-        base: head,
+        base: baseCommit,
         gitDir,
     };
 
@@ -789,38 +1804,116 @@ export async function createWorktree(
         guard.root();
     }
 
+    if (lstatSync(worktree.path, { throwIfNoEntry: false }) !== undefined) {
+        throw new HttpError(409, "Worktree destination already exists.");
+    }
+
+    if (
+        options.privateMode === true &&
+        (worktreeSafetyEnvForTest?.platform ?? process.platform) === "win32"
+    ) {
+        throw new HttpError(503, "Private worktree permissions cannot be enforced on Windows.");
+    }
+
     // Run `worktree add` (and any dirty `stash apply`) inside the per-repo read gate so concurrent
     // exclusive mutations (`worktree remove`, `branch -D` rewriting `.git/config`) cannot interleave.
     // Retry exclusively only if `worktree add` itself hits a transient lock race before creating.
-    const addArgs = ["worktree", "add", "-b", worktree.branch, worktree.path, head];
+    const filterFlags = hardened ? await disableFilterFlags(root) : [];
+    const addArgs = [
+        ...filterFlags,
+        "worktree",
+        "add",
+        "-b",
+        worktree.branch,
+        worktree.path,
+        baseCommit,
+    ];
+    const existingBranchAddArgs = [
+        ...filterFlags,
+        "worktree",
+        "add",
+        "--",
+        worktree.path,
+        worktree.branch,
+    ];
     let added = false;
     let created = false;
+    let branchExistedBeforeAdd = true;
 
-    const addAndApply = async (): Promise<void> => {
-        await git(root, addArgs);
+    const addAndApply = async (mode: WorktreeAddRetryMode = "create-branch"): Promise<void> => {
+        await git(root, mode === "create-branch" ? addArgs : existingBranchAddArgs, gitOpts);
         added = true;
+
+        if (options.privateMode === true && process.platform !== "win32") {
+            chmodSync(worktree.path, 0o700);
+        }
+
         guard?.created(worktree);
         created = true;
 
-        if (changes !== "") {
-            await git(worktree.path, ["stash", "apply", changes]);
+        if (!cleanFromHead && changes !== "") {
+            await git(worktree.path, [...filterFlags, "stash", "apply", changes], gitOpts);
         }
     };
 
     try {
         try {
-            await withRepoRead(gitDir, addAndApply);
+            await withRepoRead(gitDir, async () => {
+                branchExistedBeforeAdd =
+                    inspectLooseBranchRefSync(gitDir, worktree.branch).kind !== "missing" ||
+                    branchExistsInPackedRefsSync(gitDir, worktree.branch);
+                await addAndApply("create-branch");
+            });
         } catch (error) {
-            if (added || !(error instanceof GitError) || !LOCK_RACE.test(describe(error))) {
+            const isLockRace =
+                !added && error instanceof GitError && LOCK_RACE.test(describe(error));
+            const racedSibling =
+                !added && !isLockRace
+                    ? parseSiblingCommondirRace(error, root, gitDir, name)
+                    : undefined;
+            const allowCreatedBranch = racedSibling !== undefined;
+
+            if (
+                (!isLockRace && racedSibling === undefined) ||
+                classifyWorktreeAddRetryState(
+                    gitDir,
+                    worktree,
+                    name,
+                    baseCommit,
+                    branchExistedBeforeAdd,
+                    allowCreatedBranch,
+                ) === undefined
+            ) {
                 throw error;
             }
 
-            await withRepoLock(gitDir, addAndApply);
+            await withRepoLock(gitDir, async () => {
+                const retryMode = classifyWorktreeAddRetryState(
+                    gitDir,
+                    worktree,
+                    name,
+                    baseCommit,
+                    branchExistedBeforeAdd,
+                    allowCreatedBranch,
+                );
+
+                if (
+                    retryMode === undefined ||
+                    (racedSibling !== undefined &&
+                        !isSiblingCommondirRaceSettled(gitDir, racedSibling))
+                ) {
+                    throw error;
+                }
+
+                await addAndApply(retryMode);
+            });
         }
 
-        const skipped = await copyNewFiles(root, worktree.path, untracked);
+        const skipped = cleanFromHead ? [] : await copyNewFiles(root, worktree.path, untracked);
 
-        await applyWorktreeInclude(root, worktree.path);
+        if (!cleanFromHead) {
+            await applyWorktreeInclude(root, worktree.path);
+        }
 
         return { worktree, cwd: resolve(worktree.path, within), skipped };
     } catch (error) {
@@ -828,7 +1921,9 @@ export async function createWorktree(
             throw error;
         }
 
-        await discardWorktree(worktree, () => guard?.check(worktree)).catch(() => undefined);
+        await discardWorktree(worktree, () => guard?.check(worktree), { hardened }).catch(
+            () => undefined,
+        );
 
         throw new HttpError(500, `The worktree could not be set up: ${describe(error)}`);
     }
@@ -878,9 +1973,14 @@ async function removeWorktreeLocked(
     root: string,
     worktree: Worktree,
     force: boolean,
+    gitOpts: GitOptions = {},
 ): Promise<void> {
     try {
-        await git(root, ["worktree", "remove", ...(force ? ["--force"] : []), worktree.path]);
+        await git(
+            root,
+            ["worktree", "remove", ...(force ? ["--force"] : []), worktree.path],
+            gitOpts,
+        );
     } catch (error) {
         const message = describe(error);
 
@@ -901,7 +2001,10 @@ export async function removeWorktree(
     worktree: Worktree,
     force: boolean,
     check?: () => void,
+    options: { readonly hardened?: boolean } = {},
 ): Promise<void> {
+    const gitOpts: GitOptions = options.hardened === true ? { hardened: true } : {};
+
     check?.();
 
     if (!existsSync(worktree.path)) {
@@ -921,20 +2024,26 @@ export async function removeWorktree(
                 return;
             }
 
-            const root = await repositoryOf(worktree.source);
+            const root = await git(worktree.source, ["rev-parse", "--show-toplevel"], gitOpts).then(
+                (found) => found.trim(),
+                () => undefined,
+            );
 
             if (root === undefined) {
                 throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
             }
 
             check?.();
-            await removeWorktreeLocked(root, worktree, force);
+            await removeWorktreeLocked(root, worktree, force, gitOpts);
         });
 
         return;
     }
 
-    const root = await repositoryOf(worktree.source);
+    const root = await git(worktree.source, ["rev-parse", "--show-toplevel"], gitOpts).then(
+        (found) => found.trim(),
+        () => undefined,
+    );
 
     if (root === undefined) {
         throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
@@ -951,12 +2060,18 @@ export async function removeWorktree(
             return;
         }
 
-        await removeWorktreeLocked(root, worktree, force);
+        await removeWorktreeLocked(root, worktree, force, gitOpts);
     });
 }
 
 /** Undo a worktree that a session never got: its folder and its branch. */
-export async function discardWorktree(worktree: Worktree, check?: () => void): Promise<void> {
+export async function discardWorktree(
+    worktree: Worktree,
+    check?: () => void,
+    options: { readonly hardened?: boolean } = {},
+): Promise<void> {
+    const gitOpts: GitOptions = options.hardened === true ? { hardened: true } : {};
+
     check?.();
 
     const knownKey =
@@ -968,7 +2083,10 @@ export async function discardWorktree(worktree: Worktree, check?: () => void): P
         await withRepoLock(knownKey, async () => {
             check?.();
 
-            const root = await repositoryOf(worktree.source);
+            const root = await git(worktree.source, ["rev-parse", "--show-toplevel"], gitOpts).then(
+                (found) => found.trim(),
+                () => undefined,
+            );
 
             if (existsSync(worktree.path)) {
                 if (root === undefined) {
@@ -979,24 +2097,27 @@ export async function discardWorktree(worktree: Worktree, check?: () => void): P
                 }
 
                 check?.();
-                await removeWorktreeLocked(root, worktree, true);
+                await removeWorktreeLocked(root, worktree, true, gitOpts);
             }
 
             if (root !== undefined) {
-                await git(root, ["branch", "-D", worktree.branch]);
+                await git(root, ["branch", "-D", worktree.branch], gitOpts);
             }
         });
 
         return;
     }
 
-    await removeWorktree(worktree, true, check);
-    const root = await repositoryOf(worktree.source);
+    await removeWorktree(worktree, true, check, options);
+    const root = await git(worktree.source, ["rev-parse", "--show-toplevel"], gitOpts).then(
+        (found) => found.trim(),
+        () => undefined,
+    );
 
     if (root !== undefined) {
         const lockKey = (await gitCommonDirOf(root)) ?? real(root);
 
-        await withRepoLock(lockKey, () => git(root, ["branch", "-D", worktree.branch]));
+        await withRepoLock(lockKey, () => git(root, ["branch", "-D", worktree.branch], gitOpts));
     }
 }
 

@@ -21,6 +21,7 @@ import { motionLevel, prefs } from "./theme.js";
 import { itemsOf, rowsBefore, STOPPED } from "./turns.js";
 import { Boot, html, Icon, Spinner } from "./ui.js";
 import { agentsKey, COARSE, Memo, settle } from "./transcript-shared.js";
+import { DelegationPlanCard } from "./delegation-plan-card.js";
 import { ApprovalCard } from "./transcript-approvals.js";
 import {
     ActivityGroup,
@@ -151,7 +152,10 @@ function rowDeps(entry) {
         }
 
         // A linked session's message names its session: it shows again when the session's name or access changes.
-        const address = /^\[via linked session (\S+)\] /.exec(entry.text)?.[1];
+        const address =
+            entry.delegation?.sender?.kind === "linked"
+                ? entry.delegation.sender.address
+                : /^\[via linked session (\S+)\] /.exec(entry.text)?.[1];
 
         if (address !== undefined) {
             const id = view.linkedPeers?.[address];
@@ -406,7 +410,9 @@ function endOf(element, column, glide, base) {
 
 /** What the column holds that is not a row of the session: it comes and goes, so nothing is measured by it. */
 const passing = (element) =>
-    element.matches(".live-line, .live-thought, .approval, .shell-row.pending, .divider");
+    element.matches(
+        ".live-line, .live-thought, .approval, .delegation-plan-card, .shell-row.pending, .divider",
+    );
 
 /**
  * Where the row the reader looks at is, before a draw changes the rows: at the bottom, the last row's lower edge; else
@@ -484,6 +490,8 @@ export function Transcript() {
     const column = useRef(null);
     // A kept session opens where the reader was in it (`transcriptPlace`), or at the bottom.
     const stick = useRef(store.state.transcriptPlace === null);
+    /** Last bottom scroll offset recorded while sticking (`endOf`), to spot an unread scroll up. */
+    const bottomTop = useRef(null);
     /** A jump to a message is under way: the reader has not scrolled or tapped since. */
     const jumping = useRef(false);
     /** Distance from the bottom to restore after rows are added above, so the reader stays in place. */
@@ -497,6 +505,7 @@ export function Transcript() {
     if (!placed.current && view.conversation != null) {
         placed.current = true;
         stick.current = store.state.transcriptPlace === null;
+        bottomTop.current = null;
         keep.current = store.state.transcriptPlace?.keep ?? null;
     }
 
@@ -523,7 +532,33 @@ export function Transcript() {
 
     /** Down to the bottom, the one without a glide's offset (`endOf`). */
     const toEnd = (element) => {
-        element.scrollTop = endOf(element, column.current, glide.current, glideBase.current);
+        const end = Math.max(0, endOf(element, column.current, glide.current, glideBase.current));
+
+        element.scrollTop = end;
+        bottomTop.current = end;
+    };
+
+    /**
+     * Whether the reader has already scrolled away from the bottom before the async `scroll` event
+     * ran: a view update or resize that lands mid-frame must keep that scroll instead of snapping
+     * back down.
+     */
+    const scrolledAway = (element) => {
+        if (!stick.current || bottomTop.current === null) {
+            return false;
+        }
+
+        const end = Math.max(0, endOf(element, column.current, glide.current, glideBase.current));
+
+        if (bottomTop.current - element.scrollTop >= 60 && end - element.scrollTop >= 60) {
+            stick.current = false;
+            bottomTop.current = null;
+            setShowJump(true);
+
+            return true;
+        }
+
+        return false;
     };
 
     /**
@@ -641,6 +676,7 @@ export function Transcript() {
             !stick.current
         ) {
             stick.current = true;
+            bottomTop.current = null;
             keep.current = null;
             setShowJump(false);
         }
@@ -648,9 +684,10 @@ export function Transcript() {
         if (keep.current !== null) {
             element.scrollTop = element.scrollHeight - keep.current;
             keep.current = null;
+            bottomTop.current = null;
             // A restore to the very top fires no scroll event: the button back down shows from here.
             setShowJump(element.scrollHeight - element.clientHeight - element.scrollTop >= 60);
-        } else if (stick.current) {
+        } else if (stick.current && !scrolledAway(element)) {
             toEnd(element);
         }
 
@@ -678,6 +715,13 @@ export function Transcript() {
             store.set({ transcriptFrom: rows[rows.length - TRANSCRIPT_ROWS].id });
         }
     }, [view, history, start]);
+
+    // Showing or hiding the sticky jump button changes the scroller's height: keep `transcriptPlace` in sync.
+    useLayoutEffect(() => {
+        if (scroller.current && !stick.current) {
+            place(scroller.current);
+        }
+    }, [showJump]);
 
     /**
      * The catch-up's rows are drawn and the scroller is where it goes (above): what the reader looked at moves no more
@@ -759,8 +803,8 @@ export function Transcript() {
                     glide.current = null;
                     glideBase.current = null;
 
-                    if (stick.current) {
-                        element.scrollTop = element.scrollHeight;
+                    if (stick.current && !scrolledAway(element)) {
+                        toEnd(element);
                     }
                 }
             },
@@ -854,7 +898,7 @@ export function Transcript() {
             performance.now() - pressed < OPENED_MS &&
             changes.every((change) => change.target !== element);
         const observer = new ResizeObserver((changes) => {
-            if (stick.current && !gliding() && !opened(changes)) {
+            if (stick.current && !gliding() && !opened(changes) && !scrolledAway(element)) {
                 toEnd(element);
             } else if (!stick.current) {
                 // What grew below the reader: they are that much further from the bottom (`transcriptPlace`).
@@ -892,6 +936,7 @@ export function Transcript() {
         const away = () => {
             jumping.current = true;
             stick.current = false;
+            bottomTop.current = null;
             keep.current = null;
         };
 
@@ -922,7 +967,7 @@ export function Transcript() {
         }
 
         const onLoad = (event) => {
-            if (event.target?.tagName === "IMG" && stick.current) {
+            if (event.target?.tagName === "IMG" && stick.current && !scrolledAway(element)) {
                 toEnd(element);
             }
         };
@@ -971,12 +1016,12 @@ export function Transcript() {
 
     const onScroll = () => {
         const element = scroller.current;
+        const end = Math.max(0, endOf(element, column.current, glide.current, glideBase.current));
         // Not what a catch-up's glide has still to go: the reader is at the bottom it glides to.
-        const atBottom =
-            endOf(element, column.current, glide.current, glideBase.current) - element.scrollTop <
-            60;
+        const atBottom = end - element.scrollTop < 60;
 
         stick.current = atBottom && !jumping.current;
+        bottomTop.current = stick.current ? end : null;
         place(element);
 
         if (atBottom && newWhileAway) {
@@ -1028,6 +1073,7 @@ export function Transcript() {
 
         keep.current = element.scrollHeight - element.scrollTop;
         stick.current = false;
+        bottomTop.current = null;
     };
 
     const showEarlier = () => {
@@ -1133,6 +1179,9 @@ export function Transcript() {
                 conversationId=${conversation.id}
             />
             <${PendingShells} conversationId=${conversation.id} rows=${rows} />
+            ${(view.delegationPlans ?? []).map(
+                (plan) => html`<${DelegationPlanCard} key=${plan.id} plan=${plan} />`,
+            )}
             ${approvals.map(
                 (approval) => html`<${ApprovalCard} key=${approval.id} approval=${approval} />`,
             )}
@@ -1167,6 +1216,7 @@ export function Transcript() {
                 }
                 onClick=${() => {
                     stick.current = true;
+                    bottomTop.current = null;
                     toBottom(scroller.current);
                     setShowJump(false);
                     setNewWhileAway(false);

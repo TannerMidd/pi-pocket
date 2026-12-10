@@ -103,19 +103,27 @@ function userMarkdown(
     author: string | undefined,
 ): string {
     const [written, files] = splitAttachments(entry.text);
-    const body = written.replace(FROM_PREFIX, "").trim();
+    // Normal user rows were already stripped by `projectUserMessage` using authoritative header bounds;
+    // only presented rows keep any leading legacy `[from: …]` unstripped.
+    const body = (
+        entry.presentation === undefined ? written : written.replace(FROM_PREFIX, "")
+    ).trim();
     const names = (files ?? "")
         .split("\n")
         .map((line) => /\((.*?), /.exec(line)?.[1])
         .filter((name): name is string => name !== undefined);
-    const lines = [
-        `**${author ?? entry.from ?? "Someone"}**`,
-        "",
-        body === "" ? "_(files only)_" : body,
-    ];
+    const emptyBody =
+        names.length === 0 && entry.images > 0
+            ? entry.images === 1
+                ? "_(1 image)_"
+                : `_(${entry.images} images)_`
+            : "_(files only)_";
+    const lines = [`**${author ?? entry.from ?? "Someone"}**`, "", body === "" ? emptyBody : body];
 
     if (names.length > 0) {
         lines.push("", `Attached: ${names.map((name) => `\`${name}\``).join(", ")}`);
+    } else if (body !== "" && entry.images > 0) {
+        lines.push("", `Attached: ${entry.images === 1 ? "1 image" : `${entry.images} images`}`);
     }
 
     return lines.join("\n");

@@ -105,22 +105,27 @@ test("spend goes to whoever asked for the work, once, also when the server stopp
 test("startup recovery stops a busy run after uncounted usage crosses its payer's limit", async () => {
     const harness = createSession(new MemoryStorage());
     const person = { id: "alex", name: "Alex", role: "guest", budget: 0.1 };
-    const aborted: ConversationId[] = [];
+    const capturedTask = 42 as unknown as import("@earendil-works/pi-durable").TaskId;
+    const aborted: unknown[] = [];
     let id: ConversationId;
     const spend = new Spend({
-        harness,
+        harness: {
+            snapshot: harness.snapshot.bind(harness),
+            commit: harness.commit.bind(harness),
+            abortTask: async (task: unknown) => {
+                aborted.push(task);
+
+                return "marked";
+            },
+        },
         config: { userById: (id: string) => (id === person.id ? person : undefined) },
         attribution: { requesterOf: () => person.id },
+        peerService: () => undefined,
         rootOf: (id: ConversationId) => id,
         sessionMeta: () => undefined,
-        busyConversations: () => [id],
+        busyRuns: () => new Map([[id, capturedTask]]),
         notice: () => {},
-        noteStop: async () => {},
-        conversation: async (id: ConversationId) => ({
-            abort: async () => {
-                aborted.push(id);
-            },
-        }),
+        now: () => Date.now(),
         log: () => {},
     } as unknown as App);
 
@@ -146,10 +151,14 @@ test("startup recovery stops a busy run after uncounted usage crosses its payer'
 
         // Startup loads spend before it installs the commit subscriber that refreshes people totals.
         await spend.load([id]);
-        await new Promise<void>((resolve) => setImmediate(resolve));
+        await until(() => aborted.length > 0, "the captured run task to be aborted");
         assert.equal(spend.personSpent(person.id), 0.25);
         assert.equal(spend.heldBack(id), "Alex reached their $0.10 spend limit");
-        assert.deepEqual(aborted, [id], "the recovered run must stop after totals refresh");
+        assert.deepEqual(
+            aborted,
+            [capturedTask],
+            "the recovered run must stop its captured task after totals refresh",
+        );
     } finally {
         spend.close();
         await harness.close(context);

@@ -349,7 +349,7 @@ export class Automations {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         const goal = await app.goals.get(id);
 
         if (!(await app.goals.clear(id)) || goal === undefined) {

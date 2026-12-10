@@ -41,6 +41,9 @@ A drop-in extension stays when Pi Pocket updates, and the owner can turn it off 
 - [self-editing.md](self-editing.md): how to change Pi Pocket's code while it runs, check the change, and undo a change that breaks it.
 - [embedders.md](embedders.md): the app bridge, for an embedder (an app that shows Pi Pocket inside itself, such as an Electron or Tauri wrapper): `/api/pocket/info`, `window.pocketHost`, and notifications without Web Push.
 - [running.md](running.md): launcher options, updates and backups, Android, remote access, and reverse proxy examples.
+- [peers.md](peers.md): linking your own Pi Pocket servers: pairing, presets, canonical folder labels, single-origin read/drive view, Team/PiP `on:` orchestration, optional B-local worktrees, opt-in human-only approvals, observed spend, recovery, and limits.
+- [extensions/remote-machines.md](extensions/remote-machines.md): optional SSH remote machines extension: host-key pinning, jump hosts, POSIX workspace inspection/writes/uploads, `remote_mcp`, loopback preview, human terminal, detached `systemd --user` jobs, and Other Pi Pockets bookmarks.
+- [remote-machines-architecture.md](remote-machines-architecture.md): architecture diagrams for Paired Pi Pockets (Peers) and Remote machines (SSH): local vs peer boundaries, pairing vs runtime authorization, Team/PiP dispatch, receipts, stop/recovery, and SSH execution paths.
 - [docker.md](docker.md): running Pi Pocket in a container, with extensions, themes, Pi's folder, and the workspace mounted from the host.
 - [systemd.md](systemd.md): running Pi Pocket as a systemd service, with a template unit whose instance name is the access mode.
 - [desktop-app.md](desktop-app.md): the desktop apps of the Windows installer and the macOS package: the window, the tray or menu bar icon, `--desktop`, `launcher-running.json`, and the one-time sign-in link.
@@ -49,6 +52,7 @@ A drop-in extension stays when Pi Pocket updates, and the owner can turn it off 
 - [map.md](map.md): where each part of the code is, and how to add the usual things.
 - [architecture.md](architecture.md): how the parts depend on each other, and the orders that they need.
 - [features.md](features.md): what each feature does, as people use it.
+- [delegation.md](delegation.md): how a person's request reaches another agent verbatim across linked sessions, Antigravity, PiP, and subagents.
 - [releases.md](releases.md): the weekly release on Fridays, the betas between releases, and how to run a beta.
 - [release-notes.md](release-notes.md): how to write the notes of a release.
 - [../SECURITY.md](../SECURITY.md): what Pi Pocket protects, and what it does not.

@@ -107,6 +107,7 @@ Pi Pocket refuses `start`, `send`, and `archive` while the source is in plan mod
 Pi Pocket keeps a team small. Past these limits ([Limits](reference/limits.md#linked-sessions)), it refuses the call with a plain error:
 
 - A linked session can send messages to the other sessions of its team. It cannot start sessions.
+- An isolated workspace session can start linked sessions only at its own address, and can message another session only when the target is also isolated and shares the same `<scheme>://<authority>` boundary (machine or sandbox, computed by core; the refusal names no address of the target). A non-isolated lead can still start and message workers on any machine, and a worker's run-end report back to its lead is unchanged.
 - Since 0.19.0, no count limits the sessions that a session starts. Before 0.19.0, a session started a limited number.
 - Since 0.19.0, no count of messages between the sessions of a team stops them, and since 0.28.0 none counts them. Before 0.19.0, they stopped after a limited number until a person wrote in one of them.
 - The budget of the session that started a team covers all of the team. What its linked sessions spend counts against it.
@@ -117,5 +118,9 @@ Pi Pocket keeps a team small. Past these limits ([Limits](reference/limits.md#li
 ## Replays
 
 Give a `key` that stays the same when the call runs again: `${api.taskId}:${api.callId}`. A call with a key that Pi Pocket saw before returns what the first call returned, and does not act again. So a replay makes one session, sends one message, stops one run, and archives once. A repeated `stop` returns the first call's `{ busy }`. A repeated `archive` returns the first call's `{ archived, repeating }`, not a state someone changed later. Pi Pocket keeps the record of a key for a limited time, and for a limited number of calls ([limits](reference/limits.md#linked-sessions)).
+
+## Paired peer machines
+
+When **Peers** is enabled and a paired link grants agent access on both sides (`allowAgents` on peer **B** and **Agents may use `<machine>`** on home server **A**, which defaults on for new links only when **B** granted both `allowAgents` and `start` and fails closed to off on legacy links), Agent Teams (`team`) and PiP also accept `on: "<machine>"` for owner-attributed local non-`peerOrigin` leads. Remote workers use opaque source-bound `peerw:` handles (`start`, `send`, `read`, `stop`, `archive` as scoped), remote `list` returns read-only `peer:` handles (ordinary in-reach reads require an eligible owner-only source; shared leads cannot read unrelated sessions), `worktree: true` creates a hardened **B**-local worktree only when **B** explicitly granted `allowWorktree` for that pinned git repository root, agents never approve Lancet Guard requests, and durable run-end reports return automatically without polling (one hop only, no chaining; see [Peers](../peers.md#agent-orchestration-across-peers-agent-teams--pip)).
 
 The errors say what is wrong. They do not tell Pi what to do about it: your tool tells Pi that.

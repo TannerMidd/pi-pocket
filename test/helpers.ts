@@ -7,7 +7,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import { type ConversationId, UsageDoc } from "@earendil-works/pi-durable";
-import type { PocketApp } from "../src/server/app.ts";
+import type { OpenOptions, PocketApp } from "../src/server/app.ts";
 import type { Attachment } from "../src/server/commands.ts";
 import type { User } from "../src/server/config.ts";
 import type { LimitTuning } from "../src/server/limit-gate.ts";
@@ -38,7 +38,12 @@ mkdirSync(home);
 
 export type App = Awaited<ReturnType<typeof PocketApp.open>>;
 
-/** The text of the newest message a model request carries, and who sent it. */
+/**
+ * The text of the newest message a model request carries, and who sent it.
+ * Strips the server's `[ref: mN] ` tag (keeping any `[from: …] ` prefix) so scripted faux models
+ * can route and echo messages by their human wording; tests checking raw model requests read
+ * `request.messages` directly.
+ */
 export function lastText(context: { messages: readonly { role: string; content: unknown }[] }): {
     role: string;
     text: string;
@@ -48,10 +53,16 @@ export function lastText(context: { messages: readonly { role: string; content: 
         typeof last.content === "string"
             ? [{ type: "text", text: last.content }]
             : (last.content as { type: string; text?: string }[]);
+    const raw = content.flatMap((part) => (part.type === "text" ? [part.text ?? ""] : [])).join("");
+
+    const unwrapped =
+        last.role === "user"
+            ? (/<helper-task>\n([\s\S]*?)\n<\/helper-task>\s*$/.exec(raw)?.[1] ?? raw)
+            : raw;
 
     return {
         role: last.role,
-        text: content.flatMap((part) => (part.type === "text" ? [part.text ?? ""] : [])).join(""),
+        text: unwrapped.replace(/^(\[from: [^\]\n]{1,60}\] )?\[ref: m\d+\] /, "$1"),
     };
 }
 
@@ -88,6 +99,7 @@ export async function openApp(
     dataDir = join(root, "data"),
     now?: () => number,
     limits?: Partial<LimitTuning>,
+    extra?: Partial<OpenOptions>,
 ): Promise<App> {
     const { PocketApp } = await import("../src/server/app.ts");
 
@@ -98,8 +110,10 @@ export async function openApp(
         log: () => {},
         configureModels: (models) => models.registerNativeProvider(model.provider),
         home,
+        peerDirectListenerOptions: { enabled: false },
         ...(now === undefined ? {} : { now }),
         ...(limits === undefined ? {} : { limits }),
+        ...extra,
     });
 }
 

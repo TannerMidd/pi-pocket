@@ -16,6 +16,7 @@ import { appleTouchIcon, iconAddress, iconRoute, manifestFor } from "./http/icon
 import { extensionFile } from "./http/extension-routes.ts";
 import { hookRoute } from "./http/hook-routes.ts";
 import { linkRoute } from "./http/link-routes.ts";
+import { createPeerIngress, isPeerIngressPath } from "./http/peer-routes.ts";
 import {
     KATEX_CSS,
     KATEX_FONT,
@@ -52,9 +53,42 @@ export function createHandler(options: HttpOptions) {
     const { app } = options;
     const auth = new Auth(app.config, app.pushStore);
     const api = createApi(options, auth);
+    const peerIngress = createPeerIngress(app, options.peerIngress);
 
     return async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
-        const url = new URL(request.url ?? "/", "http://pocket.local");
+        const rawTarget = request.url ?? "/";
+
+        response.setHeader("x-content-type-options", "nosniff");
+
+        // Handle raw `/peer/v1/*` BEFORE URL normalization or decodeURIComponent so encoded paths
+        // never silently redirect to a different peer operation.
+        if (isPeerIngressPath(rawTarget)) {
+            return await peerIngress(request, response, rawTarget);
+        }
+
+        // Reject raw traversal / encoded slash/dot tricks under `/api/peers/*` BEFORE WHATWG URL
+        // normalizes `..` out of `/api/peers`, while preserving owner-only 401/403 route boundary.
+        const rawPathOnly = rawTarget.split("?", 1)[0] ?? "";
+
+        if (
+            (rawPathOnly === "/api/peers" || rawPathOnly.startsWith("/api/peers/")) &&
+            (/(?:^|\/)\.\.(?:\/|$)|%(?:2e|2f|5c|00)|\\/i.test(rawPathOnly) ||
+                rawTarget.includes("#"))
+        ) {
+            const user = auth.user(request);
+
+            if (user === undefined) {
+                return json(response, 401, { error: "Sign in first" });
+            }
+
+            if (user.role !== "owner") {
+                return json(response, 403, { error: "Only the owner can do that" });
+            }
+
+            return json(response, 400, { error: "Invalid peer route." });
+        }
+
+        const url = new URL(rawTarget, "http://pocket.local");
 
         try {
             let path: string;
@@ -65,9 +99,11 @@ export function createHandler(options: HttpOptions) {
                 throw new HttpError(400, "Bad path");
             }
 
-            const parts = path.split("/").filter((part) => part !== "");
+            if (isPeerIngressPath(rawTarget, path)) {
+                return await peerIngress(request, response, rawTarget);
+            }
 
-            response.setHeader("x-content-type-options", "nosniff");
+            const parts = path.split("/").filter((part) => part !== "");
 
             // What an embedder (an app that shows Pi Pocket) asks before it signs in: that this is
             // Pi Pocket, and which version of the app bridge its page speaks (`web/host.js`,
@@ -235,8 +271,10 @@ export function createHandler(options: HttpOptions) {
                 console.error(error);
             }
 
-            if (response.headersSent) {
-                response.end();
+            if (response.headersSent || response.destroyed || response.writableEnded) {
+                if (!response.destroyed && !response.writableEnded) {
+                    response.end();
+                }
 
                 return;
             }

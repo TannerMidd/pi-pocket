@@ -48,6 +48,8 @@ function fixture() {
         },
         canSee: (person: { id: string }, id: ConversationId) =>
             id === session && allowed.has(person.id),
+        // Local folders: no workspace says who may steer.
+        maySteerConversation: () => true,
         steeringUser: PocketApp.prototype.steeringUser,
         now: () => 1,
         inbox: {} as Inbox,
@@ -217,8 +219,7 @@ test("revoking one grant selects only that person's affected runs; recovery also
         [3, "peer"],
     ]);
     const attribution = new Attribution({
-        steeringUser: (id: number, by?: string) =>
-            by !== undefined && valid.get(id) === by ? { id: by } : undefined,
+        canRunAsRequester: (id: number, by?: string) => by !== undefined && valid.get(id) === by,
     } as never);
     const busy = new Map<ConversationId, TaskId>();
     const storage = { scanSubmissions: async () => ({ items: [] }) } as unknown as Storage;

@@ -44,7 +44,7 @@ These members are public:
 - [`classify(request)`](../reference/host.md#classify) and `ClassifyRequest`: one classifier-model call through the owner's stored provider sign-ins (experimental, since 0.31.0)
 - `requesterOf(conversationId)`
 - `cwdOf(conversationId)` (experimental, since 0.28.0)
-- `registerWorkspaceProvider(scheme, provider)` and `WorkspaceProvider` (experimental, since 0.28.0: [Execution environments for workspaces](../workspaces.md))
+- `registerWorkspaceProvider(scheme, provider)` and `WorkspaceProvider` (experimental, since 0.28.0: [Execution environments for workspaces](../workspaces.md)); `describeWorkspace(cwd)` and `closing()` (experimental, since 0.34.0)
 - `roleOf(personId)` (experimental, since 0.27.0)
 - `skillPaths()`, `skills(cwd)`
 - `heldBack(conversationId)`, `onLimitsChanged(listener)`
@@ -174,7 +174,7 @@ Since 0.27.0, `host.roleOf(personId)` is experimental, and so is the `scroll` fi
 
 Since 0.28.0, `web.presentEntry` and `pocket.entryPresentation` are experimental, with `PresentEntry`; so is `ConversationWebRequest.conversationUsage`, with `UsageTotals` and `ConversationUsage`. A module names how an input it sends shows. The model still reads that message in full. Since then too, `pocket.messages` leaves out an input stored as a module's own kind: before, such an input was not a message in the transcript at all.
 
-Since 0.28.0, `host.registerWorkspaceProvider`, `WorkspaceProvider`, `host.cwdOf`, and `WebRequest.createSession` are experimental: [Execution environments for workspaces](../workspaces.md).
+Since 0.28.0, `host.registerWorkspaceProvider`, `WorkspaceProvider`, `host.cwdOf`, and `WebRequest.createSession` are experimental: [Execution environments for workspaces](../workspaces.md). Since 0.34.0 (breaking change of this experimental interface), workspace providers are isolated by default — providers that need host tools must explicitly set `isolated: false` — and `WorkspaceProvider.describe`, `WorkspaceProvider.maySteer`, `WorkspaceProvider.shutdown`, `WorkspaceProvider.workspaceAccess`, `WorkspaceProvider.workspaceWriteCapabilities`, `WorkspaceProvider.workspaceGeneration`, `host.describeWorkspace`, `host.closing`, and `host.activity` are experimental.
 
 Since 0.28.0, `pocket.fence` and `pocket.mathInline` are experimental, with `FenceSpec`, `MathInlineSpec`, and `FenceProps`.
 

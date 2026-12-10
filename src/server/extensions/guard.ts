@@ -5,7 +5,8 @@
  * call in the app. The answer is stored in the call's memo, so a restart after the answer never asks twice.
  */
 import { AgentDoc, defineExtension, hook, ToolTask } from "@earendil-works/pi-durable";
-import type { ApprovalAnswer, PocketHost } from "../host.ts";
+import type { ApprovalAnswer, PeerGuardContext, PocketHost } from "../host.ts";
+import { workspaceScheme } from "../paths.ts";
 
 function oneLine(text: string, max = 200): string {
     const flat = text.trim().replace(/[\r\n]+/g, " ");
@@ -59,8 +60,36 @@ export default function createGuard(host: PocketHost) {
                     const refused = {
                         block: "This approval needs its original requester to be able to steer here.",
                     };
+                    const canSteer = host.canSteer?.(api.conversationId, by) === true;
+                    let peerGuard = canSteer
+                        ? undefined
+                        : await api.memo<PeerGuardContext>("pocket.approval.peer-guard", context);
 
-                    if (!host.canSteer?.(api.conversationId, by)) {
+                    if (
+                        !canSteer &&
+                        peerGuard === undefined &&
+                        answer === undefined &&
+                        previous === undefined &&
+                        by !== undefined
+                    ) {
+                        const captured = host.peerGuard?.capture(api.conversationId);
+
+                        if (captured !== undefined && captured.principalId === by) {
+                            peerGuard = await api.memo(
+                                "pocket.approval.peer-guard",
+                                captured,
+                                context,
+                            );
+                        }
+                    }
+
+                    const isAuthorized = (): boolean =>
+                        host.canSteer?.(api.conversationId, by) === true ||
+                        (peerGuard !== undefined &&
+                            peerGuard.principalId === by &&
+                            host.peerGuard?.isAuthorized(api.conversationId, peerGuard) === true);
+
+                    if (!isAuthorized()) {
                         return refused;
                     }
 
@@ -74,30 +103,37 @@ export default function createGuard(host: PocketHost) {
                                 context,
                             ));
 
-                        if (host.requesterOf(api.conversationId) !== by) {
+                        if (host.requesterOf(api.conversationId) !== by || !isAuthorized()) {
                             return refused;
                         }
 
-                        const asked = await host.approvals.request(
-                            {
-                                // The call, not just its task: a codemode script makes several calls in one task, maybe at once.
-                                id: `${api.taskId}:${call.id}`,
-                                conversationId: api.conversationId,
-                                taskId: api.taskId,
-                                callId: call.id,
-                                tool: call.name,
-                                subject,
-                                reason: `${decision.reason}${scored}`,
-                                ...(decision.score === undefined ? {} : { score: decision.score }),
-                                createdAt,
-                            },
-                            context,
-                        );
+                        const ownerOnlySshGuard =
+                            workspaceScheme(cwd) === "ssh" ||
+                            host.isOwnerOnlyGuardConversation?.(api.conversationId) === true;
+                        const request = {
+                            // The call, not just its task: a codemode script makes several calls in one task, maybe at once.
+                            id: `${api.taskId}:${call.id}`,
+                            conversationId: api.conversationId,
+                            taskId: api.taskId,
+                            callId: call.id,
+                            tool: call.name,
+                            subject,
+                            reason: `${decision.reason}${scored}`,
+                            ...(decision.score === undefined ? {} : { score: decision.score }),
+                            ...(ownerOnlySshGuard
+                                ? { ownerOnly: true as const, ownerOnlyDecision: true as const }
+                                : {}),
+                            createdAt,
+                        };
+                        const asked =
+                            peerGuard !== undefined
+                                ? await host.peerGuard!.request(request, peerGuard, context)
+                                : await host.approvals.request(request, context);
 
                         answer = await api.memo<ApprovalAnswer>("pocket.approval", asked, context);
                     }
 
-                    if (!host.canSteer?.(api.conversationId, by)) {
+                    if (!isAuthorized()) {
                         return refused;
                     }
 

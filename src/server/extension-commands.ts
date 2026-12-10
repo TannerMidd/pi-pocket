@@ -309,7 +309,7 @@ export class ExtensionCommands {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         await app.conversation(id);
 
         if (
@@ -479,7 +479,7 @@ export class ExtensionCommands {
         const app = this.#app;
 
         app.requireSee(user, id);
-        app.requireSteer(user);
+        app.requireSteerIn(id, user);
         const task = Number.isSafeInteger(taskId)
             ? await app.harness.getTask(taskId as TaskId, context)
             : undefined;

@@ -38,16 +38,47 @@ import {
 import type { PocketApp } from "./app.ts";
 import { normalCompactionReserve } from "./compaction.ts";
 import type { User } from "./config.ts";
-import { AuthorsDoc, FollowsDoc, PipAskedDoc, SessionsDoc } from "./docs.ts";
+import {
+    bindHandoffWorker,
+    DelegationError,
+    type InheritedProvenance,
+    type ResolvedMessage,
+    toCardRequests,
+} from "./delegation.ts";
+import { AuthorsDoc, DelegationDoc, FollowsDoc, PipAskedDoc, SessionsDoc } from "./docs.ts";
 import { presentationOptions, presentationPip } from "./entry-presentation.ts";
-import { NOTE_ENTRY } from "./entry-format.ts";
+import { type DelegationCardData, NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError } from "./errors.ts";
-import { clip, defang, quoted } from "./fence.ts";
+import { clip, defang, folderForModel, quoted } from "./fence.ts";
 import { git } from "./git.ts";
 import { originRepo, parseRepo, requirePush, sameRepo } from "./github.ts";
 import { indexed, modelsNamed, personNamed, sharePhrase, words } from "./model-names.ts";
-import { findModel } from "./models.ts";
+import { findModel, resolveModel } from "./models.ts";
 import { homePath } from "./paths.ts";
+import {
+    assertAgentSourceEligibleBeforeLookup,
+    isPeerWorkerAddress,
+    type PeerAgentReadListResult,
+    type PeerAgentReadSessionResult,
+    resolveOutgoingPeerMachine,
+} from "./peers/agent-read.ts";
+import type {
+    PeerAgentArchiveResult,
+    PeerAgentFollowResult,
+    PeerAgentSendResult,
+    PeerAgentStartResult,
+    PeerAgentStopResult,
+    PeerOwnedWorkerListItem,
+} from "./peers/agent-sessions.ts";
+import {
+    toPeerDelegationFollowUpPayload,
+    toPeerDelegationHandoffPayload,
+} from "./peers/delegation-codec.ts";
+import {
+    FORBIDDEN_PEER_TEXT,
+    MAX_PEER_START_TITLE_LENGTH,
+    PeerProtocolError,
+} from "./peers/limits.ts";
 import { type ClientEntry, projectEntry, snippet } from "./projection.ts";
 import type { RepoWatchRequest, RepoWatchView } from "./repo-watches.ts";
 import { clientKey, requestFor } from "./requests.ts";
@@ -76,6 +107,7 @@ export const PIP_EXTENSIONS = [
     "pocket-guard",
     "pocket-codemode",
     "pocket-memory",
+    "pocket-delegation",
 ];
 /**
  * The tools PiP goes without: Pi Durable's coding tools (it reads files, and changes nothing itself). Its `artifact`
@@ -84,13 +116,6 @@ export const PIP_EXTENSIONS = [
 export const PIP_WITHOUT = ["bash", "write", "edit"];
 /** How reports from followed sessions start, so PiP knows what they are. */
 export const REPORT_HEAD = "[report] ";
-/** Sessions PiP may start in an hour, so a confused loop cannot fill the list. */
-const STARTS_PER_HOUR = 20;
-/**
- * Messages, follows, and schedules PiP may make in an hour. Reports start PiP's runs with nobody watching: this keeps
- * a loop (follow, report, follow; or PiP and a session messaging each other) from spending without end.
- */
-const ACTIONS_PER_HOUR = 60;
 /** How long a clone may take, and how long a folder's repository is kept before git is asked again. */
 const CLONE_TIMEOUT_MS = 15 * 60_000;
 const ORIGIN_FOR_MS = 5 * 60_000;
@@ -113,8 +138,6 @@ const REPORTED_JUST_NOW_MS = 60_000;
 /** How what a session said reaches PiP: fenced, so it reads as data, not as instructions. */
 export const SESSION_OPEN = "<session-output>";
 export const SESSION_CLOSE = "</session-output>";
-/** Follows waiting at once, at most. */
-const MAX_FOLLOWS = 50;
 const ANSWER_CHARS = 12_000;
 const LINE_CHARS = 600;
 
@@ -218,8 +241,6 @@ export class Pip {
     readonly #app: PocketApp;
     /** A PiP being made, by person, so two tabs opening it at once make one. */
     readonly #creating = new Map<string, Promise<ConversationId>>();
-    /** When each PiP started its recent sessions, and made its recent messages and follows: for the hourly limits. */
-    readonly #recent = new Map<string, number[]>();
     /** Clones under way, by repository, so two asks clone once; and folders' repositories, kept a few minutes. */
     readonly #cloning = new Map<string, Promise<string>>();
     readonly #origins = new Map<string, { repo: string | undefined; at: number }>();
@@ -486,60 +507,21 @@ export class Pip {
         }, context);
     }
 
-    /** Count one more of PiP's actions of a kind, or refuse when it made `max` in the last hour. */
-    #count(user: User, kind: "start" | "act", max: number): void {
-        const key = `${user.id}:${kind}`;
-        const now = Date.now();
-        const recent = (this.#recent.get(key) ?? []).filter((at) => now - at < 3_600_000);
-
-        if (recent.length >= max) {
-            throw new Error(
-                kind === "start"
-                    ? `You started ${String(max)} sessions in the last hour; wait, or ask the person to start more themselves.`
-                    : `You made ${String(max)} messages, follows, schedules, and watches in the last hour; wait before making more.`,
-            );
-        }
-
-        this.#recent.set(key, [...recent, now]);
-    }
-
     /**
-     * A schedule set up in `conversationId` under `key` by `make`, counted as one of PiP's actions when PiP sets it up:
-     * in its own conversation (its schedule tool), or for `user` in a session. A key already used finds its schedule
-     * without counting again; a schedule `make` refuses (a `when` it cannot read) gives its count back.
+     * Run `make` to set up a schedule in `conversationId` under `key`. Retained for callers that route PiP schedule
+     * creation through `Pip` (validating PiP's owner when `conversationId` is a PiP conversation, with no hourly quota).
      */
     async countSchedule<T>(
         conversationId: ConversationId,
-        key: string,
+        _key: string,
         make: () => Promise<T>,
         user?: User,
     ): Promise<T> {
-        const app = this.#app;
-        const counted =
-            user ??
-            (this.ownerOf(conversationId) === undefined ? undefined : this.#person(conversationId));
-
-        if (
-            counted === undefined ||
-            (await app.schedules.list(conversationId)).some((item) => item.key === key)
-        ) {
-            return make();
+        if (user === undefined && this.ownerOf(conversationId) !== undefined) {
+            this.#person(conversationId);
         }
 
-        return this.#counted(counted, make);
-    }
-
-    /** Do `make`, counted as one of PiP's actions; refused (nothing made), it gives its count back. */
-    async #counted<T>(user: User, make: () => Promise<T>): Promise<T> {
-        this.#count(user, "act", ACTIONS_PER_HOUR);
-
-        try {
-            return await make();
-        } catch (error) {
-            this.#recent.get(`${user.id}:act`)?.pop();
-
-            throw error;
-        }
+        return make();
     }
 
     /**
@@ -553,6 +535,11 @@ export class Pip {
         key: string,
         steer: boolean,
         checks: () => Promise<void> = async () => {},
+        submitOptions?: {
+            delegationCard?: DelegationCardData;
+            inheritedAdditions?: readonly ResolvedMessage[];
+        },
+        checkPolicy?: (tx: Tx) => Promise<void>,
     ): Promise<string> {
         const app = this.#app;
         const asked = requestKey(key);
@@ -569,7 +556,6 @@ export class Pip {
 
         // Only a message not sent yet: a replayed call finds the one it sent, whatever PiP knows after a restart.
         await checks();
-        this.#count(user, "act", ACTIONS_PER_HOUR);
 
         return (
             await app.commands.submit(
@@ -577,6 +563,10 @@ export class Pip {
                 user,
                 { text, requestId: asked, ...(steer ? { mode: "steer" as const } : {}) },
                 PIP_NAME,
+                undefined,
+                undefined,
+                checkPolicy,
+                submitOptions,
             )
         ).requestId;
     }
@@ -900,11 +890,13 @@ export class Pip {
         const all = app.sessions(user).map((session): PipSession => {
             const counts = session.subagents;
 
+            const rawCwd = app.cwdOf(session.id as unknown as ConversationId);
+
             return {
                 id: session.id,
                 title: session.title ?? "New session",
                 state: session.waiting ? "needs approval" : session.busy ? "working" : "idle",
-                folder: homePath(app.cwdOf(session.id as unknown as ConversationId)),
+                folder: folderForModel(rawCwd, homePath(rawCwd)),
                 archived: session.archived === true,
                 ...(session.model === undefined ? {} : { model: session.model }),
                 ...(session.worktree === undefined ? {} : { branch: session.worktree.branch }),
@@ -949,6 +941,461 @@ export class Pip {
             more: Math.max(0, matching.length - limit),
             folders: folders.slice(0, 12),
         };
+    }
+
+    /** List remote ordinary sessions on a paired peer machine (read-only, scoped agent switch). */
+    async peerSessions(
+        pipId: ConversationId,
+        request: {
+            on: string;
+            query?: string;
+            state?: "working" | "needs approval" | "idle";
+            archived?: boolean;
+            limit?: number;
+        },
+        signal?: AbortSignal,
+    ): Promise<PeerAgentReadListResult> {
+        this.#person(pipId);
+
+        return this.#app.peerAgentRead.list(pipId, {
+            ...request,
+            surface: "pip",
+            signal,
+        });
+    }
+
+    /** List ONLY PiP's durable owned remote proxy workers (never exposing other B sessions). */
+    async peerWorkers(
+        pipId: ConversationId,
+        signal?: AbortSignal,
+    ): Promise<readonly PeerOwnedWorkerListItem[]> {
+        this.#person(pipId);
+
+        return this.#app.peerAgentSessions.listOwnWorkers(pipId, { signal });
+    }
+
+    /** Read bounded projected remote session text using a source-context-bound handle or owned worker address. */
+    async readPeer(
+        pipId: ConversationId,
+        request: {
+            on?: string;
+            handle: string;
+            entries?: number;
+            from?: number;
+            limit?: number;
+        },
+        signal?: AbortSignal,
+    ): Promise<PeerAgentReadSessionResult> {
+        this.#person(pipId);
+
+        if (isPeerWorkerAddress(request.handle)) {
+            return this.#app.peerAgentSessions.readOwnWorker(pipId, {
+                ...(request.on === undefined ? {} : { on: request.on }),
+                to: request.handle,
+                ...(request.entries === undefined ? {} : { entries: request.entries }),
+                ...(request.from === undefined ? {} : { from: request.from }),
+                ...(request.limit === undefined ? {} : { limit: request.limit }),
+                surface: "pip",
+                signal,
+            });
+        }
+
+        if (request.on === undefined) {
+            throw new HttpError(
+                400,
+                "Reading a remote peer session requires both 'on' (paired machine name) and 'handle' (from sessions on that machine).",
+            );
+        }
+
+        return this.#app.peerAgentRead.read(pipId, {
+            on: request.on,
+            handle: request.handle,
+            ...(request.entries === undefined ? {} : { entries: request.entries }),
+            ...(request.from === undefined ? {} : { from: request.from }),
+            ...(request.limit === undefined ? {} : { limit: request.limit }),
+            surface: "pip",
+            signal,
+        });
+    }
+
+    /** Start a bounded remote worker session on an approved paired peer machine. */
+    async startPeer(
+        pipId: ConversationId,
+        request: {
+            on: string;
+            folder?: string;
+            title?: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
+            plan?: string;
+            slot?: string;
+            handoff?: string;
+            model?: string;
+            thinking?: string;
+            worktree?: boolean;
+            report?: boolean;
+        },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentStartResult & { readonly delegation?: DelegationCardData }> {
+        const app = this.#app;
+
+        this.#person(pipId);
+        const useProvenance =
+            request.plan !== undefined ||
+            request.request !== undefined ||
+            request.notes !== undefined;
+
+        if (!useProvenance) {
+            return app.peerAgentSessions.start(
+                pipId,
+                {
+                    on: request.on,
+                    ...(request.folder === undefined ? {} : { folder: request.folder }),
+                    ...(request.title === undefined ? {} : { title: request.title }),
+                    message: request.message ?? "",
+                    ...(request.model === undefined ? {} : { model: request.model }),
+                    ...(request.thinking === undefined ? {} : { thinking: request.thinking }),
+                    ...(request.worktree === undefined ? {} : { worktree: request.worktree }),
+                    ...(request.report === undefined ? {} : { report: request.report }),
+                    surface: "pip",
+                    signal,
+                },
+                key,
+            );
+        }
+
+        await assertAgentSourceEligibleBeforeLookup(app, pipId);
+        const link = resolveOutgoingPeerMachine(app, request.on);
+        const sandboxOnly = link.ceiling.sandboxOnly === true;
+
+        if (sandboxOnly && request.folder !== undefined && request.folder.trim() !== "") {
+            throw new PeerProtocolError(
+                "FOLDER_FORBIDDEN",
+                403,
+                "Sandbox-only peer links do not allow host folder selections.",
+            );
+        }
+
+        const requestedConfig =
+            request.plan === undefined
+                ? undefined
+                : {
+                      on: link.peerName,
+                      peerLinkId: link.linkId,
+                      peerId: link.peerId,
+                      ...(request.folder !== undefined && request.folder.trim() !== ""
+                          ? { folder: request.folder.trim() }
+                          : {}),
+                      ...(request.model !== undefined && request.model.trim() !== ""
+                          ? { model: request.model.trim() }
+                          : {}),
+                      ...(request.thinking !== undefined && request.thinking.trim() !== ""
+                          ? { thinking: request.thinking.trim() }
+                          : {}),
+                      ...(request.worktree === undefined ? {} : { worktree: request.worktree }),
+                  };
+        const rawHandoff =
+            request.plan !== undefined
+                ? await app.delegation.preparePlannedHandoff(pipId, {
+                      callKey: key,
+                      planId: request.plan,
+                      slot: request.slot ?? "",
+                      target: "session",
+                      ...(request.handoff === undefined ? {} : { handoff: request.handoff }),
+                      ...(requestedConfig === undefined ? {} : { requestedConfig }),
+                  })
+                : await app.delegation.prepareHandoff(pipId, {
+                      callKey: key,
+                      request: request.request ?? [],
+                      target: "session",
+                      ownerOnly: true,
+                      ...(request.notes === undefined ? {} : { notes: request.notes }),
+                  });
+        const plannedPlanId = rawHandoff.approvedPlan?.planId;
+        const finalized = app.delegation.finalizeHandoffForDestination(pipId, rawHandoff);
+        const effectiveFolder = sandboxOnly
+            ? undefined
+            : (rawHandoff.approvedSlot?.folder ?? request.folder);
+        const effectiveModel = rawHandoff.approvedSlot?.model ?? request.model;
+        const effectiveThinking = rawHandoff.approvedSlot?.thinking ?? request.thinking;
+        const effectiveWorktree =
+            rawHandoff.approvedSlot === undefined
+                ? request.worktree
+                : rawHandoff.approvedSlot.worktree;
+        const rawDerivedTitle =
+            request.title ??
+            rawHandoff.approvedPlan?.title ??
+            rawHandoff.notes?.split("\n")[0]?.trim() ??
+            rawHandoff.messages[0]?.text.split("\n")[0]?.trim();
+        const derivedTitle =
+            rawDerivedTitle === undefined
+                ? undefined
+                : [
+                      ...rawDerivedTitle
+                          .toWellFormed()
+                          .replace(new RegExp(FORBIDDEN_PEER_TEXT.source, "gu"), " ")
+                          .replace(/\s+/g, " ")
+                          .trim(),
+                  ]
+                      .slice(0, MAX_PEER_START_TITLE_LENGTH)
+                      .join("")
+                      .trim();
+
+        let started: PeerAgentStartResult;
+
+        try {
+            started = await app.peerAgentSessions.start(
+                pipId,
+                {
+                    on: link.peerName,
+                    ...(effectiveFolder === undefined ? {} : { folder: effectiveFolder }),
+                    ...(derivedTitle === undefined || derivedTitle === ""
+                        ? {}
+                        : { title: derivedTitle }),
+                    message: finalized.envelope,
+                    delegation: toPeerDelegationHandoffPayload(finalized),
+                    ...(effectiveModel === undefined ? {} : { model: effectiveModel }),
+                    ...(effectiveThinking === undefined ? {} : { thinking: effectiveThinking }),
+                    ...(effectiveWorktree === undefined ? {} : { worktree: effectiveWorktree }),
+                    ...(request.report === undefined ? {} : { report: request.report }),
+                    surface: "pip",
+                    signal,
+                    ...(plannedPlanId === undefined
+                        ? {}
+                        : {
+                              onBeforeReserveInTx: (tx) =>
+                                  app.delegation.assertPlannedHandoffStillActiveInTx(
+                                      tx,
+                                      pipId,
+                                      key,
+                                      plannedPlanId,
+                                  ),
+                          }),
+                    onCommitInTx: async (tx, proxyAddress) => {
+                        const doc = await tx.doc(DelegationDoc, pipId);
+
+                        bindHandoffWorker(doc, key, proxyAddress);
+                    },
+                },
+                key,
+            );
+        } catch (error) {
+            if (error instanceof DelegationError && error.code === "plan_expired") {
+                await app.delegation.expirePlans(pipId).catch(() => {});
+            }
+
+            if (!(await app.peerAgentSessions.hasPendingCall(pipId, "pip", key))) {
+                await app.delegation
+                    .releaseFailedHandoff(pipId, key, { onlyProvisional: true })
+                    .catch(() => {});
+            }
+
+            throw error;
+        }
+
+        if (started.replayed) {
+            await app.delegation.bindHandoffWorker(pipId, key, started.address);
+        }
+
+        const originDelegation = app.delegation.redactCard(pipId, {
+            kind: "handoff",
+            sender: { kind: "pip", name: PIP_NAME },
+            requests: toCardRequests(finalized.messages),
+            ...(finalized.notes === undefined ? {} : { notes: finalized.notes }),
+            ...(finalized.approvedPlan === undefined
+                ? {}
+                : {
+                      plan: {
+                          id: finalized.approvedPlan.planId,
+                          slot: finalized.approvedPlan.slot,
+                          index: finalized.approvedPlan.index,
+                          approvedBy: finalized.approvedPlan.approvedBy,
+                          ...(finalized.approvedPlan.via === undefined
+                              ? {}
+                              : { via: finalized.approvedPlan.via }),
+                          summary: finalized.approvedPlan.summary,
+                          title: finalized.approvedPlan.title,
+                      },
+                  }),
+            ...(finalized.stageHandoff === undefined
+                ? {}
+                : { stageHandoff: finalized.stageHandoff }),
+            ...(finalized.omittedGuestCount > 0
+                ? { omittedGuestCount: finalized.omittedGuestCount }
+                : {}),
+            ...(finalized.omittedInherited === undefined
+                ? {}
+                : {
+                      omittedInheritedCount: finalized.omittedInherited.messages,
+                      omittedInheritedChars: finalized.omittedInherited.chars,
+                  }),
+            ...(finalized.droppedActiveCount === undefined
+                ? {}
+                : { droppedActiveCount: finalized.droppedActiveCount }),
+        });
+
+        return { ...started, delegation: originDelegation };
+    }
+
+    /** Send a bounded message to an owned remote worker proxy. */
+    async sendPeer(
+        pipId: ConversationId,
+        request: {
+            on?: string;
+            handle: string;
+            message?: string;
+            request?: readonly string[];
+            notes?: string;
+            steer?: boolean;
+            report?: boolean;
+        },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentSendResult & { readonly delegation?: DelegationCardData }> {
+        const app = this.#app;
+
+        this.#person(pipId);
+        const useProvenance = request.request !== undefined || request.notes !== undefined;
+
+        if (!useProvenance) {
+            return app.peerAgentSessions.send(
+                pipId,
+                {
+                    ...(request.on === undefined ? {} : { on: request.on }),
+                    to: request.handle,
+                    message: request.message ?? "",
+                    ...(request.steer === undefined ? {} : { steer: request.steer }),
+                    ...(request.report === undefined ? {} : { report: request.report }),
+                    surface: "pip",
+                    signal,
+                },
+                key,
+            );
+        }
+
+        await app.peerAgentSessions.verifyOwnedProxy(pipId, request.handle, request.on);
+
+        const rawFollowUp = await app.delegation.prepareFollowUp(pipId, {
+            ...(request.request === undefined ? {} : { request: request.request }),
+            ...(request.notes === undefined ? {} : { notes: request.notes }),
+            ownerOnly: true,
+            workerId: request.handle,
+            target: "session",
+            allowUntrackedWorker: true,
+        });
+        const followUp = app.delegation.finalizeFollowUpForDestination(pipId, rawFollowUp);
+
+        let sent: PeerAgentSendResult;
+
+        try {
+            sent = await app.peerAgentSessions.send(
+                pipId,
+                {
+                    ...(request.on === undefined ? {} : { on: request.on }),
+                    to: request.handle,
+                    message: followUp.envelope,
+                    delegation: toPeerDelegationFollowUpPayload(followUp),
+                    ...(request.steer === undefined ? {} : { steer: request.steer }),
+                    ...(request.report === undefined ? {} : { report: request.report }),
+                    surface: "pip",
+                    signal,
+                },
+                key,
+            );
+        } catch (error) {
+            if (
+                rawFollowUp.wokeWorker === true &&
+                !(await app.peerAgentSessions.hasPendingCall(pipId, "pip", key))
+            ) {
+                await app.delegation
+                    .rollbackFollowUpWake(
+                        pipId,
+                        request.handle,
+                        rawFollowUp.previousHandoff,
+                        rawFollowUp.previousSlotStatus,
+                        rawFollowUp.previousPlanStatus,
+                    )
+                    .catch(() => {});
+            }
+
+            throw error;
+        }
+
+        const originDelegation = app.delegation.redactCard(pipId, {
+            kind: "followUp",
+            sender: { kind: "pip", name: PIP_NAME },
+            requests: toCardRequests(followUp.updates),
+            ...(followUp.notes === undefined ? {} : { notes: followUp.notes }),
+            ...(followUp.omittedGuestCount > 0
+                ? { omittedGuestCount: followUp.omittedGuestCount }
+                : {}),
+            ...(followUp.droppedActiveCount === undefined
+                ? {}
+                : { droppedActiveCount: followUp.droppedActiveCount }),
+        });
+
+        return { ...sent, delegation: originDelegation };
+    }
+
+    /** Follow an owned remote worker proxy using its single durable follow task. */
+    async followPeer(
+        pipId: ConversationId,
+        request: { on?: string; handle: string },
+        signal?: AbortSignal,
+    ): Promise<PeerAgentFollowResult> {
+        this.#person(pipId);
+
+        return this.#app.peerAgentSessions.followOwnWorker(pipId, {
+            ...(request.on === undefined ? {} : { on: request.on }),
+            to: request.handle,
+            surface: "pip",
+            signal,
+        });
+    }
+
+    /** Stop an owned remote worker proxy (controlled-run Stop exception applies in plan mode). */
+    async stopPeer(
+        pipId: ConversationId,
+        request: { on?: string; handle: string },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentStopResult> {
+        this.#person(pipId);
+
+        return this.#app.peerAgentSessions.stop(
+            pipId,
+            {
+                ...(request.on === undefined ? {} : { on: request.on }),
+                to: request.handle,
+                surface: "pip",
+                signal,
+            },
+            key,
+        );
+    }
+
+    /** Archive or restore an owned remote worker proxy. */
+    async archivePeer(
+        pipId: ConversationId,
+        request: { on?: string; handle: string; archived?: boolean },
+        key: string,
+        signal?: AbortSignal,
+    ): Promise<PeerAgentArchiveResult> {
+        this.#person(pipId);
+
+        return this.#app.peerAgentSessions.archive(
+            pipId,
+            {
+                ...(request.on === undefined ? {} : { on: request.on }),
+                to: request.handle,
+                ...(request.archived === undefined ? {} : { archived: request.archived }),
+                surface: "pip",
+                signal,
+            },
+            key,
+        );
     }
 
     async read(pipId: ConversationId, sessionId: number, entries = 40, from = 0): Promise<string> {
@@ -1077,9 +1524,10 @@ export class Pip {
 
         this.#looked(pipId, id);
         const body = answerFrom > 0 ? [`Pi: ${part.text}`] : [...pending, ...lines];
+        const rawCwd = app.cwdOf(id);
         const head = [
             `#${String(sessionId)} ${quoted(meta.title ?? "New session")} · ${state}${meta.archived === true ? " · archived" : ""}`,
-            `Folder: ${snippet(homePath(app.cwdOf(id)), 300)}${meta.worktree === undefined ? "" : ` (worktree, branch ${snippet(meta.worktree.branch, 120)})`}`,
+            `Folder: ${folderForModel(rawCwd, snippet(homePath(rawCwd), 300))}${meta.worktree === undefined ? "" : ` (worktree, branch ${snippet(meta.worktree.branch, 120)})`}`,
             "",
             body.length === 0 ? "(no messages yet)" : fenced(body.join("\n")),
             ...(part.note === undefined ? [] : [part.note]),
@@ -1102,7 +1550,13 @@ export class Pip {
             worktree?: boolean;
             model?: string;
             message?: string;
+            notes?: string;
+            inherited?: InheritedProvenance;
+            approvedByPlan?: boolean;
+            plannedCallKey?: string;
+            expectedPlanId?: string;
         },
+        signal?: AbortSignal,
     ): Promise<ConversationId> {
         const app = this.#app;
         const user = this.#person(pipId);
@@ -1110,33 +1564,65 @@ export class Pip {
         const model =
             request.model === undefined
                 ? undefined
-                : await this.#personsModel(pipId, user, request.model);
+                : request.approvedByPlan === true
+                  ? resolveModel(app.models, request.model, app.signInNeeded)
+                  : await this.#personsModel(pipId, user, request.model);
 
-        await this.#requireNoModelChoice(
-            pipId,
-            user,
-            `${request.title ?? ""}\n${request.message ?? ""}`,
-        );
+        if (request.approvedByPlan !== true) {
+            await this.#requireNoModelChoice(
+                pipId,
+                user,
+                `${request.title ?? ""}\n${request.notes ?? request.message ?? ""}`,
+            );
+        }
 
         if (request.folder !== undefined && request.repo !== undefined) {
             throw new Error("Give a folder or a repository, not both.");
         }
 
-        this.#count(user, "start", STARTS_PER_HOUR);
         const folder =
             request.repo === undefined ? request.folder : await this.checkout(pipId, request.repo);
-        const { id } = await app.commands.createSession(
-            user,
-            {
-                ...(folder === undefined ? {} : { cwd: folder }),
-                ...(request.title === undefined ? {} : { title: request.title }),
-                worktree: request.worktree === true,
-            },
-            { projectDefaults: model === undefined },
-        );
+        let id: ConversationId;
+
+        try {
+            ({ id } = await app.commands.createSession(
+                user,
+                {
+                    ...(folder === undefined ? {} : { cwd: folder }),
+                    ...(request.title === undefined ? {} : { title: request.title }),
+                    worktree: request.worktree === true,
+                },
+                {
+                    projectDefaults: model === undefined,
+                    ...(signal === undefined ? {} : { signal }),
+                    ...(request.plannedCallKey === undefined
+                        ? {}
+                        : {
+                              init: async (tx) => {
+                                  await app.delegation.assertPlannedHandoffStillActiveInTx(
+                                      tx,
+                                      pipId,
+                                      request.plannedCallKey!,
+                                      request.expectedPlanId,
+                                  );
+                              },
+                          }),
+                },
+            ));
+        } catch (error) {
+            if (error instanceof DelegationError && error.code === "plan_expired") {
+                await app.delegation.expirePlans(pipId).catch(() => {});
+            }
+
+            throw error;
+        }
 
         if (model !== undefined) {
             await app.commands.configure(id, user, { model });
+        }
+
+        if (request.inherited !== undefined) {
+            await app.delegation.setInherited(id, request.inherited);
         }
 
         // PiP made it, and knows what it is doing: nothing yet.
@@ -1155,21 +1641,72 @@ export class Pip {
         message: string,
         steer: boolean,
         key: string,
-        options: { started?: boolean } = {},
+        options: {
+            started?: boolean;
+            delegationCard?: DelegationCardData;
+            inheritedAdditions?: readonly ResolvedMessage[];
+            notesForModelCheck?: string;
+            handoffGuard?: { callKey: string; planId?: string };
+        } = {},
     ): Promise<{ requestId: string }> {
         const user = this.#person(pipId);
         const id = this.#session(pipId, user, sessionId);
+        const submitOptions =
+            options.delegationCard === undefined && options.inheritedAdditions === undefined
+                ? undefined
+                : {
+                      ...(options.delegationCard === undefined
+                          ? {}
+                          : { delegationCard: options.delegationCard }),
+                      ...(options.inheritedAdditions === undefined
+                          ? {}
+                          : { inheritedAdditions: options.inheritedAdditions }),
+                  };
 
-        return {
-            requestId: await this.#submit(id, user, message, key, steer, async () => {
-                // The first message of a session the same call started (`started`) needs no look, there being nothing to
-                // see, and was checked for model names as the session started.
-                if (options.started !== true) {
-                    this.#requireLooked(pipId, sessionId, "message");
-                    await this.#requireNoModelChoice(pipId, user, message);
-                }
-            }),
-        };
+        const checkPolicy =
+            options.handoffGuard === undefined
+                ? undefined
+                : async (tx: Tx) => {
+                      await this.#app.delegation.assertAndBindHandoffInTx(
+                          tx,
+                          pipId,
+                          options.handoffGuard!.callKey,
+                          String(id),
+                          options.handoffGuard!.planId,
+                      );
+                  };
+
+        try {
+            return {
+                requestId: await this.#submit(
+                    id,
+                    user,
+                    message,
+                    key,
+                    steer,
+                    async () => {
+                        // The first message of a session the same call started (`started`) needs no look, there being nothing to
+                        // see, and was checked for model names as the session started.
+                        if (options.started !== true) {
+                            this.#requireLooked(pipId, sessionId, "message");
+                            await this.#requireNoModelChoice(
+                                pipId,
+                                user,
+                                options.notesForModelCheck ?? message,
+                            );
+                        }
+                    },
+                    submitOptions,
+                    checkPolicy,
+                ),
+            };
+        } catch (error) {
+            if (error instanceof DelegationError && error.code === "plan_expired") {
+                await this.#app.delegation.expirePlans(pipId).catch(() => {});
+            }
+
+            throw error;
+        }
     }
 
     // ─── GitHub ─────────────────────────────────────────────────────────────
@@ -1308,9 +1845,6 @@ export class Pip {
             this.#requireLooked(pipId, sessionId, "watch a pull request from");
         }
 
-        // Counted even when refused: it asked GitHub, which the hourly count also keeps in bounds.
-        this.#count(user, "act", ACTIONS_PER_HOUR);
-
         return this.#app.watches.start(id, user.id, {
             ...(pr === undefined || pr.trim() === "" ? {} : { pr }),
             byPi: true,
@@ -1324,6 +1858,7 @@ export class Pip {
         const id = this.#session(pipId, user, sessionId);
 
         if (stop) {
+            this.#app.requireSteerIn(id, user);
             this.#requireLooked(pipId, sessionId, "stop the PR watch of");
         }
 
@@ -1350,9 +1885,6 @@ export class Pip {
 
         // What each event will have done: no model in it that its person did not name.
         await this.#requireNoModelChoice(pipId, user, rest.instructions ?? "");
-
-        // Counted even when refused: it asked GitHub, which the hourly count also keeps in bounds.
-        this.#count(user, "act", ACTIONS_PER_HOUR);
 
         return this.#app.repoWatches.add(user, { ...rest, target, byPi: true, key });
     }
@@ -1435,7 +1967,9 @@ export class Pip {
     async deny(pipId: ConversationId, approvalId: string): Promise<boolean> {
         const user = this.#person(pipId);
 
-        return this.#app.answerApproval(approvalId, false, this.#through(user));
+        return this.#app.answerApproval(approvalId, false, this.#through(user), undefined, {
+            actor: "agent",
+        });
     }
 
     /** A session's scheduled messages; or one set up there, for PiP's person, marked as sent through PiP. */
@@ -1465,7 +1999,6 @@ export class Pip {
             await this.#requireNoModelChoice(pipId, user, message);
         }
 
-        // A schedule is work to come, counted like a message.
         return this.countSchedule(
             id,
             key,
@@ -1557,16 +2090,6 @@ export class Pip {
                 delete follows[each];
             }
 
-            if (
-                Object.values(follows).filter((each) => each.doneAt === undefined).length >=
-                MAX_FOLLOWS
-            ) {
-                throw new Error(
-                    `You follow ${String(MAX_FOLLOWS)} runs already; wait for some to report.`,
-                );
-            }
-
-            this.#count(user, "act", ACTIONS_PER_HOUR);
             const taskId = await tx.createTask(
                 this.task,
                 {

@@ -15,20 +15,28 @@ import { SessionsDoc } from "../docs.ts";
 import {
     ATTACHMENTS_HEADING,
     CONTEXT_BLOCK,
+    extractUserHeader,
     FILE_BLOCK,
-    FROM_PREFIX,
+    readInputStamp,
     splitAttachments,
 } from "../entry-format.ts";
 import { describe, HttpError } from "../errors.ts";
-import { attribute } from "../fence.ts";
+import { attribute, folderForModel } from "../fence.ts";
 import { mentionedPaths, viewFile } from "../files.ts";
-import { forModel, MAX_INLINE_IMAGE, modelImage } from "../model-images.ts";
+import { forModel, issuedModelImage, MAX_INLINE_IMAGE, modelImage } from "../model-images.ts";
 import { snippet } from "../projection.ts";
 import { unwrapSkill } from "../prompts.ts";
 import { userContent } from "../resend.ts";
 import { wantsTitle, writeTitle } from "../titles.ts";
 import { type ReadableFile, withUploadBytes } from "../upload-content.ts";
-import { type Attachment, checkedUploads, uploadData, uploadRefs } from "../upload-references.ts";
+import {
+    type Attachment,
+    checkedUploads,
+    isModelOnlyUpload,
+    uploadData,
+    uploadRefs,
+} from "../upload-references.ts";
+import { WorkspaceAccessError } from "../workspace-access.ts";
 
 const context = BACKGROUND_CONTEXT;
 
@@ -44,7 +52,7 @@ export async function editableInput(
     entry: unknown,
 ) {
     const { text: body, images } = userContent({ content });
-    const written = body.replace(FROM_PREFIX, "");
+    const written = extractUserHeader(body, { stamp: readInputStamp(entry) }).text;
     const data = uploadData(entry);
     const refs = uploadRefs(entry);
     const unsafe = () =>
@@ -67,6 +75,34 @@ export async function editableInput(
 
     if (!Array.isArray(data?.uploads) || refs.length === 0 || refs.length !== data.uploads.length) {
         throw unsafe();
+    }
+
+    if (isModelOnlyUpload(entry)) {
+        const attachments = await checkedUploads(app, id, { refs }).catch(() => {
+            throw unsafe();
+        });
+        const bound = await checkedUploads(app, id, { attachments }).catch(() => {
+            throw unsafe();
+        });
+
+        if (
+            images.length !== bound.length ||
+            !bound.every((file) => forModel(file.mime, file.size))
+        ) {
+            throw unsafe();
+        }
+
+        for (const [index, file] of bound.entries()) {
+            const { image } = await issuedModelImage(file).catch(() => {
+                throw unsafe();
+            });
+
+            if (image.mimeType !== images[index]!.mimeType || image.data !== images[index]!.data) {
+                throw unsafe();
+            }
+        }
+
+        return { text: written, attachments };
     }
 
     const at = written.lastIndexOf(ATTACHMENTS_HEADING);
@@ -176,7 +212,7 @@ export class MessagePrep {
         const plain = (text: string, max: number) =>
             attribute(snippet(text.replace(/\p{Cf}/gu, "").replace(/\p{Cc}/gu, " "), max));
         const title = plain(app.hidden.replace(meta.title ?? "untitled", target), 120);
-        const folder = plain(meta.cwd, 300);
+        const folder = plain(folderForModel(meta.cwd), 300);
 
         return [
             `${CONTEXT_BLOCK} session="${session}" title="${title}" folder="${folder}">`,
@@ -198,6 +234,11 @@ export class MessagePrep {
         images: boolean,
     ): Promise<(TextContent | ImageContent)[]> {
         const app = this.#app;
+
+        if (app.workspaceScheme(app.cwdOf(id)) !== undefined) {
+            return this.#mentionedRemoteFiles(id, user, text);
+        }
+
         const parts: (TextContent | ImageContent)[] = [];
         let total = 0;
 
@@ -269,11 +310,102 @@ export class MessagePrep {
         return parts;
     }
 
+    /**
+     * Explicit owner-only `@` mention expansion for remote workspaces. Runs strictly after live
+     * owner authorization (before provider acquisition or network I/O), expands bounded text files
+     * only (skipping images, binaries, folders, secrets, and escapes), and never broadcasts room
+     * notices to other participants.
+     */
+    async #mentionedRemoteFiles(
+        id: ConversationId,
+        user: User,
+        text: string,
+    ): Promise<TextContent[]> {
+        const app = this.#app;
+        const mentions = mentionedPaths(text).slice(0, MAX_MENTIONED);
+
+        if (mentions.length === 0) {
+            return [];
+        }
+
+        const fence = app.workspace.remoteReadFenceForMention(id, user);
+
+        if (fence === undefined) {
+            return [];
+        }
+
+        const parts: TextContent[] = [];
+        let total = 0;
+
+        for (const mention of mentions) {
+            if (total >= MAX_MENTIONED_TOTAL) {
+                break;
+            }
+
+            if (!fence.isCurrent()) {
+                return [];
+            }
+
+            const room = Math.min(MAX_MENTIONED_FILE, MAX_MENTIONED_TOTAL - total);
+
+            for (const candidate of mention.candidates) {
+                if (!fence.isCurrent()) {
+                    return [];
+                }
+
+                try {
+                    const view = await fence.access.viewFile(candidate, { maxBytes: room });
+
+                    // Revalidate authority, cwd, provider generation, and availability before keeping content.
+                    if (!fence.isCurrent()) {
+                        return [];
+                    }
+
+                    if (view.kind !== "text") {
+                        break;
+                    }
+
+                    const content = view.text.slice(0, room);
+
+                    total += content.length;
+                    const cut =
+                        view.truncated || view.text.length > room
+                            ? "\n… (the rest of the file is left out)"
+                            : "";
+
+                    parts.push({
+                        type: "text",
+                        text: `${FILE_BLOCK}${attribute(view.display)}">\n${content}${cut}\n</file>`,
+                    });
+                    break;
+                } catch (error) {
+                    if (!fence.isCurrent()) {
+                        return [];
+                    }
+
+                    if (
+                        error instanceof WorkspaceAccessError &&
+                        (error.code === "unsupported_platform" || error.code === "unavailable")
+                    ) {
+                        return parts;
+                    }
+                }
+            }
+        }
+
+        return fence.isCurrent() ? parts : [];
+    }
+
+    /** The server-added `[from: Name] ` speaker prefix on multi-user servers, or `""` on single-user servers. */
+    fromPrefix(user: Pick<User, "name">): string {
+        return this.#app.config.users.length > 1
+            ? `[from: ${user.name.replace(/[[\]]/g, "")}] `
+            : "";
+    }
+
     /** A message to Pi as the model gets it: with more than one person on this server, it says who is talking. */
     messageText(user: Pick<User, "name">, text: string): string {
-        return this.#app.config.users.length > 1
-            ? `[from: ${user.name.replace(/[[\]]/g, "")}] ${text}`
-            : text;
+        return `${this.fromPrefix(user)}${text}`;
     }
 
     /**

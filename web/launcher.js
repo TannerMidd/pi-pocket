@@ -11,7 +11,7 @@ import {
     watchAvailable,
     watchPr,
 } from "./commands.js";
-import { extensionLauncherItems, sessionWords } from "./extension-ui.js";
+import { extensionLauncherItems, hasExtensionSheet, sessionWords } from "./extension-ui.js";
 import { filesAvailable, toggleFiles } from "./files-panel.js";
 import { useDragToClose } from "./gestures.js";
 import { togglePeeks } from "./peeks.js";
@@ -534,6 +534,16 @@ function actionItems() {
             icon: "key",
             run: () => openSheet({ type: "providers" }),
         },
+        me?.role === "owner" &&
+            !hasExtensionSheet("remote-machines", "machines") && {
+                label: "Machines",
+                detail: store.state.server?.peersEnabled
+                    ? "Paired Pi Pockets (Peers on)"
+                    : "Paired Pi Pockets (Peers)",
+                keywords: "machines peers remote pockets pair",
+                icon: "grid",
+                run: () => openSheet({ type: "machines" }),
+            },
         modelRefreshAvailable() && {
             label: "Refresh models",
             detail: store.state.modelRefresh.loading ? "refresh in progress" : undefined,

@@ -60,6 +60,7 @@ function newClient(url: URL, user: User, send: Client["send"]): Client {
         id: (url.searchParams.get("tab") ?? randomUUID()).slice(0, 64),
         connection: randomUUID(),
         user,
+        admittedTokenHash: user.tokenHash,
         conversationId: raw === null || raw === "" ? undefined : conversationId(raw),
         // What the tab's code understands of updates: none named is older code.
         protocol: Number(url.searchParams.get("p")) || 1,
