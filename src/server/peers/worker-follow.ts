@@ -1,6 +1,5 @@
 /**
- * Durable A-side outbound-only remote worker follower task (`pocket.peer-worker-follow`) for
- * M4/P2 Slice 3 (§F, rules 42, 43, 45, 46, 50).
+ * Durable A-side outbound-only remote worker follower task (`pocket.peer-worker-follow`).
  *
  * Security & durability invariants:
  * - One durable follow task per owned remote worker (`ownership: "conversation"`, `background: true`),
@@ -64,14 +63,12 @@ import {
 } from "./projection.ts";
 import type { PeerService } from "./service.ts";
 
-/** Default follower timing bounds (§F OPEN-9, rule 46). */
 export const DEFAULT_PEER_FOLLOW_POLL_WAIT_MS = MAX_PEER_EVENT_POLL_WAIT_MS;
 export const DEFAULT_PEER_FOLLOW_BACKOFF_BASE_MS = 2_000;
 export const DEFAULT_PEER_FOLLOW_BACKOFF_MAX_MS = 5 * 60_000;
 export const DEFAULT_PEER_FOLLOW_OFFLINE_CUTOFF_MS = 24 * 60 * 60_000;
 export const DEFAULT_PEER_FOLLOW_HOLD_MS = 5_000;
 
-/** Hard character cap on delivered remote worker final text (§F, rule 43). */
 export const MAX_PEER_REPORT_CHARS = 6_000;
 const MAX_PEER_REPORT_BYTES = 24 * 1024;
 const MAX_DELIVERED_REPORT_KEYS = 64;
@@ -98,9 +95,7 @@ export interface PeerWorkerFollowOptions {
     readonly backoffMaxMs?: number;
     readonly offlineCutoffMs?: number;
     readonly holdMs?: number;
-    /** Optional test-only hook invoked right BEFORE entering the transactional admission boundary. */
     readonly beforeDeliverCommit?: (info: PeerReportDeliveryHookInfo) => Promise<void> | void;
-    /** Optional test-only hook invoked right AFTER the admission transaction commits (for retry tests). */
     readonly afterDeliverCommit?: (info: PeerReportDeliveryHookInfo) => Promise<void> | void;
 }
 
@@ -294,7 +289,6 @@ function normalizeTerminalFailureReason(raw: unknown): PeerTerminalFailureReason
     return "link_removed";
 }
 
-/** Locally constructed, non-sensitive terminal follower status (never carries peer-provided text). */
 export function buildLocalTerminalStatusBody(
     reason: PeerTerminalFailureReason,
     localMachine: string,
@@ -311,7 +305,6 @@ export function buildLocalTerminalStatusBody(
     }
 }
 
-/** Format a fenced, size-bounded report carrying zero raw B session IDs and zero tool outputs. */
 export function formatPeerWorkerReport(
     report: PendingPeerWorkerReport,
     sourceClass: "linked_session" | "pip",
@@ -498,9 +491,6 @@ async function readLatestAssistantTextOnce(
     };
 }
 
-/**
- * Create the durable A-side `pocket.peer-worker-follow` task registered in `PocketApp`.
- */
 export function createPeerWorkerFollowTask(
     app: PocketApp,
     options: PeerWorkerFollowOptions = {},
@@ -763,7 +753,6 @@ export function createPeerWorkerFollowTask(
             return;
         }
 
-        // If the owner switched off agent access on this link, stop polling without leaking peer data.
         if (
             link.agentsEnabled !== true ||
             link.ceiling.allowAgents !== true ||
@@ -980,7 +969,6 @@ export function createPeerWorkerFollowTask(
 
         const freshControlled = [...(freshProxy.controlledSubmissionIds ?? [])];
 
-        // 1. Collect highest B-reported cumulative spend for this worker (monotonic, non-negative).
         let maxReportedSpend = clampSpendUsd(freshProxy.countedSpendUsd);
 
         for (const point of response.sessionSpend ?? []) {
@@ -1051,7 +1039,6 @@ export function createPeerWorkerFollowTask(
             }
         }
 
-        // 2. Cursor gap detection (`reset: true`): read live state once if controlled work is still unaccounted.
         let stillRunningControlled = remaining.size > 0;
 
         if (
@@ -1148,7 +1135,6 @@ export function createPeerWorkerFollowTask(
                     throw error;
                 }
 
-                // If fallback state read fails transiently, back off (respecting Retry-After) and retry.
                 const failures = checkpoint.failures + 1;
                 const expDelay = Math.min(
                     backoffMaxMs,
@@ -1178,7 +1164,6 @@ export function createPeerWorkerFollowTask(
             }
         }
 
-        // 3. Commit updated durable cursor, monotonic attributed spend, and controlled run state.
         const nextControlled = [...remaining];
         const nextActive = stillRunningControlled && nextControlled.length > 0;
         const spendIncreased = maxReportedSpend > clampSpendUsd(freshProxy.countedSpendUsd);
@@ -1208,7 +1193,6 @@ export function createPeerWorkerFollowTask(
                     clearedSuppressed.add(id);
                 }
 
-                // Resolve partial-withdrawal stop records only once their non-withdrawn IDs settle.
                 const reconciledWithdrawn = reconcilePendingWithdrawnStops(
                     currentControlled,
                     current.pendingWithdrawnStops,
@@ -1301,8 +1285,6 @@ export function createPeerWorkerFollowTask(
             };
         }, taskContext);
 
-        // 4. Budget overrun enforcement: if attributed worker spend (or local spend) pushed A's lead/team
-        //    over budget, promptly request exact-controlled-run Stop on B (and stop any local team runs).
         const budgetTriggerChanged = spendIncreased || otherRunEndedOnSession || matchedAnyEvent;
 
         if (
@@ -1474,10 +1456,6 @@ export function createPeerWorkerFollowTask(
             return false;
         };
 
-        /**
-         * Server-side transactional authority verifier executed INSIDE the actual admission `tx`.
-         * Returns a branded `PeerReportDeliveryAuthority` proof (never a caller-supplied boolean).
-         */
         const authorizeReportDeliveryInTx = async (
             tx: Tx,
             expectedAuthority?: PeerReportDeliveryAuthority,
@@ -1500,8 +1478,8 @@ export function createPeerWorkerFollowTask(
                   readonly pipMode: "input" | "write";
               }
         > => {
-            // 1. Durable idempotency check at the actual transactional admission boundary FIRST:
-            //    an ambiguous retry of an already-committed authorized report is always idempotent.
+            // Durable idempotency check at the actual transactional admission boundary FIRST:
+            // an ambiguous retry of an already-committed authorized report is always idempotent.
             const existingSubmission = await tx.submissionByRequest(sourceId, requestId);
             const proxiesDoc = await tx.doc(PeerWorkerProxiesDoc, sourceId);
             const proxy = Object.hasOwn(proxiesDoc.items, input.proxyAddress)
@@ -1543,7 +1521,6 @@ export function createPeerWorkerFollowTask(
                 return { status: "already_delivered", localMachineName };
             }
 
-            // 2. Transactional source, ancestry, workspace/isolation, and visibility checks.
             if (app.rootOf(sourceId) !== sourceId || app.parentOf(sourceId) !== undefined) {
                 return { status: "denied" };
             }
@@ -1588,7 +1565,6 @@ export function createPeerWorkerFollowTask(
                 return { status: "denied" };
             }
 
-            // 3. Preserve original owner requester & live attribution eligibility.
             const user = app.config.userById(input.requesterId);
 
             if (user === undefined || user.role !== "owner" || user.sessions !== undefined) {
@@ -1620,7 +1596,6 @@ export function createPeerWorkerFollowTask(
                 return { status: "denied" };
             }
 
-            // 4. Local Team `linkedReports`/archived/turns/budget & PiP `report`/availability/budget checks.
             let pipMode: "input" | "write" = "input";
 
             if (input.sourceClass === "linked_session") {
@@ -1659,7 +1634,6 @@ export function createPeerWorkerFollowTask(
                 pipMode = app.spend.heldBack(sourceId, user.id) === undefined ? "input" : "write";
             }
 
-            // 5. Data-class-specific link, agent switch, ownership, capability, and target generation verification.
             if (report.kind !== "terminal_failure") {
                 const auth = await evaluateAgentPeerSourceAuthority(app, {
                     sourceConversationId: sourceId,
@@ -1732,7 +1706,6 @@ export function createPeerWorkerFollowTask(
                 };
             }
 
-            // Terminal offline/revoked status class: ONLY locally constructed non-sensitive status is allowed.
             const terminalReason = normalizeTerminalFailureReason(report.terminalReason);
             const activeService = app.peerService();
             const liveLink =
@@ -2055,8 +2028,6 @@ export function createPeerWorkerFollowTask(
             );
         };
 
-        // Preflight inside a transaction to fast-handle already-delivered, denied, suppressed, or held
-        // reports and capture the server-side authority proof (including target generations).
         const preflight = await app.harness.commit(
             (tx) => authorizeReportDeliveryInTx(tx, undefined, true),
             taskContext,
@@ -2081,7 +2052,6 @@ export function createPeerWorkerFollowTask(
         const expectedAuthority = preflight.authority;
         const preflightMachineName = preflight.localMachineName;
 
-        // ─── PiP report path: bind authorization + durable deduplication + admit to ONE SQLite tx ───
         if (input.sourceClass === "pip") {
             const pipConv = await app.harness.conversation(sourceId, taskContext);
 
@@ -2227,7 +2197,6 @@ export function createPeerWorkerFollowTask(
             return;
         }
 
-        // ─── Team lead report path: bind authorization + dedup to Commands.submit's admission tx ───
         const formatted = formatForDelivery(preflightMachineName);
         let txCommittedAuthority: PeerReportDeliveryAuthority | "already_delivered" | undefined;
         let txLocalMachineName = preflightMachineName;

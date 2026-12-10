@@ -1,5 +1,5 @@
 /**
- * Narrow production lifecycle and storage boundary for owner-operated Pi Pocket peers (M3 slice 2a).
+ * Narrow production lifecycle and storage boundary for owner-operated Pi Pocket peers.
  *
  * Security invariants:
  * - Off by default and inert on import/construction: zero disk I/O until `enable()` is called.
@@ -103,13 +103,11 @@ import {
     verifyPeerResponse,
 } from "./wire.ts";
 
-/** Minimal timer interface so `PeerService` uses one bounded idle-expiry timer and supports fake clocks. */
 export interface PeerServiceTimer {
     setTimeout(fn: () => void, ms: number): unknown;
     clearTimeout(handle: unknown): void;
 }
 
-/** Synchronous B-side lifecycle notification emitted by `PeerService` on committed transitions and faults. */
 export type PeerLifecycleEvent =
     | {
           readonly kind: "service.enabled";
@@ -197,27 +195,20 @@ export interface PeerServiceOptions {
     readonly auditMaxBytes?: number;
     readonly replayMaxEntries?: number;
     readonly replayWindowMs?: number;
-    /** Passed to outgoing endpoint validation (default: true). */
     readonly allowLoopbackHttp?: boolean;
     /** Test-only opt-in allowing loopback endpoints for `tailnet-pin` transport (default: false). */
     readonly allowLoopbackPeerPin?: boolean;
-    /** Owner's current default model list snapshotted when an offer omits `ceiling.models`. */
     readonly defaultModels?: () => readonly string[];
-    /** Validate and canonicalize B-only local folder bindings before pinning to an offer/link. */
     readonly validateFolderBindings?: (
         bindings: Readonly<Record<string, string>>,
     ) => ReadonlyMap<string, string>;
-    /** Owner's persisted opt-in local folder bindings (when configured on B), snapshotted at offer time. */
     readonly defaultFolderBindings?: () => ReadonlyMap<string, string> | undefined;
-    /** Optional startup folder bindings (for snapshotting eligible worktree repo roots when offer has no explicit bindings). */
     readonly fallbackStartupFolderBindings?: () => ReadonlyMap<string, string>;
     /** Pure-FS check deciding whether a canonical local directory is an eligible standalone git repo root (zero git subprocesses). */
     readonly inspectWorktreeRepoRoot?: (canonicalDir: string) => boolean;
-    /** Optional synchronous lifecycle observer for B-side enforcement (never throws out of `PeerService`). */
     readonly onLifecycleEvent?: (event: PeerLifecycleEvent) => void;
 }
 
-/** Cancellable handle bound to an active link; aborted on revoke, narrow, expiry, fault, or disable. */
 export interface PeerLinkWorkHandle {
     readonly signal: AbortSignal;
     release(): void;
@@ -246,7 +237,6 @@ export interface SignServiceRequestInput {
     readonly maxBodyBytes?: number;
 }
 
-/** Owner-facing view of an outgoing link including volatile endpoint-probe and tunnel status. */
 export interface OutgoingLinkView extends StoredOutgoingLink {
     readonly endpointProbed: boolean;
     readonly endpointProbedAt: number | null;
@@ -460,12 +450,10 @@ export class PeerService {
         return this.#active !== null;
     }
 
-    /** Validated display name for this server (shared in pairing exchanges and owner UI). */
     get displayName(): string {
         return this.#displayName;
     }
 
-    /** Monotonic lifecycle generation incremented on enable, disable, dispose, and storage fault. */
     get generation(): number {
         return this.#generation;
     }
@@ -480,22 +468,18 @@ export class PeerService {
         return this.#linkPolicyGenerations.get(linkId) ?? 0;
     }
 
-    /** Whether loopback plain `http://` peer endpoints are allowed (for test profiles). */
     get allowLoopbackHttp(): boolean {
         return this.#allowLoopbackHttp;
     }
 
-    /** Whether loopback endpoints are allowed for `tailnet-pin` transport (test-only opt-in). */
     get allowLoopbackPeerPin(): boolean {
         return this.#allowLoopbackPeerPin;
     }
 
-    /** True when a storage write fault has latched the service fail-closed until re-enabled. */
     get storageFaulted(): boolean {
         return this.#storageFault !== null;
     }
 
-    /** Earliest timestamp (ms) at which any active link expires due to idleness, or `undefined`. */
     nextLinkExpiryAt(): number | undefined {
         if (this.#active === null || this.#storageFault !== null) {
             return undefined;
@@ -504,16 +488,10 @@ export class PeerService {
         return this.#active.links.nextExpiryAt();
     }
 
-    /** True while the single bounded idle-expiry timer is armed (diagnostic/test helper). */
     hasScheduledExpiryTimer(): boolean {
         return this.#idleExpiryTimer !== undefined;
     }
 
-    /**
-     * Explicitly enable Peers: initialize provably fresh storage or verify and reload existing
-     * identity-bound links and durable replay state. Never generates a replacement identity when
-     * peer state already exists.
-     */
     enable(): PeerPublicIdentity {
         if (this.#active !== null) {
             if (this.#storageFault !== null) {
@@ -629,7 +607,6 @@ export class PeerService {
         }
     }
 
-    /** Disable Peers: abort active work, wipe volatile pairing secrets, close replay store, clear fault latch. */
     disable(): void {
         this.#clearIdleExpiryTimer();
         this.#selfProbes.clear();
@@ -686,17 +663,14 @@ export class PeerService {
         return this.#requireHealthy().identity.publicIdentity();
     }
 
-    /** Return the live local signing identity handle (private key remains strictly private). */
     localIdentity(): PeerIdentity {
         return this.#requireHealthy().identity;
     }
 
-    /** Build the unauthenticated descriptor; defaults to advertising no capabilities until wired. */
     descriptor(capabilities: readonly string[] = []): PeerDescriptorWire {
         return buildPeerDescriptor(this.#requireHealthy().identity, capabilities);
     }
 
-    /** Begin a single-use, bounded ephemeral self-probe attempt for external Serve discovery. */
     beginSelfProbeAttempt(input: {
         readonly candidateUrl: string;
         readonly ttlMs: number;
@@ -706,7 +680,6 @@ export class PeerService {
         return this.#selfProbes.beginAttempt(input);
     }
 
-    /** Fulfill a matching pending self-probe nonce against exact descriptor response bytes. */
     fulfillSelfProbeRequest(
         nonceHeader: string | readonly string[] | undefined,
         rawBody: Uint8Array,
@@ -716,7 +689,6 @@ export class PeerService {
         return this.#selfProbes.fulfillRequest(nonceHeader, rawBody, identity.id);
     }
 
-    /** Register volatile cancellable work not yet bound to an active link (e.g., outbound pair/unlink). */
     registerPendingWork(): PeerLinkWorkHandle {
         this.#requireHealthy();
 
@@ -732,7 +704,6 @@ export class PeerService {
         };
     }
 
-    /** Register cancellable local work scoped to an active incoming or outgoing link. */
     registerLinkWork(linkId: string): PeerLinkWorkHandle {
         const state = this.#requireHealthy();
         const now = this.#now();
@@ -772,13 +743,12 @@ export class PeerService {
         };
     }
 
-    /** Create a short-lived volatile pairing offer on B (secret never written or logged). */
     createPairingOffer(input: CreateOfferInput): PairingOfferResult {
         const state = this.#requireHealthy();
         let ceiling = input.ceiling;
 
         // Snapshot B's current default models ONLY when `ceiling.models` was omitted. An explicitly
-        // provided empty array `[]` stays empty and authorizes zero models (rules 40 and 47).
+        // provided empty array `[]` stays empty and authorizes zero models.
         if (
             isPlainRecord(ceiling) &&
             (!Object.hasOwn(ceiling, "models") || ceiling.models === undefined)
@@ -972,7 +942,6 @@ export class PeerService {
         return this.#requireHealthy().pairing.listPendingConfirmations();
     }
 
-    /** B's owner explicitly confirms a redeemed pairing, persisting it durably before publishing. */
     confirmPendingPairing(
         linkId: string,
         expectedCallerFingerprint?: PeerFingerprint,
@@ -1088,7 +1057,6 @@ export class PeerService {
         return stored;
     }
 
-    /** B's owner rejects a pending pairing; it is discarded and never authorized. */
     rejectPendingPairing(linkId: string): boolean {
         const state = this.#requireActiveAllowFault();
         const rejected = state.pairing.rejectPendingPairing(linkId);
@@ -1104,7 +1072,6 @@ export class PeerService {
         return rejected;
     }
 
-    /** Initiate pairing on A using a locally pinned descriptor for B (secret stays volatile). */
     beginOutgoingPairing(input: {
         readonly parsedPairing: ParsedPairingString;
         readonly pinnedDescriptorB: PinnedPeerDescriptor;
@@ -1126,7 +1093,6 @@ export class PeerService {
         });
     }
 
-    /** Persist a verified outgoing pairing result on home server A before publishing. */
     saveOutgoingLink(
         verified: VerifiedPairingResult,
         options: SaveOutgoingLinkOptions = {},
@@ -1156,7 +1122,6 @@ export class PeerService {
         return stored;
     }
 
-    /** Evaluate a candidate outgoing endpoint change without mutating storage or cancelling live work. */
     reviewOutgoingEndpoint(
         linkId: string,
         nextEndpoint: unknown,
@@ -1256,7 +1221,6 @@ export class PeerService {
         return updated;
     }
 
-    /** Toggle A's per-link agent switch; turning it off immediately cancels active link work. */
     setOutgoingAgentsEnabled(linkId: string, enabled: boolean): OutgoingLinkView {
         const state = this.#requireHealthy();
         const now = this.#now();
@@ -1316,14 +1280,12 @@ export class PeerService {
         return this.#toOutgoingView(updated);
     }
 
-    /** Owner-facing view of an active outgoing link including volatile endpoint-probe and tunnel status. */
     outgoingLinkView(linkId: string): OutgoingLinkView | undefined {
         const link = this.getOutgoingLink(linkId);
 
         return link === undefined ? undefined : this.#toOutgoingView(link);
     }
 
-    /** Owner-facing list of active outgoing links including volatile endpoint-probe and tunnel status. */
     listOutgoingLinkViews(): readonly OutgoingLinkView[] {
         return this.listOutgoingLinks().map((link) => this.#toOutgoingView(link));
     }
@@ -1352,7 +1314,6 @@ export class PeerService {
         );
     }
 
-    /** Enforce that a signed empty probe succeeded for this link's current endpoint before content calls. */
     assertOutgoingEndpointProbed(linkId: string): StoredOutgoingLink {
         const state = this.#requireHealthy();
 
@@ -1375,10 +1336,6 @@ export class PeerService {
         return link;
     }
 
-    /**
-     * Record a verified signed empty probe for an outgoing link after strictly revalidating
-     * service generation, active link presence, and endpoint generation.
-     */
     recordOutgoingProbeVerified(input: {
         readonly linkId: string;
         readonly expectedServiceGeneration: number;
@@ -1661,7 +1618,7 @@ export class PeerService {
     }
 
     /**
-     * Rule 50 A-side unlink helper: durably deletes A's outgoing link FIRST (cancelling live work),
+     * A-side unlink helper: durably deletes A's outgoing link FIRST (cancelling live work),
      * then returns a signed `POST /peer/v1/unlink` bound to that removed link's pinned peer id.
      * Returns `undefined` if the link did not exist; throws and latches fault if deletion fails.
      */
@@ -1692,7 +1649,6 @@ export class PeerService {
         return { link: removed, signedUnlink };
     }
 
-    /** Expire all links idle past 30 days, cancelling their active work and recording audit entries. */
     pruneExpiredLinks(): {
         readonly incoming: readonly StoredIncomingLink[];
         readonly outgoing: readonly StoredOutgoingLink[];
@@ -1953,7 +1909,6 @@ export class PeerService {
         }
     }
 
-    /** Record a bounded/redacted incoming audit event with a fixed allowlisted operation label. */
     recordIncomingAudit(input: {
         readonly event: "approval.decided" | "request.verified" | "request.refused";
         readonly op: PeerAuditOp;
@@ -2030,7 +1985,6 @@ export class PeerService {
         }
     }
 
-    /** Record a bounded/redacted outgoing audit event with a fixed allowlisted operation label. */
     recordOutgoingAudit(input: {
         readonly event:
             "pairing.failed" | "request.verified" | "request.refused" | "approval.decided";
@@ -2069,7 +2023,6 @@ export class PeerService {
         }
     }
 
-    /** Sign B's response (including signed error replies) for an already-verified incoming request. */
     signIncomingResponse(input: SignServiceResponseInput): SignedPeerResponse {
         const state = this.#requireActiveAllowFault();
 
@@ -2124,7 +2077,7 @@ export class PeerService {
 
     /**
      * Verify a signed response from B against an active, non-expired pinned outgoing link on A,
-     * and advance `lastUsedAt` ONLY after authenticated verification succeeds (rule 50).
+     * and advance `lastUsedAt` ONLY after authenticated verification succeeds.
      */
     verifyOutgoingResponse(input: VerifyServiceResponseInput): VerifiedPeerResponse {
         const state = this.#requireHealthy();
@@ -2248,10 +2201,6 @@ export class PeerService {
         };
     }
 
-    /**
-     * Verify A's signed acknowledgement for `POST /peer/v1/reports` on B against the pinned
-     * incoming link key, failing closed on generation change, expiry, revoke, or key mismatch.
-     */
     verifyIncomingReportResponse(input: {
         readonly linkId: string;
         readonly requestNonce: string;
@@ -2403,7 +2352,6 @@ export class PeerService {
         }
     }
 
-    /** Sign A's constrained acknowledgement (or post-auth error) for `POST /peer/v1/reports`. */
     signOutgoingReportResponse(input: {
         readonly callerPeerId: PeerId;
         readonly linkId: string;
@@ -2428,7 +2376,6 @@ export class PeerService {
         });
     }
 
-    /** Record a bounded/redacted report lifecycle audit entry when Peers is enabled and healthy. */
     recordReportAudit(input: {
         readonly event:
             "reports.config_updated" | "reports.delivered" | "reports.received" | "reports.refused";

@@ -1,6 +1,6 @@
 /**
  * Server-B human peer principal, immutable `peerOrigin` provenance helpers, and single narrow
- * authorization fence (M3 slice 3a, §D, §E, rules 39–41, 47, 51).
+ * authorization fence.
  *
  * Security invariants:
  * - Every incoming peer link maps to one non-owner per-link principal (`peer:<linkId>`) with
@@ -35,7 +35,6 @@ import type { StoredIncomingLink } from "./links.ts";
 export const PEER_PRINCIPAL_PREFIX = "peer:";
 const PEER_ORIGIN_KEYS = new Set(["linkId", "principalId"]);
 
-/** Non-owner per-link human principal on server B; never has a login token or People record. */
 export interface PeerPrincipal {
     readonly kind: "peer";
     readonly id: string;
@@ -51,7 +50,6 @@ export interface PeerPrincipal {
     readonly worktreeRepoRoots?: Readonly<Record<string, string>>;
 }
 
-/** Facts about a conversation evaluated by the peer fence. */
 export interface PeerSessionSubject {
     readonly sessionId: number;
     readonly exists: boolean;
@@ -85,11 +83,6 @@ export function isOwnBoundPeerSandbox(
     );
 }
 
-/**
- * True iff `subject` is a workspace session forbidden to peer operations.
- * When `linkId` is provided, permits ONLY `subject` bound to that exact `linkId`.
- * When `linkId` is omitted, permits ONLY a session whose `peerSandboxLinkId` matches its own `peerOrigin.linkId`.
- */
 export function isForbiddenPeerWorkspace(
     subject: Pick<PeerSessionSubject, "isWorkspace" | "peerOrigin" | "peerSandboxLinkId">,
     linkId?: string,
@@ -128,7 +121,6 @@ export type PeerSessionAccessDecision =
           readonly reason: PeerSessionDenialReason;
       };
 
-/** Canonical peer operation intents evaluated on A and B. */
 export type PeerOperationIntent =
     "list" | "read" | "start" | "message" | "stop" | "archive" | "approve" | "manage";
 
@@ -160,17 +152,15 @@ export type PeerIncomingOperationDecision =
 
 export interface EvaluatePeerIncomingOperationInput {
     readonly principal: PeerPrincipal;
-    /** Missing role fails safe to `"agent"` (§C, rule 41). */
+    /** Missing role fails safe to `"agent"`. */
     readonly role?: PeerCallerRole;
     readonly operation: PeerOperationIntent;
-    /** Required for session-targeted operations (`read`, `message`, `stop`, `archive`); optional post-create check for `start`. */
     readonly subject?: PeerSessionSubject;
 }
 
 /** Strict regex for safe B-controlled worktree branch names (`pocket/<slug>-<id>`), never paths or `.git`. */
 export const PEER_WORKTREE_BRANCH_RE = /^pocket\/[a-z0-9][a-z0-9-]{0,79}$/;
 
-/** True iff `value` is a strictly safe B-controlled peer worktree branch name. */
 export function isSafePeerWorktreeBranch(value: unknown): value is string {
     return typeof value === "string" && PEER_WORKTREE_BRANCH_RE.test(value);
 }
@@ -178,11 +168,9 @@ export function isSafePeerWorktreeBranch(value: unknown): value is string {
 /** Label-only folder descriptor returned by `GET /peer/v1/folders` (never exposes host paths). */
 export interface PeerFolderDescriptor {
     readonly label: string;
-    /** True ONLY when this link explicitly grants worktrees and B verified this label as an eligible git repo root. */
     readonly worktree?: boolean;
 }
 
-/** Deterministic non-owner principal id for an incoming peer link (`peer:<linkId>`). */
 export function peerPrincipalId(linkId: string): string {
     if (!isLowerHex32(linkId)) {
         throw new PeerProtocolError("INVALID_INPUT", 400, "Peer link id must be 32 hex chars.");
@@ -191,7 +179,6 @@ export function peerPrincipalId(linkId: string): string {
     return `${PEER_PRINCIPAL_PREFIX}${linkId}`;
 }
 
-/** True iff `id` is a valid peer principal identifier (`peer:<32-hex>`). */
 export function isPeerPrincipalId(id: string | undefined): boolean {
     return (
         typeof id === "string" &&
@@ -200,14 +187,12 @@ export function isPeerPrincipalId(id: string | undefined): boolean {
     );
 }
 
-/** Construct a validated immutable `PeerOrigin` stamp for a link (no paths, URLs, or tokens). */
 export function createPeerOrigin(linkId: string): PeerOrigin {
     const principalId = peerPrincipalId(linkId);
 
     return Object.freeze({ linkId, principalId });
 }
 
-/** Strictly validate an existing or supplied `PeerOrigin` record. */
 export function validatePeerOrigin(value: unknown): PeerOrigin {
     if (!isPlainRecord(value)) {
         throw new PeerProtocolError("INVALID_INPUT", 400, "Peer origin must be an object.");
@@ -232,7 +217,6 @@ export function validatePeerOrigin(value: unknown): PeerOrigin {
     return Object.freeze({ linkId: value.linkId, principalId: expectedPrincipal });
 }
 
-/** Build the non-owner per-link principal for a verified incoming link on server B. */
 export function createPeerPrincipal(link: StoredIncomingLink): PeerPrincipal {
     const id = peerPrincipalId(link.linkId);
 
@@ -251,12 +235,10 @@ export function createPeerPrincipal(link: StoredIncomingLink): PeerPrincipal {
     });
 }
 
-/** True iff the link's ceiling grants `scope`. */
 export function hasPeerScope(principal: PeerPrincipal, scope: PeerScope): boolean {
     return principal.ceiling.scopes.includes(scope);
 }
 
-/** Enforce that the link's ceiling grants `scope`, else throw `403 SCOPE_FORBIDDEN`. */
 export function assertPeerScope(principal: PeerPrincipal, scope: PeerScope): void {
     if (!hasPeerScope(principal, scope)) {
         throw new PeerProtocolError(
@@ -268,11 +250,11 @@ export function assertPeerScope(principal: PeerPrincipal, scope: PeerScope): voi
 }
 
 /**
- * Single narrow session fence policy (§D, rules 39–41):
+ * Single narrow session fence policy:
  * - Missing, removed, and non-ordinary/subagent/internal conversations -> 404.
  * - PiP conversations -> 403 (excluded from lists).
  * - Workspace-URI sessions (`ssh://`, `gondolin://`, `remote://`, etc.) -> 403 (excluded from lists).
- * - Another link's `peerOrigin` session -> 404 even when reach is `"all"` (rule 41).
+ * - Another link's `peerOrigin` session -> 404 even when reach is `"all"`.
  * - This link's own `peerOrigin` session (and its forks/linked descendants) -> allowed.
  * - Ordinary local session -> allowed iff reach is `"all"`, else 404.
  */
@@ -402,12 +384,10 @@ function denialMessageForSessionReason(reason: PeerSessionDenialReason): string 
     return "Session not found.";
 }
 
-/** True iff `principal` may see/read `subject` under the peer fence. */
 export function canPeerSeeSession(principal: PeerPrincipal, subject: PeerSessionSubject): boolean {
     return evaluatePeerSessionAccess(principal, subject).allowed;
 }
 
-/** Enforce the peer session fence and throw a typed `PeerProtocolError` (403/404) when denied. */
 export function assertPeerSessionAccess(
     principal: PeerPrincipal,
     subject: PeerSessionSubject,
@@ -442,7 +422,7 @@ function isOwnOriginSubject(principal: PeerPrincipal, subject: PeerSessionSubjec
 }
 
 /**
- * Evaluate B-side non-owner peer authority for an incoming operation (§D, §E, rules 39–41, 48).
+ * Evaluate B-side non-owner peer authority for an incoming operation.
  *
  * - Missing `role` fails safe to `"agent"`.
  * - Agents require `principal.ceiling.allowAgents === true`.
@@ -595,7 +575,6 @@ export function evaluatePeerIncomingOperationAccess(
         return Object.freeze({ allowed: true, effectiveRole, operation });
     }
 
-    // Session-targeted operations: `read`, `message`, `stop`, `archive`.
     if (subject === undefined) {
         return Object.freeze({
             allowed: false,
@@ -639,7 +618,6 @@ export function evaluatePeerIncomingOperationAccess(
     return Object.freeze({ allowed: true, effectiveRole, operation });
 }
 
-/** Enforce B-side non-owner peer operation access and throw `PeerProtocolError` on denial. */
 export function assertPeerIncomingOperationAccess(input: EvaluatePeerIncomingOperationInput): void {
     const decision = evaluatePeerIncomingOperationAccess(input);
 
@@ -648,7 +626,6 @@ export function assertPeerIncomingOperationAccess(input: EvaluatePeerIncomingOpe
     }
 }
 
-/** Refuse workspace provider addresses for any `peerOrigin` session or descendant (rule 39). */
 export function assertPeerOriginNoWorkspace(
     peerOrigin: PeerOrigin | undefined,
     isWorkspace: boolean,
@@ -681,7 +658,7 @@ export function snapshotDefaultPeerModels(models: readonly string[]): readonly s
 }
 
 /**
- * Compute the allowed `provider/modelId` list for a link (§D, rules 40 and 47):
+ * Compute the allowed `provider/modelId` list for a link:
  * - Uses ONLY the intersection of B's currently available models and the link's stored explicit
  *   `ceiling.models` grant.
  * - An empty `ceiling.models` authorizes ZERO models (never falls back to current server-wide
@@ -717,7 +694,6 @@ export function resolvePeerAllowedModels(
     return Object.freeze(allowed.sort());
 }
 
-/** Enforce that `modelId` falls within the link's stored allowed model scope (rules 40 and 47). */
 export function assertPeerModelAllowed(
     ceiling: PeerCeiling,
     modelId: string,
@@ -956,10 +932,6 @@ export function validateStoredFolderBindings(
     return Object.freeze(out);
 }
 
-/**
- * Convert validated canonical bindings into a frozen sorted record, rejecting any label outside
- * `allowedLabels`.
- */
 export function normalizeFolderBindingSubset(
     bindings: ReadonlyMap<string, string>,
     allowedLabels: readonly string[],
@@ -1045,11 +1017,6 @@ export function pruneFolderBindingsToCeiling(
     return Object.freeze(out);
 }
 
-/**
- * Structurally validate persisted B-only pinned git repo roots (`label -> absolute local path`)
- * for worktree starts. Requires `ceiling.allowWorktree === true`, restricts keys to `ceiling.folders`,
- * and requires exact equality with `folderBindings[label]` whenever `folderBindings` is present.
- */
 export function validateStoredWorktreeRepoRoots(
     raw: unknown,
     ceiling: PeerCeiling,
@@ -1080,10 +1047,6 @@ export function validateStoredWorktreeRepoRoots(
     return validated;
 }
 
-/**
- * Prune pinned worktree repo roots to match a narrowed ceiling (and optional narrowed folder bindings).
- * Clears to `undefined` whenever `ceiling.allowWorktree !== true`.
- */
 export function pruneWorktreeRepoRootsToCeiling(
     current: Readonly<Record<string, string>> | undefined,
     ceiling: PeerCeiling,

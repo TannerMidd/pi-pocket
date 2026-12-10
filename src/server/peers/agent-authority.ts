@@ -1,12 +1,12 @@
 /**
- * Canonical internal authority evaluators for M4/P2 agent peer access on home server A (linked
+ * Canonical internal authority evaluators for agent peer access on home server A (linked
  * sessions and PiP) and peer server B (non-owner per-link validation).
  *
  * Security invariants:
  * - Derives source class, requester, visibility audience, workspace/isolation status, plan mode,
  *   turns, spend, and one-hop `peerOrigin` provenance strictly from real `PocketApp` / Durable
  *   state — NEVER from caller-supplied identity or self-declared visibility.
- * - Fails closed for legacy P1 links, unconfirmed/unprobed links, workspace/isolated sources,
+ * - Fails closed for legacy human-only links, unconfirmed/unprobed links, workspace/isolated sources,
  *   `peerOrigin` sessions and their descendants, subagents, depth-1 linked workers, and shared
  *   non-owner sessions on reads of other ordinary sessions.
  * - Re-evaluatable asynchronously right before delivering any read result to a model.
@@ -34,17 +34,14 @@ const MAX_ANCESTRY_HOPS = 64;
 
 export type PeerAgentSourceClass = "linked_session" | "pip";
 
-/** Target class on B: sessions started by this A source vs other ordinary B sessions. */
 export type PeerAgentTargetScope = "own_worker" | "other_ordinary";
 
-/** Control-state check confirming `sourceConversationId` already controls an active run on B. */
 export type PeerAgentControlledRunResolver = (target: {
     readonly sourceConversationId: ConversationId;
     readonly linkId: string;
     readonly remoteSessionId: number;
 }) => Promise<boolean> | boolean;
 
-/** Durable source-specific ownership verifier proving `sourceConversationId` owns a remote worker. */
 export type PeerAgentOwnWorkerVerifier = (target: {
     readonly sourceConversationId: ConversationId;
     readonly linkId: string;
@@ -62,7 +59,6 @@ export interface EvaluateAgentPeerSourceInput {
      * Writes always require `"own_worker"`.
      */
     readonly targetScope?: PeerAgentTargetScope;
-    /** Target B session id when checking source-specific ownership or the stop exception. */
     readonly remoteSessionId?: number;
     /** Durable source-specific ownership check for `targetScope: "own_worker"` reads; defaults fail-closed to `false`. */
     readonly verifyOwnWorkerOwnership?: PeerAgentOwnWorkerVerifier;
@@ -74,11 +70,8 @@ export interface EvaluateAgentPeerSourceInput {
      * fails closed (`capabilities_unverified`) if capabilities have not been pinned.
      */
     readonly remoteCapabilities?: readonly string[] | null;
-    /** Optional local capability list for negotiation (defaults to finished capabilities only). */
     readonly localSupportedCapabilities?: readonly string[];
-    /** Require a verified probe for the current endpoint generation (default `true`). */
     readonly requireProbed?: boolean;
-    /** Optional Pi Durable transaction for on-mutation-line reads. */
     readonly tx?: Tx;
 }
 
@@ -266,10 +259,6 @@ function isPositiveSafeSessionId(value: number | undefined): value is number {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 }
 
-/**
- * Canonical internal A-side source authority evaluator for linked-session and PiP agent peer
- * operations (§D, §F, rules 39, 41, 42, 44, 48).
- */
 export async function evaluateAgentPeerSourceAuthority(
     app: PocketApp,
     input: EvaluateAgentPeerSourceInput,
@@ -364,7 +353,6 @@ export async function evaluateAgentPeerSourceAuthority(
 
     const sourceClass: PeerAgentSourceClass = meta.pip !== undefined ? "pip" : "linked_session";
 
-    // One-hop provenance & depth-1 ancestry checks (rule 39).
     if (meta.peerOrigin !== undefined || app.peerOriginOf(sourceId) !== undefined) {
         return denySource(
             403,
@@ -403,7 +391,6 @@ export async function evaluateAgentPeerSourceAuthority(
         );
     }
 
-    // No workspace URI or isolated source (rule 42).
     const agent =
         tx === undefined ? await app.agentState(sourceId) : await tx.doc(AgentDoc, sourceId);
 
@@ -419,7 +406,6 @@ export async function evaluateAgentPeerSourceAuthority(
         );
     }
 
-    // Derive actual session requester from real attribution / PiP ownership.
     const attributed = app.attribution.requesterOf(sourceId);
     let requesterId: string;
 
@@ -522,7 +508,6 @@ export async function evaluateAgentPeerSourceAuthority(
         );
     }
 
-    // Link state, B-owner ceiling, A-owner per-link switch, scope, reach, and capabilities.
     const service = app.peerService();
 
     if (service === undefined) {
@@ -685,7 +670,6 @@ export async function evaluateAgentPeerSourceAuthority(
         );
     }
 
-    // Plan mode, take-turns, spend limit, and stop exception ONLY for an already-controlled run.
     let stopExceptionApplied = false;
 
     if (!isReadOp) {
@@ -767,12 +751,10 @@ export async function evaluateAgentPeerSourceAuthority(
 export interface EvaluateIncomingPeerAuthorityInput {
     readonly linkId: string;
     readonly expectedCallerPeerId?: PeerId;
-    /** Missing role fails safe to `"agent"` (§C, rule 41). */
+    /** Missing role fails safe to `"agent"`. */
     readonly role?: PeerCallerRole;
     readonly operation: PeerOperationIntent;
-    /** Target session id on B for session-targeted operations (`read`, `message`, `stop`, `archive`, or post-create `start`). */
     readonly sessionId?: number;
-    /** Optional Pi Durable transaction for on-mutation-line subject inspection. */
     readonly tx?: Tx;
 }
 
@@ -854,11 +836,6 @@ async function resolveIncomingSubject(
     });
 }
 
-/**
- * Live `PocketApp`-backed B-side non-owner incoming peer authority evaluator (rules 39–41, 48).
- * Reads real `PeerService` link state and real B session metadata/classes without exposing any
- * network route or widening P1 human links.
- */
 export async function evaluateIncomingPeerAuthority(
     app: PocketApp,
     input: EvaluateIncomingPeerAuthorityInput,

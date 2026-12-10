@@ -1,5 +1,5 @@
 /**
- * Human-only two-Pi-Pocket pairing state machine (§C, rules 34 and 35).
+ * Human-only two-Pi-Pocket pairing state machine.
  *
  * Security invariants enforced here:
  * - One-time secret (>=128 bits, generated at 256 bits) is kept in volatile memory only, never
@@ -241,7 +241,6 @@ function pairSigBFrame(
     ]);
 }
 
-/** Parsed, validated pairing string whose proof secret is opaque and redacted from serialization. */
 export class ParsedPairingString {
     readonly endpoint: NormalizedPeerEndpoint;
     readonly fingerprint: PeerFingerprint;
@@ -263,7 +262,6 @@ export class ParsedPairingString {
         Object.freeze(this);
     }
 
-    /** Zero and discard the in-memory secret when the pairing string is no longer needed. */
     dispose(): void {
         const secret = PAIRING_SECRETS.get(this);
 
@@ -292,7 +290,6 @@ export class ParsedPairingString {
     }
 }
 
-/** Parse and validate a copy-pasted one-time pairing string (`pocket-pair-v1:<base64url>`). */
 export function parsePairingString(
     input: unknown,
     endpointOptions: NormalizePeerEndpointOptions = {},
@@ -419,7 +416,6 @@ export interface VerifiedPairingResult {
     readonly status: "awaiting_peer_owner_confirmation";
 }
 
-/** Opaque client-side state for one in-flight pairing exchange on A; holds secret in private memory. */
 export class ClientPairExchange {
     readonly offerId: string;
     readonly callerPeerId: PeerId;
@@ -461,7 +457,6 @@ export class ClientPairExchange {
         return this.#consumed;
     }
 
-    /** Zero and discard the secret immediately. */
     dispose(): void {
         if (this.#secret !== null) {
             this.#secret.fill(0);
@@ -471,7 +466,6 @@ export class ClientPairExchange {
         this.#consumed = true;
     }
 
-    /** Verify B's reciprocal HMAC and Ed25519 signature over the pairing response. One-use. */
     verifyResponse(
         rawBody: Uint8Array,
         options: { readonly headers?: PeerHeaderMap; readonly clock?: Clock } = {},
@@ -673,8 +667,8 @@ export interface CreatePairRequestInput {
 /**
  * Build A's signed + HMAC-authenticated pairing request.
  *
- * Requires an unforgeable local pin proof on `pinnedDescriptorB` matching the offer's fingerprint
- * (rule 35). Never includes the pairing secret in the returned payload.
+ * Requires an unforgeable local pin proof on `pinnedDescriptorB` matching the offer's fingerprint.
+ * Never includes the pairing secret in the returned payload.
  */
 export function createPairRequest(input: CreatePairRequestInput): {
     readonly payload: PairRequestPayload;
@@ -773,7 +767,6 @@ export function createPairRequest(input: CreatePairRequestInput): {
 
 export type PairingOfferState = "open" | "used" | "invalidated" | "expired";
 
-/** Non-secret public summary of an in-memory pairing offer on B. */
 export interface PairingOfferSummary {
     readonly offerId: string;
     readonly endpoint: string;
@@ -790,7 +783,6 @@ export interface PairingOfferSummary {
     readonly state: PairingOfferState;
 }
 
-/** Pending B-owner confirmation record created after a valid pairing redemption (§C.4, rule 35). */
 export interface PendingPairingConfirmation {
     readonly linkId: string;
     readonly offerId: string;
@@ -799,9 +791,7 @@ export interface PendingPairingConfirmation {
     readonly callerFingerprint: PeerFingerprint;
     readonly callerName: string;
     readonly ceiling: PeerCeiling;
-    /** B-only pinned canonical local folder bindings (never sent on wire). */
     readonly folderBindings?: Readonly<Record<string, string>>;
-    /** B-only pinned canonical local git repository roots eligible for worktree starts (never sent on wire). */
     readonly worktreeRepoRoots?: Readonly<Record<string, string>>;
     readonly redeemedAt: number;
     readonly expiresAt: number;
@@ -822,7 +812,6 @@ export interface RejectedPairingConfirmation {
     readonly expiresAt: number;
 }
 
-/** Active incoming link produced ONLY after B's owner confirms a pending pairing. */
 export interface ConfirmedIncomingLink {
     readonly linkId: string;
     readonly callerPeerId: PeerId;
@@ -830,9 +819,7 @@ export interface ConfirmedIncomingLink {
     readonly callerFingerprint: PeerFingerprint;
     readonly callerName: string;
     readonly ceiling: PeerCeiling;
-    /** B-only pinned canonical local folder bindings (never sent on wire). */
     readonly folderBindings?: Readonly<Record<string, string>>;
-    /** B-only pinned canonical local git repository roots eligible for worktree starts (never sent on wire). */
     readonly worktreeRepoRoots?: Readonly<Record<string, string>>;
     readonly confirmedAt: number;
     readonly lastUsedAt: number;
@@ -868,9 +855,7 @@ export interface CreateOfferInput {
     readonly transportMode?: PeerEndpointTransport;
     readonly endpointOptions?: NormalizePeerEndpointOptions;
     readonly ceiling: unknown;
-    /** Optional B-only canonical local folder bindings pinned to this offer (never sent on wire). */
     readonly folderBindings?: Readonly<Record<string, string>>;
-    /** Optional B-only pinned canonical local git repository roots eligible for worktree starts (never sent on wire). */
     readonly worktreeRepoRoots?: Readonly<Record<string, string>>;
     readonly ttlMs?: number;
 }
@@ -883,13 +868,6 @@ export interface PairingOfferResult {
     readonly summary: PairingOfferSummary;
 }
 
-/**
- * In-memory pairing authority on server B (§C, rule 35).
- *
- * Keeps all one-time pairing secrets and pending owner confirmations strictly in volatile memory.
- * Never persists secrets to disk; enforces short TTL (<=15 min), one-time redemption, 5-strike
- * invalidation, reciprocal signed HMAC, and explicit B-owner confirmation before activation.
- */
 export class PairingAuthority {
     readonly #identity: PeerIdentity;
     readonly #displayName: string;
@@ -932,7 +910,6 @@ export class PairingAuthority {
         }
     }
 
-    /** Create a short-lived one-time pairing offer in memory only. */
     createOffer(input: CreateOfferInput): PairingOfferResult {
         const now = assertSafeNonNegativeInt(this.#clock.now(), "Timestamp");
 
@@ -1056,7 +1033,6 @@ export class PairingAuthority {
         };
     }
 
-    /** List non-secret summaries of active open pairing offers. */
     listOpenOffers(): readonly PairingOfferSummary[] {
         this.#prune(this.#clock.now());
 
@@ -1065,7 +1041,6 @@ export class PairingAuthority {
             .map((offer) => this.#summarizeOffer(offer));
     }
 
-    /** Revoke an open offer and zero its in-memory secret immediately. */
     revokeOffer(offerId: string): boolean {
         const offer = this.#offers.get(offerId);
 
@@ -1326,14 +1301,12 @@ export class PairingAuthority {
         };
     }
 
-    /** List all live redeemed pairings waiting for B's owner to confirm. */
     listPendingConfirmations(): readonly PendingPairingConfirmation[] {
         this.#prune(this.#clock.now());
 
         return [...this.#pendingConfirmations.values()];
     }
 
-    /** B's owner explicitly confirms a redeemed pairing, transitioning it to an active link (§C.4). */
     confirmPendingPairing(
         linkId: string,
         expectedCallerFingerprint?: PeerFingerprint,
@@ -1434,7 +1407,6 @@ export class PairingAuthority {
         });
     }
 
-    /** B's owner rejects a redeemed pairing; it is discarded, never activated, and recorded in a bounded volatile tombstone. */
     rejectPendingPairing(linkId: string): boolean {
         const now = assertSafeNonNegativeInt(this.#clock.now(), "Timestamp");
 
@@ -1476,7 +1448,6 @@ export class PairingAuthority {
         return true;
     }
 
-    /** Look up a non-expired volatile owner-rejection tombstone for identity-bound probe verification. */
     getRejectedConfirmation(linkId: string): RejectedPairingConfirmation | undefined {
         const now = assertSafeNonNegativeInt(this.#clock.now(), "Timestamp");
 
@@ -1485,7 +1456,6 @@ export class PairingAuthority {
         return this.#rejectedConfirmations.get(linkId);
     }
 
-    /** Zero all volatile secrets and drop all in-memory offers, pending confirmations, and rejection tombstones (restart). */
     clearAllVolatileState(): void {
         for (const offer of this.#offers.values()) {
             this.#wipeOfferSecret(offer, "invalidated");

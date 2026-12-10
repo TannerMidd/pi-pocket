@@ -1,11 +1,9 @@
 /**
- * Transaction-bound B-side human peer mutation admission, durable receipts, running-session cap,
- * sliding-hour rates, per-peer spend checks, and transaction-bound two-commit start completion
- * (M3 slice 3b.1, §D, §E, rules 39–41, 45, 47).
+ * Transaction-bound B-side peer mutation admission, durable receipts, running-session cap,
+ * sliding-hour rates, per-peer spend checks, and transaction-bound two-commit start completion.
  *
  * Security invariants:
- * - Internal foundation only: NO HTTP route and NO advertised mutation capability.
- * - Human-only (`role === "person"`), explicit per-link `PeerPrincipal` (`peer:<linkId>`).
+ * - Explicit per-link `PeerPrincipal` (`peer:<linkId>`).
  * - Requires pinned `PeerService` + captured `expectedServiceGeneration`/`expectedPolicyGeneration`;
  *   runs a final synchronous live authority check after the last `await` in every `tx` (rolling
  *   back staged DB writes, receipts, slots, and rates on policy change) and rechecks post-commit.
@@ -111,7 +109,6 @@ import {
 
 const context = BACKGROUND_CONTEXT;
 
-/** Verified human caller identity and pinned service/policy generations from signed ingress. */
 export interface PeerMutationCaller {
     readonly callerPeerId: PeerId;
     readonly linkId: string;
@@ -130,10 +127,8 @@ interface ValidatedCaller {
     readonly expectedPolicyGeneration: number;
 }
 
-/** Verified transactional admission context passed into an operation's DB-staging callback. */
 export interface PeerAdmissionTxContext {
     readonly principal: PeerPrincipal;
-    /** Verified caller role (`"person"` or `"agent"`) from the signed envelope. */
     readonly role: PeerCallerRole;
     /** Always `peer:<linkId>`; never falls back to owner or People. */
     readonly effectivePayer: string;
@@ -145,7 +140,6 @@ export interface PeerAdmissionTxContext {
     readonly peerOrigin?: PeerOrigin;
 }
 
-/** Verified transactional context passed into Commit 2 of `admitStart` (`admitInitialInput`). */
 export interface PeerStartCompleteTxContext extends PeerAdmissionTxContext {
     readonly resolvedFolderPath?: string;
     readonly sandboxMode?: boolean;
@@ -153,7 +147,6 @@ export interface PeerStartCompleteTxContext extends PeerAdmissionTxContext {
     readonly peerOrigin: PeerOrigin;
     readonly sessionId: number;
     readonly initialRequestId: string;
-    /** Pre-resolved Pi Durable conversation handle ready for `conversation.admit(tx, draft)`. */
     readonly conversation: Conversation;
 }
 
@@ -494,9 +487,6 @@ function incrementAccounting(
     accounting.lastAdmittedAtMs = effectiveNowMs;
 }
 
-/**
- * Durable, transaction-bound B-side human peer admission state machine.
- */
 export class PeerMutationAdmission {
     readonly #app: PocketApp;
     readonly #clock: Clock;
@@ -573,7 +563,6 @@ export class PeerMutationAdmission {
         };
     }
 
-    /** Synchronous live authority check against pinned service, active link (single prune), generations, role, and scope. */
     #verifyLiveAuthoritySync(caller: ValidatedCaller, requiredScope: P1PeerScope): PeerPrincipal {
         const activeService = this.#app.peerService();
 
@@ -1177,7 +1166,6 @@ export class PeerMutationAdmission {
             ) =>
                 | Promise<{ readonly sessionId: number; readonly initialRequestId: string }>
                 | { readonly sessionId: number; readonly initialRequestId: string };
-            /** Optional hook invoked right after Commit 1 succeeds and before Commit 2 starts. */
             readonly afterCommit1?: (
                 sessionId: number,
                 isRecovery: boolean,
@@ -1741,7 +1729,6 @@ export class PeerMutationAdmission {
         }, context);
     }
 
-    /** Remove a staged peer worktree entry after attach, failure rollback, or orphan sweep. */
     async clearStagedWorktree(name: string): Promise<void> {
         await this.#app.harness.commit(async (tx) => {
             const doc = await tx.doc(PeerAdmissionDoc);
@@ -1756,7 +1743,6 @@ export class PeerMutationAdmission {
         }, context);
     }
 
-    /** List any staged peer worktrees awaiting attach or orphan cleanup. */
     async listStagedWorktrees(linkId?: string): Promise<readonly PeerStagedWorktree[]> {
         const snapshot = await this.#app.harness.snapshot(PeerAdmissionDoc, context);
 
@@ -3393,7 +3379,6 @@ export class PeerMutationAdmission {
         incrementAccounting(linkState.accounting, request.op, effectiveNowMs);
     }
 
-    /** Release ONLY an obsolete running-session reservation matching `reservationKey` with no live/queued/pending work. */
     async releaseObsoleteSlot(
         linkId: string,
         sessionId: number,
@@ -3599,7 +3584,6 @@ export class PeerMutationAdmission {
         }, context);
     }
 
-    /** Atomically advance B's persisted monotone clock and prune retired settled receipts. */
     async pruneExpiredReceipts(): Promise<{
         readonly pruned: number;
         readonly monotoneNowMs: number;
@@ -3642,7 +3626,6 @@ export class PeerMutationAdmission {
         }, context);
     }
 
-    /** Inspect durable per-link accounting, active slots, rate usage, receipts, and B-observed spend. */
     async getLinkAccounting(linkId: string): Promise<PeerLinkAccountingSnapshot> {
         const principalId = peerPrincipalId(linkId);
 
@@ -3719,7 +3702,6 @@ export class PeerMutationAdmission {
         }, context);
     }
 
-    /** List all unfinished `"pending"` receipts across links for startup recovery (slice 3b.2 seam). */
     async listPendingReceipts(): Promise<readonly PendingPeerReceiptView[]> {
         const snapshot = await this.#app.harness.snapshot(PeerAdmissionDoc, context);
 

@@ -1,6 +1,6 @@
 /**
  * Durable B-side per-link terminal run-outcome journal, cost attribution watermarks, durable
- * cursors, and bounded agent long-polling for M4/P2 Slice 3 (§F, rules 34, 41, 43, 45, 46, 50).
+ * cursors, and bounded agent long-polling.
  *
  * Security & durability invariants:
  * - Persists terminal run outcomes per link inside `PeerRunOutcomesDoc` (`pocket.sqlite`) with
@@ -71,17 +71,15 @@ import {
 
 const context = BACKGROUND_CONTEXT;
 
-/** Default retention bounds per link (§F, rule 46): 7 days and newest 500 entries. */
 export const PEER_RUN_OUTCOME_RETENTION_MS = 7 * 24 * 3_600_000;
 export const PEER_RUN_OUTCOME_MAX_PER_LINK = 500;
 
-/** Hard cap on final assistant text carried in a durable peer run-end report (§F, rule 43). */
 export const MAX_PEER_OUTCOME_FINAL_TEXT_CHARS = 6_000;
 const MAX_PEER_OUTCOME_FINAL_TEXT_BYTES = 24 * 1024;
 const MAX_RECORDED_RUN_ANCHORS = 1_000;
 const MAX_SESSION_SPEND_POINTS = 100;
 
-/** Bounded agent long-poll concurrency separate from P1 human UI pollers. */
+/** Bounded agent long-poll concurrency separate from human UI pollers. */
 export const MAX_PEER_AGENT_POLLERS_PER_LINK = 8;
 export const MAX_PEER_AGENT_POLLERS_GLOBAL = 32;
 
@@ -233,9 +231,6 @@ function pruneLinkJournalInPlace(
     return changed;
 }
 
-/**
- * Durable B-side run-outcomes journal and agent long-poll coordinator backed by `PeerRunOutcomesDoc`.
- */
 export class PeerRunOutcomesJournal {
     readonly #app: PocketApp;
     readonly #retentionMs: number;
@@ -243,20 +238,16 @@ export class PeerRunOutcomesJournal {
     readonly #clock: Clock;
     readonly #pollers = new Set<ActiveAgentPoller>();
     readonly #pollersByLink = new Map<string, number>();
-    /** Monotonic in-memory peer-attributed spend per `(linkId, sessionId)` synced from `Spend` + DB. */
     readonly #livePeerSpend = new Map<string, Map<number, number>>();
     /** Persisted pre-upgrade peer-paid baseline per `(linkId, sessionId)` (0 for new-format sessions). */
     readonly #legacySpendBase = new Map<string, Map<number, number>>();
     /** Monotonic spend-page delivery sequence per link for non-starving fair selection/paging. */
     readonly #spendDeliverySeq = new Map<string, number>();
-    /** Last delivered spend and delivery sequence per `(linkId, sessionId)` for non-starving paging. */
     readonly #deliveredSpend = new Map<
         string,
         Map<number, { readonly spend: number; readonly seq: number }>
     >();
-    /** Sessions with fresh live peer spend awaiting delivery in an agent events response. */
     readonly #pendingLiveSpend = new Map<string, Map<number, number>>();
-    /** Monotonic per-link event version incremented on each committed terminal run outcome. */
     readonly #linkEventVersion = new Map<string, number>();
     readonly #inFlightWrites = new Set<Promise<void>>();
     #disposed = false;
@@ -271,7 +262,6 @@ export class PeerRunOutcomesJournal {
         this.#clock = options.clock ?? { now: () => app.now() };
     }
 
-    /** Current number of open agent event pollers (diagnostic/test helper). */
     openPollerCount(linkId?: string): number {
         if (linkId === undefined) {
             return this.#pollers.size;
@@ -280,14 +270,12 @@ export class PeerRunOutcomesJournal {
         return this.#pollersByLink.get(linkId) ?? 0;
     }
 
-    /** Wait for any pending background journal writes to settle (used on graceful close/tests). */
     async flushPendingWrites(): Promise<void> {
         while (this.#inFlightWrites.size > 0) {
             await Promise.allSettled([...this.#inFlightWrites]);
         }
     }
 
-    /** Abort all open agent pollers for one link (revoke, narrow, expiry). */
     abortLinkPollers(linkId: string): void {
         for (const poller of [...this.#pollers]) {
             if (poller.linkId === linkId) {
@@ -296,7 +284,6 @@ export class PeerRunOutcomesJournal {
         }
     }
 
-    /** Abort every open agent poller across all links (disable, fault, shutdown). */
     abortAllPollers(): void {
         for (const poller of [...this.#pollers]) {
             poller.wake("abort");
@@ -315,9 +302,6 @@ export class PeerRunOutcomesJournal {
         this.#linkEventVersion.clear();
     }
 
-    /**
-     * Permanently retire a revoked/expired incoming link's journal state and abort its pollers.
-     */
     async retireLink(linkId: string): Promise<void> {
         this.abortLinkPollers(linkId);
         this.#livePeerSpend.delete(linkId);
@@ -499,7 +483,6 @@ export class PeerRunOutcomesJournal {
             return;
         }
 
-        // Recover any peerOrigin session whose newest settled peer submission was not yet journaled.
         const sessions = this.#app.sessionCatalogue();
 
         for (const [sidStr, meta] of Object.entries(sessions)) {
@@ -659,7 +642,6 @@ export class PeerRunOutcomesJournal {
         }
     }
 
-    /** Current monotonic peer-attributed USD spend for `(linkId, sessionId)`. */
     livePeerSessionSpend(linkId: string, sessionId: number): number {
         return this.#livePeerSpend.get(linkId)?.get(sessionId) ?? 0;
     }
@@ -754,7 +736,6 @@ export class PeerRunOutcomesJournal {
         }
     }
 
-    /** Fire-and-forget wrapper tracked by `#inFlightWrites` for commit-listener callers. */
     scheduleRecordRunEnded(input: RecordPeerRunEndedInput): void {
         if (this.#disposed) {
             return;
@@ -771,7 +752,6 @@ export class PeerRunOutcomesJournal {
         });
     }
 
-    /** Durably persist one terminal run outcome into `PeerRunOutcomesDoc` and wake link pollers. */
     async recordRunEnded(
         input: RecordPeerRunEndedInput,
     ): Promise<PeerDurableRunOutcome | undefined> {
@@ -928,7 +908,6 @@ export class PeerRunOutcomesJournal {
         return recorded;
     }
 
-    /** Encode a durable v2 link-scoped cursor (`{ v: 2, e, l, s }`). */
     encodeCursor(epoch: string, linkId: string, seq: number): string {
         const raw = Buffer.from(JSON.stringify({ v: 2, e: epoch, l: linkId, s: seq }), "utf8");
 
@@ -970,11 +949,6 @@ export class PeerRunOutcomesJournal {
         return { epoch: parsed.e, seq };
     }
 
-    /**
-     * Read durable own-origin terminal run outcomes and live attributed spend for `principal`
-     * (`role === "agent"`). Enforces strict own-origin fencing, current `HiddenValues` redaction,
-     * monotone clock retention, and cursor gap detection (`reset: true`).
-     */
     async readAgentEvents(
         principal: PeerPrincipal,
         options: {
@@ -1025,7 +999,6 @@ export class PeerRunOutcomesJournal {
                 ? this.#parseCursor(options.cursor, principal.linkId)
                 : undefined;
 
-        // Ensure link has a persisted epoch and prune expired/excess entries under monotone time.
         const snapshot = await this.#ensureAndPruneLinkJournal(principal.linkId);
         let afterSeq = snapshot.prunedThroughSeq;
         let reset = false;
@@ -1102,12 +1075,6 @@ export class PeerRunOutcomesJournal {
         };
     }
 
-    /**
-     * Bounded long-poll for agent followers (`<= MAX_PEER_EVENT_POLL_WAIT_MS` = 45s): returns
-     * immediately on matching durable outcomes, pending live spend updates, or cursor gap
-     * (`reset: true`), or wakes early on new terminal outcome, mid-run spend increase, timeout,
-     * or link revoke/narrow/disable/abort.
-     */
     async waitForAgentEvents(
         principal: PeerPrincipal,
         options: {
@@ -1294,7 +1261,7 @@ export class PeerRunOutcomesJournal {
         let finalTextTruncated = item.finalTextTruncated === true;
 
         if (item.outcome === "done" && item.finalText !== undefined && item.finalText !== "") {
-            // Re-redact against CURRENT HiddenValues at read time (rule 34 & 43).
+            // Re-redact against CURRENT HiddenValues at read time.
             const sanitized = sanitizePeerPlainText(
                 item.finalText,
                 MAX_PEER_OUTCOME_FINAL_TEXT_BYTES,

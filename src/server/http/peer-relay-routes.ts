@@ -1,6 +1,6 @@
 /**
- * Owner-only, single-origin human P1 peer relay HTTP routes on home server A under
- * `/api/peers/outgoing/*` (M3 slice 3c, §E, §G, rules 39–45, 47, 49–52).
+ * Owner-only, single-origin human peer relay HTTP routes on home server A under
+ * `/api/peers/outgoing/*`.
  *
  * Security invariants:
  * - Mounted exclusively inside `/api/peers/*` behind `user.role === "owner"` for EVERY verb
@@ -215,10 +215,6 @@ function parseOptionalRefresh(url: URL): boolean {
     throw new HttpError(400, "refresh must be '1', '0', 'true', or 'false'.");
 }
 
-/**
- * Handle `/api/peers/outgoing/*` human relay routes for the owner.
- * Returns `true` when matched and handled, or `false` to let management routes check remaining paths.
- */
 export async function peerRelayRoutes(
     route: ApiRequest,
     method: string,
@@ -229,7 +225,6 @@ export async function peerRelayRoutes(
     const { app, request, response, url } = route;
     const [first, second, third, fourth] = outgoingParts;
 
-    // GET /api/peers/outgoing/status — non-blocking status + safe Open-on-machine metadata for all links
     if (first === "status" && outgoingParts.length === 1 && method === "GET") {
         assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
 
@@ -240,7 +235,6 @@ export async function peerRelayRoutes(
         return true;
     }
 
-    // GET /api/peers/outgoing/sessions — isolated parallel session list across all outgoing peers
     if (first === "sessions" && outgoingParts.length === 1 && method === "GET") {
         assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
 
@@ -274,14 +268,12 @@ export async function peerRelayRoutes(
         return true;
     }
 
-    // Per-link relay routes require a 32-hex linkId in `first`.
     if (first === undefined || !HEX_32_RE.test(first)) {
         return false;
     }
 
     const linkId = requireHex32(first, "link id");
 
-    // GET /api/peers/outgoing/:linkId/status — non-blocking link status + safe Open-on-machine metadata
     if (second === "status" && outgoingParts.length === 2 && method === "GET") {
         assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
 
@@ -292,7 +284,6 @@ export async function peerRelayRoutes(
         return true;
     }
 
-    // GET /api/peers/outgoing/:linkId/sessions — list sessions on one peer
     if (second === "sessions" && outgoingParts.length === 2 && method === "GET") {
         assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
 
@@ -313,7 +304,6 @@ export async function peerRelayRoutes(
         return true;
     }
 
-    // POST /api/peers/outgoing/:linkId/sessions — start a remote session with caller operationKey
     if (second === "sessions" && outgoingParts.length === 2 && method === "POST") {
         assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
 
@@ -338,7 +328,6 @@ export async function peerRelayRoutes(
         return true;
     }
 
-    // GET /api/peers/outgoing/:linkId/events?cursor=&limit=&waitMs= — bounded event long-poll
     if (second === "events" && outgoingParts.length === 2 && method === "GET") {
         assertAllowedQueryParams(url, EVENTS_QUERY_KEYS);
 
@@ -378,7 +367,6 @@ export async function peerRelayRoutes(
         return true;
     }
 
-    // GET /api/peers/outgoing/:linkId/folders?refresh=1 — discovered folder labels (never local paths)
     if (second === "folders" && outgoingParts.length === 2 && method === "GET") {
         const refresh = parseOptionalRefresh(url);
 
@@ -400,7 +388,6 @@ export async function peerRelayRoutes(
         return true;
     }
 
-    // GET /api/peers/outgoing/:linkId/models?refresh=1 — discovered models allowed on this link
     if (second === "models" && outgoingParts.length === 2 && method === "GET") {
         const refresh = parseOptionalRefresh(url);
 
@@ -422,7 +409,6 @@ export async function peerRelayRoutes(
         return true;
     }
 
-    // GET /api/peers/outgoing/:linkId/spend?refresh=1 — actual B-observed per-link spend and limit usage
     if (second === "spend" && outgoingParts.length === 2 && method === "GET") {
         const refresh = parseOptionalRefresh(url);
 
@@ -444,7 +430,6 @@ export async function peerRelayRoutes(
         return true;
     }
 
-    // GET /api/peers/outgoing/:linkId/approvals?sessionId= — owner-only human Lancet Guard approvals
     if (second === "approvals" && outgoingParts.length === 2 && method === "GET") {
         if (app.config.userById(route.user.id)?.role !== "owner") {
             throw new HttpError(403, "Only the owner can do that");
@@ -476,7 +461,6 @@ export async function peerRelayRoutes(
         return true;
     }
 
-    // POST /api/peers/outgoing/:linkId/approvals/:challenge — owner-only explicit human approval answer
     if (second === "approvals" && outgoingParts.length === 3 && method === "POST") {
         if (
             app.config.userById(route.user.id)?.role !== "owner" ||
@@ -510,11 +494,9 @@ export async function peerRelayRoutes(
         return true;
     }
 
-    // Per-session routes: /api/peers/outgoing/:linkId/sessions/:sessionId/{entries,messages,stop,archive}
     if (second === "sessions" && outgoingParts.length === 4) {
         const sessionId = requirePositiveSessionIdParam(third);
 
-        // GET /api/peers/outgoing/:linkId/sessions/:sessionId/entries?after=&limit=
         if (fourth === "entries" && method === "GET") {
             assertAllowedQueryParams(url, ENTRIES_QUERY_KEYS);
 
@@ -543,7 +525,6 @@ export async function peerRelayRoutes(
             return true;
         }
 
-        // POST /api/peers/outgoing/:linkId/sessions/:sessionId/messages
         if (fourth === "messages" && method === "POST") {
             assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
 
@@ -568,7 +549,6 @@ export async function peerRelayRoutes(
             return true;
         }
 
-        // POST /api/peers/outgoing/:linkId/sessions/:sessionId/stop
         if (fourth === "stop" && method === "POST") {
             assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
 
@@ -593,7 +573,6 @@ export async function peerRelayRoutes(
             return true;
         }
 
-        // POST /api/peers/outgoing/:linkId/sessions/:sessionId/archive
         if (fourth === "archive" && method === "POST") {
             assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
 
@@ -619,7 +598,6 @@ export async function peerRelayRoutes(
         }
     }
 
-    // Owner-only confirmed idle session transfer routes: /api/peers/outgoing/:linkId/transfer/{preview,confirm}
     if (second === "transfer" && outgoingParts.length === 3 && method === "POST") {
         if (request.headers["x-pocket"] !== "1") {
             throw new HttpError(403, "Only the owner can do that");
@@ -627,7 +605,6 @@ export async function peerRelayRoutes(
 
         assertAllowedQueryParams(url, EMPTY_QUERY_KEYS);
 
-        // POST /api/peers/outgoing/:linkId/transfer/preview — read-only source preview & confirmationHash
         if (third === "preview") {
             await withOwnerRequestScope(route, admittedOwner, async (transferScope) => {
                 const body = await readJson<Record<string, unknown>>(request);
@@ -690,7 +667,6 @@ export async function peerRelayRoutes(
             return true;
         }
 
-        // POST /api/peers/outgoing/:linkId/transfer/confirm — fresh drift check, signed send, optional drift-safe archive
         if (third === "confirm") {
             await withOwnerRequestScope(route, admittedOwner, async (transferScope) => {
                 const body = await readJson<Record<string, unknown>>(request);
@@ -824,8 +800,7 @@ export async function peerRelayRoutes(
             return true;
         }
 
-        // POST /api/peers/outgoing/:linkId/transfer/reconcile — strictly read-only signed receipt lookup
-        // (never rebuilds/copies source payloads, never creates a destination session, never auto-archives A)
+        // Strictly read-only receipt lookup: never rebuilds source payloads, creates a destination session, or auto-archives A.
         if (third === "reconcile") {
             await withOwnerRequestScope(route, admittedOwner, async (transferScope) => {
                 const body = await readJson<Record<string, unknown>>(request);

@@ -1,6 +1,5 @@
 /**
- * Public `/peer/v1/*` HTTP ingress for server B (M3 slices 2b.1, 3a, and 3b.3b, §D, §E,
- * rules 34–36, 39–41, 43–45, 47, 49–52).
+ * Public `/peer/v1/*` HTTP ingress for server B.
  *
  * Security invariants:
  * - Off by default: when Peers is disabled, EVERY `/peer/v1/*` request returns 404 with zero
@@ -11,7 +10,7 @@
  *   client-supplied forwarded headers), bounded in-flight body reads, read deadlines, and raw
  *   byte limits (including chunked bodies) BEFORE any cryptography or disk audit.
  * - Rejects cookie/bearer/credential headers on every peer ingress (401).
- * - Enforces per-route P1 scope, fence, operation-key idempotency, B limits, and pinned live
+ * - Enforces per-route scope, fence, operation-key idempotency, B limits, and pinned live
  *   principal/generation checks using the non-owner per-link `PeerPrincipal`.
  * - Rechecks link generation, scope, and session reach after any asynchronous read or mutation
  *   BEFORE releasing any response bytes, especially across narrow/revoke/disable.
@@ -171,31 +170,22 @@ export interface PeerIngressLimits {
     readonly maxInFlight: number;
     readonly maxInFlightPerAddress: number;
     readonly readTimeoutMs: number;
-    /** Optional response byte cap override (defaults to MAX_RESPONSE_BYTES = 4 MiB). */
     readonly maxResponseBytes?: number;
-    /** Optional test-only body reader override for deterministic pre-auth concurrency tests. */
     readonly readBody?: (
         request: IncomingMessage,
         maxBytes: number,
         timeoutMs: number,
     ) => Promise<Buffer>;
-    /** Optional test-only delivery adapter override for deterministic crash/recovery tests. */
     readonly peerMutations?: PeerMutationDelivery;
-    /** Optional test-only transfer destination adapter override for deterministic crash/recovery tests. */
     readonly peerTransfer?: PeerTransferDestination;
-    /** Optional test-only hook invoked after signature verification and BEFORE mutation execution. */
     readonly beforeMutation?: (op: PeerAuditOp, linkId: string) => Promise<void> | void;
-    /** Optional test-only hook invoked after each storage page during async entries read. */
     readonly onEntriesPage?: (
         pageIndex: number,
         sessionId: number,
         linkId: string,
     ) => Promise<void> | void;
-    /** Optional test-only hook invoked after async entries read and BEFORE post-read revalidation. */
     readonly afterEntriesRead?: (sessionId: number, linkId: string) => Promise<void> | void;
-    /** Optional test-only hook invoked after signature verify and BEFORE atomic approval decision. */
     readonly beforeApprovalDecide?: (linkId: string, challenge: string) => Promise<void> | void;
-    /** Optional test-only hook invoked right after durable intent commit and BEFORE atomic guard consume. */
     readonly afterApprovalIntentPersisted?: (
         linkId: string,
         challenge: string,
@@ -224,7 +214,6 @@ interface PeerOperationSpec {
     readonly challenge?: string;
 }
 
-/** Fixed exact-path Slice 2b.1 + 3a + 3b.3b operations (no generic proxy/relay). */
 const STATIC_PEER_OPERATIONS: ReadonlyMap<
     string,
     Readonly<Partial<Record<PeerHttpMethod, PeerOperationSpec>>>
@@ -403,7 +392,6 @@ const STATIC_PEER_OPERATIONS: ReadonlyMap<
     ],
 ]);
 
-/** Exact raw matchers for per-session `/peer/v1/sessions/:id/*` and `/peer/v1/approvals/:challenge` routes. */
 const SESSION_ENTRIES_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/entries$/;
 const SESSION_MESSAGES_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/messages$/;
 const SESSION_STOP_PATH_RE = /^\/peer\/v1\/sessions\/([1-9][0-9]{0,14})\/stop$/;
@@ -516,7 +504,6 @@ function matchDynamicSessionSpec(rawPath: string): PeerOperationSpec | undefined
     return undefined;
 }
 
-/** Match a raw (undecoded, unnormalized) path + method against the fixed peer operation table. */
 function matchPeerOperation(rawPath: string, method: string): MatchedPeerRoute {
     const byMethod = STATIC_PEER_OPERATIONS.get(rawPath);
 
@@ -748,7 +735,6 @@ function parseApprovalDecideHttpRequest(
     });
 }
 
-/** Parse a verified canonical query string strictly against an allowlist of parameter keys. */
 function parseAllowedQuery(
     canonicalQuery: string,
     allowedKeys: ReadonlySet<string>,
@@ -823,7 +809,6 @@ interface RateBucket {
     resetAt: number;
 }
 
-/** Bounded fixed-window per-address + global rate limiter (no client-supplied forwarded headers). */
 class BoundedRateLimiter {
     readonly #windowMs: number;
     readonly #maxPerAddress: number;
@@ -915,7 +900,6 @@ function sendPeerJson(
     sendRawJson(response, status, Buffer.from(JSON.stringify(payload), "utf8"), extraHeaders);
 }
 
-/** Read raw request bytes up to `maxBytes` (handles both Content-Length and chunked transfer) with deadline. */
 async function readBoundedPeerBody(
     request: IncomingMessage,
     maxBytes: number,
@@ -979,7 +963,6 @@ async function readBoundedPeerBody(
     }
 }
 
-/** True when a raw target or decoded path belongs to the `/peer/v1/*` namespace. */
 export function isPeerIngressPath(rawTarget: string, decodedPath?: string): boolean {
     if (
         rawTarget === "/peer/v1" ||
@@ -992,7 +975,6 @@ export function isPeerIngressPath(rawTarget: string, decodedPath?: string): bool
     return decodedPath === "/peer/v1" || (decodedPath?.startsWith("/peer/v1/") ?? false);
 }
 
-/** Create the standalone `/peer/v1/*` ingress handler scoped to one HTTP server instance. */
 export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngressLimits> = {}) {
     const limits: PeerIngressLimits = { ...DEFAULT_PEER_INGRESS_LIMITS, ...overrides };
     const maxResponseBytes = Math.min(
@@ -1009,7 +991,7 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
         response: ServerResponse,
         rawTarget: string,
     ): Promise<void> => {
-        // Rule 52: when Peers is off, the entire /peer/v1/* namespace answers 404 with zero disk/crypto.
+        // When Peers is off, the entire /peer/v1/* namespace answers 404 with zero disk/crypto.
         const service = app.peerService();
 
         if (service === undefined) {
@@ -1051,7 +1033,6 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                   ? matched.auditOp
                   : "peer.unknown";
 
-        // Rule 34: reject cookie, bearer, and credential headers on EVERY peer ingress route.
         try {
             assertNoForbiddenPeerHeaders(request.headers);
         } catch (error) {
@@ -1186,7 +1167,6 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
             }
         }
 
-        // One-time HMAC + Ed25519 pairing redemption.
         if (spec.auth === "pair") {
             try {
                 const redeemed = service.redeemPairingOffer(rawBody, { headers: request.headers });
@@ -1204,7 +1184,6 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
             }
         }
 
-        // Strictly one-way opt-in status/completion reports mapped back to A's matching outgoing link.
         if (spec.auth === "report") {
             let verifiedReport: ReturnType<typeof service.verifyOutgoingReportRequest>;
 
@@ -1331,8 +1310,8 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
         }
 
         // Authenticated signed routes: verify BEFORE acting, then sign EVERY response (including errors).
-        // Slice 2a/2b/3 enables `role: "agent"` ONLY on the 6 fixed session routes plus durable
-        // own-origin `peer.events` (for A's remote worker followers); B independently enforces pinned
+        // Allow `role: "agent"` ONLY on the 6 fixed session routes plus durable own-origin
+        // `peer.events` (for A's remote worker followers); B independently enforces pinned
         // `ceiling.allowAgents === true`, scope, and own-origin fencing inside `verifyIncomingRequest`,
         // `PeerMutationAdmission`, `PeerRunOutcomesJournal`, and post-await revalidation.
         // Folders, models, spend, probe, and unlink remain forbidden for `role: "agent"`.
@@ -1494,8 +1473,8 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
 
         if (spec.op === "peer.unlink") {
             try {
-                // Rule 50: B always applies its default policy (stopPeerOriginRuns: true) on a
-                // signed incoming unlink; an outgoing peer must never choose a weaker B policy.
+                // B always applies its default policy (stopPeerOriginRuns: true) on a signed
+                // incoming unlink; an outgoing peer must never choose a weaker B policy.
                 const { revoked: unlinked } = await app.revokeIncomingPeerLink(link.linkId);
 
                 if (app.peerService() !== service) {
@@ -1508,7 +1487,6 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
             }
         }
 
-        // Fenced read and session mutation routes: construct non-owner per-link PeerPrincipal and check scope.
         const principal = createPeerPrincipal(link);
 
         try {
@@ -2294,7 +2272,6 @@ export function createPeerIngress(app: PocketApp, overrides: Partial<PeerIngress
                 }
             }
 
-            // spec.op === "peer.sessions.entries" (asynchronous storage read with pre & post-read revalidation)
             const sessionId = spec.sessionId!;
             const params = parseAllowedQuery(verified.route.query, ENTRIES_QUERY_KEYS);
             const rawTail = params.get("tail");

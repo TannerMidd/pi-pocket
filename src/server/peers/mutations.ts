@@ -1,14 +1,9 @@
 /**
- * Internal B-side human peer `start` and `message` delivery adapter over `PeerMutationAdmission`
- * (M3 slice 3b.2a, §D, §E, rules 39–41, 43, 45, 47).
+ * B-side peer mutation delivery adapter over `PeerMutationAdmission`.
  *
  * Security invariants:
- * - Internal adapter only: NO publicly callable HTTP mutation route and NO advertised mutation
- *   capability.
  * - Uses Pi Durable's real conversations, `AgentDoc`, `SessionsDoc`, and `InboxDoc` queue directly
  *   (never builds a second queue and never fabricates a household People `User`).
- * - Explicitly refuses `worktree: true` before any effect until a crash-safe worktree lifecycle is
- *   integrated in a later gate.
  * - Uses the unambiguous `peer:<linkId>:<start|msg>.<key>` request ID namespace so `Attribution`
  *   and `Spend` recover per-link attribution across restarts without colliding with People IDs.
  * - Marks every delivered message with a stable B-chosen display name (`peer: <name> (<shortId>)`)
@@ -112,18 +107,13 @@ export interface PeerMutationDeliveryOptions {
     readonly admission?: PeerMutationAdmission;
     readonly clock?: Clock;
     readonly admissionOptions?: PeerMutationAdmissionOptions;
-    /** Optional test-only hook invoked inside Commit 2 right before `conversation.admit`. */
     readonly beforeStartInitialInput?: (sessionId: number) => Promise<void> | void;
-    /** Optional test-only hook invoked right after B creates a peer worktree and before Commit 1. */
     readonly afterWorktreeCreate?: (worktree: Worktree) => Promise<void> | void;
-    /** Optional test-only hook invoked right after B provisions a peer sandbox and before Commit 1. */
     readonly afterSandboxProvision?: (lease: PeerSandboxLease) => Promise<void> | void;
-    /** Optional test-only hook invoked right before `harness.abortTask` on a captured stop task. */
     readonly beforeStopAbortTask?: (
         sessionId: number,
         targetRunTaskId: number,
     ) => Promise<void> | void;
-    /** Optional test-only hook invoked right after `harness.abortTask`/`waitForTask` before Commit 2. */
     readonly afterStopAbortTask?: (
         sessionId: number,
         targetRunTaskId: number,
@@ -167,11 +157,6 @@ export function peerDisplayName(principal: Pick<PeerPrincipal, "linkId" | "peerN
     return `peer: ${label} (${shortId})`;
 }
 
-/**
- * Sanitize and defang untrusted peer message text against terminal escapes, invisible/bidi chars,
- * closing XML/HTML tags, Pi Pocket model/renderer/delegation block markers, server attachment
- * headings, and leading speaker/via/ref prefixes.
- */
 export function defangPeerMessageText(rawText: string): string {
     const cleaned = rawText
         .replace(/\r\n?/g, "\n")
@@ -391,9 +376,6 @@ export function formatPeerDelegationBody(
     return sections.join("\n\n");
 }
 
-/**
- * Wrap a validated structured remote agent delegation inside B's `<peer-agent-message>` trust fence.
- */
 export function formatPeerDelegationMessage(
     principal: Pick<PeerPrincipal, "linkId" | "peerName">,
     delegation: PeerDelegationPayload,
@@ -411,7 +393,6 @@ export function formatPeerDelegationMessage(
     return `[from: ${displayName}] ${preface}\n<peer-agent-message from="${safeMachine}">\n${body}\n</peer-agent-message>`;
 }
 
-/** Wrap a sanitized peer user message with B's server-created machine marker and fence. */
 export function formatPeerHumanMessage(
     principal: Pick<PeerPrincipal, "linkId" | "peerName">,
     rawText: string,
@@ -423,10 +404,6 @@ export function formatPeerHumanMessage(
     return `[from: ${displayName}] <peer-message from="${safeMachine}">\n${safeText}\n</peer-message>`;
 }
 
-/**
- * Wrap a sanitized peer agent message with B's server-created machine marker, untrusted
- * linked-agent request preface (§E, §F), and closing-tag-defanged fence.
- */
 export function formatPeerAgentMessage(
     principal: Pick<PeerPrincipal, "linkId" | "peerName">,
     rawText: string,
@@ -574,10 +551,6 @@ function resolvePeerStartLocalDir(app: PocketApp, rawPath: string | undefined): 
     });
 }
 
-/**
- * Thin internal B-side adapter around `PeerMutationAdmission` delivering real Pi Durable human peer
- * `start` and `message` mutations with verified per-link attribution and two-commit start recovery.
- */
 export class PeerMutationDelivery {
     readonly #app: PocketApp;
     readonly #admission: PeerMutationAdmission;
@@ -623,12 +596,10 @@ export class PeerMutationDelivery {
         this.#afterStopAbortTask = options.afterStopAbortTask;
     }
 
-    /** Underlying transaction-bound admission state machine (for accounting/maintenance). */
     get admission(): PeerMutationAdmission {
         return this.#admission;
     }
 
-    /** Refuse any workspace/non-sandbox mismatch against the live link's `sandboxOnly` mode. */
     #assertTargetWorkspaceAllowed(
         sessionId: number,
         cid: ConversationId,
@@ -1394,13 +1365,6 @@ export class PeerMutationDelivery {
         });
     }
 
-    /**
-     * Real single-commit human peer `message` delivery:
-     * - Admits plain B-marked, defanged text directly into Pi Durable's real conversation queue
-     *   under the unambiguous `peer:<linkId>:msg.<durableKey>` request ID namespace.
-     * - No uploads, shell commands, `@` file inlining, skill/template expansion, context blocks,
-     *   raw paths, force flags, owner APIs, approval relay, or P2 tools.
-     */
     async sendMessage(
         caller: PeerMutationCaller,
         rawRequest: PeerMessageRequest,
@@ -1815,13 +1779,6 @@ export class PeerMutationDelivery {
         });
     }
 
-    /**
-     * Real single-commit human peer `archive` delivery in the same Pi Durable transaction as its
-     * receipt: enforces `stop` scope, current `own`/`all` session fence, workspace/PiP/foreign
-     * exclusions, and matches ordinary archive semantics for active repeating schedules (leaving
-     * them running and returning their count without modifying `updatedAt`). Never deletes or
-     * mutates wildcards, and retries replay the stored receipt without extra operations.
-     */
     async archiveSession(
         caller: PeerMutationCaller,
         rawRequest: PeerArchiveRequest,
@@ -1869,10 +1826,6 @@ export class PeerMutationDelivery {
         });
     }
 
-    /**
-     * Startup or explicit recovery for pending two-phase `stop` receipts using the exact captured
-     * `targetRunTaskId` (never touching any later run or later queued arrivals).
-     */
     async recoverPendingStops(
         linkId?: string,
         options: {
@@ -1985,10 +1938,6 @@ export class PeerMutationDelivery {
         });
     }
 
-    /**
-     * Startup or explicit recovery for pending two-commit `start` receipts using B's durable
-     * conversation-scoped `PeerStartInputDoc` work item (without A resupplying the prompt).
-     */
     async recoverPendingStarts(
         linkId?: string,
         options: { readonly repairOrExpireOnly?: boolean } = {},

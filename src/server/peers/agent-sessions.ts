@@ -1,6 +1,6 @@
 /**
  * Canonical A-side durable source-bound worker proxy registry and bounded agent session lifecycle
- * service for M4/P2 Slice 2b (§D, §E, §F, rules 39–45, 47, 48).
+ * service.
  *
  * Security invariants:
  * - Stores durable source-family worker proxies (`peerw:<16-hex>`) and namespaced per-tool
@@ -151,11 +151,9 @@ export interface PeerAgentStartRequest {
     readonly report?: boolean;
     readonly surface: PeerAgentReadSurface;
     readonly signal?: AbortSignal;
-    /** Optional hook invoked ONLY for a genuinely fresh non-replay call. */
     readonly onBeforeFreshCall?: () => void;
     /** Optional transactional guard invoked inside Commit 1 BEFORE dispatching any non-completed start (fresh reservation or pending retry; skipped on completed replays). */
     readonly onBeforeReserveInTx?: (tx: Tx) => Promise<void>;
-    /** Optional transactional callback invoked inside Commit 2 when persisting the owned proxy. */
     readonly onCommitInTx?: (tx: Tx, proxyAddress: string) => Promise<void>;
 }
 
@@ -169,7 +167,6 @@ export interface PeerAgentStartResult {
     readonly worktreeBranch?: string;
     readonly sandboxed?: true;
     readonly replayed: boolean;
-    /** True when durable run-end automatic reporting is armed for this remote worker. */
     readonly answers: boolean;
 }
 
@@ -624,7 +621,6 @@ function formatOwnedWorkerStatus(item: PeerOwnedWorkerListItem): string {
     return "idle";
 }
 
-/** Format one owned remote proxy worker line for `team list` / PiP `sessions`. */
 export function formatOwnedPeerWorkerLine(item: PeerOwnedWorkerListItem): string {
     return [
         item.address,
@@ -638,10 +634,6 @@ export function formatOwnedPeerWorkerLine(item: PeerOwnedWorkerListItem): string
     ].join(" · ");
 }
 
-/**
- * Core A-side durable source-bound remote worker proxy and bounded session lifecycle coordinator
- * shared by Agent Teams (`team`) and PiP (`session_start`/`send`/`stop`/`archive`/`read`).
- */
 function clampReportedSpendUsd(raw: number | undefined): number {
     if (typeof raw !== "number" || !Number.isFinite(raw) || raw <= 0) {
         return 0;
@@ -886,12 +878,10 @@ export class PeerAgentSessionsService {
         this.#maxProxiesPerSource = normalizeOptionalSourceCap(limits.maxProxiesPerSource);
     }
 
-    /** Whether a link currently negotiates worktree creation (`allowWorktree` + `peer.worktree.v1`). */
     canWorktreeLink(linkId: string): boolean {
         return this.#canWorktreeLink(linkId);
     }
 
-    /** Whether a conversation currently holds an unresolved pending call receipt for `(surface, callKey)`. */
     async hasPendingCall(
         sourceConversationId: ConversationId,
         surface: PeerAgentReadSurface,
@@ -907,7 +897,6 @@ export class PeerAgentSessionsService {
         return doc?.items[callToken]?.status === "pending";
     }
 
-    /** Verifies that `to` is an owned remote proxy of `sourceConversationId` (and matches optional `on`). */
     async verifyOwnedProxy(
         sourceConversationId: ConversationId,
         to: string,
@@ -918,7 +907,6 @@ export class PeerAgentSessionsService {
         return this.#requireOwnedProxy(sourceConversationId, to, on);
     }
 
-    /** Whether a link has negotiated `peer.agent.orchestrate.v1` + `peer.events.v1` + `list` scope. */
     #canWorktreeLink(linkId: string): boolean {
         const service = this.#app.peerService();
         const link = service?.getOutgoingLink(linkId);
@@ -1007,7 +995,6 @@ export class PeerAgentSessionsService {
         );
     }
 
-    /** Clear any bounded retry backoff for budget stops on `(sourceConversationId, proxyAddress)`. */
     clearBudgetStopBackoff(sourceConversationId: ConversationId, proxyAddress: string): void {
         const prefix = `${String(sourceConversationId)}:${proxyAddress}:`;
 
@@ -1198,10 +1185,6 @@ export class PeerAgentSessionsService {
         }
     }
 
-    /**
-     * Scan owned remote workers across live source conversations and promptly request
-     * exact-controlled-run Stop for any active remote worker whose lead/team exceeded its budget.
-     */
     async stopOverBudgetWorkers(): Promise<void> {
         const sessions = this.#app.sessionCatalogue();
 
@@ -1233,10 +1216,6 @@ export class PeerAgentSessionsService {
         }
     }
 
-    /**
-     * Ensure an owned remote worker is followed by its single durable follow task with reports
-     * enabled (used by PiP `session_follow` for `peerw:...` handles).
-     */
     async followOwnWorker(
         sourceConversationId: ConversationId,
         request: PeerAgentFollowRequest,
@@ -1360,10 +1339,6 @@ export class PeerAgentSessionsService {
         });
     }
 
-    /**
-     * Durable source-specific ownership verifier proving `sourceConversationId` owns a remote
-     * worker proxy on `(linkId, remoteSessionId)` inside its own `PeerWorkerProxiesDoc`.
-     */
     async verifyOwnWorkerOwnership(target: {
         readonly sourceConversationId: ConversationId;
         readonly linkId: string;
@@ -1498,10 +1473,6 @@ export class PeerAgentSessionsService {
         }
     }
 
-    /**
-     * Start a new remote worker session on an approved paired peer B and persist a durable
-     * source-bound proxy (`peerw:<16-hex>`) + per-tool invocation receipt BEFORE calling B.
-     */
     async start(
         sourceConversationId: ConversationId,
         request: PeerAgentStartRequest,
@@ -1509,7 +1480,7 @@ export class PeerAgentSessionsService {
     ): Promise<PeerAgentStartResult> {
         const validKey = validateCallKey(callKey);
 
-        // 1. Validate source eligibility BEFORE resolving machine names or revealing ceilings.
+        // Validate source eligibility BEFORE resolving machine names or revealing ceilings.
         await assertAgentSourceEligibleBeforeLookup(this.#app, sourceConversationId);
 
         if (request.worktree !== undefined && typeof request.worktree !== "boolean") {
@@ -1549,7 +1520,6 @@ export class PeerAgentSessionsService {
             link,
         );
 
-        // 2. Enforce canonical A-side authority + pinned capabilities (`peer.agent.sessions.v1`, plus `peer.worktree.v1` when requested).
         const preGrant = await this.#authorizeWithPinnedCapabilities(
             sourceConversationId,
             link.linkId,
@@ -1603,7 +1573,6 @@ export class PeerAgentSessionsService {
                 : canonicalPeerDelegationValues(validatedDelegation)),
         ]);
 
-        // 4. Commit 1 on A: atomically check replay / conflict or persist durable pending receipt & opKey.
         const reserved = await this.#app.harness.commit(async (tx) => {
             const callsDoc = await tx.doc(PeerWorkerCallsDoc, sourceConversationId);
             const proxiesDoc = await tx.doc(PeerWorkerProxiesDoc, sourceConversationId);
@@ -1744,7 +1713,6 @@ export class PeerAgentSessionsService {
             });
         }
 
-        // 5. Execute typed signed `role: "agent"` POST /peer/v1/sessions on B with durable operationKey.
         const wireDelegation = reserved.useDelegation ? validatedDelegation : undefined;
         const wireMessage = wireTextForDelegation(
             message,
@@ -1786,7 +1754,6 @@ export class PeerAgentSessionsService {
             ) ||
                 "Remote worker");
 
-        // 6. Commit 2 on A: durably persist owned proxy record + completed receipt BEFORE returning.
         const settledResult: Extract<PeerWorkerCallResult, { op: "start" }> = {
             op: "start",
             address: reserved.proxyAddress,
@@ -1882,7 +1849,7 @@ export class PeerAgentSessionsService {
                     : sourceMeta?.linkedReports !== false);
         }, context);
 
-        // 7. Post-await authority recheck (durable state stays consistent even if authority drifted).
+        // Post-await authority recheck (durable state stays consistent even if authority drifted).
         const postDecision = await evaluateAgentPeerSourceAuthority(this.#app, {
             sourceConversationId,
             linkId: preGrant.linkId,
@@ -1921,7 +1888,6 @@ export class PeerAgentSessionsService {
         });
     }
 
-    /** Send a bounded message to an owned durable remote worker proxy (`peerw:<16-hex>`). */
     async send(
         sourceConversationId: ConversationId,
         request: PeerAgentSendRequest,
@@ -2439,7 +2405,6 @@ export class PeerAgentSessionsService {
         });
     }
 
-    /** Archive or restore an owned remote worker proxy (strictly obeys plan mode / turns / spend). */
     async archive(
         sourceConversationId: ConversationId,
         request: PeerAgentArchiveRequest,

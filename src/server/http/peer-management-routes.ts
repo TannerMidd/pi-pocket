@@ -1,6 +1,6 @@
 /**
  * Minimal owner-only management routes for server B (incoming) and home server A (outbound) under
- * `/api/peers/*` (M3 slices 2b.1 and 2b.2).
+ * `/api/peers/*`.
  *
  * Mounted inside `/api` (`http/api.ts`), inheriting signed-in user auth and `X-Pocket: 1` CSRF
  * enforcement on every non-GET call. Strictly gated to `user.role === "owner"`; responses are
@@ -129,7 +129,6 @@ async function enrichIncomingLinks(
     );
 }
 
-/** Handle `/api/peers/*` for the server owner. */
 export async function peerManagementRoutes(
     route: ApiRequest,
     method: string,
@@ -141,7 +140,6 @@ export async function peerManagementRoutes(
     const [section, id, action, subAction] = parts;
 
     try {
-        // GET /api/peers — state, identity, open offer summaries (no secrets), pending, incoming & outgoing links
         if (section === undefined && method === "GET") {
             const forceRefresh = url.searchParams.get("refresh") === "1";
 
@@ -199,7 +197,6 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // POST /api/peers/enable
         if (section === "enable" && id === undefined && method === "POST") {
             await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
                 ownerScope.assertLiveOwner();
@@ -220,7 +217,6 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // POST /api/peers/disable
         if (section === "disable" && id === undefined && method === "POST") {
             await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
                 ownerScope.assertLiveOwner();
@@ -240,7 +236,6 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // GET /api/peers/audit?limit=
         if (section === "audit" && id === undefined && method === "GET") {
             const rawLimit = url.searchParams.get("limit");
             const limit = rawLimit === null ? undefined : Number(rawLimit);
@@ -252,19 +247,16 @@ export async function peerManagementRoutes(
             return json(response, 200, { records: app.readPeerAudit(limit) });
         }
 
-        // All remaining management routes require Peers to be enabled.
         const service = app.peerService();
 
         if (service === undefined) {
             throw new PeerProtocolError("PEERS_DISABLED", 404, "Peers are disabled.");
         }
 
-        // GET /api/peers/folders — owner-only B configured opt-in canonical folder bindings
         if (section === "folders" && id === undefined && method === "GET") {
             return json(response, 200, { folders: app.config.peerFolderBindings ?? {} });
         }
 
-        // POST /api/peers/folders — owner-only opt-in B canonical folder bindings for future grants
         if (section === "folders" && id === undefined && method === "POST") {
             await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
                 const body = await readJson<Record<string, unknown>>(request);
@@ -289,7 +281,6 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // POST /api/peers/offers — owner-only one-time pairing string (cache-control: no-store)
         if (section === "offers" && id === undefined && method === "POST") {
             await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
                 const body = (await readJson(request)) as {
@@ -448,7 +439,6 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // POST /api/peers/offers/:offerId/revoke
         if (
             section === "offers" &&
             action === "revoke" &&
@@ -461,7 +451,6 @@ export async function peerManagementRoutes(
             return json(response, 200, { ok: true, revoked });
         }
 
-        // POST /api/peers/pending/:linkId/confirm
         if (
             section === "pending" &&
             action === "confirm" &&
@@ -511,7 +500,6 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // POST /api/peers/pending/:linkId/reject
         if (
             section === "pending" &&
             action === "reject" &&
@@ -524,7 +512,6 @@ export async function peerManagementRoutes(
             return json(response, 200, { ok: true, rejected });
         }
 
-        // GET /api/peers/links — explicitly separated incoming (B) vs outgoing (A) links
         if (section === "links" && id === undefined && method === "GET") {
             await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
                 const incoming = await enrichIncomingLinks(
@@ -548,7 +535,6 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // POST /api/peers/links/:linkId/narrow
         if (section === "links" && action === "narrow" && parts.length === 3 && method === "POST") {
             const linkId = requireHex32(id, "link id");
 
@@ -609,7 +595,6 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // POST /api/peers/links/:linkId/limits — receiver-owner-only update for numeric limits
         if (section === "links" && action === "limits" && parts.length === 3 && method === "POST") {
             const linkId = requireHex32(id, "link id");
 
@@ -647,7 +632,6 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // POST /api/peers/links/:linkId/revoke
         if (section === "links" && action === "revoke" && parts.length === 3 && method === "POST") {
             const linkId = requireHex32(id, "link id");
 
@@ -691,7 +675,6 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // GET /api/peers/links/:linkId/reports — B-side owner view of outbound status report config
         if (section === "links" && action === "reports" && parts.length === 3 && method === "GET") {
             const linkId = requireHex32(id, "link id");
             const link = service.getIncomingLink(linkId);
@@ -709,7 +692,6 @@ export async function peerManagementRoutes(
             return json(response, 200, { linkId, send: sender.getSendView(linkId) });
         }
 
-        // POST /api/peers/links/:linkId/reports — B-side owner opt-in/off to send status reports to pinned A
         if (
             section === "links" &&
             action === "reports" &&
@@ -764,21 +746,16 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // ─── Home A outbound management & human relay routes (`/api/peers/outgoing/*`) ──
-
-        // GET /api/peers/outgoing
         if (section === "outgoing" && id === undefined && method === "GET") {
             return json(response, 200, { outgoing: service.listOutgoingLinkViews() });
         }
 
-        // Fixed allow-listed owner-only human relay routes under `/api/peers/outgoing/*` (Slice 3c)
         if (section === "outgoing" && parts.length >= 2) {
             if (await peerRelayRoutes(route, method, parts.slice(1))) {
                 return;
             }
         }
 
-        // POST /api/peers/outgoing/pair — owner-pasted pairing string (never echoed, logged, or persisted)
         if (section === "outgoing" && id === "pair" && parts.length === 2 && method === "POST") {
             await withOwnerRequestScope(route, admittedOwner, async (ownerScope) => {
                 const body = await readJson<Record<string, unknown>>(request);
@@ -823,7 +800,6 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // GET /api/peers/outgoing/:linkId
         if (section === "outgoing" && parts.length === 2 && method === "GET") {
             const linkId = requireHex32(id, "link id");
             const link = service.outgoingLinkView(linkId);
@@ -835,7 +811,6 @@ export async function peerManagementRoutes(
             return json(response, 200, { link });
         }
 
-        // POST /api/peers/outgoing/:linkId/endpoint/review — review downgrade/tunnel consent without mutating
         if (
             section === "outgoing" &&
             action === "endpoint" &&
@@ -888,7 +863,6 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // POST /api/peers/outgoing/:linkId/endpoint — change outgoing endpoint (cancels work, requires fresh probe)
         if (
             section === "outgoing" &&
             action === "endpoint" &&
@@ -945,7 +919,6 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // POST /api/peers/outgoing/:linkId/agents — owner-only per-link agent switch on A
         if (
             section === "outgoing" &&
             action === "agents" &&
@@ -981,7 +954,6 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // GET /api/peers/outgoing/:linkId/reports — A-side owner read of received reports (never dials B)
         if (
             section === "outgoing" &&
             action === "reports" &&
@@ -1007,7 +979,6 @@ export async function peerManagementRoutes(
             });
         }
 
-        // POST /api/peers/outgoing/:linkId/reports — A-side local opt-in/off to receive reports (never dials B)
         if (
             section === "outgoing" &&
             action === "reports" &&
@@ -1081,7 +1052,6 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // POST /api/peers/outgoing/:linkId/probe — signed empty probe to verify reachability & confirmation
         if (
             section === "outgoing" &&
             action === "probe" &&
@@ -1119,7 +1089,6 @@ export async function peerManagementRoutes(
             return;
         }
 
-        // POST /api/peers/outgoing/:linkId/unlink — delete A locally FIRST, then signed best-effort unlink on B
         if (
             section === "outgoing" &&
             action === "unlink" &&

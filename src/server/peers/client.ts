@@ -1,31 +1,17 @@
 /**
- * Allow-listed, owner-operated outbound peer client for home server A (M3 slices 2b.2 and 3c,
- * §C–§E, §G, §H, rules 34–45, 47, 49, 50, and 52).
+ * Allow-listed, owner-operated outbound peer client for home server A.
  *
- * Hardcoded P1 operations only (no free URL/path/header/verb/body relay, no agents):
- * 1. `pair`: parse pairing string (secret stays volatile & zeroed in `finally`), fetch untrusted
- *    `GET /peer/v1/descriptor`, pin B's public key to the pasted fingerprint BEFORE posting any
- *    proof, send `POST /peer/v1/pair`, verify reciprocal HMAC + Ed25519 signature, revalidate
- *    service generation, persist outgoing link (`confirmation: "awaiting_peer_owner"`), and seed
- *    the partitioned capability cache.
- * 2. `probe`: send signed empty `POST /peer/v1/probe` as `"person"`, verify B's signed response
- *    and strict schema, revalidate `(serviceGeneration, linkId, endpointGeneration)`, and record
- *    probe verification + B-owner confirmation. Distinguishes pending B-owner confirmation from
- *    outages, revocations, and unverified responses without auto-deleting pending links.
- * 3. `unlink`: durably delete A's local outgoing link FIRST (cancelling live work & purging
- *    partitioned caches), then make a best-effort signed empty `POST /peer/v1/unlink` call and
- *    verify B's signed reply, returning honest distinct results.
- * 4. Owner-only human P1 relay (`linkStatus`, `listLinkStatuses`, `listSessions`, `listAllSessions`,
- *    `listSessionEntries`, `pollEvents`, `listFolders`, `listModels`, `startSession`, `sendMessage`,
- *    `stopSession`, `archiveSession`):
- *    - Enforces confirmed + probed endpoint before ANY signed content or discovery request.
- *    - Enforces BOTH pinned B-advertised capabilities (including `peer.fence.v1`) AND current link
- *      ceiling grants; caches are partitioned by `(localPeerId, serviceGeneration, linkId, peerId,
- *      endpointGeneration, endpoint)` and never widened by advertisements.
- *    - Validates and redacts every request and reply DTO fail-closed even for a signed malicious B.
- *    - Isolates links, bounds per-link/global concurrency (with separate poller slots), cancels
- *      in-flight waits on unlink/endpoint-change/disable/fault/close/disconnect, applies exponential
- *      backoff on protocol defects, and never blind-retries or duplicates mutations.
+ * Security invariants (no free URL/path/header/verb/body relay):
+ * - Pairing keeps secrets volatile & zeroed in `finally` and pins B's public key to the pasted
+ *   fingerprint BEFORE posting any proof.
+ * - Enforces confirmed + probed endpoint before ANY signed content or discovery request.
+ * - Enforces BOTH pinned B-advertised capabilities (including `peer.fence.v1`) AND current link
+ *   ceiling grants; caches are partitioned by `(localPeerId, serviceGeneration, linkId, peerId,
+ *   endpointGeneration, endpoint)` and never widened by advertisements.
+ * - Validates and redacts every request and reply DTO fail-closed even for a signed malicious B.
+ * - Isolates links, bounds per-link/global concurrency (with separate poller slots), cancels
+ *   in-flight waits on unlink/endpoint-change/disable/fault/close/disconnect, applies exponential
+ *   backoff on protocol defects, and never blind-retries or duplicates mutations.
  */
 import type { HiddenValues } from "../hidden.ts";
 import { hashPeerMutationIntent, validatePositiveSessionId } from "./admission-codec.ts";
@@ -189,7 +175,6 @@ export interface PeerClientOptions {
     readonly probeTimeoutMs?: number;
     readonly listTimeoutMs?: number;
     readonly relayLimits?: PeerRelayLimits;
-    /** Optional non-blocking hook called when an outgoing link's runtime state or pairing changes. */
     readonly onLinkStateChange?: (linkId: string) => void;
 }
 
@@ -956,21 +941,11 @@ export class PeerClient {
         );
     }
 
-    /** Wipe all volatile partitioned caches and runtime peer statuses (called on disable/close). */
     clearCaches(): void {
         this.#abortAllCoalesced();
         this.#partitions.clear();
     }
 
-    /**
-     * Pair home server A with peer server B from an owner-pasted pairing string:
-     * 1. Parse pairing string (secret stays in private memory and is always zeroed).
-     * 2. Fetch untrusted `GET /peer/v1/descriptor` and pin B's public key to the pasted
-     *    fingerprint BEFORE posting any proof.
-     * 3. Send signed + HMAC-authenticated `POST /peer/v1/pair` and verify B's reciprocal reply.
-     * 4. Revalidate service generation, save local outgoing link (`awaiting_peer_owner`), and
-     *    seed the partitioned capability cache.
-     */
     async pair(input: PairWithPeerInput): Promise<OutboundPairResult> {
         const service = this.#requireHealthyService();
         const serviceGeneration = service.generation;
@@ -1002,7 +977,7 @@ export class PeerClient {
         let stage: "peer.descriptor" | "peer.pair" = "peer.descriptor";
 
         try {
-            // Step 1: Fetch untrusted descriptor and pin to pasted fingerprint BEFORE posting proof.
+            // Fetch untrusted descriptor and pin to pasted fingerprint BEFORE posting proof.
             const descRes = await this.#sendBounded(service, {
                 operation: "descriptor",
                 endpoint: parsedPairing.endpoint,
@@ -1039,7 +1014,7 @@ export class PeerClient {
                 );
             }
 
-            // Step 2: Build proof only AFTER fingerprint pin succeeded, then immediately drop pairing copy.
+            // Build proof only AFTER fingerprint pin succeeded, then immediately drop pairing copy.
             stage = "peer.pair";
 
             const { rawBody, exchange } = service.beginOutgoingPairing({
@@ -1102,7 +1077,6 @@ export class PeerClient {
                     );
                 }
 
-                // Seed the strictly partitioned capability cache from the pinned descriptor.
                 const part = this.#getOrCreatePartition(localPeerId, serviceGeneration, saved);
 
                 part.capabilities = {
@@ -1268,7 +1242,6 @@ export class PeerClient {
             } catch (error) {
                 const current = revalidateCurrentLink();
 
-                // Caller cancelled (e.g. browser disconnected) while link remained valid.
                 if (options.signal?.aborted || combined.signal.aborted) {
                     throw error instanceof PeerProtocolError
                         ? error
@@ -1406,7 +1379,6 @@ export class PeerClient {
                 });
             }
 
-            // If B attached a response signature to a non-200 reply, verify it strictly.
             let signedReply = false;
 
             if (hasPeerSignatureHeader(res.headers)) {
@@ -1601,7 +1573,7 @@ export class PeerClient {
     }
 
     /**
-     * Rule 50 A-first unlink:
+     * A-first unlink:
      * 1. Durably delete A's local outgoing link FIRST (cancelling active work & purging caches).
      * 2. Best-effort send signed empty `POST /peer/v1/unlink` to B and verify B's signed reply,
      *    returning an honest distinction between confirmed and unconfirmed remote unlink.
@@ -1805,9 +1777,6 @@ export class PeerClient {
         }
     }
 
-    // ─── Owner-only P1 Human Relay Operations (Slice 3c) ────────────────────
-
-    /** Non-blocking status + safe Open-on-machine snapshot for one outgoing link (zero network I/O). */
     linkStatus(linkId: string): PeerLinkStatusSnapshot {
         const service = this.#requireHealthyService();
         const localPeerId = service.publicIdentity().id;
@@ -1822,7 +1791,6 @@ export class PeerClient {
         return this.#buildStatusSnapshot(service, localPeerId, view);
     }
 
-    /** Non-blocking status + safe Open-on-machine snapshots for all outgoing links (zero network I/O). */
     listLinkStatuses(): readonly PeerLinkStatusSnapshot[] {
         const service = this.#requireHealthyService();
         const localPeerId = service.publicIdentity().id;
@@ -1836,7 +1804,6 @@ export class PeerClient {
         );
     }
 
-    /** Relay `GET /peer/v1/sessions` for one probed outgoing link (3s default timeout, §G). */
     async listSessions(
         linkId: string,
         options: PeerClientCallOptions = {},
@@ -1988,7 +1955,6 @@ export class PeerClient {
         });
     }
 
-    /** Relay `GET /peer/v1/sessions/:id/entries?after=&limit=` with strict DTO validation & redaction. */
     async listSessionEntries(
         linkId: string,
         sessionId: number,
@@ -2051,11 +2017,6 @@ export class PeerClient {
         });
     }
 
-    /**
-     * Relay `GET /peer/v1/events?cursor=&limit=&waitMs=` bounded long-poll.
-     * Uses dedicated poller concurrency slots and cancels immediately on disconnect, unlink,
-     * endpoint change, Peers disable, fault, or app close.
-     */
     async pollEvents(
         linkId: string,
         options: PeerClientCallOptions & {
@@ -2110,8 +2071,8 @@ export class PeerClient {
 
     /**
      * Scoped agent durable long-poll `GET /peer/v1/events?cursor=&limit=&waitMs=` for remote
-     * worker followers (§F, rules 45, 46). Multiplexes and paces all concurrent followers on the
-     * same verified link partition onto at most one shared long-poll and honors 429/Retry-After.
+     * worker followers. Multiplexes and paces all concurrent followers on the same verified link
+     * partition onto at most one shared long-poll and honors 429/Retry-After.
      */
     async pollEventsAsAgent(
         linkId: string,
@@ -2311,10 +2272,6 @@ export class PeerClient {
         });
     }
 
-    /**
-     * Relay `GET /peer/v1/folders` (discovered label-only folders intersected with `link.ceiling.folders`).
-     * Cached strictly per `(localPeerId, serviceGeneration, linkId, peerId, endpointGeneration, endpoint)`.
-     */
     async listFolders(
         linkId: string,
         options: PeerClientCallOptions & { readonly refresh?: boolean } = {},
@@ -2412,10 +2369,6 @@ export class PeerClient {
         });
     }
 
-    /**
-     * Relay `GET /peer/v1/models` (discovered models intersected with `link.ceiling.models`).
-     * Cached strictly per `(localPeerId, serviceGeneration, linkId, peerId, endpointGeneration, endpoint)`.
-     */
     async listModels(
         linkId: string,
         options: PeerClientCallOptions & { readonly refresh?: boolean } = {},
@@ -2495,10 +2448,6 @@ export class PeerClient {
         });
     }
 
-    /**
-     * Relay `GET /peer/v1/spend` (actual B-observed per-link spend and limit usage).
-     * Requires both `peer.fence.v1` + `peer.spend.v1` capabilities and `list` scope.
-     */
     async getLinkSpend(
         linkId: string,
         options: PeerClientCallOptions & { readonly refresh?: boolean } = {},
@@ -2713,7 +2662,6 @@ export class PeerClient {
         });
     }
 
-    /** Relay `POST /peer/v1/sessions/transfer` for an owner-confirmed idle session move. */
     async transferSession(
         linkId: string,
         rawInput: PeerTransferWireRequest | unknown,
@@ -2971,7 +2919,6 @@ export class PeerClient {
         });
     }
 
-    /** Relay `POST /peer/v1/sessions/:id/messages` with explicit caller-supplied `operationKey`. */
     async sendMessage(
         linkId: string,
         sessionId: number,
@@ -3041,7 +2988,6 @@ export class PeerClient {
         });
     }
 
-    /** Relay `POST /peer/v1/sessions/:id/stop` with explicit caller-supplied `operationKey`. */
     async stopSession(
         linkId: string,
         sessionId: number,
@@ -3099,7 +3045,6 @@ export class PeerClient {
         });
     }
 
-    /** Relay `POST /peer/v1/sessions/:id/archive` with explicit caller-supplied `operationKey`. */
     async archiveSession(
         linkId: string,
         sessionId: number,
@@ -3161,7 +3106,7 @@ export class PeerClient {
     }
 
     /**
-     * Relay human-owner-only `GET /peer/v1/approvals?sessionId=` (rule 48).
+     * Relay human-owner-only `GET /peer/v1/approvals?sessionId=`.
      * Never exposed to agents; requires BOTH `peer.approve.v1` capability AND `approve` scope.
      */
     async listApprovals(
@@ -3226,7 +3171,7 @@ export class PeerClient {
     }
 
     /**
-     * Relay human-owner-only `POST /peer/v1/approvals/:challenge` (rule 48).
+     * Relay human-owner-only `POST /peer/v1/approvals/:challenge`.
      * Single explicit attempt (no auto-retry, no auto-allow, no browser credentials forwarded).
      */
     async decideApproval(
@@ -3299,12 +3244,6 @@ export class PeerClient {
         });
     }
 
-    // ─── Scoped P2 Agent Read Operations (Slice 2a, read-only) ──────────────
-
-    /**
-     * Fetch and pin remote capabilities for a confirmed, probed outgoing link without sending
-     * any session data. Enforces backoff, generation pinning, and fingerprint verification.
-     */
     async ensurePinnedCapabilities(
         linkId: string,
         options: PeerClientCallOptions = {},
@@ -3429,12 +3368,6 @@ export class PeerClient {
         }
     }
 
-    /**
-     * Scoped read-only agent `GET /peer/v1/sessions`: signs with `role: "agent"`, requires both
-     * B-owner `ceiling.allowAgents === true` and A-owner `agentsEnabled === true`, confirmed +
-     * probed endpoint, and pinned `peer.fence.v1` + `peer.read.v1` + `peer.agent.read.v1`.
-     * Coalesces concurrent in-flight refreshes per verified link partition and honors 429 cooldowns.
-     */
     async listSessionsAsAgent(
         linkId: string,
         options: PeerClientCallOptions & { readonly maxAgeMs?: number } = {},
@@ -3603,11 +3536,6 @@ export class PeerClient {
         return response;
     }
 
-    /**
-     * Scoped read-only agent `GET /peer/v1/sessions/:id/entries?after=&limit=`: signs with
-     * `role: "agent"`, requires pinned `peer.fence.v1` + `peer.read.v1` + `peer.agent.read.v1`,
-     * and validates/redacts every entry fail-closed on A.
-     */
     async listSessionEntriesAsAgent(
         linkId: string,
         sessionId: number,
@@ -3695,14 +3623,6 @@ export class PeerClient {
         });
     }
 
-    // ─── Scoped P2 Agent Session Mutations (Slice 2b, own-origin fenced) ────
-
-    /**
-     * Scoped agent `POST /peer/v1/sessions` with caller-supplied durable `operationKey`:
-     * signs with `role: "agent"`, requires `allowAgents === true`, `agentsEnabled === true`,
-     * pinned `peer.fence.v1` + `peer.sessions.v1` + `peer.agent.sessions.v1`, and enforces
-     * `worktree: false` plus folder/model ceiling bounds.
-     */
     async startSessionAsAgent(
         linkId: string,
         rawInput: unknown,
@@ -3861,11 +3781,6 @@ export class PeerClient {
         });
     }
 
-    /**
-     * Scoped agent `POST /peer/v1/sessions/:id/messages` with caller-supplied durable `operationKey`:
-     * signs with `role: "agent"`, requires pinned `peer.agent.sessions.v1`, and B independently
-     * enforces own-origin fencing even on Drive links.
-     */
     async sendMessageAsAgent(
         linkId: string,
         sessionId: number,
@@ -3959,9 +3874,6 @@ export class PeerClient {
         });
     }
 
-    /**
-     * Scoped agent `POST /peer/v1/sessions/:id/stop` with caller-supplied durable `operationKey`.
-     */
     async stopSessionAsAgent(
         linkId: string,
         sessionId: number,
@@ -4045,9 +3957,6 @@ export class PeerClient {
         });
     }
 
-    /**
-     * Scoped agent `POST /peer/v1/sessions/:id/archive` with caller-supplied durable `operationKey`.
-     */
     async archiveSessionAsAgent(
         linkId: string,
         sessionId: number,
@@ -4125,8 +4034,6 @@ export class PeerClient {
             operationKey: validated.operationKey,
         });
     }
-
-    // ─── Internal Signed Relay Core ─────────────────────────────────────────
 
     async #executeSignedRelay(input: {
         readonly linkId: string;
@@ -5615,7 +5522,6 @@ export class PeerClient {
             });
         }
 
-        // No active shared long-poll yet: batch into `mux.pending` during the short coalesce/pacing window.
         const part = this.#getOrCreatePartition(
             input.localPeerId,
             input.serviceGeneration,
