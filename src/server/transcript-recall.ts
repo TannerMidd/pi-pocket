@@ -212,7 +212,6 @@ type NormalizedEntry = {
     readonly clipReason?: string;
     readonly containedFencedExternalData: boolean;
     readonly providerAtTime?: string;
-    readonly providerWithheld: boolean;
 };
 
 type HeadMarkerScanResult = {
@@ -894,6 +893,47 @@ function formatSearchHitLine(hit: TranscriptSearchHit): string {
     return `${meta.join(" | ")}\n  ${hit.snippet}`;
 }
 
+/** An optional numeric argument, truncated and clamped to `[min, max]`. */
+function clampedArg(
+    value: unknown,
+    name: string,
+    fallback: number,
+    min: number,
+    max: number,
+): number {
+    if (value === undefined) {
+        return fallback;
+    }
+
+    if (typeof value !== "number" || !Number.isFinite(value)) {
+        throw new Error(`${name} must be a finite number.`);
+    }
+
+    return Math.max(min, Math.min(max, Math.trunc(value)));
+}
+
+/** An optional entry ID argument, at least `min`. */
+function entryIdArg(value: number | undefined, name: string, min: 0 | 1): number | undefined {
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < min)) {
+        throw new Error(`${name} must be a ${min === 0 ? "non-negative" : "positive"} integer.`);
+    }
+
+    return value;
+}
+
+function isWithheld(
+    entry: NormalizedEntry,
+    currentProvider: string | undefined,
+    crossProvider: boolean,
+): boolean {
+    return (
+        !crossProvider &&
+        currentProvider !== undefined &&
+        entry.providerAtTime !== undefined &&
+        entry.providerAtTime !== currentProvider
+    );
+}
+
 export class TranscriptRecall {
     readonly #app: PocketApp;
     readonly #budgets = new Map<string, TurnBudget>();
@@ -1290,6 +1330,31 @@ export class TranscriptRecall {
             : pruneRecallIndexAt(base, Number(parent.at), Number(id));
     }
 
+    /** The replacing or omitting edit of `entry`, if any, and its messages after that edit. */
+    async #effective(
+        id: ConversationId,
+        entry: EntryRecord,
+        editMap: ReadonlyMap<number, RecallEditRef>,
+        editEntryCache: Map<number, EntryRecord | null>,
+        callContext: typeof background,
+    ): Promise<{ edit: ContextEdit | undefined; messages: readonly Message[] }> {
+        const ref = editMap.get(Number(entry.id));
+        const edit =
+            ref === undefined
+                ? undefined
+                : await this.#lookupReplacementEdit(id, ref, editEntryCache, callContext);
+
+        return {
+            edit,
+            messages:
+                edit?.action === "omit"
+                    ? []
+                    : edit?.action === "replace"
+                      ? edit.messages
+                      : (entry.model ?? []),
+        };
+    }
+
     /**
      * Make the control metadata of `id` cover `(reset, snapshotTail]`. A tracked session returns at once. Otherwise
      * one call indexes at most `RECALL_INDEX_STEP_ENTRIES` / `RECALL_INDEX_STEP_CHARS` and stores its progress, so
@@ -1581,8 +1646,6 @@ export class TranscriptRecall {
         entry: EntryRecord,
         edit: ContextEdit | undefined,
         entryProvider: string | undefined,
-        currentProvider: string | undefined,
-        crossProvider: boolean,
         redact: boolean,
     ): NormalizedEntry | undefined {
         if (edit?.action === "omit") {
@@ -1693,11 +1756,6 @@ export class TranscriptRecall {
         const safeAuthor = authorAtTime === undefined ? undefined : redactText(authorAtTime);
         const safeTool = toolName === undefined ? undefined : redactText(toolName);
         const { clipped, reason: clipReason } = detectClippedSource(entry, text);
-        const providerWithheld =
-            !crossProvider &&
-            currentProvider !== undefined &&
-            entryProvider !== undefined &&
-            entryProvider !== currentProvider;
 
         return {
             entryId: Number(entry.id),
@@ -1710,7 +1768,6 @@ export class TranscriptRecall {
             ...(clipReason === undefined ? {} : { clipReason }),
             containedFencedExternalData: FENCED_EXTERNAL_DATA_RE.test(text),
             ...(entryProvider === undefined ? {} : { providerAtTime: entryProvider }),
-            providerWithheld,
         };
     }
 
@@ -1889,45 +1946,16 @@ export class TranscriptRecall {
             throw new Error('role must be "all", "user", "assistant", or "toolResult".');
         }
 
-        let beforeEntryId: number | undefined;
-
-        if (request.beforeEntryId !== undefined) {
-            if (!Number.isSafeInteger(request.beforeEntryId) || request.beforeEntryId < 1) {
-                throw new Error("beforeEntryId must be a positive integer.");
-            }
-
-            beforeEntryId = request.beforeEntryId;
-        }
-
-        let afterEntryId: number | undefined;
-
-        if (request.afterEntryId !== undefined) {
-            if (!Number.isSafeInteger(request.afterEntryId) || request.afterEntryId < 0) {
-                throw new Error("afterEntryId must be a non-negative integer.");
-            }
-
-            afterEntryId = request.afterEntryId;
-        }
-
-        let requestedSnapshot: number | undefined;
-
-        if (request.snapshotEntryId !== undefined) {
-            if (!Number.isSafeInteger(request.snapshotEntryId) || request.snapshotEntryId < 1) {
-                throw new Error("snapshotEntryId must be a positive integer.");
-            }
-
-            requestedSnapshot = request.snapshotEntryId;
-        }
-
-        let limit = RECALL_DEFAULT_SEARCH_LIMIT;
-
-        if (request.limit !== undefined) {
-            if (typeof request.limit !== "number" || !Number.isFinite(request.limit)) {
-                throw new Error("limit must be a finite number.");
-            }
-
-            limit = Math.max(1, Math.min(RECALL_MAX_SEARCH_LIMIT, Math.trunc(request.limit)));
-        }
+        const beforeEntryId = entryIdArg(request.beforeEntryId, "beforeEntryId", 1);
+        const afterEntryId = entryIdArg(request.afterEntryId, "afterEntryId", 0);
+        const requestedSnapshot = entryIdArg(request.snapshotEntryId, "snapshotEntryId", 1);
+        const limit = clampedArg(
+            request.limit,
+            "limit",
+            RECALL_DEFAULT_SEARCH_LIMIT,
+            1,
+            RECALL_MAX_SEARCH_LIMIT,
+        );
 
         const needle = query.toLowerCase();
         const keywords =
@@ -2035,22 +2063,13 @@ export class TranscriptRecall {
                         break;
                     }
 
-                    const editRef = editMap.get(entryId);
-                    const edit =
-                        editRef === undefined
-                            ? undefined
-                            : await this.#lookupReplacementEdit(
-                                  id,
-                                  editRef,
-                                  editEntryCache,
-                                  callContext,
-                              );
-                    const effectiveMessages =
-                        edit?.action === "omit"
-                            ? []
-                            : edit?.action === "replace"
-                              ? edit.messages
-                              : (entry.model ?? []);
+                    const { edit, messages: effectiveMessages } = await this.#effective(
+                        id,
+                        entry,
+                        editMap,
+                        editEntryCache,
+                        callContext,
+                    );
                     const entryChars = rawEntryChars(effectiveMessages);
 
                     if (
@@ -2071,29 +2090,20 @@ export class TranscriptRecall {
                         id,
                         entry,
                         edit,
-                        undefined,
-                        initialProvider,
-                        true,
+                        resolveEntryProvider(
+                            entry,
+                            effectiveMessages,
+                            indexResult.state.providers,
+                            editMap,
+                            controlTail,
+                            initialProvider,
+                        ),
                         true,
                     );
 
-                    if (normalized === undefined) {
-                        continue;
+                    if (normalized !== undefined) {
+                        scannedCandidates.push(normalized);
                     }
-
-                    const entryProvider = resolveEntryProvider(
-                        entry,
-                        effectiveMessages,
-                        indexResult.state.providers,
-                        editMap,
-                        controlTail,
-                        initialProvider,
-                    );
-
-                    scannedCandidates.push({
-                        ...normalized,
-                        ...(entryProvider === undefined ? {} : { providerAtTime: entryProvider }),
-                    });
                 }
 
                 cursor = stop ? undefined : page.next;
@@ -2142,14 +2152,7 @@ export class TranscriptRecall {
         const selected: TranscriptSearchHit[] = [];
 
         for (const normalized of scannedCandidates) {
-            const entryProvider = normalized.providerAtTime;
-            const providerWithheld =
-                !crossProvider &&
-                currentProvider !== undefined &&
-                entryProvider !== undefined &&
-                entryProvider !== currentProvider;
-
-            if (providerWithheld) {
+            if (isWithheld(normalized, currentProvider, crossProvider)) {
                 sawProviderWithheld = true;
                 continue;
             }
@@ -2322,25 +2325,8 @@ export class TranscriptRecall {
 
         const targetEntryId = request.entryId;
 
-        let before = 1;
-
-        if (request.before !== undefined) {
-            if (typeof request.before !== "number" || !Number.isFinite(request.before)) {
-                throw new Error("before must be a finite number.");
-            }
-
-            before = Math.max(0, Math.min(RECALL_MAX_WINDOW, Math.trunc(request.before)));
-        }
-
-        let after = 1;
-
-        if (request.after !== undefined) {
-            if (typeof request.after !== "number" || !Number.isFinite(request.after)) {
-                throw new Error("after must be a finite number.");
-            }
-
-            after = Math.max(0, Math.min(RECALL_MAX_WINDOW, Math.trunc(request.after)));
-        }
+        const before = clampedArg(request.before, "before", 1, 0, RECALL_MAX_WINDOW);
+        const after = clampedArg(request.after, "after", 1, 0, RECALL_MAX_WINDOW);
 
         let offset = 0;
 
@@ -2356,17 +2342,21 @@ export class TranscriptRecall {
             offset = Math.trunc(request.offset);
         }
 
-        let maxChars = RECALL_DEFAULT_READ_CHARS;
-
-        if (request.maxChars !== undefined) {
-            if (typeof request.maxChars !== "number" || !Number.isFinite(request.maxChars)) {
-                throw new Error("maxChars must be a finite number.");
-            }
-
-            maxChars = Math.max(200, Math.min(RECALL_MAX_READ_CHARS, Math.trunc(request.maxChars)));
-        }
+        const maxChars = clampedArg(
+            request.maxChars,
+            "maxChars",
+            RECALL_DEFAULT_READ_CHARS,
+            200,
+            RECALL_MAX_READ_CHARS,
+        );
 
         const budget = this.#reserveCall(id, meta?.turnKey);
+
+        const notFound = (): never => {
+            this.#assertAuthorized(id, signal);
+
+            throw new Error("Entry not found.");
+        };
 
         this.#app.secrets.sync();
 
@@ -2375,30 +2365,21 @@ export class TranscriptRecall {
         const snapshotTail = await this.#captureSnapshotTail(conversation, undefined, callContext);
 
         if (snapshotTail === 0 || targetEntryId > snapshotTail) {
-            this.#assertAuthorized(id, signal);
-
-            throw new Error("Entry not found.");
+            notFound();
         }
 
-        // O(epochs) head-marker lookup proves `pi.reset` boundary without reading entry bodies/blobs.
         const headInfo = await this.#scanHeadMarkers(id, snapshotTail, callContext);
 
         if (headInfo.complete && targetEntryId <= headInfo.latestResetId) {
-            this.#assertAuthorized(id, signal);
-
-            throw new Error("Entry not found.");
+            notFound();
         }
 
-        // O(fork depth) direct lookup checks existence & fork lineage before any control catch-up.
         const targetEntry = await this.#lookupVisibleEntry(id, targetEntryId, callContext);
 
         if (targetEntry === undefined || !isCitableEntry(targetEntry)) {
-            this.#assertAuthorized(id, signal);
-
-            throw new Error("Entry not found.");
+            notFound();
         }
 
-        // Prove complete post-reset edit & provider boundaries through `snapshotTail`.
         const indexResult = await this.#ensureControlIndex(
             id,
             conversation,
@@ -2416,79 +2397,70 @@ export class TranscriptRecall {
         }
 
         if (targetEntryId <= indexResult.effectiveResetId) {
-            this.#assertAuthorized(id, signal);
-
-            throw new Error("Entry not found.");
+            notFound();
         }
 
         const editMap = effectiveEditMapAt(indexResult.state.edits, snapshotTail);
         const editEntryCache = new Map<number, EntryRecord | null>();
-        const targetEditRef = editMap.get(targetEntryId);
-
-        if (targetEditRef?.action === "omit") {
-            this.#assertAuthorized(id, signal);
-
-            throw new Error("Entry not found.");
-        }
-
-        const targetEdit =
-            targetEditRef === undefined
-                ? undefined
-                : await this.#lookupReplacementEdit(id, targetEditRef, editEntryCache, callContext);
-        const targetEffectiveMessages =
-            targetEdit?.action === "replace" ? targetEdit.messages : (targetEntry.model ?? []);
         const currentProvider = (await this.#app.agentState(id))?.model?.provider;
 
         this.#app.secrets.sync();
         this.#assertAuthorized(id, signal);
         const crossProvider = this.crossProviderEnabled();
 
-        const targetProvider = resolveEntryProvider(
-            targetEntry,
-            targetEffectiveMessages,
-            indexResult.state.providers,
-            editMap,
-            snapshotTail,
-            currentProvider,
-        );
+        const normalize = async (entry: EntryRecord): Promise<NormalizedEntry | undefined> => {
+            const { edit, messages } = await this.#effective(
+                id,
+                entry,
+                editMap,
+                editEntryCache,
+                callContext,
+            );
+            const provider = resolveEntryProvider(
+                entry,
+                messages,
+                indexResult.state.providers,
+                editMap,
+                snapshotTail,
+                currentProvider,
+            );
 
-        const resolvedTarget = this.#normalizeEntry(
-            id,
-            targetEntry,
-            targetEdit,
-            targetProvider,
-            currentProvider,
-            crossProvider,
-            true,
-        );
+            return this.#normalizeEntry(id, entry, edit, provider, true);
+        };
 
-        if (resolvedTarget === undefined) {
-            this.#assertAuthorized(id, signal);
+        const resolvedTarget = (await normalize(targetEntry!)) ?? notFound();
 
-            throw new Error("Entry not found.");
-        }
-
-        if (resolvedTarget.providerWithheld) {
-            this.#assertAuthorized(id, signal);
+        const withheldResult = (): TranscriptReadResult => {
             budget.chars += PROVIDER_WITHHELD_MESSAGE.length;
 
             return {
                 text: PROVIDER_WITHHELD_MESSAGE,
-                details: {
-                    kind: "transcript_read",
-                    targetEntryId,
-                    entries: [],
-                },
+                details: { kind: "transcript_read", targetEntryId, entries: [] },
             };
+        };
+
+        if (isWithheld(resolvedTarget, currentProvider, crossProvider)) {
+            this.#assertAuthorized(id, signal);
+
+            return withheldResult();
         }
 
-        // Seek visible nearby `before` and `after` entries directly around `targetEntryId` (O(window)).
-        const beforeBuffer: NormalizedEntry[] = [];
-        const afterBuffer: NormalizedEntry[] = [];
-
-        if (offset === 0 && before > 0 && targetEntryId > indexResult.effectiveResetId + 1) {
+        // Visible neighbors next to the target, at most `MAX_NEIGHBOR_SEEK_ENTRIES` away.
+        const seek = async (
+            count: number,
+            order: "ascending" | "descending",
+        ): Promise<NormalizedEntry[]> => {
+            const found: NormalizedEntry[] = [];
+            const [minId, maxId] =
+                order === "descending"
+                    ? [indexResult.effectiveResetId + 1, targetEntryId - 1]
+                    : [targetEntryId + 1, snapshotTail];
             let cursor: Cursor | undefined;
             let checked = 0;
+
+            if (offset !== 0 || count === 0 || minId > maxId) {
+                return found;
+            }
 
             do {
                 signal?.throwIfAborted();
@@ -2496,11 +2468,11 @@ export class TranscriptRecall {
 
                 const page = await conversation.entries(
                     {
-                        minEntryId: (indexResult.effectiveResetId + 1) as unknown as EntryId,
-                        maxEntryId: (targetEntryId - 1) as unknown as EntryId,
-                        order: "descending",
+                        minEntryId: minId as unknown as EntryId,
+                        maxEntryId: maxId as unknown as EntryId,
+                        order,
                     },
-                    Math.max(16, before * 4),
+                    Math.max(16, count * 4),
                     cursor,
                     callContext,
                 );
@@ -2510,141 +2482,31 @@ export class TranscriptRecall {
                     this.#stats.entriesScanned++;
 
                     if (entry.kind === "pi.reset" || checked > MAX_NEIGHBOR_SEEK_ENTRIES) {
-                        cursor = undefined;
-                        break;
+                        return found;
                     }
 
-                    const entryId = Number(entry.id);
-                    const editRef = editMap.get(entryId);
+                    const normalized = await normalize(entry);
 
-                    if (editRef?.action === "omit") {
-                        continue;
-                    }
+                    if (
+                        normalized !== undefined &&
+                        !isWithheld(normalized, currentProvider, crossProvider)
+                    ) {
+                        found.push(normalized);
 
-                    const edit =
-                        editRef === undefined
-                            ? undefined
-                            : await this.#lookupReplacementEdit(
-                                  id,
-                                  editRef,
-                                  editEntryCache,
-                                  callContext,
-                              );
-                    const effectiveMessages =
-                        edit?.action === "replace" ? edit.messages : (entry.model ?? []);
-                    const prov = resolveEntryProvider(
-                        entry,
-                        effectiveMessages,
-                        indexResult.state.providers,
-                        editMap,
-                        snapshotTail,
-                        currentProvider,
-                    );
-                    const normalized = this.#normalizeEntry(
-                        id,
-                        entry,
-                        edit,
-                        prov,
-                        currentProvider,
-                        crossProvider,
-                        true,
-                    );
-
-                    if (normalized !== undefined && !normalized.providerWithheld) {
-                        beforeBuffer.push(normalized);
-
-                        if (beforeBuffer.length >= before) {
-                            break;
+                        if (found.length >= count) {
+                            return found;
                         }
                     }
                 }
 
-                cursor =
-                    beforeBuffer.length >= before || checked >= MAX_NEIGHBOR_SEEK_ENTRIES
-                        ? undefined
-                        : page.next;
+                cursor = page.next;
             } while (cursor !== undefined);
-        }
 
-        if (offset === 0 && after > 0 && targetEntryId < snapshotTail) {
-            let cursor: Cursor | undefined;
-            let checked = 0;
+            return found;
+        };
 
-            do {
-                signal?.throwIfAborted();
-                this.#stats.entryPageScans++;
-
-                const page = await conversation.entries(
-                    {
-                        minEntryId: (targetEntryId + 1) as unknown as EntryId,
-                        maxEntryId: snapshotTail as unknown as EntryId,
-                        order: "ascending",
-                    },
-                    Math.max(16, after * 4),
-                    cursor,
-                    callContext,
-                );
-
-                for (const entry of page.items) {
-                    checked++;
-                    this.#stats.entriesScanned++;
-
-                    if (entry.kind === "pi.reset" || checked > MAX_NEIGHBOR_SEEK_ENTRIES) {
-                        cursor = undefined;
-                        break;
-                    }
-
-                    const entryId = Number(entry.id);
-                    const editRef = editMap.get(entryId);
-
-                    if (editRef?.action === "omit") {
-                        continue;
-                    }
-
-                    const edit =
-                        editRef === undefined
-                            ? undefined
-                            : await this.#lookupReplacementEdit(
-                                  id,
-                                  editRef,
-                                  editEntryCache,
-                                  callContext,
-                              );
-                    const effectiveMessages =
-                        edit?.action === "replace" ? edit.messages : (entry.model ?? []);
-                    const prov = resolveEntryProvider(
-                        entry,
-                        effectiveMessages,
-                        indexResult.state.providers,
-                        editMap,
-                        snapshotTail,
-                        currentProvider,
-                    );
-                    const normalized = this.#normalizeEntry(
-                        id,
-                        entry,
-                        edit,
-                        prov,
-                        currentProvider,
-                        crossProvider,
-                        true,
-                    );
-
-                    if (normalized !== undefined && !normalized.providerWithheld) {
-                        afterBuffer.push(normalized);
-
-                        if (afterBuffer.length >= after) {
-                            break;
-                        }
-                    }
-                }
-
-                cursor =
-                    afterBuffer.length >= after || checked >= MAX_NEIGHBOR_SEEK_ENTRIES
-                        ? undefined
-                        : page.next;
-            } while (cursor !== undefined);
-        }
+        const beforeBuffer = await seek(before, "descending");
+        const afterBuffer = await seek(after, "ascending");
 
         // Re-check current controls synchronously right before formatting/returning.
         const postProvider = (await this.#app.agentState(id))?.model?.provider;
@@ -2652,24 +2514,11 @@ export class TranscriptRecall {
         this.#app.secrets.sync();
         this.#assertAuthorized(id, signal);
         const postCrossProvider = this.crossProviderEnabled();
-
         const isWithheldNow = (entry: NormalizedEntry): boolean =>
-            !postCrossProvider &&
-            postProvider !== undefined &&
-            entry.providerAtTime !== undefined &&
-            entry.providerAtTime !== postProvider;
+            isWithheld(entry, postProvider, postCrossProvider);
 
         if (isWithheldNow(resolvedTarget)) {
-            budget.chars += PROVIDER_WITHHELD_MESSAGE.length;
-
-            return {
-                text: PROVIDER_WITHHELD_MESSAGE,
-                details: {
-                    kind: "transcript_read",
-                    targetEntryId,
-                    entries: [],
-                },
-            };
+            return withheldResult();
         }
 
         const freshRedactEntry = (entry: NormalizedEntry): NormalizedEntry => ({
@@ -2954,7 +2803,7 @@ export class TranscriptRecall {
                     editMap.get(epoch.compactionId)?.action !== "omit",
             )
             .reverse();
-        const effectiveResetId = indexResult.effectiveResetId;
+        const { effectiveResetId } = indexResult;
 
         for (const candidateId of wanted) {
             signal?.throwIfAborted();
@@ -2963,31 +2812,22 @@ export class TranscriptRecall {
                 continue;
             }
 
-            const editRef = editMap.get(candidateId);
-
-            if (editRef?.action === "omit") {
+            if (editMap.get(candidateId)?.action === "omit") {
                 continue;
             }
 
             const entry = await this.#lookupVisibleEntry(id, candidateId, callContext);
-
-            if (entry === undefined) {
-                continue;
-            }
-
-            const edit =
-                editRef === undefined
+            const normalized =
+                entry === undefined
                     ? undefined
-                    : await this.#lookupReplacementEdit(id, editRef, editEntryCache, callContext);
-            const normalized = this.#normalizeEntry(
-                id,
-                entry,
-                edit,
-                undefined,
-                undefined,
-                true,
-                false,
-            );
+                    : this.#normalizeEntry(
+                          id,
+                          entry,
+                          (await this.#effective(id, entry, editMap, editEntryCache, callContext))
+                              .edit,
+                          undefined,
+                          false,
+                      );
 
             if (normalized === undefined) {
                 continue;
