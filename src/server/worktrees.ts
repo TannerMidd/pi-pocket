@@ -231,11 +231,12 @@ const LOCK_RACE = /\b(?:index|packed-refs|config)\.lock\b|Unable to create .*\.l
 /**
  * Concurrent `git worktree add` sibling-registration race: sibling B has created
  * `.git/worktrees/<B>/commondir` (`O_CREAT|O_TRUNC`) before writing `../..\n` when sibling A's
- * pre-add `get_worktrees()` reads 0 bytes with `errno == 0` in `setup.c:get_common_dir_noenv()`.
+ * `add_worktree()` -> `get_worktrees()` reads 0 bytes with `errno == 0` in
+ * `setup.c:get_common_dir_noenv()`.
  * Matches ONLY `errno == 0` (`LC_ALL=C` messages) — never real filesystem errors like EACCES/ENOENT.
  */
 const WORKTREE_COMMONDIR_EMPTY_READ_RACE =
-    /^fatal: failed to read (.+?)[/\\]worktrees[/\\]([^/\\\r\n:'"]+)[/\\]commondir: (?:Undefined error: 0|Success|No error|No error information)$/m;
+    /^fatal: failed to read (.+?)[/\\]worktrees[/\\]([^/\\\r\n:'"]+)[/\\]commondir: (?:Undefined error: 0|Success|No error|No error information)\r?$/m;
 
 function parseSiblingCommondirRace(
     error: unknown,
@@ -267,18 +268,143 @@ function parseSiblingCommondirRace(
     return sibling;
 }
 
-function isWorktreeAddUnstarted(gitDir: string, worktree: Worktree, ownName: string): boolean {
+type LooseBranchRefState =
+    | { readonly kind: "missing" }
+    | { readonly kind: "loose"; readonly oid: string }
+    | { readonly kind: "invalid" };
+
+type WorktreeAddRetryMode = "create-branch" | "existing-branch";
+
+function inspectLooseBranchRefSync(gitDir: string, branch: string): LooseBranchRefState {
+    const parts = branch.split("/");
+
+    if (
+        parts.length === 0 ||
+        parts.some(
+            (part) =>
+                part === "" ||
+                part === "." ||
+                part === ".." ||
+                part.includes("\\") ||
+                /[\x00-\x1f\x7f]/.test(part),
+        )
+    ) {
+        return { kind: "invalid" };
+    }
+
     try {
-        return (
-            lstatSync(worktree.path, { throwIfNoEntry: false }) === undefined &&
-            lstatSync(join(gitDir, "worktrees", ownName), { throwIfNoEntry: false }) ===
-                undefined &&
-            lstatSync(join(gitDir, "refs", "heads", ...worktree.branch.split("/")), {
-                throwIfNoEntry: false,
-            }) === undefined
-        );
+        const looseRef = join(gitDir, "refs", "heads", ...parts);
+        const stat = lstatSync(looseRef, { throwIfNoEntry: false });
+
+        if (stat === undefined) {
+            return { kind: "missing" };
+        }
+
+        if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 256) {
+            return { kind: "invalid" };
+        }
+
+        const realRef = realStrict(looseRef);
+
+        if (realRef === undefined || !withinDir(gitDir, realRef)) {
+            return { kind: "invalid" };
+        }
+
+        const oid = readFileSync(looseRef, "utf8").trim();
+
+        return SHA_RE.test(oid) ? { kind: "loose", oid } : { kind: "invalid" };
     } catch {
+        return { kind: "invalid" };
+    }
+}
+
+function branchExistsInPackedRefsSync(gitDir: string, branch: string): boolean {
+    try {
+        const packedPath = join(gitDir, "packed-refs");
+        const packedStat = lstatSync(packedPath, { throwIfNoEntry: false });
+
+        if (packedStat === undefined) {
+            return false;
+        }
+
+        if (
+            packedStat.isSymbolicLink() ||
+            !packedStat.isFile() ||
+            packedStat.size > MAX_PACKED_REFS_BYTES
+        ) {
+            return true;
+        }
+
+        const targetRef = `refs/heads/${branch}`;
+        const packed = readFileSync(packedPath, "utf8");
+
+        for (const rawLine of packed.split(/\r?\n/)) {
+            const line = rawLine.trim();
+
+            if (line === "" || line.startsWith("#") || line.startsWith("^")) {
+                continue;
+            }
+
+            const space = line.indexOf(" ");
+
+            if (space <= 0) {
+                continue;
+            }
+
+            if (line.slice(space + 1).trim() === targetRef) {
+                return true;
+            }
+        }
+
         return false;
+    } catch {
+        return true;
+    }
+}
+
+/**
+ * Verify that a failed `git worktree add -b` left neither `worktree.path` nor
+ * `.git/worktrees/<ownName>`. Because Git spawns `git branch <branch> <baseCommit>` before
+ * `add_worktree()` calls `get_worktrees()`, a sibling `commondir` empty-read race leaves
+ * `refs/heads/<branch>` pointing at `baseCommit`. Allows reusing that branch ONLY when
+ * `allowCreatedBranch` is true, the branch did not exist before this attempt, and it resolves as
+ * a confined loose ref pointing to `baseCommit`; fails closed on any partial worktree or
+ * unexpected ref state.
+ */
+function classifyWorktreeAddRetryState(
+    gitDir: string,
+    worktree: Worktree,
+    ownName: string,
+    baseCommit: string,
+    branchExistedBeforeAdd: boolean,
+    allowCreatedBranch: boolean,
+): WorktreeAddRetryMode | undefined {
+    try {
+        if (
+            lstatSync(worktree.path, { throwIfNoEntry: false }) !== undefined ||
+            lstatSync(join(gitDir, "worktrees", ownName), { throwIfNoEntry: false }) !== undefined
+        ) {
+            return undefined;
+        }
+
+        const branchState = inspectLooseBranchRefSync(gitDir, worktree.branch);
+
+        if (branchState.kind === "missing") {
+            return "create-branch";
+        }
+
+        if (
+            allowCreatedBranch &&
+            !branchExistedBeforeAdd &&
+            branchState.kind === "loose" &&
+            branchState.oid.toLowerCase() === baseCommit.toLowerCase()
+        ) {
+            return "existing-branch";
+        }
+
+        return undefined;
+    } catch {
+        return undefined;
     }
 }
 
@@ -1702,11 +1828,20 @@ export async function createWorktree(
         worktree.path,
         baseCommit,
     ];
+    const existingBranchAddArgs = [
+        ...filterFlags,
+        "worktree",
+        "add",
+        "--",
+        worktree.path,
+        worktree.branch,
+    ];
     let added = false;
     let created = false;
+    let branchExistedBeforeAdd = true;
 
-    const addAndApply = async (): Promise<void> => {
-        await git(root, addArgs, gitOpts);
+    const addAndApply = async (mode: WorktreeAddRetryMode = "create-branch"): Promise<void> => {
+        await git(root, mode === "create-branch" ? addArgs : existingBranchAddArgs, gitOpts);
         added = true;
 
         if (options.privateMode === true && process.platform !== "win32") {
@@ -1723,7 +1858,12 @@ export async function createWorktree(
 
     try {
         try {
-            await withRepoRead(gitDir, addAndApply);
+            await withRepoRead(gitDir, async () => {
+                branchExistedBeforeAdd =
+                    inspectLooseBranchRefSync(gitDir, worktree.branch).kind !== "missing" ||
+                    branchExistsInPackedRefsSync(gitDir, worktree.branch);
+                await addAndApply("create-branch");
+            });
         } catch (error) {
             const isLockRace =
                 !added && error instanceof GitError && LOCK_RACE.test(describe(error));
@@ -1731,24 +1871,41 @@ export async function createWorktree(
                 !added && !isLockRace
                     ? parseSiblingCommondirRace(error, root, gitDir, name)
                     : undefined;
+            const allowCreatedBranch = racedSibling !== undefined;
 
             if (
                 (!isLockRace && racedSibling === undefined) ||
-                !isWorktreeAddUnstarted(gitDir, worktree, name)
+                classifyWorktreeAddRetryState(
+                    gitDir,
+                    worktree,
+                    name,
+                    baseCommit,
+                    branchExistedBeforeAdd,
+                    allowCreatedBranch,
+                ) === undefined
             ) {
                 throw error;
             }
 
             await withRepoLock(gitDir, async () => {
+                const retryMode = classifyWorktreeAddRetryState(
+                    gitDir,
+                    worktree,
+                    name,
+                    baseCommit,
+                    branchExistedBeforeAdd,
+                    allowCreatedBranch,
+                );
+
                 if (
-                    !isWorktreeAddUnstarted(gitDir, worktree, name) ||
+                    retryMode === undefined ||
                     (racedSibling !== undefined &&
                         !isSiblingCommondirRaceSettled(gitDir, racedSibling))
                 ) {
                     throw error;
                 }
 
-                await addAndApply();
+                await addAndApply(retryMode);
             });
         }
 
