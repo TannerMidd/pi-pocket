@@ -1673,78 +1673,37 @@ export class TranscriptRecall {
         const segments: string[] = [];
 
         for (const message of effectiveMessages) {
-            if (!isCitableEntry(entry, message)) {
+            if (!isCitableEntry(entry, message) || message.role === "system") {
+                continue;
+            }
+
+            let body =
+                message.role === "assistant"
+                    ? extractAssistantText(message.content, redactText)
+                    : extractTextAndImages(message.content);
+
+            if (message.role !== "toolResult" && body.trim() === "") {
                 continue;
             }
 
             if (message.role === "user") {
-                const raw = extractTextAndImages(message.content);
-
-                if (raw.trim() === "") {
-                    continue;
-                }
-
-                let body = raw;
                 const from = FROM_PREFIX.exec(body);
 
                 if (from !== null) {
-                    if (authorAtTime === undefined) {
-                        authorAtTime = from[1]!;
-                    }
-
+                    authorAtTime ??= from[1]!;
                     body = body.slice(from[0].length);
                 }
-
-                body = body.replace(LINE_FROM_PREFIX, "$1[quoted-from: $2]");
-
-                if (role === undefined) {
-                    role = "user";
-                }
-
-                if (at === undefined && typeof message.timestamp === "number") {
-                    at = message.timestamp;
-                }
-
-                segments.push(body);
-            } else if (message.role === "assistant") {
-                const body = extractAssistantText(message.content, redactText).replace(
-                    LINE_FROM_PREFIX,
-                    "$1[quoted-from: $2]",
-                );
-
-                if (body.trim() === "") {
-                    continue;
-                }
-
-                if (role === undefined) {
-                    role = "assistant";
-                }
-
-                if (at === undefined && typeof message.timestamp === "number") {
-                    at = message.timestamp;
-                }
-
-                segments.push(body);
             } else if (message.role === "toolResult") {
-                const body = extractTextAndImages(message.content).replace(
-                    LINE_FROM_PREFIX,
-                    "$1[quoted-from: $2]",
-                );
-
-                if (role === undefined) {
-                    role = "toolResult";
-                }
-
-                if (toolName === undefined) {
-                    toolName = message.toolName || "tool";
-                }
-
-                if (at === undefined && typeof message.timestamp === "number") {
-                    at = message.timestamp;
-                }
-
-                segments.push(body);
+                toolName ??= message.toolName || "tool";
             }
+
+            role ??= message.role;
+
+            if (at === undefined && typeof message.timestamp === "number") {
+                at = message.timestamp;
+            }
+
+            segments.push(body.replace(LINE_FROM_PREFIX, "$1[quoted-from: $2]"));
         }
 
         if (role === undefined || segments.length === 0) {
@@ -1787,56 +1746,28 @@ export class TranscriptRecall {
     ): TranscriptSearchResult {
         this.#assertAuthorized(id, signal);
         const { query, mode, role, beforeEntryId, pageCeiling, controlTail, indexResult } = params;
-
-        if (indexResult.limitExceeded === true) {
-            const limitReason = indexResult.limitReason ?? "control_metadata";
-            const headerParts = [
-                `Search query=${JSON.stringify(query)}`,
-                `mode=${mode}`,
-                `role=${role}`,
-                "shown=0/0",
-                "limitExceeded=true",
-                `limitReason=${limitReason}`,
-                `snapshotEntryId=${String(pageCeiling)}`,
-            ];
-            const inner = `${headerParts.join(" | ")}\n\nTranscript recall is unavailable for this session epoch because its control metadata reached the supported safety ceiling (${formatLimitReason(limitReason)}). Retrying will not advance indexing; do not loop. Recall resumes automatically after a session reset, or verify live state directly.`;
-            const text = wrapEvidence(inner);
-
-            budget.chars += text.length;
-
-            return {
-                text,
-                details: {
-                    kind: "transcript_search",
-                    query,
-                    mode,
-                    role,
-                    totalHits: 0,
-                    limitExceeded: true,
-                    limitReason,
-                    snapshotEntryId: pageCeiling,
-                    hits: [],
-                },
-            };
-        }
-
-        const headerParts = [
+        const limitReason = indexResult.limitReason ?? "control_metadata";
+        const limited = indexResult.limitExceeded === true;
+        const continuation = !limited && beforeEntryId !== undefined;
+        const header = [
             `Search query=${JSON.stringify(query)}`,
             `mode=${mode}`,
             `role=${role}`,
             "shown=0/0",
-            "truncated=true",
-            "indexingInProgress=true",
-            `indexedThrough=e#${String(indexResult.indexedThrough)}`,
+            ...(limited
+                ? ["limitExceeded=true", `limitReason=${limitReason}`]
+                : [
+                      "truncated=true",
+                      "indexingInProgress=true",
+                      `indexedThrough=e#${String(indexResult.indexedThrough)}`,
+                  ]),
             `snapshotEntryId=${String(pageCeiling)}`,
-        ];
-
-        if (beforeEntryId !== undefined) {
-            headerParts.push(`nextBeforeEntryId=${String(beforeEntryId)}`);
-        }
-
-        const inner = `${headerParts.join(" | ")}\n\nHistorical control metadata is still being indexed across a large unindexed gap (through e#${String(indexResult.indexedThrough)} of e#${String(controlTail)}). Call transcript_search again with the same parameters and snapshotEntryId=${String(pageCeiling)} to continue.`;
-        const text = wrapEvidence(inner);
+            ...(continuation ? [`nextBeforeEntryId=${String(beforeEntryId)}`] : []),
+        ].join(" | ");
+        const body = limited
+            ? `Transcript recall is unavailable for this session epoch because its control metadata reached the supported safety ceiling (${formatLimitReason(limitReason)}). Retrying will not advance indexing; do not loop. Recall resumes automatically after a session reset, or verify live state directly.`
+            : `Historical control metadata is still being indexed across a large unindexed gap (through e#${String(indexResult.indexedThrough)} of e#${String(controlTail)}). Call transcript_search again with the same parameters and snapshotEntryId=${String(pageCeiling)} to continue.`;
+        const text = wrapEvidence(`${header}\n\n${body}`);
 
         budget.chars += text.length;
 
@@ -1848,11 +1779,15 @@ export class TranscriptRecall {
                 mode,
                 role,
                 totalHits: 0,
-                truncated: true,
-                indexingInProgress: true,
-                indexedThrough: indexResult.indexedThrough,
+                ...(limited
+                    ? { limitExceeded: true, limitReason }
+                    : {
+                          truncated: true,
+                          indexingInProgress: true,
+                          indexedThrough: indexResult.indexedThrough,
+                      }),
                 snapshotEntryId: pageCeiling,
-                ...(beforeEntryId === undefined ? {} : { nextBeforeEntryId: beforeEntryId }),
+                ...(continuation ? { nextBeforeEntryId: beforeEntryId } : {}),
                 hits: [],
             },
         };
@@ -1870,41 +1805,24 @@ export class TranscriptRecall {
     ): TranscriptReadResult {
         this.#assertAuthorized(id, signal);
         const { targetEntryId, controlTail, indexResult } = params;
-
-        if (indexResult.limitExceeded === true) {
-            const limitReason = indexResult.limitReason ?? "control_metadata";
-            const message = wrapEvidence(
-                `--- e#${String(targetEntryId)} [unsupported control limit] ---\nstatus=limit_exceeded | limitReason=${limitReason} | snapshotEntryId=${String(controlTail)}\nTranscript recall is unavailable for this session epoch because its control metadata reached the supported safety ceiling (${formatLimitReason(limitReason)}). Retrying will not advance verification; do not loop. Recall resumes automatically after a session reset, or verify live state directly.`,
-            );
-
-            budget.chars += message.length;
-
-            return {
-                text: message,
-                details: {
-                    kind: "transcript_read",
-                    targetEntryId,
-                    limitExceeded: true,
-                    limitReason,
-                    snapshotEntryId: controlTail,
-                    entries: [],
-                },
-            };
-        }
-
-        const message = wrapEvidence(
-            `--- e#${String(targetEntryId)} [indexing in progress] ---\nstatus=incomplete | indexedThrough=e#${String(indexResult.indexedThrough)} | snapshotEntryId=${String(controlTail)}\nHistorical control metadata (resets, edits, provider boundaries) is still being indexed across a large unindexed gap. Call transcript_read({ entryId: ${String(targetEntryId)} }) again to continue verification.`,
+        const limitReason = indexResult.limitReason ?? "control_metadata";
+        const limited = indexResult.limitExceeded === true;
+        const text = wrapEvidence(
+            limited
+                ? `--- e#${String(targetEntryId)} [unsupported control limit] ---\nstatus=limit_exceeded | limitReason=${limitReason} | snapshotEntryId=${String(controlTail)}\nTranscript recall is unavailable for this session epoch because its control metadata reached the supported safety ceiling (${formatLimitReason(limitReason)}). Retrying will not advance verification; do not loop. Recall resumes automatically after a session reset, or verify live state directly.`
+                : `--- e#${String(targetEntryId)} [indexing in progress] ---\nstatus=incomplete | indexedThrough=e#${String(indexResult.indexedThrough)} | snapshotEntryId=${String(controlTail)}\nHistorical control metadata (resets, edits, provider boundaries) is still being indexed across a large unindexed gap. Call transcript_read({ entryId: ${String(targetEntryId)} }) again to continue verification.`,
         );
 
-        budget.chars += message.length;
+        budget.chars += text.length;
 
         return {
-            text: message,
+            text,
             details: {
                 kind: "transcript_read",
                 targetEntryId,
-                incomplete: true,
-                indexedThrough: indexResult.indexedThrough,
+                ...(limited
+                    ? { limitExceeded: true, limitReason }
+                    : { incomplete: true, indexedThrough: indexResult.indexedThrough }),
                 snapshotEntryId: controlTail,
                 entries: [],
             },
