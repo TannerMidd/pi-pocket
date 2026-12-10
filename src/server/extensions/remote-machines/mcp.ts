@@ -34,47 +34,26 @@ import { MCP_SERVER_ID, type StoredMcpServer } from "./registry.ts";
 import type { RemoteMachinesRuntime } from "./runtime.ts";
 import { cleanRemoteText } from "./text.ts";
 
-/** Default timeout for MCP `initialize` over the remote pipe (15 s). */
 export const DEFAULT_MCP_CONNECT_TIMEOUT_MS = 15_000;
-/** Default timeout for one MCP `tools/list` or `tools/call` request (30 s). */
 export const DEFAULT_MCP_REQUEST_TIMEOUT_MS = 30_000;
-/** Default bounded idle timeout before killing an unresponsive remote MCP process (30 s). */
 export const DEFAULT_MCP_IDLE_TIMEOUT_MS = 30_000;
-/** Default graceful stdin-close grace period before hard process-group kill (1.5 s). */
 export const DEFAULT_MCP_CLOSE_TIMEOUT_MS = 1_500;
-/** Maximum concurrent remote MCP processes per SSH machine. */
 export const DEFAULT_MCP_MAX_CONCURRENT_PER_MACHINE = 2;
-/** Maximum concurrent remote MCP processes globally across all machines. */
 export const DEFAULT_MCP_MAX_CONCURRENT_TOTAL = 4;
-/** Maximum single JSON-RPC stdio line accepted from a remote MCP server (256 KiB). */
 export const DEFAULT_MCP_MAX_MESSAGE_BYTES = 256 * 1024;
-/** Maximum total stdout bytes read from a remote MCP process during one call (512 KiB). */
 export const DEFAULT_MCP_MAX_STDOUT_BYTES = 512 * 1024;
-/** Maximum total stdout lines read from a remote MCP process during one call. */
 export const DEFAULT_MCP_MAX_STDOUT_LINES = 2_000;
-/** Maximum total stderr bytes tolerated before terminating a noisy remote MCP process (64 KiB). */
 export const DEFAULT_MCP_MAX_STDERR_BYTES = 64 * 1024;
-/** Maximum UTF-8 bytes of formatted model-facing text returned by `remote_mcp` (16 KiB). */
 export const DEFAULT_MCP_MAX_REPLY_BYTES = 16 * 1024;
-/** Maximum number of remote tools returned by `list_tools`. */
 export const DEFAULT_MCP_MAX_LISTED_TOOLS = 64;
-/** Maximum characters kept for one listed remote tool description. */
 export const DEFAULT_MCP_MAX_TOOL_DESC_CHARS = 500;
-/** Maximum characters kept for one listed remote tool JSON input schema. */
 export const DEFAULT_MCP_MAX_TOOL_SCHEMA_CHARS = 2_048;
-/** Maximum serialized UTF-8 byte size of `arguments` passed to `remote_mcp` `call` (32 KiB). */
 export const DEFAULT_MCP_MAX_CALL_ARGS_BYTES = 32 * 1024;
-/** Maximum JSON nesting depth allowed in `arguments` passed to `remote_mcp` `call`. */
 export const DEFAULT_MCP_MAX_CALL_ARGS_DEPTH = 10;
-/** Maximum JSON nesting depth kept in sanitized `structuredContent`. */
 export const DEFAULT_MCP_MAX_STRUCTURED_DEPTH = 6;
-/** Maximum nodes kept in sanitized `structuredContent`. */
 export const DEFAULT_MCP_MAX_STRUCTURED_NODES = 128;
-/** Maximum pages fetched during a single `tools/list` pagination loop. */
 const MAX_MCP_LIST_PAGES = 10;
-/** Maximum characters kept for one string inside `structuredContent`. */
 const MAX_STRUCTURED_STRING_CHARS = 2_048;
-/** Maximum error text length returned to the model or audit. */
 const MAX_ERROR_CHARS = 300;
 /** Maximum stderr tail retained inside `PipeTransport` (never forwarded raw to model/audit). */
 const PIPE_STDERR_TAIL_BYTES = 4 * 1024;
@@ -90,7 +69,6 @@ const TERMINAL_ESCAPES =
 const UNSAFE_MULTILINE_CONTROLS =
     /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\p{Bidi_Control}\u2028\u2029]/gu;
 
-/** Optional tuning overrides (used in tests for fast deterministic timeouts and budgets). */
 export interface RemoteMcpLimits {
     readonly connectTimeoutMs?: number;
     readonly requestTimeoutMs?: number;
@@ -253,11 +231,6 @@ function checkCallArguments(
     return args as Record<string, unknown>;
 }
 
-/**
- * Constrain and sanitize arbitrary remote MCP `structuredContent` into bounded JSON-safe data
- * (stripping controls/escapes, redacting hidden values, skipping prototype keys, capping depth and
- * node count).
- */
 export function sanitizeStructuredValue(
     value: unknown,
     redact: (value: string) => string,
@@ -346,7 +319,6 @@ export function sanitizeStructuredValue(
     return visit(value, 0);
 }
 
-/** Format a remote MCP `listTools` reply as bounded, redacted, untrusted plain data. */
 export function formatRemoteMcpToolList(
     machineId: string,
     serverId: string,
@@ -413,7 +385,6 @@ export function formatRemoteMcpToolList(
     ].join("\n");
 }
 
-/** Format a remote MCP `callTool` reply as bounded, redacted, untrusted plain data, preserving `isError`. */
 export function formatRemoteMcpCallResult(
     machineId: string,
     serverId: string,
@@ -598,13 +569,6 @@ function sanitizeMcpError(
     };
 }
 
-/**
- * Per-call disposable Remote MCP manager over `MachineConnections.openProcess` + `PipeTransport`.
- *
- * Enforces concurrency limits, stdout/stderr byte and line caps, bounded connect/request/idle
- * timeouts, generation/authority re-checks before and after every remote step, and immediate
- * process termination on revocation or teardown.
- */
 export class RemoteMcpManager {
     readonly #runtime: RemoteMachinesRuntime;
     readonly #limits: ResolvedLimits;
@@ -626,7 +590,6 @@ export class RemoteMcpManager {
         return this.#totalActive;
     }
 
-    /** Immediately abort and terminate all in-flight remote MCP calls on `machineId`. */
     terminateMachine(
         machineId: string,
         reason = "Remote machine configuration or trust changed.",
@@ -638,7 +601,6 @@ export class RemoteMcpManager {
         }
     }
 
-    /** Immediately abort and terminate all in-flight remote MCP calls for `(machineId, serverId)`. */
     terminateServer(
         machineId: string,
         serverId: string,
@@ -651,14 +613,12 @@ export class RemoteMcpManager {
         }
     }
 
-    /** Abort every in-flight remote MCP call without closing the manager (e.g. known_hosts change). */
     terminateActive(reason = "Remote machine trust or configuration changed."): void {
         for (const entry of [...this.#active]) {
             entry.abort(reason);
         }
     }
 
-    /** Terminate every in-flight remote MCP call and block new starts. */
     terminateAll(reason = "Remote machines extension closed."): void {
         this.#closed = true;
         this.terminateActive(reason);

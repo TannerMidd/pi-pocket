@@ -7,35 +7,26 @@
  * echoed into error messages, logs, audit entries, or JSON-serialized errors.
  */
 
-/** Maximum UTF-8 byte length scanned from `ssh` stderr when inspecting for markers or prompts. */
 export const MAX_TAILSCALE_STDERR_SCAN_BYTES = 16 * 1024;
 
-/** Maximum accepted character length of a Tailscale SSH check URL. */
 export const MAX_TAILSCALE_URL_LENGTH = 512;
 
-/** Maximum characters buffered while resolving a potential Tailscale SSH check URL across chunks. */
 export const MAX_TAILSCALE_STREAM_CARRY = MAX_TAILSCALE_URL_LENGTH * 2;
 
-/** Maximum character length of the sanitized Tailscale check context message. */
 export const MAX_TAILSCALE_CONTEXT_CHARS = 200;
 
-/** Safe error message carrying zero URL and zero raw stderr for general/tool/session failures. */
 export const TAILSCALE_CHECK_SAFE_MESSAGE =
     "Tailscale SSH requires an additional check before connecting. Open Machines → Test as the owner to view the check URL, complete it in your own browser, and retry.";
 
-/** Safe reason returned to the owner on `POST /machines/:id/test` alongside a validated check URL. */
 export const TAILSCALE_CHECK_TEST_REASON =
     "Tailscale SSH requires an additional check before connecting. Copy or type the check URL below into your own browser, complete the check, then select Test again.";
 
-/** Safe reason when Tailscale SSH check mode was indicated without a valid check URL. */
 export const TAILSCALE_CHECK_UNAVAILABLE_REASON =
     "Tailscale SSH requires an additional check, but no valid check URL was returned. Run ssh manually or complete the check in Tailscale, then select Test again.";
 
-/** Default bounded context string returned with a validated Tailscale check URL. */
 export const TAILSCALE_CHECK_DEFAULT_CONTEXT =
     "Tailscale SSH requires an additional check before connecting.";
 
-/** Validated Tailscale SSH check-mode prompt details for owner-only test responses. */
 export interface TailscaleCheckInfo {
     readonly authUrl: string;
     readonly context: string;
@@ -150,10 +141,6 @@ function truncateUtf8Bytes(text: string, maxBytes: number): string {
     return buf.toString("utf8");
 }
 
-/**
- * Whether `stderr` contains an OpenSSH host-key failure marker within the bounded 16 KiB scan
- * window after stripping ANSI escape sequences and control characters.
- */
 export function hasHostKeyErrorMarker(stderr: string): boolean {
     if (stderr.length === 0) {
         return false;
@@ -175,10 +162,6 @@ export function hasHostKeyErrorMarker(stderr: string): boolean {
     return false;
 }
 
-/**
- * Strictly validate a Tailscale SSH check-mode URL against the exact HTTPS allowlist
- * (`https://login.tailscale.com/a/<token>`). Returns the exact input string when valid, else `null`.
- */
 export function validateTailscaleCheckUrl(raw: unknown): string | null {
     if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_TAILSCALE_URL_LENGTH) {
         return null;
@@ -221,13 +204,6 @@ export function validateTailscaleCheckUrl(raw: unknown): string | null {
     return raw;
 }
 
-/**
- * Parse `ssh` stderr for a Tailscale SSH check-mode prompt within the bounded 16 KiB scan window.
- *
- * Host-key errors always take precedence (`null`). Requires recognizable Tailscale SSH check-mode
- * banner phrasing and exactly one distinct, strictly allowlisted check URL. Fails closed (`null`)
- * on missing, conflicting, or disallowed URLs, and never echoes raw stderr in `context`.
- */
 export function parseTailscaleCheckStderr(stderr: string): TailscaleCheckInfo | null {
     if (stderr.length === 0) {
         return null;
@@ -302,10 +278,6 @@ export function parseTailscaleCheckStderr(stderr: string): TailscaleCheckInfo | 
     };
 }
 
-/**
- * Redact credential-like Tailscale SSH check URLs (both valid and malformed/parameterized) from
- * logs, error messages, and audit text while leaving unrelated Tailscale URLs intact.
- */
 export function scrubTailscaleCheckUrls(text: string): string {
     if (text.length === 0) {
         return text;

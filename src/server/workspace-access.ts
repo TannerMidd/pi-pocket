@@ -12,7 +12,7 @@
  *   fail-closed to the live account owner (who already holds SSH shell authority on the machine)
  *   before provider acquisition or network I/O, leaving non-owner callers disabled until a provider
  *   exposes descriptor-anchored confinement throughout every operation.
- * - POSIX-only in this slice: Windows (`win32`/`windows`) and non-POSIX platforms or Windows-shaped
+ * - POSIX-only: Windows (`win32`/`windows`) and non-POSIX platforms or Windows-shaped
  *   paths are explicitly denied with `WorkspaceAccessError("unsupported_platform")` without
  *   invoking `ExecutionEnv` or applying POSIX rules to Windows paths.
  * - Canonical confinement: every target path is resolved inside the canonical remote workspace root
@@ -22,7 +22,7 @@
  *   from listings and change summaries and refused on direct read/view/diff (both lexically and
  *   after symlink resolution).
  * - Fixed Git actions only (no arbitrary command execution, no `git fetch`, no shell string
- *   interpolation — argv arrays only). Every remote Git invocation carries rule 33 `-c` overrides
+ *   interpolation — argv arrays only). Every remote Git invocation carries `-c` overrides
  *   and safe env vars before the subcommand; `--no-ext-diff` and `--no-textconv` are passed only on
  *   `diff` subcommands where syntactically supported; `status`, `diff`, and mutating Git actions
  *   inspect effective `filter.*` / `diff.*` driver config key names fail-closed first and neutralize
@@ -61,13 +61,9 @@ import { type ChangeKind, parseNumstat, parseStatus } from "./changes.ts";
 import type { FileView } from "./files.ts";
 import { isEnvFile } from "./secrets.ts";
 
-/** Supported POSIX platform names for `EnvWorkspaceAccess`. */
 const SUPPORTED_POSIX_PLATFORMS = new Set(["linux", "darwin", "android"]);
-/** ASCII control characters and Unicode line/paragraph separators disallowed in root paths. */
 const ROOT_CONTROL_CHARS = /[\p{Cc}\u2028\u2029]/u;
-/** Windows drive prefix (`C:/`, `C:\`, or bare `C:`). */
 const WINDOWS_DRIVE_PREFIX = /^[A-Za-z]:(?:[\\/]|$)/;
-/** Maximum length of a remote canonical root path. */
 const MAX_ROOT_PATH_LENGTH = 4096;
 /** Image extensions matching `src/server/files.ts`. */
 const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i;
@@ -84,10 +80,8 @@ const WALK_SKIP = new Set([
     "target",
     "dist-newstyle",
 ]);
-/** Virtual Linux root directories never walked. */
 const LINUX_ROOT_SKIP = new Set(["/proc", "/sys", "/dev", "/run"]);
 
-/** Hard upper bounds for `EnvWorkspaceAccess` operations. */
 const HARD_MAX_TIMEOUT_MS = 30_000;
 const HARD_MAX_READ_BYTES = 2 * 1024 * 1024;
 const HARD_MAX_DIR_ENTRIES = 5_000;
@@ -102,7 +96,6 @@ const HARD_MAX_DIFF_BYTES = 1024 * 1024;
 const HARD_MAX_GIT_STDOUT_BYTES = 8 * 1024 * 1024;
 const HARD_MAX_GIT_STDERR_BYTES = 64 * 1024;
 
-/** Default operational bounds. */
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_GIT_TIMEOUT_MS = 15_000;
 const DEFAULT_READ_BYTES = 512 * 1024;
@@ -118,7 +111,6 @@ const DEFAULT_GIT_REFS_BYTES = 4 * 1024 * 1024;
 const MAX_CHANGED_FILES = 500;
 const MAX_UNTRACKED_COUNTS = 100;
 const MAX_COUNTED_BYTES = 2_000_000;
-/** Maximum stdout/stderr bytes accepted from bounded physical directory `stat` probes. */
 const MAX_STAT_STDOUT_BYTES = 512;
 const MAX_STAT_STDERR_BYTES = 4096;
 const POSIX_S_IFMT = 0o170000;
@@ -126,13 +118,9 @@ const POSIX_S_IFDIR = 0o040000;
 const POSIX_S_IFREG = 0o100000;
 const POSIX_PERM_MASK = 0o7777;
 
-/** Fixed base directory name beneath canonical remote cwd for explicit owner-only session uploads. */
 export const REMOTE_UPLOAD_BASE_DIR = ".pi-pocket-uploads";
-/** Hard upper bound on a single explicit remote session file upload (10 MiB). */
 export const REMOTE_UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
-/** Hard upper bound on streamed chunks per explicit remote session file upload. */
 export const REMOTE_UPLOAD_MAX_CHUNKS = 4_096;
-/** Hard upper bound on total wall-clock time for one explicit remote session file upload. */
 export const REMOTE_UPLOAD_TIMEOUT_MS = 60_000;
 const UPLOAD_HASH_CHUNK_BYTES = 256 * 1024;
 const UPLOAD_CLEANUP_TIMEOUT_MS = 5_000;
@@ -141,13 +129,9 @@ const MAX_UPLOAD_STAT_STDOUT_BYTES = 1_024;
 const MAX_UPLOAD_HELPER_OUTPUT_BYTES = 4_096;
 const UPLOAD_LABEL_UNSAFE_CHARS = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
 const SAFE_SERVER_UPLOAD_FILENAME = /^[a-z0-9][A-Za-z0-9._-]{0,119}$/;
-/** Maximum size of a tracked file hashed for exact remote revert identity (2 MiB). */
 const MAX_REVERT_HASH_BYTES = 2 * 1024 * 1024;
-/** Chunk size when hashing a file through `openBinaryReader` (256 KiB). */
 const REVERT_HASH_CHUNK_BYTES = 256 * 1024;
-/** Maximum length of a branch name accepted by remote branch switch. */
 const MAX_BRANCH_NAME_LENGTH = 255;
-/** Git repository markers indicating an in-progress merge, rebase, cherry-pick, revert, or bisect. */
 const ACTIVE_GIT_OP_MARKERS = [
     "MERGE_HEAD",
     "REBASE_HEAD",
@@ -170,8 +154,8 @@ const DRIVER_CONFIG_KEY_REGEX =
     "^(filter\\..*\\.(clean|smudge|process|required)|diff\\..*\\.(textconv|command))$";
 
 /**
- * Per-command Git `-c` flags placed before every remote Git subcommand (security rule 33 plus
- * hooks, attributes, submodules, protocols, ssh, and prompt neutralization).
+ * Per-command Git `-c` flags placed before every remote Git subcommand (hooks, attributes,
+ * submodules, protocols, ssh, and prompt neutralization).
  */
 export const SAFE_REMOTE_GIT_FLAGS = [
     "-c",
@@ -239,7 +223,6 @@ export const SAFE_REMOTE_GIT_ENV: Readonly<Record<string, string>> = {
     LC_ALL: "C",
 };
 
-/** Typed failure codes returned by `WorkspaceAccessError`. */
 export type WorkspaceAccessErrorCode =
     | "unsupported_platform"
     | "unsupported_operation"
@@ -258,7 +241,6 @@ export type WorkspaceAccessErrorCode =
     | "unknown_outcome"
     | "unavailable";
 
-/** Structured error thrown by `WorkspaceAccess` implementations. */
 export class WorkspaceAccessError extends Error {
     readonly code: WorkspaceAccessErrorCode;
 
@@ -365,14 +347,12 @@ export interface WorkspaceGitChanges {
 
 export type WorkspaceGitBranches = Branches;
 
-/** Optional per-operation write capabilities advertised by an opted-in `WorkspaceProvider` / `WorkspaceAccess`. */
 export interface WorkspaceWriteCapabilities {
     readonly revertChange?: boolean;
     readonly switchLocalBranch?: boolean;
     readonly uploadFile?: boolean;
 }
 
-/** Pinned remote repository + tracked file identity carried from preflight to revert dispatch. */
 export interface WorkspaceGitRevertPin {
     /** Opaque physical checkout identity binding canonical root + `.git` `(st_dev, st_ino)`. */
     readonly repoId: string;
@@ -387,7 +367,6 @@ export interface WorkspaceGitRevertPin {
     readonly worktreeSha256: string | null;
 }
 
-/** Result of bounded remote revert preflight. */
 export interface WorkspaceGitRevertPreflight {
     readonly supported: boolean;
     readonly reason?: string;
@@ -397,21 +376,18 @@ export interface WorkspaceGitRevertPreflight {
     readonly pin?: WorkspaceGitRevertPin;
 }
 
-/** Pinned request passed to `WorkspaceAccess.gitRevertChange`. */
 export interface WorkspaceGitRevertRequest {
     readonly pin: WorkspaceGitRevertPin;
     /** Optional synchronous callback run immediately before the mutating command to recheck live authority/idle state. */
     readonly beforeDispatch?: () => void;
 }
 
-/** Result of a completed remote tracked-file revert. */
 export interface WorkspaceGitRevertResult {
     readonly path: string;
     readonly kind: "modified" | "deleted";
     readonly deleted: false;
 }
 
-/** Pinned remote repository + target local branch commit carried from preflight to branch switch dispatch. */
 export interface WorkspaceGitSwitchBranchPin {
     /** Opaque physical checkout identity binding canonical root + `.git` `(st_dev, st_ino)`. */
     readonly repoId: string;
@@ -421,7 +397,6 @@ export interface WorkspaceGitSwitchBranchPin {
     readonly targetCommit: string;
 }
 
-/** Result of bounded remote local-branch switch preflight. */
 export interface WorkspaceGitSwitchBranchPreflight {
     readonly supported: boolean;
     readonly reason?: string;
@@ -433,59 +408,43 @@ export interface WorkspaceGitSwitchBranchPreflight {
     readonly pin?: WorkspaceGitSwitchBranchPin;
 }
 
-/** Pinned request passed to `WorkspaceAccess.gitSwitchLocalBranch`. */
 export interface WorkspaceGitSwitchBranchRequest {
     readonly pin: WorkspaceGitSwitchBranchPin;
     /** Optional synchronous callback run immediately before the mutating command to recheck live authority/idle state. */
     readonly beforeDispatch?: () => void;
 }
 
-/** Result of a completed remote local-branch switch. */
 export interface WorkspaceGitSwitchBranchResult {
     readonly branch: string;
     readonly previousBranch?: string;
     readonly head: WorkspaceGitHead;
 }
 
-/** Request passed to `WorkspaceAccess.uploadSessionFile` for explicit owner-only remote uploads. */
 export interface WorkspaceRemoteUploadRequest {
-    /** Positive integer session id scoping the fixed private subfolder beneath canonical remote cwd. */
     readonly sessionId: number;
     /** Untrusted client filename; sanitized to display text / optional safe extension only. */
     readonly originalName: string;
-    /** Bounded raw upload bytes (Uint8Array or async chunk iterable). */
     readonly bytes: AsyncIterable<Uint8Array> | Uint8Array;
-    /** Optional max byte bound (clamped to `REMOTE_UPLOAD_MAX_BYTES`). */
     readonly maxBytes?: number;
-    /** Optional max chunk count bound (clamped to `REMOTE_UPLOAD_MAX_CHUNKS`). */
     readonly maxChunks?: number;
     /** Synchronous authority/generation/idle recheck run early, after body read, and right before publication. */
     readonly beforePublish?: () => void;
 }
 
-/** Optional timing and cancellation controls for `WorkspaceAccess.uploadSessionFile`. */
 export interface WorkspaceRemoteUploadOptions {
     readonly timeoutMs?: number;
     readonly signal?: AbortSignal;
 }
 
-/** Non-secret metadata returned after verified no-clobber publication of a remote session upload. */
 export interface WorkspaceRemoteUploadResult {
-    /** Session-relative POSIX path beneath canonical remote cwd. */
     readonly relativePath: string;
-    /** Session-relative private upload folder (`.pi-pocket-uploads/session-<id>`). */
     readonly folder: string;
-    /** Server-generated unique filename inside the private session folder. */
     readonly fileName: string;
-    /** Sanitized single-line display label derived from the untrusted client filename. */
     readonly originalLabel: string;
-    /** Exact byte length received and verified on the published remote file. */
     readonly size: number;
-    /** Lowercase hex SHA-256 digest computed from received bytes and verified on the remote file. */
     readonly sha256: string;
 }
 
-/** Audit event emitted only when a mutating remote operation is dispatched. */
 export interface WorkspaceWriteAuditEvent {
     readonly operation: "git-revert" | "git-switch-branch" | "upload-file";
     readonly subject: string;
@@ -536,19 +495,13 @@ export interface WorkspaceAccess {
 
 export interface EnvWorkspaceAccessOptions {
     readonly env: ExecutionEnv;
-    /** Workspace root in the remote path namespace (must be an absolute POSIX path). */
     readonly rootPath: string;
-    /** Known remote platform (e.g. `"linux"`, `"darwin"`, `"android"`, `"win32"`). */
     readonly platform?: string;
-    /** Optional synchronous availability recheck called before and after every operation. */
     readonly checkAvailable?: () => string | undefined;
     /** Optional synchronous state/trust generation counter checked across async awaits within one operation. */
     readonly generation?: () => number;
-    /** Optional limit overrides (clamped to hard ceilings). */
     readonly limits?: Partial<WorkspaceAccessLimits>;
-    /** Explicit opt-in per-operation write capabilities; disabled by default. */
     readonly allowWrites?: WorkspaceWriteCapabilities;
-    /** Optional audit hook called only when an actual remote write primitive is dispatched. */
     readonly onWriteAudit?: (event: WorkspaceWriteAuditEvent) => void;
     /**
      * Optional synchronous per-write reservation gate called on entry to mutating operations
@@ -559,11 +512,9 @@ export interface EnvWorkspaceAccessOptions {
     readonly acquireWriteGate?: (
         operation: "git-revert" | "git-switch-branch" | "upload-file",
     ) => () => void;
-    /** Internal-only deterministic server filename generator override for collision tests. */
     readonly uploadNameGenerator?: (originalName: string) => string;
 }
 
-/** Runtime shape guard for untrusted provider `workspaceAccess(cwd)` return values. */
 export function isWorkspaceAccess(value: unknown): value is WorkspaceAccess {
     if (typeof value !== "object" || value === null) {
         return false;
@@ -583,7 +534,6 @@ export function isWorkspaceAccess(value: unknown): value is WorkspaceAccess {
     );
 }
 
-/** True when `candidate` is `root` or strictly beneath `root` in the POSIX path namespace. */
 export function isInsidePosixRoot(root: string, candidate: string): boolean {
     if (!root.startsWith("/") || !candidate.startsWith("/")) {
         return false;
@@ -1166,7 +1116,6 @@ class RemoteGitExitError extends Error {
     }
 }
 
-/** Classify `git switch` failure stderr into a safe, redacted user message without leaking raw stderr. */
 function classifyGitSwitchStderr(stderr: string): string {
     const lower = stderr.toLowerCase();
 
@@ -1194,7 +1143,6 @@ function classifyGitSwitchStderr(stderr: string): string {
     return "Could not switch to that branch cleanly. Refresh and inspect the repository state.";
 }
 
-/** Parse one NUL-terminated `git ls-tree -z` output record. */
 function parseLsTreeSingle(
     output: string,
     expectedPath: string,
@@ -1227,7 +1175,6 @@ function parseLsTreeSingle(
     return { mode, type, sha };
 }
 
-/** Parse NUL-terminated `git ls-files --stage -z` output for one path. */
 function parseLsFilesStage(
     output: string,
     expectedPath: string,
@@ -1338,7 +1285,6 @@ function physicalStatArgv(
     return undefined;
 }
 
-/** Parsed non-dereferencing (`lstat`) entry metadata from bounded POSIX `stat` output. */
 export interface PhysicalEntryStat {
     readonly dev: string;
     readonly ino: string;
@@ -1420,7 +1366,6 @@ export function parsePhysicalEntryStatOutput(
     return entries;
 }
 
-/** Fixed non-dereferencing `lstat` argv for one or more POSIX paths (zero shell interpolation). */
 export function physicalEntryStatArgv(
     platform: string | undefined,
     paths: readonly string[],
@@ -1442,7 +1387,6 @@ export function physicalEntryStatArgv(
     return undefined;
 }
 
-/** Fixed argv to query the remote effective POSIX UID. */
 export function posixUidArgv(platform: string | undefined): readonly string[] | undefined {
     const normalized = platform?.trim().toLowerCase();
 
@@ -1475,7 +1419,6 @@ export function posixMkdirPrivateArgv(
     return undefined;
 }
 
-/** Fixed argv to enforce restrictive `0600` mode on a staged regular file. */
 export function posixChmodPrivateFileArgv(
     platform: string | undefined,
     filePath: string,
@@ -1535,7 +1478,6 @@ export function posixRmdirArgv(
     return undefined;
 }
 
-/** Fixed session-scoped private relative upload directory beneath canonical remote cwd. */
 export function remoteUploadSessionFolder(sessionId: number): string {
     if (!Number.isSafeInteger(sessionId) || sessionId <= 0) {
         throw new WorkspaceAccessError("invalid_path", "Session identifier is invalid.");
@@ -1593,11 +1535,6 @@ export function safeUploadExtension(rawName: unknown): string {
     return `.${ext}`;
 }
 
-/**
- * Generate a strictly server-controlled unique filename inside the session's private upload
- * folder. Untrusted client filenames never contribute path components, leading dots/dashes, or
- * arbitrary characters.
- */
 export function generateRemoteUploadFilename(
     rawName: unknown,
     nowMs = Date.now(),
@@ -1687,10 +1624,6 @@ function viewBytes(file: string, bytes: Uint8Array, size: number, maxBytes: numb
     };
 }
 
-/**
- * Core `WorkspaceAccess` implementation backed by any `ExecutionEnv` (such as SSH's
- * `RemoteExecutionEnv` or `NodeExecutionEnv` in tests).
- */
 export class EnvWorkspaceAccess implements WorkspaceAccess {
     readonly #env: ExecutionEnv;
     readonly #rootPath: string;
@@ -3739,7 +3672,6 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
             };
         }
 
-        // Verify `--show-prefix` and `--show-superproject-working-tree` are both empty.
         try {
             const [prefixRes, superRes] = await Promise.all([
                 this.#runGit(canonicalRoot, ["rev-parse", "--show-prefix"], {
@@ -3779,7 +3711,6 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
             throw error;
         }
 
-        // Verify `<canonicalRoot>/.git` is a real directory (not a symlink or `.git` pointer file).
         const dotGit = posix.join(canonicalRoot, ".git");
         const dotGitInfo = await runInScope(this.#env.fileInfo(dotGit, scope.ctx), scope);
 
@@ -3820,7 +3751,6 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
             };
         }
 
-        // Confirm `--absolute-git-dir` and `--git-common-dir` both canonicalize to `<canonicalRoot>/.git`.
         try {
             const dirRes = await this.#runGit(
                 canonicalRoot,
@@ -3909,7 +3839,6 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
         };
     }
 
-    /** Ensure no existing parent component of `relPath` beneath `canonicalRoot` is a symlink or non-directory. */
     async #checkNoSymlinkAncestors(
         canonicalRoot: string,
         relPath: string,
@@ -3948,7 +3877,6 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
         return undefined;
     }
 
-    /** Compute bounded SHA-256 of a regular file opened with `noFollow: true` (exact identity check). */
     async #hashBoundedRegularFile(
         canonicalTarget: string,
         expectedSize: number,
@@ -4134,7 +4062,6 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
             };
         }
 
-        // Check HEAD tree entry (when HEAD exists) and index stage entries conservatively.
         let headBlob: string | null = null;
 
         if (repo.headSha !== null) {
@@ -5572,8 +5499,7 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
             this.#assertReady(gen);
             releaseWriteGate = this.#acquireWriteGate?.("upload-file");
 
-            // Step 1: Read and bound the entire incoming byte stream + compute SHA-256 before any
-            // remote I/O, enforcing deadline and cancellation while awaiting every chunk.
+            // Read and bound the entire incoming byte stream + compute SHA-256 before any remote I/O.
             const {
                 payload: payloadBytes,
                 totalBytes,
@@ -5586,7 +5512,6 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
 
             const originalLabel = sanitizeUploadLabel(request.originalName);
 
-            // Step 2: Verify canonical root, daemon `fsyncdir` capability, remote account UID, and root stat.
             canonicalRoot = await this.#resolveCanonicalRoot(scope);
 
             const rootFlush = await awaitWithContext(
@@ -5624,7 +5549,6 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
 
             const rootStat = rootStats[0]!;
 
-            // Step 3: Verify or exclusively create private `0700` `.pi-pocket-uploads` and `session-<id>`.
             const baseDir = await this.#ensurePrivateUploadDir(
                 canonicalRoot,
                 { path: canonicalRoot, dev: rootStat.dev, ino: rootStat.ino },
@@ -5648,7 +5572,6 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
                 );
             }
 
-            // Step 4: Create fresh exclusive `0700` staging dir inside the session upload folder.
             const stageToken = randomBytes(12).toString("hex");
             const stageDirPath = posix.join(sessionDir.path, `.staging-${stageToken}`);
             const stageMkdirArgv = posixMkdirPrivateArgv(this.#platform, stageDirPath);
@@ -5744,7 +5667,6 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
                 ino: stageDirStat.ino,
             };
 
-            // Step 5: Write payload into staging dir, enforce `0600`, flush, stat, and verify SHA-256.
             stageFilePath = posix.join(stageDirPath, "payload");
             stageWriteStarted = true;
 
@@ -5858,7 +5780,6 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
 
             await this.#verifyRemoteFileDigest(stageFilePath, totalBytes, expectedSha256, scope);
 
-            // Step 6: Generate server-controlled destination filename and recheck authority/session before publish.
             const fileName =
                 this.#uploadNameGenerator !== undefined
                     ? this.#uploadNameGenerator(request.originalName)
@@ -5924,7 +5845,6 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
             request.beforePublish?.();
             this.#assertReady(gen);
 
-            // Step 7: Atomic no-clobber hard-link publication.
             const linkArgv = noClobberLinkArgv(this.#platform, stageFilePath, destPath);
 
             if (linkArgv === undefined) {
@@ -6007,7 +5927,7 @@ export class EnvWorkspaceAccess implements WorkspaceAccess {
                 );
             }
 
-            // Step 8: Post-link identity verification and directory flush (uncertain failures => unknown_outcome).
+            // Post-link identity verification and directory flush (uncertain failures => unknown_outcome).
             try {
                 const publishedStats = await this.#statPhysicalEntries(
                     canonicalRoot,

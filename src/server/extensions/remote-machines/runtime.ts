@@ -1,9 +1,8 @@
 /**
  * Runtime state and `ssh` `WorkspaceProvider` for remote machines.
  *
- * Owns the `MachineRegistry`, lazy `MachineConnections`, cached `known_hosts` / registry views
- * (F3), hostile remote-path validation (F1 / rule 23), and remote text redaction/sanitizing
- * (F2 / rules 20 & 24).
+ * Owns the `MachineRegistry`, lazy `MachineConnections`, cached `known_hosts` / registry views,
+ * hostile remote-path validation, and remote text redaction/sanitizing.
  */
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
@@ -59,49 +58,32 @@ import { cleanRemoteText, createRedactor, createRedactorSafe } from "./text.ts";
 
 /** Characters refused in remote canonical paths: `INVISIBLE_CLASS` (controls, bidi, zero-width, etc.) and Unicode line/paragraph separators. */
 const DISALLOWED_PATH_CHARS = new RegExp(`[${INVISIBLE_CLASS}\\u2028\\u2029<>]`, "u");
-/** Run of two or more ASCII spaces refused in remote canonical paths (R1). */
 const MULTI_SPACE = /  /;
-/** Maximum length of a remote canonical session folder path (matches `describeWorkspace` cap, R1). */
+/** Maximum length of a remote canonical session folder path (matches `describeWorkspace` cap). */
 const MAX_REMOTE_SESSION_PATH_LENGTH = 1_024;
-/** Windows drive absolute path (`C:/...` or `C:\...`). */
 const WINDOWS_DRIVE_PATH = /^[A-Za-z]:[\\/]/;
-/** Minimum interval between `lstatSync` checks on `machines.json` on hot paths (F3). */
+/** Minimum interval between `lstatSync` checks on `machines.json` on hot paths. */
 const REGISTRY_STAMP_INTERVAL_MS = 1_000;
-/** Maximum cleaned stderr/diagnostic lines kept in memory per machine for the owner's sheet (rule 20). */
 const MAX_MACHINE_LOG_LINES = 20;
-/** Maximum unarchived sessions notified with an activity line on one machine event. */
 const MAX_ACTIVITY_SESSIONS = 20;
 
-/** Message returned when a remote machine supplies a hostile or malformed canonical path (F1 / rule 23). */
 export const INVALID_REMOTE_PATH_MESSAGE = "The machine gave a path that is not valid.";
 
-/** Optional configuration overrides passed directly to the module factory. */
 export interface RemoteMachinesOptions {
     readonly ssh?: string;
     readonly userConfigFile?: string;
-    /** Path to the owner's OpenSSH `known_hosts` file for the one-shot import helper; defaults to `~/.ssh/known_hosts`. */
     readonly userKnownHostsFile?: string;
-    /** Whether to register the browser client bundle (default `true`). */
     readonly client?: boolean;
-    /** Extension name registered with Pi Durable (default `"pocket-remote-machines"`). */
     readonly extensionName?: string;
-    /** Optional clock override. */
     readonly now?: () => number;
-    /** Optional `ExecutionEnv` factory override. */
     readonly envOverride?: (id: string, remotePath: string) => ExecutionEnv;
-    /** Optional mocked SSH helper overrides for `MachineConnections` (local unit tests). */
     readonly connectionDeps?: Partial<MachineConnectionsDeps>;
-    /** Optional Remote MCP timeout and budget overrides (for deterministic tests). */
     readonly mcpLimits?: RemoteMcpLimits;
-    /** Optional loopback preview timeout and budget overrides (for deterministic tests). */
     readonly previewLimits?: LoopbackPreviewLimits;
-    /** Optional human terminal timeout, budget, and test-only fixed-argv overrides. */
     readonly terminalLimits?: RemoteTerminalLimits;
-    /** Optional detached named jobs timeout, budget, and test-only fake manager overrides. */
     readonly jobsLimits?: DetachedJobsLimits;
 }
 
-/** Runtime handle shared by the `ssh` workspace provider, prompt section, hooks, and routes. */
 export interface RemoteMachinesRuntime {
     readonly registry: MachineRegistry;
     readonly audit: AuditLog;
@@ -114,13 +96,12 @@ export interface RemoteMachinesRuntime {
     readonly userKnownHostsFile: string | undefined;
     readonly provider: WorkspaceProvider;
     connections(): MachineConnections | undefined;
-    /** Return the current cached machines keyed by id after a single file-stamp check. */
     machinesSnapshot(): ReadonlyMap<string, StoredMachine>;
     /**
      * Serialize short local trust-commit and route-defining settings mutations (`accept`,
      * `ca/accept`, `add`, `edit`, `forget`, `remove`) on a dedicated queue distinct from
      * `machines.json` and `known_hosts` queues so callers never deadlock or hold a lock across
-     * SSH/scanning work (R4 / rule 3).
+     * SSH/scanning work.
      */
     withTrustLock<T>(work: () => Promise<T>): Promise<T>;
     hasAcceptedKey(id: string): boolean;
@@ -150,17 +131,13 @@ export interface RemoteMachinesRuntime {
         options?: { readonly by?: string; readonly sessions?: readonly WebSession[] },
     ): Promise<void>;
     notifyPolicyChanged(machineId: string): Promise<void>;
-    /** Synchronous opaque generation string for machine config, trust, and MCP server state. */
     mcpGeneration(machineId: string): string | undefined;
-    /** Monotonic owner authorization generation incremented on `host.onOwnerAuthChanged`. */
     ownerAuthGeneration(): number;
-    /** Verify positive live unscoped owner identity via `host.roleOf` when available. */
     isLiveUnscopedOwner(user: {
         readonly id: string;
         readonly role: string;
         readonly sessions?: unknown;
     }): boolean;
-    /** Subscribe to owner authorization changes while this runtime is open. */
     onOwnerAuthChanged(listener: () => void): () => void;
     /**
      * Synchronous, local-only pin token covering runtime liveness, machine + jump route identity,
@@ -168,25 +145,20 @@ export interface RemoteMachinesRuntime {
      * Returns `undefined` when unavailable, disabled, missing/untrusted hop key, or closed.
      */
     testTrustToken(machineId: string): string | undefined;
-    /** Subscribe to machine/server MCP invalidation notifications (trust, config, disable, remove, close). */
     onMcpInvalidate(
         listener: (machineId?: string, serverId?: string, reason?: string) => void,
     ): () => void;
-    /** Immediately notify listeners to terminate active MCP calls for a machine, server, or all. */
     terminateMcp(machineId?: string, serverId?: string, reason?: string): void;
-    /** Record whether a conversation is currently running a Pi turn (for conservative busy checks). */
     setConversationBusy(conversationId: number, busy: boolean): void;
-    /** True when any tracked Pi session turn, remote bash execution, or M5 workspace write is currently active on `machineId`. */
     hasBusySession(machineId: string): boolean;
     /**
      * Synchronously reserve terminal open admission on `machineId` when no Pi session, bash tool,
-     * or M5 workspace mutation is active. Returns a release callback (invoked after `open()`
+     * or workspace mutation is active. Returns a release callback (invoked after `open()`
      * settles), or `undefined` when `machineId` is busy or closed.
      */
     tryBeginTerminalOpen(machineId: string): (() => void) | undefined;
-    /** Register a synchronous check for whether a human terminal is currently open on `machineId`. */
     setTerminalActiveCheck(check: (machineId: string) => boolean): void;
-    /** Bump per-machine workspace generation when a human terminal opens or closes so pending M5 writes invalidate. */
+    /** Bump per-machine workspace generation when a human terminal opens or closes so pending writes invalidate. */
     notifyTerminalStateChanged(machineId: string): void;
     sshVersion(): Promise<SshVersionInfo>;
     sync(): void;
@@ -202,8 +174,8 @@ function makeAbortError(): Error {
 }
 
 /**
- * Validate a canonical path returned by a remote machine before building an `ssh://` URI (F1 /
- * rule 23). Never echoes the rejected value.
+ * Validate a canonical path returned by a remote machine before building an `ssh://` URI.
+ * Never echoes the rejected value.
  */
 export function validateAndFormatRemotePath(
     id: string,
@@ -227,7 +199,7 @@ export function validateAndFormatRemotePath(
         throw new HttpError(400, INVALID_REMOTE_PATH_MESSAGE);
     }
 
-    // A legitimate canonical path after `realpath` never contains a `..` segment (R6).
+    // A legitimate canonical path after `realpath` never contains a `..` segment.
     const segments = realPath.split(/[\\/]/);
 
     if (segments.includes("..")) {
@@ -402,7 +374,7 @@ function toMachineEntry(machine: StoredMachine): MachineEntry {
 /**
  * Build the registry, lazy `MachineConnections`, and `ssh` `WorkspaceProvider` for `host.dataDir`.
  *
- * Creates nothing under `x.pocket-remote/` while zero machines are stored (security rule 32).
+ * Creates nothing under `x.pocket-remote/` while zero machines are stored.
  */
 export function createRemoteMachinesRuntime(
     host: Pick<PocketHost, "dataDir"> &
@@ -1452,7 +1424,7 @@ export function createRemoteMachinesRuntime(
         sync();
     });
 
-    // Initial read only: creates nothing on disk when no machines exist (rule 32).
+    // Initial read only: creates nothing on disk when no machines exist.
     sync();
 
     const close = (flushExecFallbacks = false): void => {
@@ -1720,7 +1692,7 @@ export function createRemoteMachinesRuntime(
                 }
 
                 try {
-                    // Read-only workspace inspection uses the lazy connection directly (reads are not audited per §10).
+                    // Read-only workspace inspection uses the lazy connection directly (reads are not audited).
                     env = activeConnections.env(parsed.id, parsed.path);
                 } catch {
                     return undefined;
@@ -1787,8 +1759,8 @@ export function createRemoteMachinesRuntime(
                 return undefined;
             }
 
-            // Conservatively withhold M5 remote workspace writes while a human terminal is open or
-            // opening on this machine so a terminal that `cd`s into a shared folder cannot race M5 mutations.
+            // Conservatively withhold remote workspace writes while a human terminal is open or
+            // opening on this machine so a terminal that `cd`s into a shared folder cannot race mutations.
             if (hasActiveTerminal(parsed.id)) {
                 return undefined;
             }

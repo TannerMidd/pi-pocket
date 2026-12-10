@@ -74,7 +74,6 @@ export {
     type SshTarget,
 };
 
-/** Stored platform metadata that can pre-seed `slot.remote` to avoid redundant platform probes. */
 export interface KnownRemotePlatform {
     readonly platform: "linux" | "darwin" | "win32" | "android" | "windows";
     readonly arch: "x64" | "arm64";
@@ -82,17 +81,14 @@ export interface KnownRemotePlatform {
     readonly shell?: "cmd" | "powershell";
 }
 
-/** A managed machine entry stored in `MachineConnections`. */
 export interface ManagedMachineEntry extends ManagedMachine {
     readonly mode?: "managed";
     readonly platform?: KnownRemotePlatform;
 }
 
-/** An opt-in "My SSH config" machine entry stored in `MachineConnections`. */
 export interface UserConfigMachineEntry {
     readonly mode: "user-config";
     readonly id: string;
-    /** Host alias in the included user SSH config; defaults to `id`. */
     readonly alias?: string;
     readonly platform?: KnownRemotePlatform;
 }
@@ -101,20 +97,17 @@ export type MachineEntry = ManagedMachineEntry | UserConfigMachineEntry;
 
 export type DisconnectReason = "closed by the app" | "lost" | "removed" | "turned off";
 
-/** Narrow stdio process-open options over an existing SSH `pi-env` daemon (no shell, no host env). */
 export interface RemoteProcessOpenOptions {
     readonly cwd: string;
     readonly argv: readonly string[];
     /** Optional fixed remote environment overrides (e.g. clearing proxy vars); never pass host env. */
     readonly env?: Readonly<Record<string, string>>;
-    /** Optional required remote OS platform checked via `pi-env` hello before spawning (e.g. `"linux"`). */
     readonly requirePlatform?: "linux" | "darwin" | "win32" | "android";
     readonly onStdout: (bytes: Uint8Array) => void;
     readonly onStderr?: (bytes: Uint8Array) => void;
     readonly signal?: AbortSignal;
 }
 
-/** Handle to one remote stdio process started through `pi-env` `openProcess`. */
 export interface RemoteProcessHandle {
     readonly pid: number;
     readonly exited: Promise<number>;
@@ -123,7 +116,6 @@ export interface RemoteProcessHandle {
     close(): void;
 }
 
-/** Narrow PTY-open options over an existing SSH `pi-env` daemon (no caller-chosen program/env). */
 export interface RemoteTerminalOpenOptions {
     readonly cwd: string;
     readonly cols: number;
@@ -136,7 +128,6 @@ export interface RemoteTerminalOpenOptions {
     readonly signal?: AbortSignal;
 }
 
-/** Handle to one remote PTY started through `pi-env` `openTerminal`. */
 export interface RemoteTerminalHandle {
     readonly pid: number;
     readonly exited: Promise<number>;
@@ -145,7 +136,6 @@ export interface RemoteTerminalHandle {
     close(): void;
 }
 
-/** Optional dependency overrides used by local unit tests (production uses `@earendil-works/pi-env`). */
 export interface MachineConnectionsDeps {
     readonly detectPlatform: (target: SshTarget) => Promise<RemotePlatform>;
     readonly deployDaemon: (
@@ -176,19 +166,13 @@ export interface MachineConnectionsDeps {
 
 export interface MachineConnectionsOptions {
     readonly machines: readonly MachineEntry[];
-    /** Machine ids currently turned off; refused before spawning any subprocess (R3). */
+    /** Machine ids currently turned off; refused before spawning any subprocess. */
     readonly disabledIds?: ReadonlySet<string>;
-    /** Generated `-F` config file for managed machines. */
     readonly configFile: string;
-    /** App-owned `known_hosts` file for destination and managed-jump keys. */
     readonly knownHostsFile: string;
-    /** Included user SSH config path for `user-config` machines; defaults to `~/.ssh/config`. */
     readonly userConfigFile?: string;
-    /** Generated `-F` config file for `user-config` machines; defaults to `${configFile}.user`. */
     readonly userModeConfigFile?: string;
-    /** Optional `ssh` executable override (for tests). */
     readonly ssh?: string;
-    /** Optional mocked SSH helper overrides (for deterministic local unit tests). */
     readonly deps?: Partial<MachineConnectionsDeps>;
     readonly onLog?: (machineId: string, text: string) => void;
     readonly onConnect?: (machineId: string) => void;
@@ -197,11 +181,9 @@ export interface MachineConnectionsOptions {
     readonly onKeyChangedSeen?: (machineId: string, message: string) => void;
 }
 
-/** Upper bound on `detectPlatform` inside a lazy connection start so dead hosts fail within 20 s (rule 27). */
+/** Upper bound on `detectPlatform` inside a lazy connection start so dead hosts fail within 20 s. */
 const DETECT_START_TIMEOUT_MS = 18_000;
-/** Upper bound on a pre-authentication host-key scan subprocess. */
 const SSH_SCAN_TIMEOUT_MS = 60_000;
-/** Upper bound on `ssh-keygen -lf` fingerprinting of a scanned `known_hosts` file. */
 const SSH_KEYGEN_TIMEOUT_MS = 5_000;
 
 /**
@@ -210,7 +192,7 @@ const SSH_KEYGEN_TIMEOUT_MS = 5_000;
  * The largest legitimate JSON reply is a 1,000-entry `readdir` page (~150–300 KiB; `listFiles`,
  * `pread`, and `exec` carry bulk data in raw payload bytes, not JSON). Capping JSON at 1 MiB gives
  * >3x margin for legitimate `readdir` pages while refusing multi-megabyte JSON bombs before
- * `Connection` buffers or parses them (rule 23).
+ * `Connection` buffers or parses them.
  */
 export const MAX_FRAME_JSON_BYTES = 1024 * 1024;
 /** `pi-env` protocol maximum frame size (16 MiB). */
@@ -456,23 +438,19 @@ export class KnownHostsCache {
         this.#file = file;
     }
 
-    /** Number of times this cache has read `known_hosts` from disk (for diagnostics/tests). */
     get reads(): number {
         return this.#reads;
     }
 
-    /** Force the next lookup (or an immediate `refresh()`) to re-read from disk. */
     invalidate(): void {
         this.#stamp = undefined;
     }
 
-    /** Re-read `known_hosts` immediately regardless of its previous stamp. */
     refresh(): void {
         this.#stamp = undefined;
         this.#ensureFresh();
     }
 
-    /** Whether `alias` is trusted by a plain line or `@cert-authority` pattern in `known_hosts`. */
     has(alias: string): boolean {
         this.#ensureFresh();
 
@@ -489,7 +467,6 @@ export class KnownHostsCache {
         return false;
     }
 
-    /** Whether `alias` has a trusted `@cert-authority` line in `known_hosts`. */
     hasCertAuthority(alias: string): boolean {
         this.#ensureFresh();
 
@@ -654,7 +631,7 @@ function launchDaemonCommand(remote: RemotePlatform, file: string): string {
 }
 
 /**
- * Build OpenSSH arguments for a strictly pre-authentication host-key scan of `target` (rule 3).
+ * Build OpenSSH arguments for a strictly pre-authentication host-key scan of `target`.
  *
  * Keeps the same `-F` config file and verified intermediate `ProxyJump` route as normal
  * connections while adding `-N` and `PRE_AUTH_SCAN_OPTIONS` before `--` (and omitting any remote
@@ -675,11 +652,6 @@ export function scanHostKeyArguments(target: SshTarget, scannedKnownHostsFile: s
     return [...base.slice(0, separatorIndex), ...preAuthFlags, ...base.slice(separatorIndex)];
 }
 
-/**
- * Capture the destination host key into a private temporary `known_hosts` file using strictly
- * pre-authentication OpenSSH options (`scanHostKeyArguments`), without offering owner credentials
- * or invoking a remote command on the destination.
- */
 async function runPreAuthScan(
     target: SshTarget,
     signal?: AbortSignal,
@@ -800,7 +772,6 @@ interface ConnectionSlot {
     pendingTailscaleCheck?: TailscaleCheckInfo;
 }
 
-/** Normalize a stored or detected platform string to Node's platform spelling (`win32`, `darwin`, ...). */
 function normalizeExpectedPlatform(platform: string): string {
     if (platform === "windows") {
         return "win32";
@@ -819,7 +790,6 @@ interface ParsedKnownHostEntry {
     readonly key: string;
 }
 
-/** Parse all plain and `@cert-authority` entries in `knownHostsText` that match `alias`. */
 function parseKnownHostsForAlias(knownHostsText: string, alias: string): ParsedKnownHostEntry[] {
     const matches: ParsedKnownHostEntry[] = [];
 
@@ -860,7 +830,6 @@ function parseKnownHostsForAlias(knownHostsText: string, alias: string): ParsedK
     return matches;
 }
 
-/** Parse scanned host-key lines (`<host/alias> <type> <base64> [comment]`) into `(type, key)` pairs. */
 function parseScannedKeyLines(
     lines: readonly string[],
 ): { readonly type: string; readonly key: string }[] {
@@ -892,9 +861,9 @@ function parseScannedKeyLines(
 
 /**
  * Manages the configured set of remote machines: writes the generated `-F` config files
- * atomically (0600 in a 0700 folder), enforces rule 7 path restrictions and jump host-key
- * preconditions, diagnoses per-hop host-key errors, enforces rule 4 (no retry after a changed
- * host key), and owns one lazy `Connection` per machine.
+ * atomically (0600 in a 0700 folder), enforces config-path restrictions and jump host-key
+ * preconditions, diagnoses per-hop host-key errors, latches changed host keys (no retry),
+ * and owns one lazy `Connection` per machine.
  */
 export class MachineConnections {
     readonly configFile: string;
@@ -919,7 +888,6 @@ export class MachineConnections {
      * Cleared only by `forgetHostKey(affectedId)`, config change/removal of `affectedId`, or full `close()`.
      */
     readonly #changedHostKeys = new Map<string, HostKeyChangedError>();
-    /** Transient untrusted-key errors per machine (cleared on fresh key acceptance or successful connect). */
     readonly #unknownHostKeys = new Map<string, HostKeyUnknownError>();
     readonly #reportedKeyChanged = new Set<string>();
     readonly #deployedDaemons = new Map<string, string>();
@@ -968,11 +936,6 @@ export class MachineConnections {
         this.#writeConfigs(hasUserConfigMachine);
     }
 
-    /**
-     * Reconfigure the machine list in place: close connections for machines that were removed,
-     * disabled, or whose connection config (or any jump hop's config) changed, while keeping
-     * unchanged connections alive.
-     */
     reconfigure(machines: readonly MachineEntry[], disabledIds?: ReadonlySet<string>): void {
         const { entries, managed, hasUserConfigMachine } = this.#validateEntries(machines);
         const configChanged = new Set<string>();
@@ -1076,12 +1039,10 @@ export class MachineConnections {
         }
     }
 
-    /** Whether `id` is currently configured in this `MachineConnections` instance. */
     hasMachine(id: string): boolean {
         return this.#entries.has(id);
     }
 
-    /** Whether `id` itself has an accepted host key or `@cert-authority` match in `knownHostsFile`. */
     hasAcceptedKey(id: string): boolean {
         this.#requireEntry(id);
 
@@ -1115,7 +1076,6 @@ export class MachineConnections {
         );
     }
 
-    /** Force the cached `known_hosts` view to re-read from disk immediately. */
     invalidateKnownHosts(): void {
         this.#knownHosts.refresh();
     }
@@ -1134,7 +1094,6 @@ export class MachineConnections {
         return undefined;
     }
 
-    /** Hops from the outermost jump host to `id`. */
     routeOf(id: string): string[] {
         const entry = this.#requireEntry(id);
 
@@ -1145,7 +1104,6 @@ export class MachineConnections {
         return computeRouteOf(this.#managed, id);
     }
 
-    /** Build the `pi-env` `SshTarget` for `id`, enforcing rule 7 before any process can start. */
     target(id: string): SshTarget {
         const entry = this.#requireEntry(id);
 
@@ -1180,12 +1138,10 @@ export class MachineConnections {
         };
     }
 
-    /** The detected remote system for `id`, or `undefined` before its connection starts. */
     remote(id: string): RemotePlatform | undefined {
         return this.#slots.get(id)?.remote;
     }
 
-    /** The last typed host-key error seen for `id` (`HostKeyChangedError` on `id` or any hop takes precedence). */
     lastHostKeyError(id: string): HostKeyUnknownError | HostKeyChangedError | undefined {
         const changed = this.#changedHostKeyErrorForRoute(id);
 
@@ -1196,7 +1152,6 @@ export class MachineConnections {
         return this.#unknownHostKeys.get(id);
     }
 
-    /** Return a lazy `ExecutionEnv` for `id` rooted at `remotePath`; refuses unsafe jump paths immediately. */
     env(id: string, remotePath: string): ExecutionEnv {
         this.target(id);
         this.#getOrCreateSlot(id);
@@ -1548,7 +1503,7 @@ export class MachineConnections {
     }
 
     /**
-     * Scan the host key for `id` strictly before authentication (rule 3).
+     * Scan the host key for `id` strictly before authentication.
      *
      * Refuses disabled/removed machines or hops, unaccepted jump hops, and changed jump hops.
      * An owner's explicit scan of a destination whose own key changed is still allowed so the
@@ -1583,7 +1538,7 @@ export class MachineConnections {
     }
 
     /**
-     * Accept scanned host-key lines for `id` into `knownHostsFile` (R2 / rule 4).
+     * Accept scanned host-key lines for `id` into `knownHostsFile`.
      *
      * Refuses with 409 when `id` already has an accepted key or CA line unless every scanned key
      * is already trusted. Re-verifies inside the serialized `known_hosts` queue that `id` still
@@ -1647,7 +1602,7 @@ export class MachineConnections {
     /**
      * Trust an SSH certificate authority public key for `id` by writing one
      * `@cert-authority pocket-<id> <type> <base64>` line into `knownHostsFile` atomically (0600).
-     * Refuses with 409 if `id` already has a different accepted key or CA line (R2 / rule 4).
+     * Refuses with 409 if `id` already has a different accepted key or CA line.
      * Re-verifies inside the serialized `known_hosts` queue that `id` still exists and has not
      * changed, and never clears changed-key latches.
      */
@@ -1751,7 +1706,8 @@ export class MachineConnections {
 
     /**
      * Full end-to-end test for `id`: detect platform, deploy/verify the daemon, and confirm the
-     * daemon answers `hello` (`info`), honoring `signal`, Rule 4, and mid-flight route/slot guards.
+     * daemon answers `hello` (`info`), honoring `signal`, changed-key latches, and mid-flight
+     * route/slot guards.
      *
      * Note: route/state checks run before each upstream `@earendil-works/pi-env` helper call and
      * after each `await`; an individual upstream helper call already in progress is not intercepted
@@ -1895,10 +1851,6 @@ export class MachineConnections {
         return detected;
     }
 
-    /**
-     * Detect the remote platform for `id`; enforces enabled state, changed-key latches, and jump
-     * key trust before spawning SSH, and diagnoses failing hops.
-     */
     async detectPlatform(id: string): Promise<RemotePlatform> {
         const { target, snapshot } = this.#assertConnectAllowed(id);
 
@@ -1933,7 +1885,6 @@ export class MachineConnections {
         }
     }
 
-    /** Close one machine's connection, or every open connection when `id` is omitted. */
     close(id?: string, reason: DisconnectReason = "closed by the app"): void {
         if (id !== undefined) {
             this.#entryRevision.set(id, (this.#entryRevision.get(id) ?? 0) + 1);
@@ -2038,7 +1989,6 @@ export class MachineConnections {
         return entry;
     }
 
-    /** Refuse any process launch when `id` or a hop on its route was removed or turned off (R3 / rule 29). */
     #assertEnabled(id: string): void {
         if (!this.#entries.has(id)) {
             throw new Error(`Remote machine "${id}" was removed or is not configured.`);
@@ -2456,9 +2406,9 @@ export class MachineConnections {
                 throw error;
             }
 
-            // R2 / rule 4: if `id` already has a trusted key or CA line in our known_hosts and ssh
-            // still failed with HostKeyUnknownError (for example, a different host-key type was
-            // offered), classify and latch it as HostKeyChangedError so no new process starts.
+            // If `id` already has a trusted key or CA line in our known_hosts and ssh still failed
+            // with HostKeyUnknownError (for example, a different host-key type was offered),
+            // classify and latch it as HostKeyChangedError so no new process starts.
             if (error instanceof HostKeyUnknownError) {
                 if (idTrusted) {
                     const changed = new HostKeyChangedError(
@@ -2497,7 +2447,7 @@ export class MachineConnections {
                         }
                     };
 
-                    // R3 / rule 29 + rule 4: verify route is allowed and slot is still current before starting SSH.
+                    // Verify route and slot remain current before/after each SSH step.
                     this.#assertEnabled(id);
                     assertSlotActive();
 
@@ -2520,7 +2470,6 @@ export class MachineConnections {
                                     DETECT_START_TIMEOUT_MS,
                                 );
 
-                                // Re-check slot and route after preceding await before mutating slot or deploying.
                                 this.#assertEnabled(id);
                                 assertSlotActive();
                                 this.#assertConnectAllowed(id, {
@@ -2536,7 +2485,6 @@ export class MachineConnections {
                             }
                         }
 
-                        // Re-check slot and route immediately before deployDaemon.
                         this.#assertEnabled(id);
                         assertSlotActive();
                         this.#assertConnectAllowed(id, {
@@ -2550,7 +2498,6 @@ export class MachineConnections {
                             packagedDaemon(slot.remote),
                         );
 
-                        // Re-check slot and route after deployDaemon before recording state or spawning transport.
                         this.#assertEnabled(id);
                         assertSlotActive();
                         this.#assertConnectAllowed(id, {
@@ -2583,7 +2530,6 @@ export class MachineConnections {
                         return await this.#diagnoseJumpFailure(id, handled, { snapshot });
                     }
 
-                    // Final guard immediately before spawning the transport subprocess.
                     this.#assertEnabled(id);
                     assertSlotActive();
                     this.#assertConnectAllowed(id, {
@@ -2846,8 +2792,8 @@ export class MachineConnections {
 
     /**
      * Enforce that `hello`'s reported platform matches the registry's stored platform, the detected
-     * platform, and any platform already accepted on an earlier connection (rule 23). Never lets a
-     * daemon silently switch path rules (`win32` vs POSIX).
+     * platform, and any platform already accepted on an earlier connection. Never lets a daemon
+     * silently switch path rules (`win32` vs POSIX).
      */
     #verifyHelloPlatform(id: string, slot: ConnectionSlot, info: RemoteInfo): void {
         const reported = nodePlatform(info).platform;
@@ -2890,10 +2836,6 @@ export class MachineConnections {
         this.#verifiedPlatforms.set(id, reported);
     }
 
-    /**
-     * Thin `Connection`-compatible facade that validates `hello`'s reported platform before any
-     * session operation runs and reconnects cleanly after a platform-mismatch teardown.
-     */
     #guardedConnection(
         id: string,
     ): Pick<Connection, "info" | "session" | "request" | "close" | "kill"> {

@@ -21,19 +21,12 @@ import {
 } from "./connections.ts";
 import type { RemoteMachinesRuntime } from "./runtime.ts";
 
-/** Default wall-clock timeout for one loopback preview request (10 s). */
 export const DEFAULT_PREVIEW_TIMEOUT_MS = 10_000;
-/** Default `curl --connect-timeout` in seconds. */
 export const DEFAULT_PREVIEW_CONNECT_TIMEOUT_SEC = 5;
-/** Default maximum raw HTTP response header bytes accepted (16 KiB). */
 export const DEFAULT_PREVIEW_MAX_HEADER_BYTES = 16 * 1024;
-/** Default maximum raw and returned HTTP response body bytes accepted (16 KiB). */
 export const DEFAULT_PREVIEW_MAX_BODY_BYTES = 16 * 1024;
-/** Default maximum `curl` stderr bytes tolerated before killing the process (8 KiB). */
 export const DEFAULT_PREVIEW_MAX_STDERR_BYTES = 8 * 1024;
-/** Default maximum concurrent loopback previews per SSH machine. */
 export const DEFAULT_PREVIEW_MAX_CONCURRENT_PER_MACHINE = 2;
-/** Default maximum concurrent loopback previews globally across all machines. */
 export const DEFAULT_PREVIEW_MAX_CONCURRENT_TOTAL = 4;
 
 /** Fixed environment overrides passed to remote `curl` to neutralize proxy, `.curlrc`, and `.netrc`. */
@@ -132,9 +125,7 @@ interface ActivePreview {
     abort(reason: string): void;
 }
 
-/** Maximum number of interim 1xx header blocks skipped before requiring a final HTTP/1.x response. */
 const MAX_INTERIM_1XX_BLOCKS = 2;
-/** Short grace window to wait for remote `proc.exited` after calling `proc.close()` on timeout/cap hit. */
 const KILL_EXIT_GRACE_MS = 250;
 
 /** ANSI/VT terminal escape sequences stripped from untrusted loopback preview output. */
@@ -145,19 +136,14 @@ const TERMINAL_ESCAPES =
 const UNSAFE_MULTILINE_CONTROLS =
     /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\p{Bidi_Control}\u2028\u2029]/gu;
 
-/** Single-line control characters, bidi overrides, and line separators stripped from status text. */
 const SINGLE_LINE_CONTROLS = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/gu;
 
-/** Strict HTTP/1.0 or HTTP/1.1 status line pattern. */
 const HTTP_STATUS_LINE = /^HTTP\/1\.[01] ([1-5]\d{2})(?: (.*))?$/;
 
-/** Strict RFC 9110 header field-name and value separator pattern. */
 const HTTP_HEADER_LINE = /^([!#$%&'*+\-.^_`|~0-9A-Za-z]+):(.*)$/;
 
-/** Strict RFC 9110 `type/subtype` media-type pattern. */
 const MEDIA_TYPE_PATTERN = /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/;
 
-/** Active content MIME types always refused as `active`. */
 const ACTIVE_MIME_TYPES = new Set([
     "text/html",
     "application/xhtml+xml",
@@ -172,10 +158,8 @@ const ACTIVE_MIME_TYPES = new Set([
     "application/wasm",
 ]);
 
-/** Binary/non-text MIME prefixes always refused as `non-text`. */
 const NON_TEXT_MIME_PREFIXES = ["image/", "audio/", "video/", "font/", "multipart/"];
 
-/** Exact binary/non-text MIME types always refused as `non-text`. */
 const NON_TEXT_MIME_TYPES = new Set([
     "application/octet-stream",
     "application/pdf",
@@ -185,7 +169,6 @@ const NON_TEXT_MIME_TYPES = new Set([
     "application/x-tar",
 ]);
 
-/** Strict safe text MIME allowlist. */
 const ALLOWED_TEXT_MIME_TYPES = new Set([
     "text/plain",
     "application/json",
@@ -201,10 +184,8 @@ const ALLOWED_TEXT_MIME_TYPES = new Set([
     "application/openmetrics-text",
 ]);
 
-/** Structured `+json` MIME types permitted alongside `ALLOWED_TEXT_MIME_TYPES`. */
 const STRUCTURED_JSON_MIME = /^application\/[a-z0-9.+-]+\+json$/;
 
-/** Permitted charsets when a `charset` parameter is explicitly present. */
 const ALLOWED_CHARSETS = new Set(["utf-8", "utf8", "us-ascii", "ascii"]);
 
 /** Suspicious non-whitespace C0/DEL control bytes used by the binary-body heuristic. */
@@ -239,7 +220,6 @@ function isPositiveFinite(value: number | undefined): value is number {
     return typeof value === "number" && Number.isFinite(value) && value > 0;
 }
 
-/** Validate that `port` is strictly an integer in `1..65535`, throwing `HttpError(400)` otherwise. */
 export function validateLoopbackPort(port: unknown): number {
     if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535) {
         throw new HttpError(400, "Loopback port must be an integer between 1 and 65535.");
@@ -248,7 +228,6 @@ export function validateLoopbackPort(port: unknown): number {
     return port;
 }
 
-/** Format the fixed loopback preview request label (`GET http://127.0.0.1:<port>/`). */
 export function formatLoopbackPreviewRequest(port: number): string {
     const validPort = validateLoopbackPort(port);
 
@@ -730,13 +709,6 @@ function scanFinalHeaderEnd(raw: Uint8Array, maxHeaderBytes: number): number | u
     return undefined;
 }
 
-/**
- * Parse and strictly validate a raw HTTP/1.x response collected from `curl -i`.
- *
- * Enforces actual header and body byte caps (never trusting `Content-Length`), refuses redirects,
- * compressed bodies, active MIME types, binary/non-text payloads, unsupported MIME types/charsets,
- * and malformed HTTP, and sanitizes/redacts returned plain text.
- */
 export function parseLoopbackHttpResponse(
     raw: Uint8Array,
     options: {
@@ -1264,12 +1236,6 @@ function classifyRemoteSpawnError(
     };
 }
 
-/**
- * Bounded manager for owner-approved SSH loopback HTTP/1.1 previews over `connections.openProcess`.
- *
- * Enforces concurrency limits, streaming header/body/stderr byte caps, wall-clock timeouts,
- * pre/post authorization checks, and immediate cancellation/teardown.
- */
 export class LoopbackPreviewManager implements LoopbackPreviewRunner {
     readonly #runtime: Pick<RemoteMachinesRuntime, "connections" | "redact" | "cleanText">;
     readonly #limits: ResolvedPreviewLimits;
@@ -1290,7 +1256,6 @@ export class LoopbackPreviewManager implements LoopbackPreviewRunner {
         return this.#totalActive;
     }
 
-    /** Immediately cancel and close all in-flight loopback previews for `machineId`. */
     terminateMachine(machineId: string, reason = "Remote machine state changed."): void {
         for (const entry of [...this.#active]) {
             if (entry.machineId === machineId) {
@@ -1299,14 +1264,12 @@ export class LoopbackPreviewManager implements LoopbackPreviewRunner {
         }
     }
 
-    /** Immediately cancel and close all in-flight loopback previews without closing the manager. */
     terminateActive(reason = "Remote machine trust or owner authority changed."): void {
         for (const entry of [...this.#active]) {
             entry.abort(reason);
         }
     }
 
-    /** Immediately cancel and close all in-flight loopback previews and block new starts. */
     terminateAll(reason = "Loopback preview manager closed."): void {
         this.#closed = true;
         this.terminateActive(reason);

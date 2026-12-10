@@ -67,7 +67,7 @@ const TEST_STATE_CHANGED_ERROR =
     "The machine or its host-key trust changed during the test. Review the machine and try again.";
 
 /**
- * Clean and validate a single folder entry returned by a remote daemon (rule 23).
+ * Clean and validate a single folder entry returned by a remote daemon.
  *
  * Drops any entry whose resolved path leaves `normalizedParent`, whose raw or cleaned name
  * contains `/`, `\`, or NUL, or whose raw or cleaned name is `.` or `..` (or includes `:` on
@@ -172,7 +172,7 @@ function classifyTestFailure(error: unknown): TestFailureKind {
 
 /**
  * Read `<identityFile>.pub` (public key only) if it is a regular file under 16 KB.
- * Never stats, opens, or reads `<identityFile>` itself (security rule 19).
+ * Never stats, opens, or reads `<identityFile>` itself.
  */
 function readAuthorizedPublicKey(identityFile: string | undefined): string | null {
     if (identityFile === undefined || identityFile === "") {
@@ -218,7 +218,6 @@ function parentFolderOf(remotePath: string, isWindows: boolean): string | null {
     return parent === remotePath ? null : parent;
 }
 
-/** Register the P0 Pi Pockets bookmark routes (`GET/POST/DELETE pockets`). */
 export function registerPocketRoutes(web: ExtensionWeb, pockets: PocketList): void {
     web.route(
         "GET",
@@ -312,7 +311,6 @@ function actorOf(request: { readonly user: { readonly id: string; readonly name:
     return { id: request.user.id, name: request.user.name };
 }
 
-/** Register all owner-only SSH remote-machine routes under `/api/x/remote-machines/`. */
 export function registerMachineRoutes(
     web: ExtensionWeb,
     runtime: RemoteMachinesRuntime,
@@ -356,7 +354,7 @@ export function registerMachineRoutes(
     };
 
     /**
-     * Settings stamp for `id` and every hop on its route (R4 / rule 3), including the `user-config`
+     * Settings stamp for `id` and every hop on its route, including the `user-config`
      * alias. Capturing this before a scan, known_hosts lookup, or CA review and re-checking it
      * inside `runtime.withTrustLock` ensures `accept` refuses tokens minted before an edit,
      * forget, or remove — even under concurrent requests.
@@ -464,7 +462,6 @@ export function registerMachineRoutes(
         throw error;
     };
 
-    // 1. GET machines
     web.route(
         "GET",
         "machines",
@@ -544,7 +541,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 2a. POST machines
     web.route(
         "POST",
         "machines",
@@ -586,7 +582,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 2b. PUT machines/:id
     web.route(
         "PUT",
         "machines/:id",
@@ -675,7 +670,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 3. POST machines/:id/enabled
     web.route(
         "POST",
         "machines/:id/enabled",
@@ -715,7 +709,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 4. POST machines/:id/scan
     web.route(
         "POST",
         "machines/:id/scan",
@@ -827,7 +820,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 5. POST machines/:id/accept
     web.route(
         "POST",
         "machines/:id/accept",
@@ -940,7 +932,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 6. POST machines/:id/forget
     web.route(
         "POST",
         "machines/:id/forget",
@@ -992,7 +983,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 7. POST machines/:id/test
     web.route(
         "POST",
         "machines/:id/test",
@@ -1260,7 +1250,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 8. GET machines/:id/folders?path=
     web.route(
         "GET",
         "machines/:id/folders",
@@ -1401,7 +1390,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 9. POST machines/:id/sessions
     web.route(
         "POST",
         "machines/:id/sessions",
@@ -1459,7 +1447,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 10. DELETE machines/:id (rule 29)
     web.route(
         "DELETE",
         "machines/:id",
@@ -1493,7 +1480,7 @@ export function registerMachineRoutes(
 
                     const connections = runtime.connections();
 
-                    // Order per rule 29: close connections -> forget key -> remove from registry -> rebuild configs.
+                    // Order: close connections -> forget key -> remove from registry -> rebuild configs.
                     connections?.close(id, "removed");
 
                     if (connections !== undefined) {
@@ -1532,7 +1519,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 11. POST import
     web.route(
         "POST",
         "import",
@@ -1553,7 +1539,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 12. GET audit?machine=&limit=
     web.route(
         "GET",
         "audit",
@@ -1583,7 +1568,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 13. POST machines/:id/ca (review CA public key line -> one-use token)
     web.route(
         "POST",
         "machines/:id/ca",
@@ -1641,7 +1625,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 14. POST machines/:id/ca/accept (commit reviewed CA public key line)
     web.route(
         "POST",
         "machines/:id/ca/accept",
@@ -1751,7 +1734,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 15. POST machines/:id/known-hosts (copy host keys from owner's known_hosts -> review token)
     web.route(
         "POST",
         "machines/:id/known-hosts",
@@ -1825,7 +1807,6 @@ export function registerMachineRoutes(
         return id;
     };
 
-    // 13a. GET machines/:id/mcp — list owner-configured machine-local MCP stdio servers (no SSH I/O)
     web.route(
         "GET",
         "machines/:id/mcp",
@@ -1849,7 +1830,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 13b. POST machines/:id/mcp — add one owner-curated machine-local MCP stdio server
     web.route(
         "POST",
         "machines/:id/mcp",
@@ -1891,7 +1871,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 13c. PUT machines/:id/mcp/:serverId — update or enable/disable one machine-local MCP server
     web.route(
         "PUT",
         "machines/:id/mcp/:serverId",
@@ -1942,7 +1921,6 @@ export function registerMachineRoutes(
         { access: "owner" },
     );
 
-    // 13d. DELETE machines/:id/mcp/:serverId — remove one machine-local MCP server
     web.route(
         "DELETE",
         "machines/:id/mcp/:serverId",

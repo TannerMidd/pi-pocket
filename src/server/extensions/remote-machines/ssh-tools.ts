@@ -190,10 +190,6 @@ export function runProcess(
     });
 }
 
-/**
- * Classify an `ssh -V` output string (or `null` when `ssh` is missing) into the four states of
- * security rule 8 and final plan §7.
- */
 export function parseSshVersion(output: string | null): SshVersionInfo {
     if (output === null) {
         return {
@@ -258,7 +254,6 @@ export function parseSshVersion(output: string | null): SshVersionInfo {
     };
 }
 
-/** Run `ssh -V` once and classify the installed OpenSSH client. */
 export async function detectSshVersion(sshProgram = "ssh"): Promise<SshVersionInfo> {
     const result = await runProcess(sshProgram, ["-V"], { timeoutMs: SSH_VERSION_TIMEOUT_MS });
 
@@ -299,10 +294,6 @@ function normalizeFingerprintType(
     }
 }
 
-/**
- * Parse `ssh-keygen -lf` lines (optionally paired with the corresponding `known_hosts` lines) into
- * `{ type, sha256 }` pairs.
- */
 export function parseFingerprints(
     keygenLines: readonly string[],
     knownHostsLines?: readonly string[],
@@ -342,10 +333,6 @@ export function parseFingerprints(
     return out;
 }
 
-/**
- * Build the remote verification command the owner can run on the machine to compare host-key
- * fingerprints out of band.
- */
 export function fingerprintCheckCommand(fingerprints: readonly HostKeyFingerprint[]): string {
     const commands: string[] = [];
     const seen = new Set<string>();
@@ -409,10 +396,6 @@ function matchesPatternList(patternList: string, alias: string): boolean {
     return matched;
 }
 
-/**
- * Compute SHA-256 fingerprints for every trusted key (plain or `@cert-authority`) matching `alias`
- * in `knownHostsFile`, using `ssh-keygen -lf -`.
- */
 export async function fingerprintsForKnownHosts(
     knownHostsFile: string,
     alias: string,
@@ -495,7 +478,7 @@ export async function fingerprintsForKnownHosts(
 
 /**
  * Inspect an alias from the owner's SSH configuration via `ssh -G -- <alias>` (or `-F <configFile>`
- * in tests) and return only the five rule-10 fields plus `needsUserConfig`. Never writes anything.
+ * in tests) and return only the five allowed fields plus `needsUserConfig`. Never writes anything.
  */
 export async function importSshConfig(
     alias: unknown,
@@ -607,10 +590,6 @@ export async function importSshConfig(
     };
 }
 
-/**
- * Validate a pasted SSH public key line (`<type> <base64> [comment]`) using the same key-type and
- * base64 rules as `@earendil-works/pi-env`.
- */
 export function parsePublicKeyLine(rawLine: unknown): ParsedPublicKey {
     if (typeof rawLine !== "string") {
         throw new HttpError(400, "CA public key line must be text.");
@@ -643,9 +622,6 @@ export function parsePublicKeyLine(rawLine: unknown): ParsedPublicKey {
     return { type, key };
 }
 
-/**
- * Validate a pasted CA public key line and compute its SHA-256 fingerprint via `ssh-keygen -lf -`.
- */
 export async function inspectCertAuthorityLine(
     rawLine: unknown,
     options?: { readonly signal?: AbortSignal },

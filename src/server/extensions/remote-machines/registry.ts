@@ -1,9 +1,9 @@
 /**
  * Persistent registry of SSH remote machines stored in `<dataDir>/x.pocket-remote/machines.json`.
  *
- * Enforces security rules 7, 10, 19, and 21: validates every field on write and again on read
- * (omitting invalid stored entries and recording them in `problems`), never touches the network,
- * never reads an identity file, and stores files 0600 inside a 0700 folder via atomic rename.
+ * Validates every field on write and again on read (omitting invalid stored entries and recording
+ * them in `problems`), never touches the network, never reads an identity file, and stores files
+ * 0600 inside a 0700 folder via atomic rename.
  */
 import { join } from "node:path";
 import { HttpError } from "../../errors.ts";
@@ -11,19 +11,14 @@ import { MAX_REMOTE_PATH_LENGTH } from "./address.ts";
 import { jumpAllowed, MACHINE_ID, routeOf, validateAlias, validateMachine } from "./ssh-config.ts";
 import { checkDisplayName, readPrivateJsonSync, SerialQueue, writePrivateFile } from "./store.ts";
 
-/** Maximum number of stored remote machines. */
 export const MAX_MACHINES = 50;
 
-/** Maximum number of owner-configured machine-local MCP servers per remote machine. */
 export const MAX_MCP_SERVERS_PER_MACHINE = 16;
 
-/** Maximum number of owner-allowlisted detached named jobs per remote machine. */
 export const MAX_DETACHED_JOBS_PER_MACHINE = 8;
 
-/** Pattern every remote MCP server identifier must match within a machine. */
 export const MCP_SERVER_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
-/** Pattern every allowlisted detached job identifier must match within a machine. */
 export const DETACHED_JOB_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 /**
@@ -32,29 +27,21 @@ export const DETACHED_JOB_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
  */
 export const DETACHED_JOB_UNIT = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}\.service$/;
 
-/** Maximum length of a remote MCP executable path or program name. */
 export const MAX_MCP_COMMAND_CHARS = 512;
 
-/** Maximum number of explicit argv arguments per remote MCP server. */
 export const MAX_MCP_ARGS = 32;
 
-/** Maximum length of a single argv argument for a remote MCP server. */
 export const MAX_MCP_ARG_CHARS = 1_024;
 
-/** Maximum combined character length of command + args for a remote MCP server. */
 export const MAX_MCP_TOTAL_ARGV_CHARS = 8_192;
 
-/** Clear owner warning presented wherever remote MCP servers are listed or configured. */
 export const REMOTE_MCP_OWNER_WARNING =
     "Each configured remote MCP server runs as code under your remote SSH account when Pi calls it. Only add executables and arguments you trust on that machine.";
 
-/** Control characters and Unicode line/paragraph separators refused in stored platform strings. */
 const CONTROL_CHARS = /[\p{Cc}\u2028\u2029]/u;
 
-/** Control characters, bidi controls, and Unicode line/paragraph separators refused in MCP argv. */
 const UNSAFE_MCP_CHARS = /[\p{Cc}\p{Bidi_Control}\u2028\u2029]/u;
 
-/** Strict allow-list of keys accepted for a machine-local remote MCP server entry. */
 const ALLOWED_MCP_SERVER_KEYS: ReadonlySet<string> = new Set([
     "id",
     "name",
@@ -63,13 +50,10 @@ const ALLOWED_MCP_SERVER_KEYS: ReadonlySet<string> = new Set([
     "enabled",
 ]);
 
-/** Strict allow-list of keys accepted for an owner-allowlisted detached named job entry. */
 const ALLOWED_DETACHED_JOB_KEYS: ReadonlySet<string> = new Set(["id", "name", "manager", "unit"]);
 
-/** Supported remote user-level job manager kinds. */
 export type DetachedJobManagerKind = "systemd-user";
 
-/** Stored owner-allowlisted detached named job entry. */
 export interface StoredDetachedJob {
     readonly id: string;
     readonly name: string;
@@ -84,7 +68,6 @@ export interface AddDetachedJobInput {
     readonly unit: unknown;
 }
 
-/** Stored owner-curated machine-local MCP stdio server entry. */
 export interface StoredMcpServer {
     readonly id: string;
     readonly name: string;
@@ -111,7 +94,6 @@ export interface UpdateMcpServerPatch {
 
 export type MachineMode = "managed" | "user-config";
 
-/** Node-style OS platform names stored for `WorkspaceProvider.describe` (`win32`, not `windows`). */
 export type StoredPlatformName = "linux" | "darwin" | "win32" | "android";
 
 export interface StoredMachinePlatform {
@@ -121,7 +103,6 @@ export interface StoredMachinePlatform {
     readonly shell?: "cmd" | "powershell";
 }
 
-/** Platform input accepted by `setPlatform` (`windows` is normalized to Node's `win32`). */
 export interface SetPlatformInput {
     readonly platform: StoredPlatformName | "windows";
     readonly arch: "x64" | "arm64";
@@ -129,7 +110,6 @@ export interface SetPlatformInput {
     readonly shell?: "cmd" | "powershell";
 }
 
-/** Stored machine entry in `x.pocket-remote/machines.json`. */
 export interface StoredMachine {
     readonly id: string;
     readonly name: string;
@@ -189,7 +169,6 @@ interface StoredFile {
     readonly machines: StoredMachine[];
 }
 
-/** Typed failure for machine registry operations, carrying the HTTP status for routes. */
 export class MachineRegistryError extends HttpError {
     override readonly status: 400 | 404 | 409;
 
@@ -404,7 +383,6 @@ function validateMcpArgs(value: unknown, commandLength: number): readonly string
     return args;
 }
 
-/** Validate one owner-curated machine-local MCP stdio server configuration. */
 export function validateMcpServer(raw: unknown): StoredMcpServer {
     if (!isRecord(raw)) {
         throw new MachineRegistryError(400, "MCP server entry must be an object.");
@@ -436,7 +414,6 @@ export function validateMcpServer(raw: unknown): StoredMcpServer {
     };
 }
 
-/** Validate one existing non-template Linux systemd user service unit name (`*.service`). */
 export function validateDetachedJobUnit(raw: unknown): string {
     if (typeof raw !== "string") {
         throw new MachineRegistryError(400, "Job unit must be text.");
@@ -452,7 +429,6 @@ export function validateDetachedJobUnit(raw: unknown): string {
     return raw;
 }
 
-/** Validate one owner-allowlisted detached named job configuration. */
 export function validateDetachedJob(
     raw: unknown,
     options?: { readonly requireManager?: boolean },
@@ -617,10 +593,6 @@ function buildValidatedMachine(fields: {
     };
 }
 
-/**
- * Reason why `ProxyJump` or "My SSH config" mode is refused when the generated `-F` config path
- * contains characters outside `SAFE_CONFIG_PATH` (security rule 7).
- */
 export function jumpPathRefusalReason(kind: "proxyJump" | "user-config"): string {
     const feature = kind === "proxyJump" ? "ProxyJump" : '"My SSH config" mode';
 
@@ -635,7 +607,6 @@ function registryFileListeners(): Map<string, Set<() => void>> {
     return (scope[key] ??= new Map<string, Set<() => void>>()) as Map<string, Set<() => void>>;
 }
 
-/** Subscribe to any `MachineRegistry` save targeting `file` anywhere in this process. */
 export function onRegistryFileChange(file: string, listener: () => void): () => void {
     const all = registryFileListeners();
     let set = all.get(file);
@@ -688,7 +659,6 @@ export class MachineRegistry {
         this.#queue = new SerialQueue(this.file);
     }
 
-    /** Subscribe to changes saved through this registry instance. Returns an unsubscribe function. */
     onChange(listener: () => void): () => void {
         this.#listeners.add(listener);
 
@@ -697,7 +667,6 @@ export class MachineRegistry {
         };
     }
 
-    /** Problems reported by the most recent read of `machines.json`. */
     problems(): readonly string[] {
         return [...this.#lastProblems];
     }
@@ -711,21 +680,18 @@ export class MachineRegistry {
         return snapshot;
     }
 
-    /** List all valid stored machines, waiting for any in-flight write to finish first. */
     async list(): Promise<StoredMachine[]> {
         await this.#queue.drain();
 
         return this.readSync().machines;
     }
 
-    /** Look up one stored machine by id. */
     async get(id: string): Promise<StoredMachine | undefined> {
         await this.#queue.drain();
 
         return this.getSync(id);
     }
 
-    /** Synchronous lookup of one stored machine by id. */
     getSync(id: string): StoredMachine | undefined {
         if (!MACHINE_ID.test(id)) {
             return undefined;
@@ -734,7 +700,6 @@ export class MachineRegistry {
         return this.readSync().machines.find((machine) => machine.id === id);
     }
 
-    /** Validate and store a new machine. */
     add(input: AddMachineInput): Promise<StoredMachine> {
         return this.#queue.enqueue(async () => {
             if (!isRecord(input)) {
@@ -805,7 +770,6 @@ export class MachineRegistry {
         });
     }
 
-    /** Validate and apply a partial update to an existing machine. */
     update(id: string, patch: UpdateMachinePatch): Promise<StoredMachine> {
         return this.#queue.enqueue(async () => {
             this.#assertId(id);
@@ -936,7 +900,6 @@ export class MachineRegistry {
         });
     }
 
-    /** Remove a stored machine unless another machine jumps through it. */
     remove(id: string): Promise<void> {
         return this.#queue.enqueue(async () => {
             this.#assertId(id);
@@ -963,7 +926,6 @@ export class MachineRegistry {
         });
     }
 
-    /** Store the remote platform detected for a machine and record `testedAt`. */
     setPlatform(id: string, platform: SetPlatformInput): Promise<StoredMachine> {
         return this.#queue.enqueue(async () => {
             this.#assertId(id);
@@ -989,7 +951,6 @@ export class MachineRegistry {
         });
     }
 
-    /** Clear a machine's stored `platform` and `testedAt` (e.g. after changing host, port, proxyJump, or mode). */
     clearPlatform(id: string): Promise<StoredMachine> {
         return this.#queue.enqueue(async () => {
             this.#assertId(id);
@@ -1012,7 +973,6 @@ export class MachineRegistry {
         });
     }
 
-    /** Turn a stored machine on or off. */
     setEnabled(id: string, on: boolean): Promise<StoredMachine> {
         return this.#queue.enqueue(async () => {
             this.#assertId(id);
@@ -1041,7 +1001,6 @@ export class MachineRegistry {
         });
     }
 
-    /** List owner-configured machine-local MCP servers for `machineId`. */
     async listMcpServers(machineId: string): Promise<StoredMcpServer[]> {
         await this.#queue.drain();
         this.#assertId(machineId);
@@ -1055,7 +1014,6 @@ export class MachineRegistry {
         return [...(machine.mcpServers ?? [])];
     }
 
-    /** Add one owner-curated machine-local MCP stdio server to `machineId`. */
     addMcpServer(machineId: string, input: AddMcpServerInput): Promise<StoredMcpServer> {
         return this.#queue.enqueue(async () => {
             this.#assertId(machineId);
@@ -1098,7 +1056,6 @@ export class MachineRegistry {
         });
     }
 
-    /** Update one owner-curated machine-local MCP stdio server on `machineId`. */
     updateMcpServer(
         machineId: string,
         serverId: string,
@@ -1160,7 +1117,6 @@ export class MachineRegistry {
         });
     }
 
-    /** Remove one machine-local MCP stdio server from `machineId`. */
     removeMcpServer(machineId: string, serverId: string): Promise<void> {
         return this.#queue.enqueue(async () => {
             this.#assertId(machineId);
@@ -1194,7 +1150,6 @@ export class MachineRegistry {
         });
     }
 
-    /** List owner-allowlisted detached named jobs for `machineId`. */
     async listDetachedJobs(machineId: string): Promise<StoredDetachedJob[]> {
         await this.#queue.drain();
         this.#assertId(machineId);
@@ -1208,7 +1163,6 @@ export class MachineRegistry {
         return [...(machine.detachedJobs ?? [])];
     }
 
-    /** Add one owner-allowlisted detached named job to `machineId`. */
     addDetachedJob(machineId: string, input: AddDetachedJobInput): Promise<StoredDetachedJob> {
         return this.#queue.enqueue(async () => {
             this.#assertId(machineId);

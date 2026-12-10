@@ -1,6 +1,5 @@
 /**
- * Append-only owner audit log (`x.pocket-remote/audit.jsonl`) for remote machines (final §10,
- * security rule 30).
+ * Append-only owner audit log (`x.pocket-remote/audit.jsonl`) for remote machines.
  *
  * Writes one JSON object per line with `O_APPEND` (mode 0600 in a 0700 folder), rotates at 5 MB
  * keeping one previous generation (`audit.jsonl.1`), redacts hidden values and strips control /
@@ -15,17 +14,11 @@ import type { PocketHost } from "../../host.ts";
 import { ensurePrivateDir, SerialQueue } from "./store.ts";
 import { cleanRemoteText } from "./text.ts";
 
-/** Default rotation threshold for `audit.jsonl` (5 MiB). */
 export const MAX_AUDIT_FILE_BYTES = 5 * 1024 * 1024;
-/** Default number of records returned by `AuditLog.read()`. */
 export const DEFAULT_AUDIT_LIMIT = 200;
-/** Hard upper bound on records returned by `AuditLog.read()`. */
 export const MAX_AUDIT_LIMIT = 1_000;
-/** Maximum length of `subject` (and `folder`) in an audit record. */
 export const MAX_AUDIT_SUBJECT_CHARS = 500;
-/** Maximum length of `error` and `detail` in an audit record. */
 export const MAX_AUDIT_DETAIL_CHARS = 300;
-/** Maximum length of `by.name` in an audit record. */
 const MAX_ACTOR_NAME_CHARS = 100;
 /** Tail read chunk size (64 KiB) so reading the latest records never loads a 5 MB file. */
 const TAIL_BLOCK_BYTES = 64 * 1024;
@@ -86,15 +79,10 @@ export interface AuditReadOptions {
 }
 
 export interface AuditLogOptions {
-    /** Directory holding `audit.jsonl` (typically `<dataDir>/x.pocket-remote`). */
     readonly folder: string;
-    /** Optional redactor matching `PocketHost["redactHidden"]`. */
     readonly redactHidden?: PocketHost["redactHidden"];
-    /** Rotation threshold in bytes (defaults to 5 MiB; lowered in tests). */
     readonly maxFileBytes?: number;
-    /** Optional clock override. */
     readonly now?: () => number;
-    /** Called at most once when appending fails (wired to `host.notice`). */
     readonly onWriteError?: (message: string) => void;
 }
 
@@ -138,12 +126,7 @@ function splitLines(buffer: Buffer): Buffer[] {
     return lines;
 }
 
-/**
- * Append-only JSONL audit log for remote machines with size-based rotation (one old generation),
- * process-wide serialized appends, redaction/sanitizing, and tail-block reading.
- *
- * Creates nothing on disk until the first `record()` call (rule 32).
- */
+/** Creates nothing on disk until the first `record()` call. */
 export class AuditLog {
     readonly folder: string;
     readonly file: string;
@@ -166,7 +149,6 @@ export class AuditLog {
         this.#queue = new SerialQueue(this.file);
     }
 
-    /** Format and clean an input record without touching the filesystem. */
     format(input: AuditRecordInput): AuditRecord {
         const conversation = input.conversation;
         const redact = (text: string): string =>
@@ -236,7 +218,6 @@ export class AuditLog {
             });
     }
 
-    /** Wait for all queued appends to finish. */
     async drain(): Promise<void> {
         await this.#queue.drain();
     }
@@ -436,7 +417,6 @@ export class ToolExecTracker {
         return `${machine}\0${folder}\0${command}`;
     }
 
-    /** Mark a `bash` tool call as in-flight before `execute()` runs. */
     beginBashTool(token: string, machine: string, folder: string, command: string): void {
         if (this.#activeTokens.has(token)) {
             return;
@@ -448,7 +428,6 @@ export class ToolExecTracker {
         this.#activeCounts.set(key, (this.#activeCounts.get(key) ?? 0) + 1);
     }
 
-    /** True when at least one tracked `bash` tool execution is currently in-flight on `machine`. */
     hasActive(machine: string): boolean {
         const prefix = `${machine}\0`;
 
@@ -501,7 +480,6 @@ export class ToolExecTracker {
         }
     }
 
-    /** Record the completion of one `ExecutionEnv.exec()` call on a remote machine. */
     completeExec(details: {
         readonly machine: string;
         readonly folder: string;
