@@ -86,10 +86,10 @@ When **B** granted `allowAgents` at pairing **and** **Agents may use `<machine>`
 
 - **Agent Teams (`team` tool):**
     - `team` `list` (optionally with `on: "<machine>"`) lists local linked workers and, when `on:` is specified, remote sessions on that paired peer within reach.
-    - `team` `start` with `on: "<machine>"`, `folder: "<canonical label>"`, `message` (and optional `title`, `model`, `thinking`, `worktree: true`) starts a remote worker on **B** and returns a source-bound worker handle (`peerw:...`).
-    - `team` `send`, `read`, `stop`, and `archive` accept `to: "peerw:..."` for workers this lead started; `team` `read` also accepts `to: "peer:..."` read handles returned by `team list`.
+    - `team` `start` with `on: "<machine>"`, `folder: "<canonical label>"` (omitted on `sandboxOnly` links), and `request` + optional `notes` (or `plan` + `slot`, plus optional `title`, `model`, `thinking`, `worktree: true`) starts a remote worker on **B** and returns a source-bound worker handle (`peerw:...`).
+    - `team` `send`, `read`, `stop`, and `archive` accept `to: "peerw:..."` for workers this lead started; `team` `read` also accepts `to: "peer:..."` with `on: "<machine>"` for read handles returned by `team list`.
 - **PiP (`sessions`, `session_read`, `session_start`, `session_send`, `session_follow`, `session_stop`, `session_archive`):**
-    - Pass `on: "<machine>"` to `sessions` to list sessions on **B** (returning `peer:` read handles) or to `session_start` with `folder: "<canonical label>"` (and optional `worktree: true`, `model`, `title`, `report`) to start a remote worker on **B** (returning a `peerw:` handle).
+    - Pass `on: "<machine>"` to `sessions` to list sessions on **B** (returning `peer:` read handles) or to `session_start` with `folder: "<canonical label>"` (omitted on `sandboxOnly` links) and `request` + optional `notes` (or `plan` + `slot`, plus optional `worktree: true`, `model`, `title`, `report`) to start a remote worker on **B** (returning a `peerw:` handle).
     - Pass the returned `peerw:` handle to `session_send`, `session_read`, `session_follow`, `session_stop`, or `session_archive`, and `peer:` handles to `session_read`.
 
 ### Source-bound handles (`peerw:` vs `peer:`) and one-hop visibility
