@@ -25,13 +25,19 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    flex: 1 1 220px;
+    min-width: 0;
 }
 
 .agy-row select,
 .agy-row input {
-    flex: 1 1 200px;
+    flex: 1 1 auto;
     min-width: 0;
+}
+
+.agy-row .button {
+    flex: none;
 }
 
 .agy-number {
@@ -50,21 +56,51 @@
     gap: 8px;
 }
 
+.agy-group {
+    display: grid;
+    gap: 8px;
+}
+
+.agy-group-title {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--muted);
+}
+
 .agy-run {
     display: grid;
-    gap: 4px;
-    padding: 8px 10px;
+    gap: 6px;
+    padding: 10px 12px;
     border: 1px solid var(--line);
     border-radius: 8px;
     background: var(--card);
 }
 
-.agy-run-head {
+.agy-run.is-active {
+    border-color: var(--accent-line, var(--line-strong));
+}
+
+.agy-run-top {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
-    gap: 8px;
+    gap: 10px;
     flex-wrap: wrap;
+}
+
+.agy-run-copy {
+    display: grid;
+    gap: 4px;
+    flex: 1 1 200px;
+    min-width: 0;
+}
+
+.agy-run-title {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--text);
+    overflow-wrap: anywhere;
 }
 
 .agy-run-meta {
@@ -74,9 +110,56 @@
     flex-wrap: wrap;
 }
 
+.agy-run-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.agy-run-actions .button {
+    min-height: 36px;
+}
+
+.agy-run-detail {
+    overflow-wrap: anywhere;
+}
+
+.agy-run-error {
+    color: var(--err);
+    overflow-wrap: anywhere;
+}
+
+.agy-stop-btn.armed {
+    border-color: var(--err-line, var(--err));
+    background: var(--err-soft);
+    color: var(--err);
+}
+
+.agy-runs-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+}
+
+.agy-advanced summary {
+    cursor: pointer;
+    color: var(--muted);
+    user-select: none;
+}
+
+.agy-advanced[open] {
+    display: grid;
+    gap: 10px;
+}
+
 .agy-badge {
     font-size: 11px;
-    padding: 1px 6px;
+    padding: 1px 7px;
     border-radius: 999px;
     border: 1px solid var(--line);
 }
@@ -88,10 +171,36 @@
 
 .agy-badge-ok {
     color: var(--ok);
+    border-color: var(--ok);
+}
+
+.agy-badge-warn {
+    color: var(--warn);
+    border-color: var(--warn);
 }
 
 .agy-badge-err {
     color: var(--err);
+    border-color: var(--err);
+}
+
+@media (max-width: 699px) {
+    .agy-run-top {
+        flex-direction: column;
+        align-items: stretch;
+    }
+
+    .agy-run-copy {
+        flex: none;
+    }
+
+    .agy-run-actions {
+        width: 100%;
+    }
+
+    .agy-run-actions .button {
+        min-height: 40px;
+    }
 }
 
 /* The run viewer: a virtual agy TUI, in the app's own colors (light themes too). */
@@ -223,6 +332,37 @@
     margin: 10px var(--agt-pad) 0;
     border: 1px solid var(--line-strong);
     border-radius: var(--r-card);
+}
+
+.agt-banner.has-all {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+}
+
+.agt-banner-all {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+    align-self: center;
+    min-height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-row);
+    background: var(--panel);
+    color: var(--body);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.agt-banner-all:hover {
+    background: var(--raised);
+    color: var(--text);
+}
+
+.agt-banner-all:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
 }
 
 .agt-logo {
