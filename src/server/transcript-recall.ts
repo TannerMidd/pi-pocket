@@ -33,7 +33,14 @@ import type {
     Storage,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
-import { detectClippedSource, isCitableEntry } from "./compaction-evidence.ts";
+import {
+    type CompactionEpochMarker,
+    detectClippedSource,
+    isCitableEntry,
+    RECALL_TOOL_NAMES,
+    type VerifiedCompactionSources,
+    type VerifiedSourceInfo,
+} from "./compaction-evidence.ts";
 import {
     type RecallEditRef,
     RecallIndexDoc,
@@ -47,57 +54,35 @@ import { defang } from "./fence.ts";
 export const TRANSCRIPT_RECALL_FILE = "transcript-recall.ts";
 export const TRANSCRIPT_RECALL_MODULE = "transcript-recall";
 export const TRANSCRIPT_RECALL_EXTENSION = "pocket-transcript-recall";
-export const TRANSCRIPT_RECALL_TOOLS: ReadonlySet<string> = new Set([
-    "transcript_search",
-    "transcript_read",
-]);
 
-export const RECALL_SCAN_PAGE_SIZE = 64;
+const RECALL_SCAN_PAGE_SIZE = 64;
+
 export const RECALL_MAX_SCAN_ENTRIES = 2_000;
-export const RECALL_MAX_SCAN_CHARS = 4_000_000;
+const RECALL_MAX_SCAN_CHARS = 4_000_000;
+
 export const RECALL_INDEX_STEP_ENTRIES = 2_000;
-export const RECALL_INDEX_STEP_CHARS = 4_000_000;
+const RECALL_INDEX_STEP_CHARS = 4_000_000;
+
 export const RECALL_MAX_QUERY_CHARS = 200;
-export const RECALL_MAX_KEYWORDS = 8;
+const RECALL_MAX_KEYWORDS = 8;
+
 export const RECALL_DEFAULT_SEARCH_LIMIT = 8;
 export const RECALL_MAX_SEARCH_LIMIT = 12;
-export const RECALL_MAX_SNIPPET_CHARS = 200;
-export const RECALL_MAX_SEARCH_RESPONSE_CHARS = 4_000;
+const RECALL_MAX_SNIPPET_CHARS = 200;
+const RECALL_MAX_SEARCH_RESPONSE_CHARS = 4_000;
+
 export const RECALL_DEFAULT_READ_CHARS = 4_000;
 export const RECALL_MAX_READ_CHARS = 8_000;
 export const RECALL_MAX_WINDOW = 5;
 export const RECALL_MAX_CALLS_PER_TURN = 6;
-export const RECALL_MAX_CHARS_PER_TURN = 28_000;
+const RECALL_MAX_CHARS_PER_TURN = 28_000;
 
-export type RecallRole = "user" | "assistant" | "toolResult";
-export type RecallSearchRole = "all" | RecallRole;
-export type RecallSearchMode = "keywords" | "substring";
-export type RecallControlLimitReason =
-    "head_markers" | "edits" | "provider_spans" | "control_metadata";
+type RecallRole = "user" | "assistant" | "toolResult";
+type RecallSearchRole = "all" | RecallRole;
+type RecallSearchMode = "keywords" | "substring";
+type RecallControlLimitReason = NonNullable<VerifiedCompactionSources["limitReason"]>;
 
-export type VerifiedSourceInfo = {
-    readonly entryId: number;
-    readonly role: RecallRole;
-    readonly clipped: boolean;
-    readonly clipReason?: string;
-};
-
-export type CompactionEpochMarker = {
-    readonly compactionId: number;
-    readonly firstKept: number;
-    readonly at?: number;
-};
-
-export type VerifiedCompactionSources = {
-    readonly valid: ReadonlyMap<number, VerifiedSourceInfo>;
-    readonly latestResetId: number;
-    readonly epochs: readonly CompactionEpochMarker[];
-    readonly incomplete?: boolean;
-    readonly limitExceeded?: boolean;
-    readonly limitReason?: RecallControlLimitReason;
-};
-
-export type TranscriptSearchRequest = {
+type TranscriptSearchRequest = {
     query: string;
     mode?: RecallSearchMode;
     role?: RecallSearchRole;
@@ -107,7 +92,7 @@ export type TranscriptSearchRequest = {
     limit?: number;
 };
 
-export type TranscriptSearchHit = {
+type TranscriptSearchHit = {
     entryId: number;
     role: RecallRole;
     toolName?: string;
@@ -118,7 +103,7 @@ export type TranscriptSearchHit = {
     clipReason?: string;
 };
 
-export type TranscriptSearchResult = {
+type TranscriptSearchResult = {
     text: string;
     details: {
         kind: "transcript_search";
@@ -145,7 +130,7 @@ export type TranscriptSearchResult = {
     };
 };
 
-export type TranscriptReadRequest = {
+type TranscriptReadRequest = {
     entryId: number;
     before?: number;
     after?: number;
@@ -153,7 +138,7 @@ export type TranscriptReadRequest = {
     maxChars?: number;
 };
 
-export type TranscriptReadResult = {
+type TranscriptReadResult = {
     text: string;
     details: {
         kind: "transcript_read";
@@ -177,12 +162,12 @@ export type TranscriptReadResult = {
     };
 };
 
-export type RecallCallMeta = {
+type RecallCallMeta = {
     readonly turnKey?: string;
     readonly signal?: AbortSignal;
 };
 
-export type VerifyCompactionSourcesOptions = {
+type VerifyCompactionSourcesOptions = {
     readonly at?: EntryId;
     readonly signal?: AbortSignal;
 };
@@ -310,7 +295,7 @@ function cloneIndexState(state: RecallIndexState): RecallIndexState {
 }
 
 /** Overwrite `doc` with `state`, deleting fields that `state` does not have. */
-export function writeRecallIndexState(doc: RecallIndexState, state: RecallIndexState): void {
+function writeRecallIndexState(doc: RecallIndexState, state: RecallIndexState): void {
     for (const key of Object.keys(doc)) {
         if (!Object.hasOwn(state, key)) {
             delete (doc as Partial<RecallIndexState>)[key as keyof RecallIndexState];
@@ -324,7 +309,7 @@ export function writeRecallIndexState(doc: RecallIndexState, state: RecallIndexS
  * Prune a copied `RecallIndexState` to a fork point `<= at` for conversation `conversationId`.
  * Never retains edits, resets, or provider transitions past `at`.
  */
-export function pruneRecallIndexAt(
+function pruneRecallIndexAt(
     state: RecallIndexState,
     at: number,
     conversationId: number,
@@ -769,7 +754,7 @@ function extractAssistantText(content: unknown, redactText: (s: string) => strin
 
             parts.push(`[image #${String(imageIndex)}: ${mime}]`);
         } else if (block.type === "toolCall" && typeof block.name === "string") {
-            if (TRANSCRIPT_RECALL_TOOLS.has(block.name)) {
+            if (RECALL_TOOL_NAMES.has(block.name)) {
                 continue;
             }
 

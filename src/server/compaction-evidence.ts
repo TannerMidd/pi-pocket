@@ -25,13 +25,16 @@ export type VerifiedCompactionSources = {
     readonly latestResetId: number;
     readonly epochs: readonly CompactionEpochMarker[];
     readonly incomplete?: boolean;
+    readonly limitExceeded?: boolean;
+    readonly limitReason?: "head_markers" | "edits" | "provider_spans" | "control_metadata";
 };
 
 export const MAX_REFS_PER_POINT = 5;
 export const MAX_TOTAL_REFS_PER_SUMMARY = 60;
 export const MAX_ANCHOR_EPOCHS = 64;
 export const MAX_FOOTER_EPOCHS = 6;
-export const HISTORY_FOOTER_PREFIX = "\n\n---\n_History index:";
+const HISTORY_FOOTER_PREFIX = "\n\n---\n_History index:";
+
 export const RECALL_TOOL_NAMES = new Set(["transcript_search", "transcript_read"]);
 
 const EXCLUDED_CITABLE_KINDS: ReadonlySet<string> = new Set([
