@@ -23,20 +23,7 @@ import {
     verifyPeerRequest,
     verifyPeerResponse,
 } from "../src/server/peers/index.ts";
-
-function fakeClock(startMs = 1_700_000_000_000) {
-    let current = startMs;
-
-    return {
-        now: () => current,
-        advance(deltaMs: number) {
-            current += deltaMs;
-        },
-        set(ms: number) {
-            current = ms;
-        },
-    };
-}
+import { fakeClock } from "./peer-test-helpers.ts";
 
 describe("length-unambiguous canonical framing", () => {
     test("distinct field boundaries, delimiters, types, and domains never collide", () => {

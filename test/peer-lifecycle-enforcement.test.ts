@@ -6,6 +6,13 @@
  * temporary disable replay preservation, storage-fault fail-closed, and clean shutdown.
  */
 import { cleanUp, home, owner as ownerOf, scriptedModel } from "./helpers.ts";
+import {
+    createFakeClockWithTimers as createSharedFakeClockWithTimers,
+    createLatch,
+    type FakeClockWithTimers,
+    waitLatchOrAbort,
+    waitSubmission,
+} from "./peer-test-helpers.ts";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -19,7 +26,6 @@ import {
     AgentDoc,
     type ConversationId,
     LiveDoc,
-    type SubmissionId,
     ToolResultEntry,
 } from "@earendil-works/pi-durable";
 import { PocketApp } from "../src/server/app.ts";
@@ -38,7 +44,6 @@ import {
     type PeerMutationDeliveryOptions,
     peerPrincipalId,
     type PeerQueueLimits,
-    type PeerServiceTimer,
     pinPeerDescriptor,
     parsePairingString,
     parseUntrustedDescriptor,
@@ -53,143 +58,9 @@ const ALLOWED_MODEL = "faux/faux-1";
 const SECOND_MODEL = "faux/faux-2";
 const FAUX_MODEL = { provider: "faux", modelId: "faux-1" };
 
-interface FakeClockWithTimers {
-    now(): number;
-    advance(ms: number): void;
-    readonly timers: PeerServiceTimer;
-    pendingTimerCount(): number;
-}
-
-/** Deterministic fake clock paired with fake `PeerServiceTimer` so 30-day expiry fires without wall waits. */
-function createFakeClockWithTimers(
+const createFakeClockWithTimers = (
     initialMs = Date.UTC(2026, 6, 1, 12, 0, 0),
-): FakeClockWithTimers {
-    let current = initialMs;
-    let nextId = 1;
-    const scheduled = new Map<number, { readonly dueAt: number; readonly fn: () => void }>();
-
-    const fireDue = () => {
-        for (;;) {
-            let earliestId: number | undefined;
-            let earliestDue = Number.POSITIVE_INFINITY;
-
-            for (const [id, entry] of scheduled) {
-                if (entry.dueAt <= current && entry.dueAt < earliestDue) {
-                    earliestDue = entry.dueAt;
-                    earliestId = id;
-                }
-            }
-
-            if (earliestId === undefined) {
-                break;
-            }
-
-            const entry = scheduled.get(earliestId)!;
-
-            scheduled.delete(earliestId);
-            entry.fn();
-        }
-    };
-
-    return {
-        now: () => current,
-        advance(ms: number) {
-            assert.ok(ms >= 0, "fake clock advance must be non-negative");
-
-            const target = current + ms;
-
-            // Step through intermediate timer wakeups (including 32-bit setTimeout chunks).
-            for (;;) {
-                let nextDue = Number.POSITIVE_INFINITY;
-
-                for (const entry of scheduled.values()) {
-                    if (entry.dueAt < nextDue) {
-                        nextDue = entry.dueAt;
-                    }
-                }
-
-                if (nextDue <= target) {
-                    current = Math.max(current, nextDue);
-                    fireDue();
-                } else {
-                    current = target;
-                    break;
-                }
-            }
-        },
-        timers: {
-            setTimeout(fn: () => void, ms: number) {
-                const id = nextId++;
-
-                scheduled.set(id, { dueAt: current + Math.max(0, ms), fn });
-
-                return id;
-            },
-            clearTimeout(handle: unknown) {
-                if (typeof handle === "number") {
-                    scheduled.delete(handle);
-                }
-            },
-        },
-        pendingTimerCount: () => scheduled.size,
-    };
-}
-
-interface Latch {
-    readonly promise: Promise<void>;
-    release(): void;
-    readonly released: boolean;
-}
-
-function createLatch(): Latch {
-    let released = false;
-    let resolveFn!: () => void;
-    const promise = new Promise<void>((resolve) => {
-        resolveFn = resolve;
-    });
-
-    return {
-        promise,
-        release() {
-            if (!released) {
-                released = true;
-                resolveFn();
-            }
-        },
-        get released() {
-            return released;
-        },
-    };
-}
-
-function waitLatchOrAbort(latch: Latch, signal?: AbortSignal): Promise<"released" | "aborted"> {
-    if (latch.released) {
-        return Promise.resolve("released");
-    }
-
-    if (signal?.aborted) {
-        return Promise.resolve("aborted");
-    }
-
-    return new Promise((resolve) => {
-        let done = false;
-
-        const finish = (outcome: "released" | "aborted") => {
-            if (done) {
-                return;
-            }
-
-            done = true;
-            signal?.removeEventListener("abort", onAbort);
-            resolve(outcome);
-        };
-
-        const onAbort = () => finish("aborted");
-
-        signal?.addEventListener("abort", onAbort, { once: true });
-        void latch.promise.then(() => finish("released"));
-    });
-}
+): FakeClockWithTimers => createSharedFakeClockWithTimers(initialMs);
 
 async function until(check: () => boolean, label: string, timeoutMs = 10_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
@@ -589,19 +460,6 @@ async function createFixture(
         signedPeerGet,
         close,
     };
-}
-
-async function waitSubmission(app: PocketApp, submissionId: SubmissionId | string | undefined) {
-    assert.ok(submissionId !== undefined, "submissionId must be defined");
-
-    const id = (typeof submissionId === "string"
-        ? Number(submissionId)
-        : submissionId) as unknown as SubmissionId;
-    const sub = await app.harness.submission(id, context);
-
-    assert.ok(sub !== undefined, `submission ${String(submissionId)} must exist`);
-
-    return sub.wait(context);
 }
 
 after(() => {

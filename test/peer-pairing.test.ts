@@ -40,17 +40,7 @@ import {
     verifyPeerRequest,
     verifyPeerResponse,
 } from "../src/server/peers/index.ts";
-
-function fakeClock(startMs = 1_700_000_000_000) {
-    let current = startMs;
-
-    return {
-        now: () => current,
-        advance(deltaMs: number) {
-            current += deltaMs;
-        },
-    };
-}
+import { fakeClock } from "./peer-test-helpers.ts";
 
 describe("untrusted vs locally pinned descriptors and P1 ceilings", () => {
     test("default descriptor advertises no unimplemented features and requires unforgeable local pin", () => {

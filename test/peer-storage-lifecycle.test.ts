@@ -6,14 +6,12 @@ import assert from "node:assert/strict";
 import {
     chmodSync,
     existsSync,
-    mkdtempSync,
     readFileSync,
     rmSync,
     statSync,
     symlinkSync,
     writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, describe, test } from "node:test";
@@ -37,32 +35,13 @@ import {
     SIGNATURE_WINDOW_MS,
     signPeerRequest,
 } from "../src/server/peers/index.ts";
+import { fakeClock, makeTempDir as makeTrackedTempDir } from "./peer-test-helpers.ts";
 
 const POSIX = process.platform !== "win32";
 const tempDirs: string[] = [];
 const servicesToDispose: PeerService[] = [];
 
-function makeTempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), "pi-pocket-peer-s2a-"));
-
-    tempDirs.push(dir);
-
-    return dir;
-}
-
-function fakeClock(startMs = 1_700_000_000_000) {
-    let current = startMs;
-
-    return {
-        now: () => current,
-        advance(deltaMs: number) {
-            current += deltaMs;
-        },
-        set(ms: number) {
-            current = ms;
-        },
-    };
-}
+const makeTempDir = () => makeTrackedTempDir("pi-pocket-peer-s2a-", tempDirs);
 
 function track(service: PeerService): PeerService {
     servicesToDispose.push(service);

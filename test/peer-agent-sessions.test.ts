@@ -12,9 +12,24 @@
 // - Plan mode controls, controlled-run Stop exception, and status drift (drift to idle revokes plan-mode stop; B local archive/removal).
 // - No PiP hourly start cap past 20 starts, safe replay deduplication, and explicit peer B ceiling enforcement.
 // - Ambiguous post-commit timeout + real A & B server restarts reusing the exact persisted `operationKey` and `proxyAddress` safely once, plus key-conflict rejection.
-import { cleanUp, home, root, scriptedModel, until, work } from "./helpers.ts";
+import { cleanUp, root, scriptedModel, until, work } from "./helpers.ts";
+import {
+    createAttributedSession,
+    createSpyTransport as makeSpyTransport,
+    extractMessageText,
+    fakeClock as makeFakeClock,
+    invokeTaggedToolTurn as invokeToolTurn,
+    makeBag,
+    makeTaggedToolDriverModel,
+    openDisposableApp,
+    ownerOf,
+    pairApps as pairPeerApps,
+    type PeerResourceBag,
+    releaseBag,
+    startDisposableServer,
+    type ToolCallScript,
+} from "./peer-test-helpers.ts";
 import assert from "node:assert/strict";
-import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -26,15 +41,13 @@ import {
     fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
 import { AssistantEntry, type ConversationId, UserEntry } from "@earendil-works/pi-durable";
-import { PocketApp, type OpenOptions } from "../src/server/app.ts";
-import type { User } from "../src/server/config.ts";
+import type { PocketApp } from "../src/server/app.ts";
 import {
     PeerWorkerCallsDoc,
     PeerWorkerProxiesDoc,
     PlanDoc,
     SessionsDoc,
 } from "../src/server/docs.ts";
-import { createHandler } from "../src/server/http.ts";
 import {
     createNodePeerTransport,
     formatPeerOperationKey,
@@ -58,42 +71,10 @@ import {
 
 const context = BACKGROUND_CONTEXT;
 const ALLOWED_MODEL = "faux/faux-1";
+let reqSeq = 0;
 
-function fakeClock(startMs = 1_765_000_000_000) {
-    let current = startMs;
-
-    return {
-        now: () => current,
-        advance(ms: number) {
-            current += ms;
-        },
-    };
-}
-
-interface ToolCallScript {
-    readonly name: string;
-    readonly arguments: Record<string, JsonValue | undefined>;
-}
-
-function extractMessageText(message: Record<string, unknown> | undefined): string {
-    if (message === undefined) {
-        return "";
-    }
-
-    if (typeof message.content === "string") {
-        return message.content;
-    }
-
-    if (!Array.isArray(message.content)) {
-        return "";
-    }
-
-    return (message.content as { type?: string; text?: string }[])
-        .flatMap((part) =>
-            part.type === "text" && typeof part.text === "string" ? [part.text] : [],
-        )
-        .join("");
-}
+const fakeClock = (startMs = 1_765_000_000_000) => makeFakeClock(startMs);
+const disposeBag = (bag: PeerResourceBag) => releaseBag(bag, { appsBeforeServers: true });
 
 const CURRENT_REF = "$current";
 
@@ -115,320 +96,19 @@ function resolveCurrentRefs(
     };
 }
 
-/**
- * Scripted model that binds each queued tool call to its exact user prompt tag and `toolCallId`,
- * so asynchronous background turns on other conversations (e.g. remote worker run-end reports
- * waking up a sibling lead) can never steal another turn's tool call or race its result count.
- */
-function makeToolDriverModel() {
-    const pendingByTag = new Map<string, { call: ToolCallScript; toolCallId: string }>();
-    const resultsByCallId = new Map<string, { toolName: string; text: string; isError: boolean }>();
-
-    const model = scriptedModel((ctx) => {
-        const messages = (ctx as { messages: readonly Record<string, unknown>[] }).messages;
-        const lastAssistantIdx = messages.findLastIndex((m) => m.role === "assistant");
-        const tail = messages.slice(lastAssistantIdx + 1);
-        let sawToolResult = false;
-
-        // Record EVERY toolResult since the last assistant message — a background remote-worker
-        // report can be steered in right after the toolResult before the next model request, so
-        // `messages.at(-1)` is not always the toolResult itself.
-        for (const msg of tail) {
-            if (msg.role === "toolResult") {
-                sawToolResult = true;
-                const toolCallId = typeof msg.toolCallId === "string" ? msg.toolCallId : "";
-                const text = extractMessageText(msg);
-
-                if (toolCallId !== "") {
-                    resultsByCallId.set(toolCallId, {
-                        toolName: typeof msg.toolName === "string" ? msg.toolName : "",
-                        text,
-                        isError: msg.isError === true,
-                    });
-                }
-            }
-        }
-
-        // Scan user messages since the last assistant turn so mid-turn system/plan-mode reminders
-        // never hide the prompt tag, while sibling conversations (e.g. async remote worker reports)
-        // never steal another turn's queued tool call.
-        const turnText = tail
-            .filter((m) => m.role === "user")
-            .map((m) => extractMessageText(m))
-            .join("\n");
-
-        if (turnText !== "") {
-            for (const [tag, entry] of pendingByTag) {
-                if (turnText.includes(tag)) {
-                    pendingByTag.delete(tag);
-
-                    return fauxAssistantMessage(
-                        [
-                            fauxToolCall(
-                                entry.call.name,
-                                resolveCurrentRefs(entry.call.arguments, turnText) as {
-                                    [key: string]: JsonValue;
-                                },
-                                { id: entry.toolCallId },
-                            ),
-                        ],
-                        { stopReason: "toolUse" },
-                    );
-                }
-            }
-        }
-
-        if (sawToolResult) {
-            return fauxAssistantMessage([fauxText("done")]);
-        }
-
-        return fauxAssistantMessage([fauxText("ok")]);
+const makeToolDriverModel = () =>
+    makeTaggedToolDriverModel({
+        doneText: "done",
+        idleText: "ok",
+        checkPendingBeforeToolResult: true,
+        transformArgs: resolveCurrentRefs,
     });
 
-    return {
-        model,
-        queueTool(tag: string, call: ToolCallScript): string {
-            const toolCallId = `tc:${tag}`;
-
-            pendingByTag.set(tag, { call, toolCallId });
-
-            return toolCallId;
-        },
-        resultFor(toolCallId: string) {
-            return resultsByCallId.get(toolCallId);
-        },
-    };
-}
-
-interface ResourceBag {
-    servers: HttpServer[];
-    apps: PocketApp[];
-    cleanups: (() => void)[];
-}
-
-async function disposeBag(bag: ResourceBag): Promise<void> {
-    for (const app of bag.apps.splice(0).reverse()) {
-        await app.close().catch(() => {});
-    }
-
-    for (const server of bag.servers.splice(0).reverse()) {
-        await new Promise<void>((resolve) => {
-            try {
-                server.closeAllConnections?.();
-                server.close(() => resolve());
-            } catch {
-                resolve();
-            }
-        });
-    }
-
-    for (const fn of bag.cleanups.splice(0).reverse()) {
-        try {
-            fn();
-        } catch {
-            // ignore
-        }
-    }
-}
-
-async function openDisposableApp(
-    bag: ResourceBag,
-    dataDir: string,
-    provider: ReturnType<typeof scriptedModel>["provider"],
-    extra: Partial<OpenOptions> = {},
-): Promise<PocketApp> {
-    const app = await PocketApp.open({
-        dataDir,
-        defaultCwd: work,
-        supervised: false,
-        log: () => {},
-        configureModels: (models) => models.registerNativeProvider(provider),
-        home,
-        ...extra,
-    });
-
-    bag.apps.push(app);
-    bag.cleanups.push(() => {
-        try {
-            app.models.unregisterProvider(provider.id);
-        } catch {
-            // already closed
-        }
-    });
-
-    return app;
-}
-
-async function startDisposableServer(
-    bag: ResourceBag,
-    app: PocketApp,
-): Promise<{ server: HttpServer; base: string }> {
-    const server = createHttpServer(
-        createHandler({
-            app,
-            listen: { host: "127.0.0.1", port: 0 },
-            restart: () => {},
-        }),
-    );
-
-    bag.servers.push(server);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const port = (server.address() as { port: number }).port;
-
-    return { server, base: `http://127.0.0.1:${port}` };
-}
-
-async function apiCall(
-    base: string,
-    token: string,
-    path: string,
-    options: { method?: string; body?: unknown } = {},
-) {
-    const method = options.method ?? (options.body === undefined ? "GET" : "POST");
-    const headers: Record<string, string> = { authorization: `Bearer ${token}` };
-
-    if (method !== "GET") {
-        headers["x-pocket"] = "1";
-    }
-
-    if (options.body !== undefined) {
-        headers["content-type"] = "application/json";
-    }
-
-    const res = await fetch(`${base}${path}`, {
-        method,
-        headers,
-        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-    });
-    const text = await res.text();
-    let data: unknown = text;
-
-    try {
-        data = JSON.parse(text);
-    } catch {
-        // non-JSON
-    }
-
-    return { status: res.status, data };
-}
-
-function ownerOf(app: PocketApp): User {
-    const owner = app.config.users.find((u) => u.role === "owner");
-
-    assert.ok(owner !== undefined);
-
-    return owner;
-}
-
-let reqSeq = 0;
-
-async function invokeToolTurn(
-    app: PocketApp,
-    driver: ReturnType<typeof makeToolDriverModel>,
-    user: User,
-    conversationId: ConversationId,
-    call: ToolCallScript,
-): Promise<{ text: string; isError: boolean }> {
-    await until(
-        () => !app.isBusy(conversationId),
-        `conversation ${String(conversationId)} idle before tool`,
-    );
-    reqSeq += 1;
-    const promptTag = `invoke ${call.name} #${reqSeq}`;
-    const toolCallId = driver.queueTool(promptTag, call);
-    const { submissionId } = await app.commands.submit(conversationId, user, {
-        text: promptTag,
-        requestId: `m4-s2b-tool-${reqSeq}`,
-    });
-
-    await (await app.harness.submission(submissionId, context))!.wait(context);
-    await until(
-        () => driver.resultFor(toolCallId) !== undefined && !app.isBusy(conversationId),
-        `conversation ${String(conversationId)} idle with result for ${promptTag}`,
-    );
-
-    const latest = driver.resultFor(toolCallId);
-
-    assert.ok(latest !== undefined, `expected tool ${call.name} to produce one tool result`);
-
-    return { text: latest.text, isError: latest.isError };
-}
-
-async function createAttributedSession(
-    app: PocketApp,
-    user: User,
-    title: string,
-): Promise<ConversationId> {
-    const { id } = await app.commands.createSession(
-        user,
-        { cwd: work, title },
-        { model: { provider: "faux", modelId: "faux-1" } },
-    );
-
-    reqSeq += 1;
-    const { submissionId } = await app.commands.submit(id, user, {
-        text: "hello",
-        requestId: `m4-s2b-init-${reqSeq}`,
-    });
-
-    await (await app.harness.submission(submissionId, context))!.wait(context);
-    await until(() => !app.isBusy(id), `session ${String(id)} idle`);
-
-    return id;
-}
-
-async function pairApps(
+const pairApps = (
     apps: { appA: PocketApp; baseA: string; appB: PocketApp; baseB: string },
     preset: PeerPreset,
     overrides: PresetCeilingOverrides = {},
-): Promise<{ readonly linkId: string }> {
-    const offerRes = await apiCall(apps.baseB, apps.appB.config.ownerToken, "/api/peers/offers", {
-        body: {
-            preset,
-            endpoint: apps.baseB,
-            overrides: {
-                folders: overrides.folders ?? ["Workspace"],
-                models: overrides.models ?? [ALLOWED_MODEL],
-                ...overrides,
-            },
-            folderBindings: { Workspace: work },
-            allowLoopbackHttp: true,
-        },
-    });
-
-    assert.equal(offerRes.status, 201, `offer failed: ${JSON.stringify(offerRes.data)}`);
-    const { pairingString } = offerRes.data as { pairingString: string };
-
-    const redeemRes = await apiCall(
-        apps.baseA,
-        apps.appA.config.ownerToken,
-        "/api/peers/outgoing/pair",
-        { body: { pairingString } },
-    );
-
-    assert.equal(redeemRes.status, 201, `redeem failed: ${JSON.stringify(redeemRes.data)}`);
-    const { link } = redeemRes.data as { link: { linkId: string } };
-
-    const confirmRes = await apiCall(
-        apps.baseB,
-        apps.appB.config.ownerToken,
-        `/api/peers/pending/${link.linkId}/confirm`,
-        { body: { fingerprint: apps.appA.peerService()!.publicIdentity().fingerprint } },
-    );
-
-    assert.equal(confirmRes.status, 200, `confirm failed: ${JSON.stringify(confirmRes.data)}`);
-
-    const probeRes = await apiCall(
-        apps.baseA,
-        apps.appA.config.ownerToken,
-        `/api/peers/outgoing/${link.linkId}/probe`,
-        { body: {} },
-    );
-
-    assert.equal(probeRes.status, 200, `probe failed: ${JSON.stringify(probeRes.data)}`);
-
-    return { linkId: link.linkId };
-}
+) => pairPeerApps(apps, preset, { overrides, folderBindings: { Workspace: work } });
 
 function createSpyTransport(
     inner: PeerTransport,
@@ -437,33 +117,10 @@ function createSpyTransport(
         send: () => Promise<PeerTransportResponse>,
     ) => Promise<PeerTransportResponse>,
 ) {
-    const calls: { method: string; path: string; role?: string }[] = [];
-    const transport: PeerTransport = {
-        async send(req: PeerTransportRequest): Promise<PeerTransportResponse> {
-            calls.push({
-                method: req.method,
-                path: req.path,
-                role:
-                    typeof req.headers["x-peer-as"] === "string"
-                        ? req.headers["x-peer-as"]
-                        : undefined,
-            });
-
-            if (interceptor !== undefined) {
-                return interceptor(req, () => inner.send(req));
-            }
-
-            return inner.send(req);
-        },
-    };
-
-    return {
-        transport,
-        calls,
-        reset() {
-            calls.length = 0;
-        },
-    };
+    return makeSpyTransport(
+        inner,
+        interceptor === undefined ? undefined : (req, next) => interceptor(req, () => next(req)),
+    );
 }
 
 function extractWorkerAddress(text: string): string {
@@ -488,7 +145,7 @@ after(() => {
 
 describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & session lifecycle", () => {
     test("Team & PiP lifecycle, two source families on one link, shared source isolation, cross-source/cross-link denials, worktree refusal, and B-side framing/provenance/restrictions", async () => {
-        const bag: ResourceBag = { servers: [], apps: [], cleanups: [] };
+        const bag = makeBag();
 
         try {
             const clock = fakeClock();
@@ -1168,7 +825,7 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
     });
 
     test("plan mode controls, controlled-run Stop exception, status drift (idle & B local archive/removal), and B human guard separation + allowAgents narrowing", async () => {
-        const bag: ResourceBag = { servers: [], apps: [], cleanups: [] };
+        const bag = makeBag();
 
         try {
             const clock = fakeClock();
@@ -1529,7 +1186,7 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
     });
 
     test("ambiguous post-commit timeout + A/B restart receipt reuse, safe idempotency, agent-vs-person key conflict, and uncapped PiP starts with peer B ceiling enforcement", async () => {
-        const bag: ResourceBag = { servers: [], apps: [], cleanups: [] };
+        const bag = makeBag();
 
         try {
             const clock = fakeClock();
@@ -1843,7 +1500,7 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
     });
 
     test("readOwnWorker fetches actual bounded tail on long (>220 entry) remote worker transcripts", async () => {
-        const bag: ResourceBag = { apps: [], servers: [], cleanups: [] };
+        const bag = makeBag();
 
         try {
             const clock = fakeClock(1_765_400_000_000);
@@ -1962,7 +1619,7 @@ describe("M4 / P2 slice 2b — durable source-bound Team/PiP worker proxies & se
     });
 
     test("stop replay succeeds in normal and plan modes, rechecks authority, and unfinished stop retries never stop a newer run", async () => {
-        const bag: ResourceBag = { apps: [], servers: [], cleanups: [] };
+        const bag = makeBag();
         const activeLatches: (() => void)[] = [];
 
         const makeLatch = () => {

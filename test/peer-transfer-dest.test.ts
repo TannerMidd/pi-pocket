@@ -1,4 +1,11 @@
 import { cleanUp, home, lastText, owner, root, scriptedModel, until } from "./helpers.ts";
+import {
+    assertPeerError,
+    fakeClock,
+    type FakeClock,
+    type PairedIncomingPeer as PairedPeer,
+    pairIncomingPeer,
+} from "./peer-test-helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import {
@@ -29,17 +36,9 @@ import {
 import { NOTE_ENTRY } from "../src/server/entry-format.ts";
 import {
     ceilingFromPreset,
-    createPairRequest,
     formatPeerOperationKey,
-    generateEphemeralPeerIdentity,
-    parsePairingString,
-    parseUntrustedDescriptor,
-    PeerProtocolError,
-    pinPeerDescriptor,
     type PeerCeiling,
     type PeerIdentity,
-    type PeerMutationCaller,
-    type StoredIncomingLink,
 } from "../src/server/peers/index.ts";
 import {
     HARD_TRANSFER_MAX_ENTRIES,
@@ -63,21 +62,7 @@ const FAKE_SECRET_TOKEN = "ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8";
 
 let fixtureSeq = 0;
 
-interface FakeClock {
-    now(): number;
-    advance(ms: number): void;
-}
-
-function createClock(start = 1_720_000_000_000): FakeClock {
-    let current = start;
-
-    return {
-        now: () => current,
-        advance(ms: number) {
-            current += ms;
-        },
-    };
-}
+const createClock = (start = 1_720_000_000_000): FakeClock => fakeClock(start);
 
 function gitSync(cwd: string, args: string[], input?: string): string {
     return execFileSync("git", args, {
@@ -136,12 +121,6 @@ function listWorktreeDirs(dataDir: string): string[] {
     }
 
     return readdirSync(wtRoot).filter((name) => name.startsWith("peer-move-"));
-}
-
-interface PairedPeer {
-    readonly identity: PeerIdentity;
-    readonly link: StoredIncomingLink;
-    caller(overrides?: Partial<PeerMutationCaller>): PeerMutationCaller;
 }
 
 interface TransferFixture {
@@ -237,58 +216,7 @@ async function createFixture(
             peerName = "Laptop A",
             providedIdentity?: PeerIdentity,
         ): PairedPeer {
-            const service = app.peerService();
-
-            assert.ok(service !== undefined, "Peers must be enabled");
-
-            const clientIdentity = providedIdentity ?? generateEphemeralPeerIdentity();
-            const offer = service.createPairingOffer({
-                endpoint: "http://127.0.0.1:41234",
-                ceiling,
-            });
-            const parsed = parsePairingString(offer.pairingString);
-            const descriptor = parseUntrustedDescriptor(service.descriptor());
-            const pinned = pinPeerDescriptor(descriptor, parsed.fingerprint, clock);
-            const { rawBody, exchange } = createPairRequest({
-                identityA: clientIdentity,
-                callerName: peerName,
-                parsedPairing: parsed,
-                pinnedDescriptorB: pinned,
-                clock,
-            });
-            const redeemed = service.redeemPairingOffer(rawBody);
-
-            exchange.verifyResponse(redeemed.rawResponse, { clock });
-
-            const confirmed = service.confirmPendingPairing(
-                redeemed.pendingConfirmation.linkId,
-                clientIdentity.fingerprint,
-            );
-
-            parsed.dispose();
-            exchange.dispose();
-
-            return {
-                identity: clientIdentity,
-                link: confirmed,
-                caller(overrides: Partial<PeerMutationCaller> = {}): PeerMutationCaller {
-                    const currentService = overrides.service ?? app.peerService();
-
-                    assert.ok(currentService !== undefined, "Active PeerService required");
-
-                    return {
-                        callerPeerId: clientIdentity.id,
-                        linkId: confirmed.linkId,
-                        role: "person",
-                        service: currentService,
-                        expectedServiceGeneration:
-                            overrides.expectedServiceGeneration ?? currentService.generation,
-                        expectedPolicyGeneration:
-                            overrides.expectedPolicyGeneration ?? currentService.policyGeneration,
-                        ...overrides,
-                    };
-                },
-            };
+            return pairIncomingPeer(() => app, clock, ceiling, peerName, providedIdentity);
         },
         async close(): Promise<void> {
             openApps.delete(app);
@@ -448,29 +376,6 @@ function buildPatchFromRepoAtCommit(
     } finally {
         rmSync(scratchDir, { recursive: true, force: true });
     }
-}
-
-async function assertPeerError(
-    promise: Promise<unknown>,
-    expectedCode: string,
-    expectedStatus: number,
-): Promise<PeerProtocolError> {
-    let caught: unknown;
-
-    try {
-        await promise;
-    } catch (error) {
-        caught = error;
-    }
-
-    assert.ok(
-        caught instanceof PeerProtocolError,
-        `Expected PeerProtocolError(${expectedCode}, ${expectedStatus}), got: ${String(caught)}`,
-    );
-    assert.equal(caught.code, expectedCode);
-    assert.equal(caught.status, expectedStatus);
-
-    return caught;
 }
 
 after(async () => {

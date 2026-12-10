@@ -8,15 +8,12 @@
  * - Zero real machines, external networks, signed-in models, or live data.
  */
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { createServer, type Server } from "node:http";
+import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { JsonValue } from "@earendil-works/chord/json";
-import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
-import { PocketApp } from "../src/server/app.ts";
 import { DelegationError, PLAN_TTL_MS } from "../src/server/delegation.ts";
 import {
     DelegationDoc,
@@ -25,7 +22,6 @@ import {
     SessionsDoc,
 } from "../src/server/docs.ts";
 import { readInputStamp, STAMPED_INPUT } from "../src/server/entry-format.ts";
-import { createHandler } from "../src/server/http.ts";
 import {
     createNodePeerTransport,
     formatPeerOperationKey,
@@ -37,19 +33,18 @@ import {
     type PeerTransportResponse,
     validatePeerMutationRequest,
 } from "../src/server/peers/index.ts";
-import { cleanUp, home, owner, root, scriptedModel, until } from "./helpers.ts";
+import { cleanUp, owner, scriptedModel, until } from "./helpers.ts";
+import {
+    apiJsonWithMethod as apiJson,
+    type DisposableDelegationNode as DisposableNode,
+    extractMessageText,
+    makeTaggedToolDriverModel as makeToolDriverModel,
+    openDelegationNode,
+} from "./peer-test-helpers.ts";
 
 const context = BACKGROUND_CONTEXT;
 const ALLOWED_MODEL = "faux/faux-1";
 const tempDirs: string[] = [];
-
-function makeTempDir(prefix: string): string {
-    const dir = mkdtempSync(join(root, `${prefix}-`));
-
-    tempDirs.push(dir);
-
-    return dir;
-}
 
 after(() => {
     for (const dir of tempDirs.splice(0)) {
@@ -58,119 +53,6 @@ after(() => {
 
     cleanUp();
 });
-
-function extractMessageText(message: Record<string, unknown> | undefined): string {
-    if (message === undefined) {
-        return "";
-    }
-
-    if (typeof message.content === "string") {
-        return message.content;
-    }
-
-    if (!Array.isArray(message.content)) {
-        return "";
-    }
-
-    return (message.content as { type?: string; text?: string }[])
-        .flatMap((part) =>
-            part.type === "text" && typeof part.text === "string" ? [part.text] : [],
-        )
-        .join("");
-}
-
-interface ToolCallSpec {
-    readonly name: string;
-    readonly arguments: Record<string, JsonValue | undefined>;
-}
-
-interface ToolDriverResult {
-    readonly toolName: string;
-    readonly text: string;
-    readonly isError: boolean;
-    readonly details: unknown;
-}
-
-function makeToolDriverModel() {
-    const pendingByTag = new Map<string, { call: ToolCallSpec; toolCallId: string }>();
-    const resultsByCallId = new Map<string, ToolDriverResult>();
-    let callSeq = 0;
-
-    const model = scriptedModel((ctx) => {
-        const messages = (ctx as { messages: readonly Record<string, unknown>[] }).messages;
-        const lastAssistantIdx = messages.findLastIndex((m) => m.role === "assistant");
-        const tail = messages.slice(lastAssistantIdx + 1);
-        let sawToolResult = false;
-
-        for (const msg of tail) {
-            if (msg.role === "toolResult") {
-                sawToolResult = true;
-                const toolCallId = typeof msg.toolCallId === "string" ? msg.toolCallId : "";
-
-                if (toolCallId !== "") {
-                    resultsByCallId.set(toolCallId, {
-                        toolName: typeof msg.toolName === "string" ? msg.toolName : "",
-                        text: extractMessageText(msg),
-                        isError: msg.isError === true,
-                        details: msg.details,
-                    });
-                }
-            }
-        }
-
-        if (sawToolResult) {
-            return fauxAssistantMessage([fauxText("tool-done")]);
-        }
-
-        const promptText = tail
-            .filter((m) => m.role === "user")
-            .map((m) => extractMessageText(m))
-            .join("\n");
-
-        for (const [tag, entry] of pendingByTag.entries()) {
-            if (promptText.includes(tag)) {
-                pendingByTag.delete(tag);
-
-                return fauxAssistantMessage(
-                    [
-                        fauxToolCall(
-                            entry.call.name,
-                            entry.call.arguments as { [key: string]: JsonValue },
-                            { id: entry.toolCallId },
-                        ),
-                    ],
-                    { stopReason: "toolUse" },
-                );
-            }
-        }
-
-        return fauxAssistantMessage([fauxText("idle-reply")]);
-    });
-
-    const invokeExact = async (
-        app: PocketApp,
-        sessionId: ConversationId,
-        user: ReturnType<typeof owner>,
-        call: ToolCallSpec,
-        exactText: string,
-    ): Promise<ToolDriverResult> => {
-        callSeq += 1;
-        const toolCallId = `tc-exact-${String(callSeq)}`;
-
-        pendingByTag.set(exactText, { call, toolCallId });
-        const { submissionId } = await app.commands.submit(sessionId, user, {
-            text: exactText,
-            requestId: `req-exact-${String(callSeq)}`,
-        });
-
-        await (await app.harness.submission(submissionId, context))!.wait(context);
-        await until(() => resultsByCallId.has(toolCallId), `tool result ${toolCallId}`, 10_000);
-
-        return resultsByCallId.get(toolCallId)!;
-    };
-
-    return { model, invokeExact };
-}
 
 interface SpyTransport {
     readonly transport: PeerTransport;
@@ -224,99 +106,16 @@ function makeSpyTransport(options: { stripDelegationCap?: boolean } = {}): SpyTr
     };
 }
 
-interface DisposableNode {
-    readonly app: PocketApp;
-    readonly server: Server;
-    readonly origin: string;
-    readonly dataDir: string;
-    readonly workDir: string;
-    readonly ownerToken: string;
-    close(): Promise<void>;
-}
-
-async function openNode(
+const openNode = (
     label: string,
     model: ReturnType<typeof scriptedModel>,
     options: { peerTransport?: PeerTransport } = {},
-): Promise<DisposableNode> {
-    const dataDir = makeTempDir(`${label}-data`);
-    const workDir = makeTempDir(`${label}-work`);
-    const app = await PocketApp.open({
-        dataDir,
-        defaultCwd: workDir,
-        supervised: false,
-        log: () => {},
-        configureModels: (models) => models.registerNativeProvider(model.provider),
-        home,
-        ...(options.peerTransport === undefined ? {} : { peerTransport: options.peerTransport }),
-        peerWorkerFollowOptions: {
-            pollWaitMs: 250,
-            backoffBaseMs: 50,
-            backoffMaxMs: 200,
-            holdMs: 50,
-        },
+): Promise<DisposableNode> =>
+    openDelegationNode(label, model, {
+        tempDirs,
+        peerTransport: options.peerTransport,
+        pollWaitMs: 250,
     });
-    const me = owner(app);
-
-    await app.setExtensionEnabled(me, "agent-teams.ts", true);
-    await app.setExtensionEnabled(me, "tool-search.ts", false);
-    app.enablePeers();
-    app.setDefaultModel(me, { provider: "faux", modelId: "faux-1" });
-    const handler = createHandler({
-        app,
-        listen: { host: "127.0.0.1", port: 0 },
-        restart: () => {},
-    });
-    const server = createServer(handler);
-
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const address = server.address();
-
-    assert.ok(address && typeof address === "object");
-    const origin = `http://127.0.0.1:${String(address.port)}`;
-
-    return {
-        app,
-        server,
-        origin,
-        dataDir,
-        workDir,
-        ownerToken: app.config.ownerToken,
-        async close() {
-            server.closeAllConnections?.();
-            await new Promise<void>((resolve) => server.close(() => resolve()));
-            await app.close();
-        },
-    };
-}
-
-async function apiJson(
-    origin: string,
-    token: string,
-    method: string,
-    path: string,
-    body?: unknown,
-): Promise<{ status: number; json: Record<string, unknown> }> {
-    const response = await fetch(`${origin}${path}`, {
-        method,
-        headers: {
-            Authorization: `Bearer ${token}`,
-            ...(method === "GET" ? {} : { "x-pocket": "1" }),
-            ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-        },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    const text = await response.text();
-    let parsed: Record<string, unknown> = {};
-
-    try {
-        parsed = JSON.parse(text) as Record<string, unknown>;
-    } catch {
-        parsed = { raw: text };
-    }
-
-    return { status: response.status, json: parsed };
-}
 
 async function pairNodes(
     nodeA: DisposableNode,

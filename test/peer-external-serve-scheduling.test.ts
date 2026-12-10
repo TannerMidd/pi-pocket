@@ -23,47 +23,10 @@ import {
     type OsLookupGateLike,
     type ScheduleExternalServeDiscoveryParams,
 } from "../src/server/peers/external-serve-scheduler.ts";
-import type { Clock } from "../src/server/peers/limits.ts";
 import type { DefaultPeerEndpoint } from "../src/server/peers/pairing-defaults.ts";
+import { createDeferred, fakeClock, type FakeClock } from "./peer-test-helpers.ts";
 
-interface FakeClock extends Clock {
-    advance(ms: number): void;
-}
-
-function createFakeClock(initialMs = 10_000): FakeClock {
-    let currentMs = initialMs;
-
-    return {
-        now(): number {
-            return currentMs;
-        },
-        advance(ms: number): void {
-            currentMs += ms;
-        },
-    };
-}
-
-interface Deferred<T> {
-    readonly promise: Promise<T>;
-    resolve(value: T): void;
-    reject(reason?: unknown): void;
-}
-
-function createDeferred<T>(): Deferred<T> {
-    let resolveFn!: (value: T) => void;
-    let rejectFn!: (reason?: unknown) => void;
-
-    const promise = new Promise<T>((resolve, reject) => {
-        resolveFn = resolve;
-        rejectFn = reject;
-    });
-
-    return {
-        promise,
-        resolve: resolveFn,
-        reject: rejectFn,
-    };
-}
+const createFakeClock = (initialMs = 10_000): FakeClock => fakeClock(initialMs);
 
 interface CountingOsGate extends OsLookupGateLike {
     readonly active: number;

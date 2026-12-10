@@ -11,6 +11,7 @@ import {
     scriptedModel,
     until,
 } from "./helpers.ts";
+import { apiJson } from "./peer-test-helpers.ts";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ConversationId } from "@earendil-works/pi-durable";
@@ -148,36 +149,6 @@ async function startLoopbackApp(
         token: app.config.ownerToken,
         close,
     };
-}
-
-async function apiJson<T = Record<string, unknown>>(
-    base: string,
-    token: string,
-    path: string,
-    options: { method?: "GET" | "POST"; body?: unknown; omitCsrf?: boolean } = {},
-): Promise<{ status: number; data: T }> {
-    const method = options.method ?? (options.body !== undefined ? "POST" : "GET");
-    const headers: Record<string, string> = {
-        authorization: `Bearer ${token}`,
-    };
-
-    if (method !== "GET" && options.omitCsrf !== true) {
-        headers["x-pocket"] = "1";
-    }
-
-    if (options.body !== undefined) {
-        headers["content-type"] = "application/json";
-    }
-
-    const res = await fetch(`${base}${path}`, {
-        method,
-        headers,
-        ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
-    });
-    const text = await res.text();
-    const data = (text === "" ? {} : JSON.parse(text)) as T;
-
-    return { status: res.status, data };
 }
 
 async function pairLink(

@@ -7,9 +7,14 @@
 //   no-tool-boundary run + queued local followUp (never batched or leaked into InboxDoc/next payer),
 //   scope revocation / disabled peers / spend cap / Stop / stale task replacement, maxTurns safe
 //   fallback, and durability across server restart.
-import { cleanUp, home, lastText, owner, root, scriptedModel, until } from "./helpers.ts";
+import { cleanUp, lastText, owner, until } from "./helpers.ts";
+import {
+    createPeerMutationFixture,
+    type FakeClock,
+    type PeerMutationFixture as SteerFixture,
+} from "./peer-test-helpers.ts";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -22,20 +27,11 @@ import {
     LiveDoc,
     type SubmissionId,
 } from "@earendil-works/pi-durable";
-import { PocketApp } from "../src/server/app.ts";
+import type { PocketApp } from "../src/server/app.ts";
 import { PeerQueueDoc } from "../src/server/docs.ts";
 import {
     ceilingFromPreset,
-    createPairRequest,
     formatPeerOperationKey,
-    generateEphemeralPeerIdentity,
-    parsePairingString,
-    parseUntrustedDescriptor,
-    type PeerCeiling,
-    type PeerIdentity,
-    type PeerMutationCaller,
-    pinPeerDescriptor,
-    type StoredIncomingLink,
     verifyExclusivePeerRunInTx,
 } from "../src/server/peers/index.ts";
 import { ownRequest } from "../src/server/requests.ts";
@@ -46,22 +42,6 @@ const ALLOWED_MODEL = "faux/faux-1";
 const FAUX_MODEL = { provider: "faux", modelId: "faux-1" } as const;
 
 let fixtureSeq = 0;
-
-interface FakeClock {
-    now(): number;
-    advance(ms: number): void;
-}
-
-function createClock(start = 1_710_500_000_000): FakeClock {
-    let current = start;
-
-    return {
-        now: () => current,
-        advance(ms: number) {
-            current += ms;
-        },
-    };
-}
 
 interface Latch {
     wait(signal?: AbortSignal): Promise<void>;
@@ -105,97 +85,6 @@ function createLatch(tracker: Latch[]): Latch {
     return latch;
 }
 
-interface PairedPeer {
-    readonly identity: PeerIdentity;
-    readonly link: StoredIncomingLink;
-    caller(overrides?: Partial<PeerMutationCaller>): PeerMutationCaller;
-}
-
-interface SteerFixture {
-    readonly dataDir: string;
-    readonly folderA: string;
-    readonly clock: FakeClock;
-    app: PocketApp;
-    pairIncoming(ceiling: PeerCeiling, peerName?: string, identity?: PeerIdentity): PairedPeer;
-    reopen(options?: {
-        route?: FauxResponseStep;
-        costOf?: (request: unknown) => number;
-    }): Promise<void>;
-    close(): Promise<void>;
-}
-
-function wrapProviderWithCost(
-    model: ReturnType<typeof scriptedModel>,
-    costOf: ((request: unknown) => number) | undefined,
-) {
-    if (costOf === undefined) {
-        return model.provider;
-    }
-
-    const wrapStream = (orig: (...args: unknown[]) => unknown) => {
-        return (...args: unknown[]) => {
-            const raw = orig(...args) as AsyncIterable<Record<string, unknown>> & {
-                result: () => Promise<Record<string, unknown>>;
-            };
-            const req = args[1];
-            const cost = costOf(req);
-
-            const applyUsage = (msg: Record<string, unknown> | undefined) => {
-                if (msg === undefined || typeof msg !== "object") {
-                    return msg;
-                }
-
-                const existing = (msg.usage as Record<string, unknown> | undefined) ?? {};
-
-                return {
-                    ...msg,
-                    usage: {
-                        input: typeof existing.input === "number" ? existing.input : 100,
-                        output: typeof existing.output === "number" ? existing.output : 50,
-                        cacheRead: 0,
-                        cacheWrite: 0,
-                        totalTokens:
-                            typeof existing.totalTokens === "number" ? existing.totalTokens : 150,
-                        cost: {
-                            input: cost,
-                            output: 0,
-                            cacheRead: 0,
-                            cacheWrite: 0,
-                            total: cost,
-                        },
-                    },
-                };
-            };
-
-            return {
-                async *[Symbol.asyncIterator]() {
-                    for await (const event of raw) {
-                        if (event.type === "done" && event.message !== undefined) {
-                            yield {
-                                ...event,
-                                message: applyUsage(event.message as Record<string, unknown>),
-                            };
-                        } else {
-                            yield event;
-                        }
-                    }
-                },
-                async result() {
-                    return applyUsage(await raw.result())!;
-                },
-            };
-        };
-    };
-
-    return {
-        ...model.provider,
-        stream: wrapStream(model.provider.stream as unknown as (...args: unknown[]) => unknown),
-        streamSimple: wrapStream(
-            model.provider.streamSimple as unknown as (...args: unknown[]) => unknown,
-        ),
-    };
-}
-
 function allUserTexts(req: {
     messages?: { role?: string; content?: string | { type?: string; text?: string }[] }[];
 }): string[] {
@@ -225,7 +114,7 @@ function hasToolResult(req: { messages?: { role?: string }[] }): boolean {
     return (req.messages ?? []).some((msg) => msg.role === "toolResult");
 }
 
-async function createFixture(
+function createFixture(
     name: string,
     options: {
         route?: FauxResponseStep;
@@ -233,129 +122,15 @@ async function createFixture(
     } = {},
 ): Promise<SteerFixture> {
     fixtureSeq += 1;
-    const baseDir = join(root, `peer-steer-${fixtureSeq}-${name}`);
-    const dataDir = join(baseDir, "data");
-    const folderA = join(baseDir, "folder-a");
 
-    mkdirSync(dataDir, { recursive: true });
-    mkdirSync(folderA, { recursive: true });
-    writeFileSync(join(folderA, "note.txt"), "safe local fixture content\n", "utf8");
-
-    const clock = createClock();
-    let activeRoute = options.route;
-    let activeCostOf = options.costOf;
-
-    const openInstance = async (): Promise<PocketApp> => {
-        const model = scriptedModel(activeRoute);
-        const provider = wrapProviderWithCost(model, activeCostOf);
-        const app = await PocketApp.open({
-            dataDir,
-            defaultCwd: folderA,
-            supervised: false,
-            log: () => {},
-            now: () => clock.now(),
-            home,
-            peerFolderBindings: { "Project A": folderA },
-            configureModels: (models) => models.registerNativeProvider(provider as never),
-        });
-
-        openApps.add(app);
-
-        return app;
-    };
-
-    let app = await openInstance();
-
-    app.enablePeers();
-
-    return {
-        dataDir,
-        folderA,
-        clock,
-        get app() {
-            return app;
-        },
-        set app(next: PocketApp) {
-            app = next;
-        },
-        pairIncoming(
-            ceiling: PeerCeiling,
-            peerName = "Laptop A",
-            providedIdentity?: PeerIdentity,
-        ): PairedPeer {
-            const service = app.peerService();
-
-            assert.ok(service !== undefined, "Peers must be enabled");
-
-            const clientIdentity = providedIdentity ?? generateEphemeralPeerIdentity();
-            const offer = service.createPairingOffer({
-                endpoint: "http://127.0.0.1:41234",
-                ceiling,
-            });
-            const parsed = parsePairingString(offer.pairingString);
-            const descriptor = parseUntrustedDescriptor(service.descriptor());
-            const pinned = pinPeerDescriptor(descriptor, parsed.fingerprint, clock);
-            const { rawBody, exchange } = createPairRequest({
-                identityA: clientIdentity,
-                callerName: peerName,
-                parsedPairing: parsed,
-                pinnedDescriptorB: pinned,
-                clock,
-            });
-            const redeemed = service.redeemPairingOffer(rawBody);
-
-            exchange.verifyResponse(redeemed.rawResponse, { clock });
-
-            const confirmed = service.confirmPendingPairing(
-                redeemed.pendingConfirmation.linkId,
-                clientIdentity.fingerprint,
-            );
-
-            parsed.dispose();
-            exchange.dispose();
-
-            return {
-                identity: clientIdentity,
-                link: confirmed,
-                caller(overrides: Partial<PeerMutationCaller> = {}): PeerMutationCaller {
-                    const currentService = overrides.service ?? app.peerService();
-
-                    assert.ok(currentService !== undefined, "Active PeerService required");
-
-                    return {
-                        callerPeerId: clientIdentity.id,
-                        linkId: confirmed.linkId,
-                        role: "person",
-                        service: currentService,
-                        expectedServiceGeneration:
-                            overrides.expectedServiceGeneration ?? currentService.generation,
-                        expectedPolicyGeneration:
-                            overrides.expectedPolicyGeneration ?? currentService.policyGeneration,
-                        ...overrides,
-                    };
-                },
-            };
-        },
-        async reopen(reopenOpts = {}): Promise<void> {
-            if (reopenOpts.route !== undefined) {
-                activeRoute = reopenOpts.route;
-            }
-
-            if (reopenOpts.costOf !== undefined) {
-                activeCostOf = reopenOpts.costOf;
-            }
-
-            const prev = app;
-
-            openApps.delete(prev);
-            await prev.close();
-            app = await openInstance();
-        },
-        async close(): Promise<void> {
-            openApps.delete(app);
-            await app.close();
-        },
-    };
+    return createPeerMutationFixture(`${fixtureSeq}-${name}`, {
+        prefix: "peer-steer",
+        startMs: 1_710_500_000_000,
+        createFolderB: false,
+        seedNoteFile: true,
+        openApps,
+        ...options,
+    });
 }
 
 function signalOf(options: unknown): AbortSignal | undefined {

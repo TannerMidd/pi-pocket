@@ -3,6 +3,13 @@
 // optional capability negotiation, canonical A source authority (linked-session & PiP),
 // B non-owner agent validation including Drive own-origin write fencing, and one-hop provenance.
 import { cleanUp, home, recordCost, root, scriptedModel, work } from "./helpers.ts";
+import {
+    apiCall,
+    createAttributedSession,
+    fakeClock as makeFakeClock,
+    ownerOf,
+    pairApps,
+} from "./peer-test-helpers.ts";
 import assert from "node:assert/strict";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
@@ -11,7 +18,6 @@ import { after, describe, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { AgentDoc, type ConversationId } from "@earendil-works/pi-durable";
 import { PocketApp, type OpenOptions } from "../src/server/app.ts";
-import type { User } from "../src/server/config.ts";
 import { PlanDoc, SessionsDoc, SubagentsDoc, TurnsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 import { PEER_ADVERTISED_CAPABILITIES } from "../src/server/http/peer-routes.ts";
@@ -38,8 +44,6 @@ import {
     PeerProtocolError,
     signPeerRequest,
     type OutgoingLinkView,
-    type PeerPreset,
-    type PresetCeilingOverrides,
 } from "../src/server/peers/index.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -47,16 +51,7 @@ const ALLOWED_MODEL = "faux/faux-1";
 const openServers: HttpServer[] = [];
 const openApps: PocketApp[] = [];
 
-function fakeClock(startMs = 1_750_000_000_000) {
-    let current = startMs;
-
-    return {
-        now: () => current,
-        advance(ms: number) {
-            current += ms;
-        },
-    };
-}
+const fakeClock = (startMs = 1_750_000_000_000) => makeFakeClock(startMs);
 
 async function openApp(dataDir: string, extra: Partial<OpenOptions> = {}): Promise<PocketApp> {
     const model = scriptedModel();
@@ -89,157 +84,6 @@ async function startServer(app: PocketApp): Promise<{ server: HttpServer; base: 
     const port = (server.address() as { port: number }).port;
 
     return { server, base: `http://127.0.0.1:${port}` };
-}
-
-async function apiCall(
-    base: string,
-    token: string,
-    path: string,
-    options: { method?: string; body?: unknown } = {},
-) {
-    const method = options.method ?? (options.body === undefined ? "GET" : "POST");
-    const headers: Record<string, string> = { authorization: `Bearer ${token}` };
-
-    if (method !== "GET") {
-        headers["x-pocket"] = "1";
-    }
-
-    if (options.body !== undefined) {
-        headers["content-type"] = "application/json";
-    }
-
-    const res = await fetch(`${base}${path}`, {
-        method,
-        headers,
-        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-    });
-    const text = await res.text();
-    let data: unknown = text;
-
-    try {
-        data = JSON.parse(text);
-    } catch {
-        // non-JSON
-    }
-
-    return { status: res.status, data };
-}
-
-/** Pair home A -> peer B via real owner APIs, optionally confirming on B and probing from A. */
-async function pairApps(
-    fixture: {
-        appA: PocketApp;
-        baseA: string;
-        appB: PocketApp;
-        baseB: string;
-    },
-    preset: PeerPreset,
-    options: {
-        overrides?: PresetCeilingOverrides;
-        agentsEnabled?: boolean;
-        confirm?: boolean;
-        probe?: boolean;
-    } = {},
-): Promise<{ linkId: string; link: OutgoingLinkView }> {
-    const offerRes = await apiCall(
-        fixture.baseB,
-        fixture.appB.config.ownerToken,
-        "/api/peers/offers",
-        {
-            body: {
-                endpoint: fixture.baseB,
-                preset,
-                overrides: {
-                    ...(preset === "watch"
-                        ? {}
-                        : { folders: ["Workspace"], models: [ALLOWED_MODEL] }),
-                    ...options.overrides,
-                },
-                ...(preset === "watch" ? {} : { folderBindings: { Workspace: work } }),
-                allowLoopbackHttp: true,
-            },
-        },
-    );
-
-    assert.equal(offerRes.status, 201);
-    const { pairingString } = offerRes.data as { pairingString: string };
-    const pairRes = await apiCall(
-        fixture.baseA,
-        fixture.appA.config.ownerToken,
-        "/api/peers/outgoing/pair",
-        {
-            body: {
-                pairingString,
-                ...(options.agentsEnabled === undefined
-                    ? {}
-                    : { agentsEnabled: options.agentsEnabled }),
-            },
-        },
-    );
-
-    assert.equal(pairRes.status, 201);
-    const { link } = pairRes.data as { link: OutgoingLinkView };
-
-    if (options.confirm !== false) {
-        const confirmRes = await apiCall(
-            fixture.baseB,
-            fixture.appB.config.ownerToken,
-            `/api/peers/pending/${link.linkId}/confirm`,
-            { body: { fingerprint: fixture.appA.peerService()!.publicIdentity().fingerprint } },
-        );
-
-        assert.equal(confirmRes.status, 200);
-    }
-
-    if (options.probe !== false && options.confirm !== false) {
-        const probeRes = await apiCall(
-            fixture.baseA,
-            fixture.appA.config.ownerToken,
-            `/api/peers/outgoing/${link.linkId}/probe`,
-            { body: {} },
-        );
-
-        assert.equal(probeRes.status, 200);
-        assert.equal((probeRes.data as { outcome: string }).outcome, "verified");
-    }
-
-    return {
-        linkId: link.linkId,
-        link: fixture.appA.peerService()!.outgoingLinkView(link.linkId)!,
-    };
-}
-
-function ownerOf(app: PocketApp): User {
-    const owner = app.config.users.find((u) => u.role === "owner");
-
-    assert.ok(owner !== undefined);
-
-    return owner;
-}
-
-let submitSeq = 0;
-
-/** Create a real session with one settled benign scripted turn so `Attribution.requesterOf` is genuine. */
-async function createAttributedSession(
-    app: PocketApp,
-    user: User,
-    title: string,
-): Promise<ConversationId> {
-    const { id } = await app.commands.createSession(
-        user,
-        { cwd: work, title },
-        { model: { provider: "faux", modelId: "faux-1" } },
-    );
-
-    submitSeq += 1;
-    const { submissionId } = await app.commands.submit(id, user, {
-        text: "Hello, benign test turn.",
-        requestId: `m4-s1-turn-${submitSeq}`,
-    });
-
-    await (await app.harness.submission(submissionId, context))!.wait(context);
-
-    return id;
 }
 
 async function createPairedFixture(name: string) {

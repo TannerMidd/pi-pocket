@@ -48,6 +48,15 @@ import {
     type RelayedPeerStopResponse,
 } from "../src/server/peers/index.ts";
 import { cleanUp, home, root, scriptedModel, until, work } from "./helpers.ts";
+import {
+    apiCall,
+    closeServer as closePeerServer,
+    createLatch,
+    fakeClock as makeFakeClock,
+    type Latch,
+    lastUserMessageText as lastUserMessage,
+    wrapProviderWithTextCost as wrapProviderWithCost,
+} from "./peer-test-helpers.ts";
 
 const context = BACKGROUND_CONTEXT;
 const ALLOWED_MODEL = "faux/faux-1";
@@ -55,155 +64,11 @@ const ALLOWED_MODEL = "faux/faux-1";
 const openServers = new Set<Server>();
 const openApps = new Set<PocketApp>();
 
-interface Latch {
-    readonly promise: Promise<void>;
-    release(): void;
-}
-
-function createLatch(): Latch {
-    let released = false;
-    let resolveFn: (() => void) | undefined;
-    const promise = new Promise<void>((resolve) => {
-        resolveFn = resolve;
-    });
-
-    return {
-        promise,
-        release() {
-            if (!released) {
-                released = true;
-                resolveFn?.();
-            }
-        },
-    };
-}
-
-function fakeClock(startMs = 1_765_000_000_000) {
-    let current = startMs;
-
-    return {
-        now: () => current,
-        advance(ms: number) {
-            current += ms;
-        },
-    };
-}
+const fakeClock = (startMs = 1_765_000_000_000) => makeFakeClock(startMs);
+const closeServer = (server: Server) => closePeerServer(server, openServers);
 
 interface FauxTranscriptContext {
-    readonly messages?: readonly { readonly role?: string; readonly content?: unknown }[];
-}
-
-function extractText(content: unknown): string {
-    if (typeof content === "string") {
-        return content;
-    }
-
-    if (!Array.isArray(content)) {
-        return "";
-    }
-
-    return content
-        .map((part) =>
-            part !== null &&
-            typeof part === "object" &&
-            "text" in part &&
-            typeof (part as { text?: unknown }).text === "string"
-                ? (part as { text: string }).text
-                : "",
-        )
-        .join("\n");
-}
-
-function lastUserMessage(request: FauxTranscriptContext): string {
-    const messages = request.messages ?? [];
-
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-        if (messages[i]?.role === "user") {
-            return extractText(messages[i]?.content);
-        }
-    }
-
-    return "";
-}
-
-function wrapProviderWithCost(
-    model: ReturnType<typeof scriptedModel>,
-    costOf?: (lastUserText: string) => number,
-) {
-    if (costOf === undefined) {
-        return model.provider;
-    }
-
-    const wrapStream = (
-        orig: (...args: unknown[]) => {
-            [Symbol.asyncIterator](): AsyncIterator<{ type?: string; message?: unknown }>;
-            result(): Promise<Record<string, unknown>>;
-        },
-    ) => {
-        return (...args: unknown[]) => {
-            const raw = orig(...args);
-            const ctx = args[1] as FauxTranscriptContext | undefined;
-            const lastText = ctx === undefined ? "" : lastUserMessage(ctx);
-            const cost = costOf(lastText);
-
-            if (cost <= 0) {
-                return raw;
-            }
-
-            const applyUsage = (msg: Record<string, unknown> | undefined) => {
-                if (msg === undefined) {
-                    return msg;
-                }
-
-                const existing = (msg.usage as Record<string, unknown> | undefined) ?? {};
-
-                return {
-                    ...msg,
-                    usage: {
-                        input: typeof existing.input === "number" ? existing.input : 100,
-                        output: typeof existing.output === "number" ? existing.output : 50,
-                        cacheRead: 0,
-                        cacheWrite: 0,
-                        totalTokens:
-                            typeof existing.totalTokens === "number" ? existing.totalTokens : 150,
-                        cost: {
-                            input: cost,
-                            output: 0,
-                            cacheRead: 0,
-                            cacheWrite: 0,
-                            total: cost,
-                        },
-                    },
-                };
-            };
-
-            return {
-                async *[Symbol.asyncIterator]() {
-                    for await (const event of raw) {
-                        if (event.type === "done" && event.message !== undefined) {
-                            yield {
-                                ...event,
-                                message: applyUsage(event.message as Record<string, unknown>),
-                            };
-                        } else {
-                            yield event;
-                        }
-                    }
-                },
-                async result() {
-                    return applyUsage(await raw.result())!;
-                },
-            };
-        };
-    };
-
-    return {
-        ...model.provider,
-        stream: wrapStream(model.provider.stream as unknown as (...args: unknown[]) => never),
-        streamSimple: wrapStream(
-            model.provider.streamSimple as unknown as (...args: unknown[]) => never,
-        ),
-    } as unknown as ReturnType<typeof scriptedModel>["provider"];
+    readonly messages?: readonly { readonly role: string; readonly content: unknown }[];
 }
 
 async function openTestApp(
@@ -258,59 +123,6 @@ async function startAppServer(app: PocketApp): Promise<{
     const port = (server.address() as { port: number }).port;
 
     return { server, port, base: `http://127.0.0.1:${port}` };
-}
-
-async function closeServer(server: Server): Promise<void> {
-    if (!openServers.has(server)) {
-        return;
-    }
-
-    openServers.delete(server);
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-}
-
-async function apiCall<T = unknown>(
-    base: string,
-    token: string | undefined,
-    path: string,
-    options: { method?: string; body?: unknown; csrf?: boolean; signal?: AbortSignal } = {},
-): Promise<{
-    status: number;
-    headers: Headers;
-    data: T;
-    text: string;
-}> {
-    const method = options.method ?? (options.body === undefined ? "GET" : "POST");
-    const headers: Record<string, string> = {};
-
-    if (token !== undefined) {
-        headers.authorization = `Bearer ${token}`;
-    }
-
-    if (options.csrf !== false && method !== "GET") {
-        headers["x-pocket"] = "1";
-    }
-
-    if (options.body !== undefined) {
-        headers["content-type"] = "application/json";
-    }
-
-    const res = await fetch(`${base}${path}`, {
-        method,
-        headers,
-        signal: options.signal,
-        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-    });
-    const text = await res.text();
-    let data: unknown = text;
-
-    try {
-        data = JSON.parse(text);
-    } catch {
-        // non-JSON
-    }
-
-    return { status: res.status, headers: res.headers, data: data as T, text };
 }
 
 async function rawHttpCall(

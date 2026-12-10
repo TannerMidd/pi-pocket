@@ -3,7 +3,7 @@
 // `peer.sessions.v1` capability advertisement, B-default unlink policy, partial cleanup reporting,
 // redacted signed DTOs/errors, allowlisted audit, and negative security cases on disposable apps.
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
-import { AgentDoc, type ConversationId, type SubmissionId } from "@earendil-works/pi-durable";
+import { AgentDoc, type ConversationId } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import assert from "node:assert/strict";
 import {
@@ -15,12 +15,11 @@ import {
     symlinkSync,
     writeFileSync,
 } from "node:fs";
-import { createServer, request as httpRequest, type Server } from "node:http";
+import type { Server } from "node:http";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { PocketApp } from "../src/server/app.ts";
 import { SessionsDoc } from "../src/server/docs.ts";
-import { createHandler } from "../src/server/http.ts";
 import {
     PEER_ADVERTISED_CAPABILITIES,
     type PeerIngressLimits,
@@ -62,6 +61,17 @@ import {
 } from "../src/server/peers/index.ts";
 import { ownRequest } from "../src/server/requests.ts";
 import { cleanUp, root, scriptedModel } from "./helpers.ts";
+import {
+    apiCall,
+    closeServer as closePeerServer,
+    createLatch,
+    fakeClock as makeFakeClock,
+    rawHttp,
+    startHttpServer as startPeerHttpServer,
+    waitLatchOrAbortReject as waitLatchOrAbort,
+    waitSubmission,
+    wrapProviderWithTextCost as wrapProviderWithCost,
+} from "./peer-test-helpers.ts";
 
 const context = BACKGROUND_CONTEXT;
 const ALLOWED_MODEL = "faux/faux-1";
@@ -71,55 +81,10 @@ const POSIX = process.platform !== "win32";
 const openServers = new Set<Server>();
 const openApps = new Set<PocketApp>();
 
-interface Latch {
-    readonly promise: Promise<void>;
-    release(): void;
-}
-
-function createLatch(): Latch {
-    let released = false;
-    let resolveFn: (() => void) | undefined;
-    const promise = new Promise<void>((resolve) => {
-        resolveFn = resolve;
-    });
-
-    return {
-        promise,
-        release() {
-            if (!released) {
-                released = true;
-                resolveFn?.();
-            }
-        },
-    };
-}
-
-function waitLatchOrAbort(latch: Latch, signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted) {
-        return Promise.reject(new Error("aborted"));
-    }
-
-    return new Promise((resolve, reject) => {
-        const onAbort = () => reject(new Error("aborted"));
-
-        signal?.addEventListener("abort", onAbort, { once: true });
-        void latch.promise.then(() => {
-            signal?.removeEventListener("abort", onAbort);
-            resolve();
-        });
-    });
-}
-
-function fakeClock(startMs = 1_760_000_000_000) {
-    let current = startMs;
-
-    return {
-        now: () => current,
-        advance(ms: number) {
-            current += ms;
-        },
-    };
-}
+const fakeClock = (startMs = 1_760_000_000_000) => makeFakeClock(startMs);
+const closeServer = (server: Server) => closePeerServer(server, openServers);
+const startHttpServer = (app: PocketApp, peerIngress?: Partial<PeerIngressLimits>) =>
+    startPeerHttpServer(app, { peerIngress, openServers });
 
 interface FauxTranscriptContext {
     readonly messages?: readonly { readonly role?: string; readonly content?: unknown }[];
@@ -163,222 +128,6 @@ function lastUserMessage(request: FauxTranscriptContext): string {
     }
 
     return "";
-}
-
-function wrapProviderWithCost(
-    model: ReturnType<typeof scriptedModel>,
-    costOf?: (lastUserText: string) => number,
-) {
-    if (costOf === undefined) {
-        return model.provider;
-    }
-
-    const wrapStream = (
-        orig: (...args: unknown[]) => {
-            [Symbol.asyncIterator](): AsyncIterator<{ type?: string; message?: unknown }>;
-            result(): Promise<Record<string, unknown>>;
-        },
-    ) => {
-        return (...args: unknown[]) => {
-            const raw = orig(...args);
-            const ctx = args[1] as FauxTranscriptContext | undefined;
-            const lastText = ctx === undefined ? "" : lastUserMessage(ctx);
-            const cost = costOf(lastText);
-
-            if (cost <= 0) {
-                return raw;
-            }
-
-            const applyUsage = (msg: Record<string, unknown> | undefined) => {
-                if (msg === undefined) {
-                    return msg;
-                }
-
-                const existing = (msg.usage as Record<string, unknown> | undefined) ?? {};
-
-                return {
-                    ...msg,
-                    usage: {
-                        input: typeof existing.input === "number" ? existing.input : 100,
-                        output: typeof existing.output === "number" ? existing.output : 50,
-                        cacheRead: 0,
-                        cacheWrite: 0,
-                        totalTokens:
-                            typeof existing.totalTokens === "number" ? existing.totalTokens : 150,
-                        cost: {
-                            input: cost,
-                            output: 0,
-                            cacheRead: 0,
-                            cacheWrite: 0,
-                            total: cost,
-                        },
-                    },
-                };
-            };
-
-            return {
-                async *[Symbol.asyncIterator]() {
-                    for await (const event of raw) {
-                        if (event.type === "done" && event.message !== undefined) {
-                            yield {
-                                ...event,
-                                message: applyUsage(event.message as Record<string, unknown>),
-                            };
-                        } else {
-                            yield event;
-                        }
-                    }
-                },
-                async result() {
-                    return applyUsage(await raw.result())!;
-                },
-            };
-        };
-    };
-
-    return {
-        ...model.provider,
-        stream: wrapStream(model.provider.stream as unknown as (...args: unknown[]) => never),
-        streamSimple: wrapStream(
-            model.provider.streamSimple as unknown as (...args: unknown[]) => never,
-        ),
-    };
-}
-
-async function closeServer(server: Server): Promise<void> {
-    if (!openServers.has(server)) {
-        return;
-    }
-
-    openServers.delete(server);
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-}
-
-async function startHttpServer(
-    app: PocketApp,
-    peerIngress?: Partial<PeerIngressLimits>,
-): Promise<{ server: Server; port: number; base: string }> {
-    const server = createServer(
-        createHandler({
-            app,
-            listen: { host: "127.0.0.1", port: 0 },
-            restart: () => {},
-            peerIngress,
-        }),
-    );
-
-    openServers.add(server);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const port = (server.address() as { port: number }).port;
-
-    return { server, port, base: `http://127.0.0.1:${port}` };
-}
-
-function rawHttp(
-    port: number,
-    options: {
-        method: string;
-        rawPath: string;
-        headers?: Record<string, string>;
-        body?: Buffer | string;
-        chunks?: Buffer[];
-    },
-): Promise<{
-    status: number;
-    headers: Record<string, string | string[] | undefined>;
-    body: Buffer;
-}> {
-    return new Promise((resolve, reject) => {
-        const req = httpRequest(
-            {
-                host: "127.0.0.1",
-                port,
-                method: options.method,
-                path: options.rawPath,
-                headers: options.headers,
-            },
-            (res) => {
-                const chunks: Buffer[] = [];
-
-                res.on("data", (chunk: Buffer) => chunks.push(chunk));
-                res.on("end", () =>
-                    resolve({
-                        status: res.statusCode ?? 0,
-                        headers: res.headers,
-                        body: Buffer.concat(chunks),
-                    }),
-                );
-            },
-        );
-
-        req.on("error", reject);
-
-        if (options.chunks !== undefined) {
-            for (const chunk of options.chunks) {
-                req.write(chunk);
-            }
-
-            req.end();
-        } else if (options.body !== undefined) {
-            req.end(options.body);
-        } else {
-            req.end();
-        }
-    });
-}
-
-async function apiCall<T = unknown>(
-    base: string,
-    token: string | undefined,
-    path: string,
-    options: { method?: string; body?: unknown; csrf?: boolean } = {},
-): Promise<{ status: number; headers: Headers; data: T }> {
-    const method = options.method ?? (options.body === undefined ? "GET" : "POST");
-    const headers: Record<string, string> = {};
-
-    if (token !== undefined) {
-        headers.authorization = `Bearer ${token}`;
-    }
-
-    if (options.csrf !== false && method !== "GET") {
-        headers["x-pocket"] = "1";
-    }
-
-    if (options.body !== undefined) {
-        headers["content-type"] = "application/json";
-    }
-
-    const res = await fetch(`${base}${path}`, {
-        method,
-        headers,
-        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-    });
-    const text = await res.text();
-    let data: unknown = text;
-
-    try {
-        data = JSON.parse(text);
-    } catch {
-        // non-JSON
-    }
-
-    return { status: res.status, headers: res.headers, data: data as T };
-}
-
-async function waitSubmission(
-    app: PocketApp,
-    submissionId: SubmissionId | string | undefined,
-): Promise<{ status: string; reason?: string }> {
-    assert.ok(submissionId !== undefined, "submissionId must be defined");
-
-    const id = (typeof submissionId === "string"
-        ? Number(submissionId)
-        : submissionId) as unknown as SubmissionId;
-    const sub = await app.harness.submission(id, context);
-
-    assert.ok(sub !== undefined, `submission ${String(submissionId)} must exist`);
-
-    return (await sub.wait(context)) as { status: string; reason?: string };
 }
 
 interface SignedPeerHttpResponse<T = unknown> {

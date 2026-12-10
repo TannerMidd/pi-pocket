@@ -10,99 +10,29 @@
  *   model credentials.
  */
 import assert from "node:assert/strict";
-import { randomBytes } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { createServer, request as httpRequest, type Server } from "node:http";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
+import { request as httpRequest } from "node:http";
 import { after, describe, test } from "node:test";
-import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
-import { PocketApp } from "../src/server/app.ts";
-import { createHandler } from "../src/server/http.ts";
 import {
-    createNodePeerTransport,
-    formatPeerOperationKey,
     PeerProtocolError,
-    type PeerTransport,
     type PeerTransportRequest,
     type PeerTransportResponse,
 } from "../src/server/peers/index.ts";
-import { cleanUp, home, owner, root, scriptedModel, until } from "./helpers.ts";
+import { cleanUp, owner, until } from "./helpers.ts";
+import {
+    apiJson,
+    assertNoCredentialLeak,
+    createDeferred as makeDeferred,
+    type DisposableOwnerAuthServer as DisposablePeerServer,
+    makeOpKey,
+    sendSplitJsonPost,
+    startOwnerAuthPeerServer,
+} from "./peer-test-helpers.ts";
 
 const ALLOWED_MODEL = "faux/faux-1";
 const SENTINEL_TITLE = "sentinel-remote-session-title";
 const SENTINEL_PROMPT = "sentinel-user-prompt";
 const SENTINEL_REPLY = "sentinel-assistant-reply";
-
-interface Deferred<T> {
-    readonly promise: Promise<T>;
-    resolve(value: T): void;
-    reject(error: unknown): void;
-}
-
-function makeDeferred<T = void>(): Deferred<T> {
-    let resolve!: (value: T) => void;
-    let reject!: (error: unknown) => void;
-    const promise = new Promise<T>((res, rej) => {
-        resolve = res;
-        reject = rej;
-    });
-
-    return { promise, resolve, reject };
-}
-
-function makeOpKey(): string {
-    return formatPeerOperationKey(Date.now(), randomBytes(8).toString("hex"));
-}
-
-interface SpyTransportHandle {
-    readonly transport: PeerTransport;
-    setIntercept(
-        fn:
-            | ((
-                  req: PeerTransportRequest,
-                  next: (req: PeerTransportRequest) => Promise<PeerTransportResponse>,
-              ) => Promise<PeerTransportResponse>)
-            | undefined,
-    ): void;
-}
-
-function createSpyTransport(): SpyTransportHandle {
-    const base = createNodePeerTransport();
-    let intercept:
-        | ((
-              req: PeerTransportRequest,
-              next: (req: PeerTransportRequest) => Promise<PeerTransportResponse>,
-          ) => Promise<PeerTransportResponse>)
-        | undefined;
-
-    const transport: PeerTransport = {
-        async send(req: PeerTransportRequest): Promise<PeerTransportResponse> {
-            if (intercept !== undefined) {
-                return intercept(req, (inner) => base.send(inner));
-            }
-
-            return base.send(req);
-        },
-    };
-
-    return {
-        transport,
-        setIntercept(fn) {
-            intercept = fn;
-        },
-    };
-}
-
-interface DisposablePeerServer {
-    readonly dir: string;
-    readonly cwd: string;
-    readonly base: string;
-    readonly spy: SpyTransportHandle;
-    readonly app: PocketApp;
-    readonly server: Server;
-    readonly activeOwnerListeners: () => number;
-    close(): Promise<void>;
-}
 
 const activeServers = new Set<DisposablePeerServer>();
 const extraTempDirs: string[] = [];
@@ -119,209 +49,17 @@ after(async () => {
     cleanUp();
 });
 
-async function startPeerServer(label: string): Promise<DisposablePeerServer> {
-    const dir = mkdtempSync(join(root, `peer-mgmt-relay-owner-auth-${label}-`));
-    const cwd = join(dir, "workspace");
-
-    extraTempDirs.push(dir);
-    mkdirSync(cwd, { recursive: true });
-
-    const model = scriptedModel(() => fauxAssistantMessage([fauxText(SENTINEL_REPLY)]));
-    const spy = createSpyTransport();
-    const app = await PocketApp.open({
-        dataDir: dir,
-        defaultCwd: cwd,
-        supervised: false,
-        log: () => {},
-        configureModels: (models) => models.registerNativeProvider(model.provider),
-        home,
-        peerTransport: spy.transport,
+const startPeerServer = (label: string): Promise<DisposablePeerServer> =>
+    startOwnerAuthPeerServer("peer-mgmt-relay-owner-auth", label, {
+        replyText: SENTINEL_REPLY,
+        tempDirs: extraTempDirs,
+        activeServers,
     });
-    const origOnOwnerChange = app.config.onOwnerChange.bind(app.config);
-    let listenerCount = 0;
-
-    app.config.onOwnerChange = (listener) => {
-        listenerCount += 1;
-
-        const unsub = origOnOwnerChange(listener);
-        let removed = false;
-
-        return () => {
-            if (!removed) {
-                removed = true;
-                listenerCount -= 1;
-            }
-
-            unsub();
-        };
-    };
-
-    const handler = createHandler({
-        app,
-        listen: { host: "127.0.0.1", port: 0 },
-        restart: () => {},
-    });
-    const server = createServer((req, res) => {
-        handler(req, res);
-    });
-
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-
-    const port = (server.address() as { port: number }).port;
-    let closed = false;
-    const node: DisposablePeerServer = {
-        dir,
-        cwd,
-        base: `http://127.0.0.1:${port}`,
-        spy,
-        app,
-        server,
-        activeOwnerListeners: () => listenerCount,
-        async close() {
-            if (closed) {
-                return;
-            }
-
-            closed = true;
-            activeServers.delete(node);
-            node.spy.setIntercept(undefined);
-            node.server.closeAllConnections?.();
-            await new Promise<void>((resolve) => node.server.close(() => resolve()));
-
-            try {
-                await node.app.close();
-            } catch {
-                // already closed
-            }
-        },
-    };
-
-    activeServers.add(node);
-
-    return node;
-}
 
 async function closeNodes(...nodes: readonly DisposablePeerServer[]): Promise<void> {
     for (const node of [...nodes].reverse()) {
         await node.close();
     }
-}
-
-async function apiJson<T>(
-    base: string,
-    token: string,
-    path: string,
-    method: "GET" | "POST" = "GET",
-    body?: unknown,
-    options: { readonly includeXPocket?: boolean } = {},
-): Promise<{ readonly status: number; readonly rawText: string; readonly data: T }> {
-    const headers: Record<string, string> = {
-        authorization: `Bearer ${token}`,
-    };
-
-    if (method === "POST") {
-        if (options.includeXPocket !== false) {
-            headers["x-pocket"] = "1";
-        }
-
-        headers["content-type"] = "application/json";
-    }
-
-    const res = await fetch(`${base}${path}`, {
-        method,
-        headers,
-        body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
-    });
-    const rawText = await res.text();
-    const data = rawText === "" ? ({} as T) : (JSON.parse(rawText) as T);
-
-    return { status: res.status, rawText, data };
-}
-
-function sendSplitJsonPost(
-    base: string,
-    token: string,
-    path: string,
-    firstChunk: string,
-    secondChunk: string,
-): {
-    readonly finishBody: () => void;
-    readonly abortRequest: () => void;
-    readonly response: Promise<{
-        readonly status: number;
-        readonly rawText: string;
-        readonly data: Record<string, unknown>;
-    }>;
-} {
-    const url = new URL(path, base);
-    const bodyBytes = Buffer.byteLength(firstChunk) + Buffer.byteLength(secondChunk);
-    let finished = false;
-    let settled = false;
-    const result = makeDeferred<{
-        readonly status: number;
-        readonly rawText: string;
-        readonly data: Record<string, unknown>;
-    }>();
-
-    const req = httpRequest(
-        {
-            hostname: url.hostname,
-            port: Number(url.port),
-            path: `${url.pathname}${url.search}`,
-            method: "POST",
-            headers: {
-                authorization: `Bearer ${token}`,
-                "x-pocket": "1",
-                "content-type": "application/json",
-                "content-length": String(bodyBytes),
-            },
-        },
-        (res) => {
-            const chunks: Buffer[] = [];
-
-            res.on("data", (chunk: Buffer) => {
-                chunks.push(chunk);
-            });
-            res.on("end", () => {
-                if (settled) {
-                    return;
-                }
-
-                settled = true;
-
-                const rawText = Buffer.concat(chunks).toString("utf8");
-                const data = rawText === "" ? {} : (JSON.parse(rawText) as Record<string, unknown>);
-
-                result.resolve({ status: res.statusCode ?? 0, rawText, data });
-            });
-        },
-    );
-
-    req.on("error", (error) => {
-        if (!settled) {
-            settled = true;
-            result.reject(error);
-        }
-    });
-
-    req.flushHeaders();
-    req.write(firstChunk);
-
-    return {
-        finishBody() {
-            if (!finished) {
-                finished = true;
-                req.end(secondChunk);
-            }
-        },
-        abortRequest() {
-            if (!finished) {
-                finished = true;
-                req.destroy();
-            }
-        },
-        response: result.promise,
-    };
 }
 
 function splitJsonBody(body: unknown): {
@@ -335,17 +73,6 @@ function splitJsonBody(body: unknown): {
         firstChunk: serialized.slice(0, midpoint),
         secondChunk: serialized.slice(midpoint),
     };
-}
-
-function assertNoCredentialLeak(rawText: string, credentials: readonly string[]): void {
-    for (const secret of credentials) {
-        assert.ok(secret.length > 0);
-        assert.equal(
-            rawText.includes(secret),
-            false,
-            "response must never expose owner credentials",
-        );
-    }
 }
 
 function assertRevoked401(

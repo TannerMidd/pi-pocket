@@ -3,6 +3,7 @@
 // read-only signed `/peer/v1/*` routes (`sessions`, `sessions/:id/entries`, `events`, `folders`,
 // `models`) with post-async revalidation and strict DTO sanitization.
 import { cleanUp, home, loadTools, root, scriptedModel, until, work } from "./helpers.ts";
+import { closeServer, fakeClock, rawHttp } from "./peer-test-helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
@@ -77,17 +78,6 @@ const context = BACKGROUND_CONTEXT;
 const openServers: Server[] = [];
 const openApps: PocketApp[] = [];
 
-function fakeClock(startMs = 1_700_000_000_000) {
-    let current = startMs;
-
-    return {
-        now: () => current,
-        advance(ms: number) {
-            current += ms;
-        },
-    };
-}
-
 async function openTestApp(dataDir: string, extra: Partial<OpenOptions> = {}): Promise<PocketApp> {
     const model = scriptedModel();
     const app = await PocketApp.open({
@@ -123,56 +113,6 @@ async function startTestServer(
     const port = (server.address() as { port: number }).port;
 
     return { server, port, base: `http://127.0.0.1:${port}` };
-}
-
-async function closeServer(server: Server): Promise<void> {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-}
-
-function rawHttp(
-    port: number,
-    options: {
-        method: string;
-        rawPath: string;
-        headers?: Record<string, string>;
-        body?: Buffer | string;
-    },
-): Promise<{
-    status: number;
-    headers: Record<string, string | string[] | undefined>;
-    body: Buffer;
-}> {
-    return new Promise((resolve, reject) => {
-        const req = httpRequest(
-            {
-                host: "127.0.0.1",
-                port,
-                method: options.method,
-                path: options.rawPath,
-                headers: options.headers,
-            },
-            (res) => {
-                const chunks: Buffer[] = [];
-
-                res.on("data", (chunk: Buffer) => chunks.push(chunk));
-                res.on("end", () =>
-                    resolve({
-                        status: res.statusCode ?? 0,
-                        headers: res.headers,
-                        body: Buffer.concat(chunks),
-                    }),
-                );
-            },
-        );
-
-        req.on("error", reject);
-
-        if (options.body !== undefined) {
-            req.end(options.body);
-        } else {
-            req.end();
-        }
-    });
 }
 
 /** Pair and confirm one incoming peer link on B directly via PeerService (disposable test identity). */

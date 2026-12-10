@@ -4,6 +4,13 @@
 // 2. PeerClient outbound link pacer accounting for pair, probe, descriptor refresh, capability
 //    fetch, and person relay requests without tripping B's 30/60s ingress 429 lockout.
 import { cleanUp, home, root, scriptedModel, until, work } from "./helpers.ts";
+import {
+    fakeClock as makeFakeClock,
+    makeBag,
+    pairApps,
+    type PeerResourceBag,
+    releaseBag,
+} from "./peer-test-helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
@@ -17,53 +24,15 @@ import {
     createPeerPrincipal,
     formatPeerOperationKey,
     PeerProtocolError,
-    type PeerPreset,
 } from "../src/server/peers/index.ts";
 
 const ALLOWED_MODEL = "faux/faux-1";
 
-function fakeClock(startMs = Date.now()) {
-    let current = startMs;
-
-    return {
-        now: () => current,
-        advance(ms: number) {
-            current += ms;
-        },
-    };
-}
-
-interface ResourceBag {
-    readonly apps: PocketApp[];
-    readonly servers: HttpServer[];
-    readonly cleanups: (() => void)[];
-}
-
-function makeBag(): ResourceBag {
-    return { apps: [], servers: [], cleanups: [] };
-}
-
-async function closeBag(bag: ResourceBag): Promise<void> {
-    for (const app of bag.apps.splice(0).reverse()) {
-        await app.close();
-    }
-
-    for (const server of bag.servers.splice(0).reverse()) {
-        server.closeAllConnections?.();
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-
-    for (const fn of bag.cleanups.splice(0).reverse()) {
-        try {
-            fn();
-        } catch {
-            // best effort
-        }
-    }
-}
+const fakeClock = (startMs = Date.now()) => makeFakeClock(startMs);
+const closeBag = (bag: PeerResourceBag) => releaseBag(bag, { appsBeforeServers: true });
 
 async function openDisposableApp(
-    bag: ResourceBag,
+    bag: PeerResourceBag,
     prefix: string,
     extra: Partial<OpenOptions> = {},
 ): Promise<PocketApp> {
@@ -93,7 +62,7 @@ async function openDisposableApp(
 }
 
 async function startObservedServer(
-    bag: ResourceBag,
+    bag: PeerResourceBag,
     app: PocketApp,
 ): Promise<{
     readonly server: HttpServer;
@@ -131,88 +100,6 @@ async function startObservedServer(
         base: `http://127.0.0.1:${port}`,
         peerRequests,
     };
-}
-
-async function apiCall(
-    base: string,
-    token: string,
-    path: string,
-    options: { method?: string; body?: unknown } = {},
-) {
-    const method = options.method ?? (options.body === undefined ? "GET" : "POST");
-    const headers: Record<string, string> = { authorization: `Bearer ${token}` };
-
-    if (method !== "GET") {
-        headers["x-pocket"] = "1";
-    }
-
-    if (options.body !== undefined) {
-        headers["content-type"] = "application/json";
-    }
-
-    const res = await fetch(`${base}${path}`, {
-        method,
-        headers,
-        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-    });
-    const text = await res.text();
-    let data: unknown = text;
-
-    try {
-        data = JSON.parse(text);
-    } catch {
-        // non-JSON
-    }
-
-    return { status: res.status, data };
-}
-
-async function pairApps(
-    apps: { appA: PocketApp; baseA: string; appB: PocketApp; baseB: string },
-    preset: PeerPreset = "drive",
-): Promise<{ readonly linkId: string }> {
-    const offerRes = await apiCall(apps.baseB, apps.appB.config.ownerToken, "/api/peers/offers", {
-        body: {
-            preset,
-            endpoint: apps.baseB,
-            overrides: {
-                folders: ["Workspace"],
-                models: [ALLOWED_MODEL],
-            },
-            folderBindings: { Workspace: work },
-            allowLoopbackHttp: true,
-        },
-    });
-
-    assert.equal(offerRes.status, 201, `offer failed: ${JSON.stringify(offerRes.data)}`);
-    const { pairingString } = offerRes.data as { pairingString: string };
-    const redeemRes = await apiCall(
-        apps.baseA,
-        apps.appA.config.ownerToken,
-        "/api/peers/outgoing/pair",
-        { body: { pairingString } },
-    );
-
-    assert.equal(redeemRes.status, 201, `redeem failed: ${JSON.stringify(redeemRes.data)}`);
-    const { link } = redeemRes.data as { link: { linkId: string } };
-    const confirmRes = await apiCall(
-        apps.baseB,
-        apps.appB.config.ownerToken,
-        `/api/peers/pending/${link.linkId}/confirm`,
-        { body: { fingerprint: apps.appA.peerService()!.publicIdentity().fingerprint } },
-    );
-
-    assert.equal(confirmRes.status, 200, `confirm failed: ${JSON.stringify(confirmRes.data)}`);
-    const probeRes = await apiCall(
-        apps.baseA,
-        apps.appA.config.ownerToken,
-        `/api/peers/outgoing/${link.linkId}/probe`,
-        { body: {} },
-    );
-
-    assert.equal(probeRes.status, 200, `probe failed: ${JSON.stringify(probeRes.data)}`);
-
-    return { linkId: link.linkId };
 }
 
 after(() => {

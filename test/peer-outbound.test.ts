@@ -3,6 +3,7 @@
 // TLS verification, no redirects/downgrade/env proxy, size & deadline caps), and generation
 // revalidation against async disable/revoke/endpoint-change races.
 import { cleanUp, home, root, scriptedModel, work } from "./helpers.ts";
+import { apiCall, closeServer, fakeClock } from "./peer-test-helpers.ts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, readFileSync } from "node:fs";
@@ -39,17 +40,6 @@ const POSIX = process.platform !== "win32";
 const openServers: (HttpServer | HttpsServer)[] = [];
 const openApps: PocketApp[] = [];
 
-function fakeClock(startMs = 1_700_000_000_000) {
-    let current = startMs;
-
-    return {
-        now: () => current,
-        advance(ms: number) {
-            current += ms;
-        },
-    };
-}
-
 async function openTestApp(dataDir: string, extra: Partial<OpenOptions> = {}): Promise<PocketApp> {
     const model = scriptedModel();
     const app = await PocketApp.open({
@@ -85,48 +75,6 @@ async function startAppServer(app: PocketApp): Promise<{
     const port = (server.address() as { port: number }).port;
 
     return { server, port, base: `http://127.0.0.1:${port}` };
-}
-
-async function closeServer(server: HttpServer | HttpsServer): Promise<void> {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-}
-
-async function apiCall(
-    base: string,
-    token: string | undefined,
-    path: string,
-    options: { method?: string; body?: unknown; csrf?: boolean } = {},
-) {
-    const method = options.method ?? (options.body === undefined ? "GET" : "POST");
-    const headers: Record<string, string> = {};
-
-    if (token !== undefined) {
-        headers.authorization = `Bearer ${token}`;
-    }
-
-    if (options.csrf !== false && method !== "GET") {
-        headers["x-pocket"] = "1";
-    }
-
-    if (options.body !== undefined) {
-        headers["content-type"] = "application/json";
-    }
-
-    const res = await fetch(`${base}${path}`, {
-        method,
-        headers,
-        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-    });
-    const text = await res.text();
-    let data: unknown = text;
-
-    try {
-        data = JSON.parse(text);
-    } catch {
-        // non-JSON
-    }
-
-    return { status: res.status, headers: res.headers, data, text };
 }
 
 function extractPairingSecret(pairingString: string): string {

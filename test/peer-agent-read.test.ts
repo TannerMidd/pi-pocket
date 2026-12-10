@@ -3,13 +3,24 @@
 // Exercises actual tool execution, source-context-bound handles, mid-flight visibility-change race,
 // wrong-source/wrong-machine/raw-ID refusals, untrusted fencing & redaction, legacy/missing flags,
 // capability pinning, origin chains, missing/cyclic ancestry, disabled switches, and no write/approve.
-import { cleanUp, home, root, scriptedModel, until, work } from "./helpers.ts";
+import { cleanUp, root, scriptedModel, work } from "./helpers.ts";
+import {
+    apiCall,
+    createAttributedSession,
+    fakeClock as makeFakeClock,
+    invokeToolTurn,
+    makeBag,
+    makeQueuedToolDriverModel,
+    openDisposableApp as openPeerDisposableApp,
+    ownerOf,
+    pairApps,
+    releaseBag,
+    startDisposableServer as startPeerDisposableServer,
+} from "./peer-test-helpers.ts";
 import assert from "node:assert/strict";
-import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { JsonValue } from "@earendil-works/chord/json";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import {
     AgentDoc,
@@ -17,13 +28,11 @@ import {
     type ConversationId,
     UserEntry,
 } from "@earendil-works/pi-durable";
-import { PocketApp, type OpenOptions } from "../src/server/app.ts";
-import type { User } from "../src/server/config.ts";
+import type { OpenOptions, PocketApp } from "../src/server/app.ts";
 import { SessionsDoc, SubagentsDoc } from "../src/server/docs.ts";
-import { createHandler } from "../src/server/http.ts";
 import {
-    createPeerOrigin,
     createNodePeerTransport,
+    createPeerOrigin,
     evaluateAgentPeerSourceAuthority,
     formatPeerOperationKey,
     isPeerReadHandle,
@@ -34,317 +43,30 @@ import {
     PEER_CAPABILITY_READ_V1,
     PEER_CAPABILITY_WORKTREE_V1,
     PEER_UNFINISHED_CAPABILITIES,
-    type OutgoingLinkView,
-    type PeerPreset,
     type PeerTransport,
     type PeerTransportRequest,
     type PeerTransportResponse,
-    type PresetCeilingOverrides,
 } from "../src/server/peers/index.ts";
 
 const context = BACKGROUND_CONTEXT;
 const ALLOWED_MODEL = "faux/faux-1";
+let reqSeq = 0;
+const fileBag = makeBag();
+const trackedCleanups = fileBag.cleanups;
 
-const trackedServers: HttpServer[] = [];
-const trackedApps: PocketApp[] = [];
-const trackedCleanups: (() => void)[] = [];
-
-function fakeClock(startMs = 1_760_000_000_000) {
-    let current = startMs;
-
-    return {
-        now: () => current,
-        advance(ms: number) {
-            current += ms;
-        },
-    };
-}
-
-interface ToolCallScript {
-    readonly name: string;
-    readonly arguments: Record<string, JsonValue | undefined>;
-}
-
-/**
- * Scripted model that runs a queued tool call on the first model request of a turn, captures the
- * exact tool result text + `isError`, and returns a short final assistant reply on the second step.
- */
-function makeToolDriverModel() {
-    let pendingCall: ToolCallScript | undefined;
-    const toolResults: { toolName: string; text: string; isError: boolean }[] = [];
-
-    const model = scriptedModel((ctx) => {
-        const messages = (ctx as { messages: readonly Record<string, unknown>[] }).messages;
-        const last = messages.at(-1);
-
-        if (last?.role === "toolResult") {
-            const content = Array.isArray(last.content)
-                ? (last.content as { type?: string; text?: string }[])
-                : [];
-            const text = content
-                .flatMap((part) =>
-                    part.type === "text" && typeof part.text === "string" ? [part.text] : [],
-                )
-                .join("");
-
-            toolResults.push({
-                toolName: typeof last.toolName === "string" ? last.toolName : "",
-                text,
-                isError: last.isError === true,
-            });
-
-            return fauxAssistantMessage([fauxText("done")]);
-        }
-
-        if (pendingCall !== undefined) {
-            const call = pendingCall;
-
-            pendingCall = undefined;
-
-            return fauxAssistantMessage(
-                [fauxToolCall(call.name, call.arguments as { [key: string]: JsonValue })],
-                {
-                    stopReason: "toolUse",
-                },
-            );
-        }
-
-        return fauxAssistantMessage([fauxText("ok")]);
-    });
-
-    return {
-        model,
-        queueTool(call: ToolCallScript) {
-            pendingCall = call;
-        },
-        lastResult() {
-            return toolResults.at(-1);
-        },
-        allResults() {
-            return toolResults;
-        },
-    };
-}
+const fakeClock = (startMs = 1_760_000_000_000) => makeFakeClock(startMs);
+const makeToolDriverModel = () => makeQueuedToolDriverModel({ idleText: "ok" });
 
 async function openDisposableApp(
     dataDir: string,
     driver: ReturnType<typeof makeToolDriverModel>,
     extra: Partial<OpenOptions> = {},
 ): Promise<PocketApp> {
-    const app = await PocketApp.open({
-        dataDir,
-        defaultCwd: work,
-        supervised: false,
-        log: () => {},
-        configureModels: (models) => models.registerNativeProvider(driver.model.provider),
-        home,
-        ...extra,
-    });
-
-    trackedApps.push(app);
-    trackedCleanups.push(() => {
-        try {
-            app.models.unregisterProvider(driver.model.provider.id);
-        } catch {
-            // already closed
-        }
-    });
-
-    return app;
+    return openPeerDisposableApp(fileBag, dataDir, driver.model.provider, extra);
 }
 
-async function startDisposableServer(
-    app: PocketApp,
-): Promise<{ server: HttpServer; base: string }> {
-    const server = createHttpServer(
-        createHandler({
-            app,
-            listen: { host: "127.0.0.1", port: 0 },
-            restart: () => {},
-        }),
-    );
-
-    trackedServers.push(server);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const port = (server.address() as { port: number }).port;
-
-    return { server, base: `http://127.0.0.1:${port}` };
-}
-
-async function apiCall(
-    base: string,
-    token: string,
-    path: string,
-    options: { method?: string; body?: unknown } = {},
-) {
-    const method = options.method ?? (options.body === undefined ? "GET" : "POST");
-    const headers: Record<string, string> = { authorization: `Bearer ${token}` };
-
-    if (method !== "GET") {
-        headers["x-pocket"] = "1";
-    }
-
-    if (options.body !== undefined) {
-        headers["content-type"] = "application/json";
-    }
-
-    const res = await fetch(`${base}${path}`, {
-        method,
-        headers,
-        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-    });
-    const text = await res.text();
-    let data: unknown = text;
-
-    try {
-        data = JSON.parse(text);
-    } catch {
-        // non-JSON
-    }
-
-    return { status: res.status, data };
-}
-
-function ownerOf(app: PocketApp): User {
-    const owner = app.config.users.find((u) => u.role === "owner");
-
-    assert.ok(owner !== undefined);
-
-    return owner;
-}
-
-let reqSeq = 0;
-
-/** Submit a turn that invokes `call` via the real tool harness and return the exact tool result. */
-async function invokeToolTurn(
-    app: PocketApp,
-    driver: ReturnType<typeof makeToolDriverModel>,
-    user: User,
-    conversationId: ConversationId,
-    call: ToolCallScript,
-): Promise<{ text: string; isError: boolean }> {
-    const beforeCount = driver.allResults().length;
-
-    driver.queueTool(call);
-    reqSeq += 1;
-    const { submissionId } = await app.commands.submit(conversationId, user, {
-        text: `invoke ${call.name} #${reqSeq}`,
-        requestId: `m4-s2a-tool-${reqSeq}`,
-    });
-
-    await (await app.harness.submission(submissionId, context))!.wait(context);
-    await until(() => !app.isBusy(conversationId), `conversation ${String(conversationId)} idle`);
-
-    assert.equal(
-        driver.allResults().length,
-        beforeCount + 1,
-        `expected tool ${call.name} to produce one tool result`,
-    );
-
-    const latest = driver.lastResult()!;
-
-    return { text: latest.text, isError: latest.isError };
-}
-
-/** Create an attributed session with one settled benign turn. */
-async function createAttributedSession(
-    app: PocketApp,
-    user: User,
-    title: string,
-): Promise<ConversationId> {
-    const { id } = await app.commands.createSession(
-        user,
-        { cwd: work, title },
-        { model: { provider: "faux", modelId: "faux-1" } },
-    );
-
-    reqSeq += 1;
-    const { submissionId } = await app.commands.submit(id, user, {
-        text: "Hello from test session.",
-        requestId: `m4-s2a-init-${reqSeq}`,
-    });
-
-    await (await app.harness.submission(submissionId, context))!.wait(context);
-
-    return id;
-}
-
-async function pairApps(
-    fixture: { appA: PocketApp; baseA: string; appB: PocketApp; baseB: string },
-    preset: PeerPreset,
-    options: {
-        overrides?: PresetCeilingOverrides;
-        agentsEnabled?: boolean;
-        confirm?: boolean;
-        probe?: boolean;
-    } = {},
-): Promise<{ linkId: string; link: OutgoingLinkView }> {
-    const offerRes = await apiCall(
-        fixture.baseB,
-        fixture.appB.config.ownerToken,
-        "/api/peers/offers",
-        {
-            body: {
-                endpoint: fixture.baseB,
-                preset,
-                overrides: {
-                    ...(preset === "watch"
-                        ? {}
-                        : { folders: ["Workspace"], models: [ALLOWED_MODEL] }),
-                    ...options.overrides,
-                },
-                ...(preset === "watch" ? {} : { folderBindings: { Workspace: work } }),
-                allowLoopbackHttp: true,
-            },
-        },
-    );
-
-    assert.equal(offerRes.status, 201);
-    const { pairingString } = offerRes.data as { pairingString: string };
-    const pairRes = await apiCall(
-        fixture.baseA,
-        fixture.appA.config.ownerToken,
-        "/api/peers/outgoing/pair",
-        {
-            body: {
-                pairingString,
-                ...(options.agentsEnabled === undefined
-                    ? {}
-                    : { agentsEnabled: options.agentsEnabled }),
-            },
-        },
-    );
-
-    assert.equal(pairRes.status, 201);
-    const { link } = pairRes.data as { link: OutgoingLinkView };
-
-    if (options.confirm !== false) {
-        const confirmRes = await apiCall(
-            fixture.baseB,
-            fixture.appB.config.ownerToken,
-            `/api/peers/pending/${link.linkId}/confirm`,
-            { body: { fingerprint: fixture.appA.peerService()!.publicIdentity().fingerprint } },
-        );
-
-        assert.equal(confirmRes.status, 200);
-    }
-
-    if (options.probe !== false && options.confirm !== false) {
-        const probeRes = await apiCall(
-            fixture.baseA,
-            fixture.appA.config.ownerToken,
-            `/api/peers/outgoing/${link.linkId}/probe`,
-            { body: {} },
-        );
-
-        assert.equal(probeRes.status, 200);
-        assert.equal((probeRes.data as { outcome: string }).outcome, "verified");
-    }
-
-    return {
-        linkId: link.linkId,
-        link: fixture.appA.peerService()!.outgoingLinkView(link.linkId)!,
-    };
+async function startDisposableServer(app: PocketApp) {
+    return startPeerDisposableServer(fileBag, app);
 }
 
 /** Extract the first `peer:<16-hex>` handle from tool output text. */
@@ -392,26 +114,7 @@ function makeInstrumentedTransport(
 }
 
 after(async () => {
-    for (const cleanup of trackedCleanups.splice(0).reverse()) {
-        try {
-            cleanup();
-        } catch {
-            // best effort
-        }
-    }
-
-    for (const server of trackedServers.splice(0).reverse()) {
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-
-    for (const app of trackedApps.splice(0).reverse()) {
-        try {
-            await app.close();
-        } catch {
-            // best effort
-        }
-    }
-
+    await releaseBag(fileBag);
     cleanUp();
 });
 

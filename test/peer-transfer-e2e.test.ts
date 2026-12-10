@@ -32,6 +32,12 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { type ConversationId, UserEntry } from "@earendil-works/pi-durable";
 import { cleanUp, home, owner, scriptedModel, until } from "./helpers.ts";
+import {
+    apiJsonWithMethod as apiJson,
+    makeBag,
+    type PeerResourceBag as DisposableBag,
+    releaseBag,
+} from "./peer-test-helpers.ts";
 import { PocketApp } from "../src/server/app.ts";
 import { SessionsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
@@ -48,43 +54,6 @@ import {
 } from "../src/server/peers/index.ts";
 
 const ALLOWED_MODEL = "faux/faux-1";
-
-interface DisposableBag {
-    servers: Server[];
-    apps: PocketApp[];
-    tempDirs: string[];
-}
-
-function makeBag(): DisposableBag {
-    return {
-        servers: [],
-        apps: [],
-        tempDirs: [],
-    };
-}
-
-async function releaseBag(bag: DisposableBag): Promise<void> {
-    for (const server of bag.servers.splice(0).reverse()) {
-        server.closeAllConnections?.();
-        await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-
-    for (const app of bag.apps.splice(0).reverse()) {
-        try {
-            await app.close();
-        } catch {
-            // already closed
-        }
-    }
-
-    for (const dir of bag.tempDirs.splice(0).reverse()) {
-        try {
-            rmSync(dir, { recursive: true, force: true });
-        } catch {
-            // best effort
-        }
-    }
-}
 
 function runGitSync(cwd: string, args: string[]): string {
     return execFileSync("git", args, {
@@ -213,34 +182,6 @@ async function startDisposableServer(
         ...(guestToken === undefined ? {} : { guestToken }),
         modelCalls: () => calls,
     };
-}
-
-async function apiJson(
-    baseUrl: string,
-    token: string,
-    method: "GET" | "POST",
-    path: string,
-    body?: unknown,
-): Promise<{ readonly status: number; readonly data: Record<string, unknown> }> {
-    const response = await fetch(`${baseUrl}${path}`, {
-        method,
-        headers: {
-            authorization: `Bearer ${token}`,
-            "x-pocket": "1",
-            ...(body === undefined ? {} : { "content-type": "application/json" }),
-        },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    const text = await response.text();
-    let data: Record<string, unknown> = {};
-
-    try {
-        data = text === "" ? {} : (JSON.parse(text) as Record<string, unknown>);
-    } catch {
-        data = { raw: text };
-    }
-
-    return { status: response.status, data };
 }
 
 async function postOversizeExpectEarlyResponse(

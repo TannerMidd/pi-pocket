@@ -1,7 +1,15 @@
 // M4 slice 4b: B-local grant-confined optional Git worktree session starts for paired Team/PiP
 // users and P1 human starts. Uses disposable loopback PocketApp instances, ephemeral local git
 // repositories, and scripted faux models only (zero external hosts, zero production credentials).
-import { cleanUp, context, home, lastText, owner, root, scriptedModel, until } from "./helpers.ts";
+import { cleanUp, context, lastText, owner, root, scriptedModel, until } from "./helpers.ts";
+import {
+    apiJson,
+    makeBag,
+    openNode as openPeerNode,
+    pairTwoApps,
+    type PeerResourceBag,
+    releaseBag,
+} from "./peer-test-helpers.ts";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import assert from "node:assert/strict";
@@ -18,12 +26,9 @@ import {
     symlinkSync,
     writeFileSync,
 } from "node:fs";
-import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
-import { PocketApp } from "../src/server/app.ts";
 import { PeerAdmissionDoc, PeerWorkerCallsDoc, PeerWorkerProxiesDoc } from "../src/server/docs.ts";
-import { createHandler } from "../src/server/http.ts";
 import {
     assertNarrowedCeiling,
     ceilingFromPreset,
@@ -87,171 +92,10 @@ function initGitRepo(
     return realpathSync.native(dir);
 }
 
-interface ResourceBag {
-    servers: Server[];
-    apps: PocketApp[];
-    providers: { app: PocketApp; providerId: string }[];
-    cleanups: (() => void)[];
-}
-
-async function releaseBag(bag: ResourceBag): Promise<void> {
-    for (const fn of bag.cleanups.splice(0).reverse()) {
-        try {
-            fn();
-        } catch {
-            // best effort
-        }
-    }
-
-    for (const srv of bag.servers.splice(0).reverse()) {
-        srv.closeAllConnections?.();
-        await new Promise<void>((resolve) => srv.close(() => resolve()));
-    }
-
-    for (const { app, providerId } of bag.providers.splice(0).reverse()) {
-        try {
-            app.models.unregisterProvider(providerId);
-        } catch {
-            // already unregistered
-        }
-    }
-
-    for (const app of bag.apps.splice(0).reverse()) {
-        try {
-            await app.close();
-        } catch {
-            // already closed
-        }
-    }
-}
-
-async function openNode(
-    bag: ResourceBag,
-    options: {
-        dataDir: string;
-        cwd: string;
-        displayName: string;
-        model?: ReturnType<typeof scriptedModel>;
-        script?: Parameters<typeof scriptedModel>[0];
-        peerFolderBindings?: Record<string, string>;
-        enableAgentTeams?: boolean;
-        enablePip?: boolean;
-        beforeOpen?: () => void;
-    },
-): Promise<{ app: PocketApp; server: Server; base: string; providerId: string }> {
-    mkdirSync(options.dataDir, { recursive: true });
-    mkdirSync(options.cwd, { recursive: true });
-    options.beforeOpen?.();
-
-    const model =
-        options.model ??
-        scriptedModel(options.script ?? (() => fauxAssistantMessage([fauxText("ok-worker")])));
-    const app = await PocketApp.open({
-        dataDir: options.dataDir,
-        defaultCwd: options.cwd,
-        supervised: false,
-        log: () => {},
-        configureModels: (models) => models.registerNativeProvider(model.provider),
-        home,
-        peerDisplayName: options.displayName,
-        ...(options.peerFolderBindings === undefined
-            ? {}
-            : { peerFolderBindings: options.peerFolderBindings }),
-    });
-
-    bag.apps.push(app);
-    bag.providers.push({ app, providerId: model.provider.id });
-
-    if (options.enableAgentTeams) {
-        await app.setExtensionEnabled(owner(app), "agent-teams.ts", true);
-    }
-
-    if (options.enablePip) {
-        await app.setExtensionEnabled(owner(app), "pip.ts", true);
-    }
-
-    const handler = createHandler({
-        app,
-        listen: { host: "127.0.0.1", port: 0 },
-        restart: () => {},
-        peerIngress: { maxPerAddress: 200 },
-    });
-    const server = createServer(handler);
-
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    bag.servers.push(server);
-
-    const port = (server.address() as { port: number }).port;
-
-    return { app, server, base: `http://127.0.0.1:${port}`, providerId: model.provider.id };
-}
-
-async function pairTwoApps(
-    appA: PocketApp,
-    appB: PocketApp,
-    baseB: string,
-    options: {
-        preset: "watch" | "orchestrate" | "drive";
-        folders: string[];
-        folderBindings?: Record<string, string>;
-        allowWorktree?: boolean;
-        allowAgents?: boolean;
-    },
-): Promise<{ linkId: string }> {
-    appA.enablePeers();
-    appB.enablePeers();
-
-    const serviceA = appA.peerService()!;
-    const serviceB = appB.peerService()!;
-    const ceiling = ceilingFromPreset(options.preset, {
-        folders: options.folders,
-        models: [ALLOWED_MODEL],
-        ...(options.allowWorktree === undefined ? {} : { allowWorktree: options.allowWorktree }),
-        ...(options.allowAgents === undefined ? {} : { allowAgents: options.allowAgents }),
-    });
-    const offer = serviceB.createPairingOffer({
-        endpoint: baseB,
-        ceiling,
-        ...(options.folderBindings === undefined ? {} : { folderBindings: options.folderBindings }),
-    });
-    const paired = await appA.peerClient().pair({
-        pairingString: offer.pairingString,
-    });
-    const pending = serviceB
-        .listPendingConfirmations()
-        .find((p) => p.linkId === paired.link.linkId);
-
-    assert.ok(pending, "pending confirmation should exist on B");
-    serviceB.confirmPendingPairing(pending.linkId, pending.callerFingerprint);
-
-    if (ceiling.allowAgents) {
-        serviceA.setOutgoingAgentsEnabled(paired.link.linkId, true);
-    }
-
-    await appA.peerClient().probe(paired.link.linkId);
-
-    return { linkId: paired.link.linkId };
-}
-
-async function apiJson(
-    base: string,
-    token: string,
-    path: string,
-    options: { method?: string; body?: unknown } = {},
-): Promise<{ status: number; body: Record<string, unknown> }> {
-    const method = options.method ?? (options.body === undefined ? "GET" : "POST");
-    const res = await fetch(`${base}${path}`, {
-        method,
-        headers: {
-            authorization: `Bearer ${token}`,
-            ...(method !== "GET" ? { "x-pocket": "1", "content-type": "application/json" } : {}),
-        },
-        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-    });
-    const body = (await res.json()) as Record<string, unknown>;
-
-    return { status: res.status, body };
-}
+const openNode = (
+    bag: PeerResourceBag,
+    options: Omit<Parameters<typeof openPeerNode>[1], "defaultReply">,
+) => openPeerNode(bag, { ...options, defaultReply: "ok-worker" });
 
 after(() => {
     cleanUp();
@@ -262,7 +106,7 @@ describe("M4 slice 4b — B-local grant-confined Git worktrees", () => {
         "pure-FS repo root pinning rejects subfolders/symlinks/bare/empty, blocks hooks/filters/outside copies, and disables capability on unsafe destination",
         { skip: posixPeerWorktreeSkip, timeout: 30_000 },
         async () => {
-            const bag: ResourceBag = { servers: [], apps: [], providers: [], cleanups: [] };
+            const bag = makeBag();
 
             try {
                 const sandbox = mkdtempSync(join(root, "peer-wt-confinement-"));
@@ -549,7 +393,7 @@ describe("M4 slice 4b — B-local grant-confined Git worktrees", () => {
         "non-widening legacy/default links, narrowing off allowWorktree, Team & PiP worktree edits isolated from B checkout, fork ownership/payer, and cleanup retention",
         { skip: posixPeerWorktreeSkip, timeout: 60_000 },
         async () => {
-            const bag: ResourceBag = { servers: [], apps: [], providers: [], cleanups: [] };
+            const bag = makeBag();
 
             try {
                 const sandbox = mkdtempSync(join(root, "peer-wt-e2e-"));
@@ -968,7 +812,7 @@ describe("M4 slice 4b — B-local grant-confined Git worktrees", () => {
         "idempotent replay, key conflict, Commit-1/Commit-2 restart recovery, and crash-safe orphan worktree cleanup",
         { skip: posixPeerWorktreeSkip, timeout: 60_000 },
         async () => {
-            const bag: ResourceBag = { servers: [], apps: [], providers: [], cleanups: [] };
+            const bag = makeBag();
 
             try {
                 const sandbox = mkdtempSync(join(root, "peer-wt-durable-"));
@@ -1239,7 +1083,7 @@ describe("M4 slice 4b — B-local grant-confined Git worktrees", () => {
         "peer worktree fails closed on Git driver config errors before checkout and guards staged cleanup against foreign data",
         { skip: posixPeerWorktreeSkip, timeout: 45_000 },
         async () => {
-            const bag: ResourceBag = { servers: [], apps: [], providers: [], cleanups: [] };
+            const bag = makeBag();
 
             try {
                 const sandbox = mkdtempSync(join(root, "peer-wt-driver-fail-"));
@@ -1387,7 +1231,7 @@ describe("M4 slice 4b — B-local grant-confined Git worktrees", () => {
         "Windows and unverifiable owner/ACL withhold peer.worktree.v1 while permitting ordinary non-worktree peer sessions",
         { timeout: 45_000 },
         async () => {
-            const bag: ResourceBag = { servers: [], apps: [], providers: [], cleanups: [] };
+            const bag = makeBag();
 
             try {
                 const sandbox = mkdtempSync(join(root, "peer-wt-win-safety-"));

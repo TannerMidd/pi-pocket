@@ -3,6 +3,7 @@
 // rates, real Spend/Attribution usage isolation, disable/re-enable preservation, and
 // transaction-bound two-commit start completion with real PocketApp transactions.
 import { cleanUp, home, root, scriptedModel } from "./helpers.ts";
+import { assertPeerError } from "./peer-test-helpers.ts";
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { createServer, request as httpRequest, type Server } from "node:http";
@@ -384,29 +385,6 @@ function rawHttp(
 
         req.end();
     });
-}
-
-async function assertPeerError(
-    promise: Promise<unknown>,
-    expectedCode: PeerProtocolError["code"],
-    expectedStatus: PeerProtocolError["status"],
-): Promise<PeerProtocolError> {
-    let caught: unknown;
-
-    try {
-        await promise;
-    } catch (error) {
-        caught = error;
-    }
-
-    assert.ok(
-        caught instanceof PeerProtocolError,
-        `Expected PeerProtocolError(${expectedCode}), got: ${String(caught)}`,
-    );
-    assert.equal(caught.code, expectedCode);
-    assert.equal(caught.status, expectedStatus);
-
-    return caught;
 }
 
 after(async () => {

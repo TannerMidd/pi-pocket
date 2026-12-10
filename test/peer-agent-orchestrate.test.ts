@@ -4,12 +4,27 @@
 // unrelated/replacement runs), pending/proxy admission caps with replay safety, and cross-machine
 // spend attribution + prompt exact-controlled-run budget-overrun Stop.
 import { cleanUp, home, root, scriptedModel, until, work } from "./helpers.ts";
+import {
+    allUserEntryTexts,
+    createAttributedSession,
+    createLatch,
+    invokeToolTurn,
+    type Latch,
+    makeBag,
+    makeQueuedToolDriverModel,
+    openDisposableApp,
+    ownerOf,
+    pairApps as pairPeerApps,
+    type PeerResourceBag,
+    releaseBag,
+    startDisposableServer,
+    waitLatchOrAbort,
+} from "./peer-test-helpers.ts";
 import assert from "node:assert/strict";
-import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
+import { createServer as createHttpServer } from "node:http";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { JsonValue } from "@earendil-works/chord/json";
 import {
     fauxAssistantMessage,
     fauxProvider,
@@ -22,8 +37,7 @@ import {
     ToolResultEntry,
     UserEntry,
 } from "@earendil-works/pi-durable";
-import { PocketApp, type OpenOptions } from "../src/server/app.ts";
-import type { User } from "../src/server/config.ts";
+import { PocketApp } from "../src/server/app.ts";
 import {
     PeerQueueDoc,
     PeerRunOutcomesDoc,
@@ -34,7 +48,7 @@ import {
     SpendDoc,
     TurnsDoc,
 } from "../src/server/docs.ts";
-import { isUserEntryKind, NOTE_ENTRY } from "../src/server/entry-format.ts";
+import { NOTE_ENTRY } from "../src/server/entry-format.ts";
 import { createHandler } from "../src/server/http.ts";
 import { DEFAULT_PEER_INGRESS_LIMITS } from "../src/server/http/peer-routes.ts";
 import {
@@ -59,7 +73,9 @@ import {
 
 const context = BACKGROUND_CONTEXT;
 const ALLOWED_MODEL = "faux/faux-1";
+let reqSeq = 0;
 
+// Wall-offset clock kept local: advances relative to Date.now() for real-time follow/backoff tests.
 function fakeClock(startMs = Date.now()) {
     let offset = startMs - Date.now();
 
@@ -74,388 +90,21 @@ function fakeClock(startMs = Date.now()) {
     };
 }
 
-interface Latch {
-    readonly promise: Promise<void>;
-    release(): void;
-}
+const makeToolDriverModel = () => makeQueuedToolDriverModel({ idleText: "noted" });
+const disposeBag = (bag: PeerResourceBag) => releaseBag(bag, { appsBeforeServers: true });
 
-function createLatch(): Latch {
-    let released = false;
-    let resolveFn: (() => void) | undefined;
-    const promise = new Promise<void>((resolve) => {
-        resolveFn = resolve;
-    });
-
-    return {
-        promise,
-        release() {
-            if (!released) {
-                released = true;
-                resolveFn?.();
-            }
-        },
-    };
-}
-
-function waitLatchOrAbort(latch: Latch, signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted) {
-        return Promise.resolve();
-    }
-
-    if (signal === undefined) {
-        return latch.promise;
-    }
-
-    return new Promise<void>((resolve) => {
-        const onAbort = () => resolve();
-
-        signal.addEventListener("abort", onAbort, { once: true });
-        void latch.promise.then(() => {
-            signal.removeEventListener("abort", onAbort);
-            resolve();
-        });
-    });
-}
-
-interface ToolCallScript {
-    readonly name: string;
-    readonly arguments: Record<string, JsonValue | undefined>;
-}
-
-function makeToolDriverModel() {
-    let pendingCall: ToolCallScript | undefined;
-    const toolResults: { toolName: string; text: string; isError: boolean }[] = [];
-    const seenUserTexts: string[] = [];
-
-    const model = scriptedModel((ctx) => {
-        const messages = (ctx as { messages: readonly Record<string, unknown>[] }).messages;
-        const last = messages.at(-1);
-
-        if (last?.role === "user") {
-            const content = last.content;
-            const text =
-                typeof content === "string"
-                    ? content
-                    : Array.isArray(content)
-                      ? (content as { type?: string; text?: string }[])
-                            .flatMap((p) =>
-                                p.type === "text" && typeof p.text === "string" ? [p.text] : [],
-                            )
-                            .join("\n")
-                      : "";
-
-            seenUserTexts.push(text);
-        }
-
-        if (last?.role === "toolResult") {
-            const content = Array.isArray(last.content)
-                ? (last.content as { type?: string; text?: string }[])
-                : [];
-            const text = content
-                .flatMap((part) =>
-                    part.type === "text" && typeof part.text === "string" ? [part.text] : [],
-                )
-                .join("");
-
-            toolResults.push({
-                toolName: typeof last.toolName === "string" ? last.toolName : "",
-                text,
-                isError: last.isError === true,
-            });
-
-            return fauxAssistantMessage([fauxText("done")]);
-        }
-
-        if (pendingCall !== undefined) {
-            const call = pendingCall;
-
-            pendingCall = undefined;
-
-            return fauxAssistantMessage(
-                [fauxToolCall(call.name, call.arguments as { [key: string]: JsonValue })],
-                { stopReason: "toolUse" },
-            );
-        }
-
-        return fauxAssistantMessage([fauxText("noted")]);
-    });
-
-    return {
-        model,
-        queueTool(call: ToolCallScript) {
-            pendingCall = call;
-        },
-        lastResult() {
-            return toolResults.at(-1);
-        },
-        allResults() {
-            return toolResults;
-        },
-        seenUserTexts() {
-            return seenUserTexts;
-        },
-    };
-}
-
-interface ResourceBag {
-    servers: HttpServer[];
-    apps: PocketApp[];
-    latches: Latch[];
-    cleanups: (() => void)[];
-}
-
-function makeBag(): ResourceBag {
-    return { servers: [], apps: [], latches: [], cleanups: [] };
-}
-
-async function disposeBag(bag: ResourceBag): Promise<void> {
-    // Always release all latches first so waiting runs/models unblock immediately.
-    for (const latch of bag.latches.splice(0)) {
-        latch.release();
-    }
-
-    // Close PocketApps before HTTP servers so long-polls abort cleanly without blocking server.close().
-    for (const app of bag.apps.splice(0).reverse()) {
-        await app.close().catch(() => {});
-    }
-
-    for (const server of bag.servers.splice(0).reverse()) {
-        await new Promise<void>((resolve) => {
-            try {
-                server.closeAllConnections?.();
-                server.close(() => resolve());
-            } catch {
-                resolve();
-            }
-        });
-    }
-
-    for (const fn of bag.cleanups.splice(0).reverse()) {
-        try {
-            fn();
-        } catch {
-            // ignore
-        }
-    }
-}
-
-async function openDisposableApp(
-    bag: ResourceBag,
-    dataDir: string,
-    provider: ReturnType<typeof scriptedModel>["provider"],
-    extra: Partial<OpenOptions> = {},
-): Promise<PocketApp> {
-    const app = await PocketApp.open({
-        dataDir,
-        defaultCwd: work,
-        supervised: false,
-        log: () => {},
-        configureModels: (models) => models.registerNativeProvider(provider),
-        home,
-        ...extra,
-    });
-
-    bag.apps.push(app);
-    bag.cleanups.push(() => {
-        try {
-            app.models.unregisterProvider(provider.id);
-        } catch {
-            // already closed
-        }
-    });
-
-    return app;
-}
-
-async function startDisposableServer(
-    bag: ResourceBag,
-    app: PocketApp,
-): Promise<{ server: HttpServer; base: string }> {
-    const server = createHttpServer(
-        createHandler({
-            app,
-            listen: { host: "127.0.0.1", port: 0 },
-            restart: () => {},
-        }),
-    );
-
-    bag.servers.push(server);
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const port = (server.address() as { port: number }).port;
-
-    return { server, base: `http://127.0.0.1:${port}` };
-}
-
-async function apiCall(
-    base: string,
-    token: string,
-    path: string,
-    options: { method?: string; body?: unknown } = {},
-) {
-    const method = options.method ?? (options.body === undefined ? "GET" : "POST");
-    const headers: Record<string, string> = { authorization: `Bearer ${token}` };
-
-    if (method !== "GET") {
-        headers["x-pocket"] = "1";
-    }
-
-    if (options.body !== undefined) {
-        headers["content-type"] = "application/json";
-    }
-
-    const res = await fetch(`${base}${path}`, {
-        method,
-        headers,
-        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-    });
-    const text = await res.text();
-    let data: unknown = text;
-
-    try {
-        data = JSON.parse(text);
-    } catch {
-        // non-JSON
-    }
-
-    return { status: res.status, data };
-}
-
-function ownerOf(app: PocketApp): User {
-    const owner = app.config.users.find((u) => u.role === "owner");
-
-    assert.ok(owner !== undefined);
-
-    return owner;
-}
-
-let reqSeq = 0;
-
-async function invokeToolTurn(
-    app: PocketApp,
-    driver: ReturnType<typeof makeToolDriverModel>,
-    user: User,
-    conversationId: ConversationId,
-    call: ToolCallScript,
-): Promise<{ text: string; isError: boolean }> {
-    await until(
-        () => !app.isBusy(conversationId),
-        `conversation ${String(conversationId)} idle before tool`,
-    );
-    const beforeCount = driver.allResults().length;
-
-    driver.queueTool(call);
-    reqSeq += 1;
-    const { submissionId } = await app.commands.submit(conversationId, user, {
-        text: `invoke ${call.name} #${reqSeq}`,
-        requestId: `m4-s3-tool-${reqSeq}`,
-    });
-
-    await (await app.harness.submission(submissionId, context))!.wait(context);
-    await until(() => !app.isBusy(conversationId), `conversation ${String(conversationId)} idle`);
-
-    assert.equal(
-        driver.allResults().length,
-        beforeCount + 1,
-        `expected tool ${call.name} to produce one tool result`,
-    );
-
-    const latest = driver.lastResult()!;
-
-    return { text: latest.text, isError: latest.isError };
-}
-
-async function createAttributedSession(
-    app: PocketApp,
-    user: User,
-    title: string,
-): Promise<ConversationId> {
-    const { id } = await app.commands.createSession(
-        user,
-        { cwd: work, title },
-        { model: { provider: "faux", modelId: "faux-1" } },
-    );
-
-    reqSeq += 1;
-    const { submissionId } = await app.commands.submit(id, user, {
-        text: "seed requester",
-        requestId: `m4-s3-seed-${reqSeq}`,
-    });
-
-    await (await app.harness.submission(submissionId, context))!.wait(context);
-    await until(() => !app.isBusy(id), `seed session ${String(id)} idle`);
-
-    return id;
-}
-
-async function pairApps(
+const pairApps = (
     pair: { appA: PocketApp; baseA: string; appB: PocketApp; baseB: string },
     preset: PeerPreset,
     overrides: PresetCeilingOverrides = {},
     agentsEnabled?: boolean,
-): Promise<{ linkId: string; peerId: string }> {
-    const offerRes = await apiCall(pair.baseB, pair.appB.config.ownerToken, "/api/peers/offers", {
-        body: {
-            endpoint: pair.baseB,
-            preset,
-            overrides: {
-                folders: overrides.folders ?? ["Workspace"],
-                models: overrides.models ?? [ALLOWED_MODEL],
-                ...overrides,
-            },
-            folderBindings: { Workspace: work },
-            allowLoopbackHttp: true,
-        },
+) =>
+    pairPeerApps(pair, preset, {
+        overrides,
+        folderBindings: { Workspace: work },
+        agentsEnabled,
+        toggleAgentsAfterProbe: true,
     });
-
-    assert.equal(offerRes.status, 201, `pairing offer failed: ${JSON.stringify(offerRes.data)}`);
-    const offer = offerRes.data as { pairingString: string; offerId: string };
-    const redeemRes = await apiCall(
-        pair.baseA,
-        pair.appA.config.ownerToken,
-        "/api/peers/outgoing/pair",
-        {
-            body: {
-                pairingString: offer.pairingString,
-            },
-        },
-    );
-
-    assert.equal(redeemRes.status, 201, `redeem failed: ${JSON.stringify(redeemRes.data)}`);
-    const redeemed = redeemRes.data as { link: { linkId: string; peerId: string } };
-    const confirmRes = await apiCall(
-        pair.baseB,
-        pair.appB.config.ownerToken,
-        `/api/peers/pending/${redeemed.link.linkId}/confirm`,
-        { body: { fingerprint: pair.appA.peerService()!.publicIdentity().fingerprint } },
-    );
-
-    assert.equal(confirmRes.status, 200, `confirm failed: ${JSON.stringify(confirmRes.data)}`);
-    const probeRes = await apiCall(
-        pair.baseA,
-        pair.appA.config.ownerToken,
-        `/api/peers/outgoing/${redeemed.link.linkId}/probe`,
-        { body: {} },
-    );
-
-    assert.equal(probeRes.status, 200, `probe failed: ${JSON.stringify(probeRes.data)}`);
-
-    if (agentsEnabled !== undefined) {
-        const toggleRes = await apiCall(
-            pair.baseA,
-            pair.appA.config.ownerToken,
-            `/api/peers/outgoing/${redeemed.link.linkId}/agents`,
-            { body: { enabled: agentsEnabled } },
-        );
-
-        assert.equal(
-            toggleRes.status,
-            200,
-            `agents toggle failed: ${JSON.stringify(toggleRes.data)}`,
-        );
-    }
-
-    return { linkId: redeemed.link.linkId, peerId: redeemed.link.peerId };
-}
 
 function extractWorkerAddress(text: string): string {
     const match = /peerw:[a-f0-9]{16}/.exec(text);
@@ -505,34 +154,6 @@ function createSwitchableTransport(base: PeerTransport = createNodePeerTransport
             intercept = fn;
         },
     };
-}
-
-async function allUserEntryTexts(app: PocketApp, cid: ConversationId): Promise<string[]> {
-    const conv = await app.conversation(cid);
-    const page = await conv.entries({}, 200, undefined, context);
-    const out: string[] = [];
-
-    for (const entry of page.items) {
-        if (!isUserEntryKind(entry.kind) && entry.kind !== "pocket.note") {
-            continue;
-        }
-
-        const msg = entry.model?.[0] as { content?: unknown } | undefined;
-
-        if (typeof msg?.content === "string") {
-            out.push(msg.content);
-        } else if (Array.isArray(msg?.content)) {
-            out.push(
-                (msg.content as { type?: string; text?: string }[])
-                    .flatMap((p) =>
-                        p.type === "text" && typeof p.text === "string" ? [p.text] : [],
-                    )
-                    .join("\n"),
-            );
-        }
-    }
-
-    return out;
 }
 
 describe("M4 / P2 Slice 3 — durable completion reports, exact-run stop, caps, and spend gate", () => {

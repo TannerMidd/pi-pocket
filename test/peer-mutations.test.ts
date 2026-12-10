@@ -13,6 +13,13 @@ import {
     scriptedModel,
     until,
 } from "./helpers.ts";
+import {
+    assertPeerError,
+    createPeerMutationFixture,
+    type FakeClock,
+    type PeerMutationFixture as MutationFixture,
+    waitSubmission,
+} from "./peer-test-helpers.ts";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import {
@@ -59,13 +66,9 @@ import { peerManagementRoutes } from "../src/server/http/peer-management-routes.
 import { PEER_ADVERTISED_CAPABILITIES } from "../src/server/http/peer-routes.ts";
 import {
     ceilingFromPreset,
-    createPairRequest,
     defangPeerMessageText,
     formatPeerHumanMessage,
     formatPeerOperationKey,
-    generateEphemeralPeerIdentity,
-    parsePairingString,
-    parseUntrustedDescriptor,
     PEER_AUDIT_FILE,
     PEER_CAPABILITY_SESSIONS_V1,
     PEER_STORAGE_DIR,
@@ -73,15 +76,10 @@ import {
     PeerMutationAdmission,
     PeerMutationDelivery,
     PeerProtocolError,
-    pinPeerDescriptor,
     resolvePeerAllowedFolders,
     validatePeerMutationRequest,
-    type PeerCeiling,
-    type PeerIdentity,
-    type PeerMutationCaller,
     type PeerMutationDeliveryOptions,
     type PeerStartRequest,
-    type StoredIncomingLink,
 } from "../src/server/peers/index.ts";
 import {
     ownRequest,
@@ -98,153 +96,7 @@ const SECOND_MODEL = "faux/faux-2";
 
 let fixtureSeq = 0;
 
-interface FakeClock {
-    now(): number;
-    advance(ms: number): void;
-}
-
-function createClock(start = 1_710_000_000_000): FakeClock {
-    let current = start;
-
-    return {
-        now: () => current,
-        advance(ms: number) {
-            current += ms;
-        },
-    };
-}
-
-interface PairedPeer {
-    readonly identity: PeerIdentity;
-    readonly link: StoredIncomingLink;
-    caller(overrides?: Partial<PeerMutationCaller>): PeerMutationCaller;
-}
-
-interface MutationFixture {
-    readonly dataDir: string;
-    readonly folderA: string;
-    readonly folderB: string;
-    readonly clock: FakeClock;
-    app: PocketApp;
-    delivery: PeerMutationDelivery;
-    pairIncoming(ceiling: PeerCeiling, peerName?: string, identity?: PeerIdentity): PairedPeer;
-    reopen(options?: {
-        bindings?: Record<string, string>;
-        route?: FauxResponseStep;
-        costOf?: (request: unknown) => number;
-        onStream?:
-            ((request: unknown, signal: AbortSignal | undefined) => Promise<void> | void) | null;
-        deliveryOptions?: PeerMutationDeliveryOptions;
-    }): Promise<void>;
-    close(): Promise<void>;
-}
-
-function wrapProviderWithCost(
-    model: ReturnType<typeof scriptedModel>,
-    costOf: ((request: unknown) => number) | undefined,
-    onStream?: (request: unknown, signal: AbortSignal | undefined) => Promise<void> | void,
-) {
-    if (costOf === undefined && onStream === undefined) {
-        return model.provider;
-    }
-
-    const wrapStream = (orig: (...args: unknown[]) => unknown) => {
-        return (...args: unknown[]) => {
-            const req = args[1];
-            const streamOpts = args[2] as { signal?: AbortSignal } | undefined;
-            const signal = streamOpts?.signal;
-            const gate =
-                onStream === undefined ? undefined : Promise.resolve(onStream(req, signal));
-            let rawPromise:
-                | Promise<
-                      AsyncIterable<Record<string, unknown>> & {
-                          result: () => Promise<Record<string, unknown>>;
-                      }
-                  >
-                | undefined;
-
-            const getRaw = () => {
-                if (rawPromise === undefined) {
-                    rawPromise = (async () => {
-                        if (gate !== undefined) {
-                            await gate;
-                        }
-
-                        if (signal?.aborted) {
-                            throw signal.reason ?? new Error("Stream aborted");
-                        }
-
-                        return orig(...args) as AsyncIterable<Record<string, unknown>> & {
-                            result: () => Promise<Record<string, unknown>>;
-                        };
-                    })();
-                }
-
-                return rawPromise;
-            };
-
-            const applyUsage = (msg: Record<string, unknown> | undefined) => {
-                if (costOf === undefined || msg === undefined || typeof msg !== "object") {
-                    return msg;
-                }
-
-                const cost = costOf(req);
-                const existing = (msg.usage as Record<string, unknown> | undefined) ?? {};
-
-                return {
-                    ...msg,
-                    usage: {
-                        input: typeof existing.input === "number" ? existing.input : 100,
-                        output: typeof existing.output === "number" ? existing.output : 50,
-                        cacheRead: 0,
-                        cacheWrite: 0,
-                        totalTokens:
-                            typeof existing.totalTokens === "number" ? existing.totalTokens : 150,
-                        cost: {
-                            input: cost,
-                            output: 0,
-                            cacheRead: 0,
-                            cacheWrite: 0,
-                            total: cost,
-                        },
-                    },
-                };
-            };
-
-            return {
-                async *[Symbol.asyncIterator]() {
-                    const raw = await getRaw();
-
-                    for await (const event of raw) {
-                        if (event.type === "done" && event.message !== undefined) {
-                            yield {
-                                ...event,
-                                message: applyUsage(event.message as Record<string, unknown>),
-                            };
-                        } else {
-                            yield event;
-                        }
-                    }
-                },
-                async result() {
-                    const raw = await getRaw();
-
-                    return applyUsage(await raw.result())!;
-                },
-            };
-        };
-    };
-
-    return {
-        ...model.provider,
-        stream: wrapStream(model.provider.stream as unknown as (...args: unknown[]) => unknown),
-        streamSimple: wrapStream(
-            model.provider.streamSimple as unknown as (...args: unknown[]) => unknown,
-        ),
-    };
-}
-
-async function createFixture(
+function createFixture(
     name: string,
     options: {
         route?: FauxResponseStep;
@@ -255,190 +107,13 @@ async function createFixture(
     } = {},
 ): Promise<MutationFixture> {
     fixtureSeq += 1;
-    const baseDir = join(root, `peer-mut-${fixtureSeq}-${name}`);
-    const dataDir = join(baseDir, "data");
-    const folderA = join(baseDir, "folder-a");
-    const folderB = join(baseDir, "folder-b");
 
-    mkdirSync(dataDir, { recursive: true });
-    mkdirSync(folderA, { recursive: true });
-    mkdirSync(folderB, { recursive: true });
-
-    const clock = createClock();
-    let activeRoute = options.route;
-    let activeCostOf = options.costOf;
-    let activeOnStream = options.onStream;
-    let activeBindings: Record<string, string> = options.bindings ?? {
-        "Project A": folderA,
-        "Project B": folderB,
-    };
-
-    const openInstance = async (): Promise<PocketApp> => {
-        const model = scriptedModel(activeRoute);
-        const provider = wrapProviderWithCost(model, activeCostOf, activeOnStream);
-        const app = await PocketApp.open({
-            dataDir,
-            defaultCwd: folderA,
-            supervised: false,
-            log: () => {},
-            now: () => clock.now(),
-            home,
-            peerFolderBindings: activeBindings,
-            configureModels: (models) => models.registerNativeProvider(provider as never),
-        });
-
-        openApps.add(app);
-
-        return app;
-    };
-
-    let app = await openInstance();
-
-    app.enablePeers();
-
-    let delivery =
-        options.deliveryOptions === undefined
-            ? app.peerMutations
-            : new PeerMutationDelivery(app, { clock, ...options.deliveryOptions });
-
-    return {
-        dataDir,
-        folderA,
-        folderB,
-        clock,
-        get app() {
-            return app;
-        },
-        set app(next: PocketApp) {
-            app = next;
-        },
-        get delivery() {
-            return delivery;
-        },
-        set delivery(next: PeerMutationDelivery) {
-            delivery = next;
-        },
-        pairIncoming(
-            ceiling: PeerCeiling,
-            peerName = "Laptop A",
-            providedIdentity?: PeerIdentity,
-        ): PairedPeer {
-            const service = app.peerService();
-
-            assert.ok(service !== undefined, "Peers must be enabled");
-
-            const clientIdentity = providedIdentity ?? generateEphemeralPeerIdentity();
-            const offer = service.createPairingOffer({
-                endpoint: "http://127.0.0.1:41234",
-                ceiling,
-            });
-            const parsed = parsePairingString(offer.pairingString);
-            const descriptor = parseUntrustedDescriptor(service.descriptor());
-            const pinned = pinPeerDescriptor(descriptor, parsed.fingerprint, clock);
-            const { rawBody, exchange } = createPairRequest({
-                identityA: clientIdentity,
-                callerName: peerName,
-                parsedPairing: parsed,
-                pinnedDescriptorB: pinned,
-                clock,
-            });
-            const redeemed = service.redeemPairingOffer(rawBody);
-
-            exchange.verifyResponse(redeemed.rawResponse, { clock });
-
-            const confirmed = service.confirmPendingPairing(
-                redeemed.pendingConfirmation.linkId,
-                clientIdentity.fingerprint,
-            );
-
-            parsed.dispose();
-            exchange.dispose();
-
-            return {
-                identity: clientIdentity,
-                link: confirmed,
-                caller(overrides: Partial<PeerMutationCaller> = {}): PeerMutationCaller {
-                    const currentService = overrides.service ?? app.peerService();
-
-                    assert.ok(currentService !== undefined, "Active PeerService required");
-
-                    return {
-                        callerPeerId: clientIdentity.id,
-                        linkId: confirmed.linkId,
-                        role: "person",
-                        service: currentService,
-                        expectedServiceGeneration:
-                            overrides.expectedServiceGeneration ?? currentService.generation,
-                        expectedPolicyGeneration:
-                            overrides.expectedPolicyGeneration ?? currentService.policyGeneration,
-                        ...overrides,
-                    };
-                },
-            };
-        },
-        async reopen(reopenOpts = {}): Promise<void> {
-            if (reopenOpts.bindings !== undefined) {
-                activeBindings = reopenOpts.bindings;
-            }
-
-            if (reopenOpts.route !== undefined) {
-                activeRoute = reopenOpts.route;
-            }
-
-            if (reopenOpts.costOf !== undefined) {
-                activeCostOf = reopenOpts.costOf;
-            }
-
-            if (reopenOpts.onStream !== undefined) {
-                activeOnStream = reopenOpts.onStream === null ? undefined : reopenOpts.onStream;
-            }
-
-            openApps.delete(app);
-            await app.close();
-            app = await openInstance();
-            delivery =
-                reopenOpts.deliveryOptions === undefined
-                    ? app.peerMutations
-                    : new PeerMutationDelivery(app, { clock, ...reopenOpts.deliveryOptions });
-        },
-        async close(): Promise<void> {
-            openApps.delete(app);
-            await app.close();
-        },
-    };
-}
-
-async function assertPeerError(
-    promise: Promise<unknown>,
-    expectedCode: string,
-    expectedStatus: number,
-): Promise<PeerProtocolError> {
-    let caught: unknown;
-
-    try {
-        await promise;
-    } catch (error) {
-        caught = error;
-    }
-
-    assert.ok(
-        caught instanceof PeerProtocolError,
-        `Expected PeerProtocolError(${expectedCode}/${expectedStatus}), got ${String(caught)}`,
-    );
-    assert.equal(caught.code, expectedCode);
-    assert.equal(caught.status, expectedStatus);
-
-    return caught;
-}
-
-async function waitSubmission(app: PocketApp, submissionId: string): Promise<void> {
-    const handle = await app.harness.submission(
-        Number(submissionId) as unknown as SubmissionId,
-        context,
-    );
-
-    assert.ok(handle !== undefined, `Submission ${submissionId} must exist`);
-    await handle.wait(context);
+    return createPeerMutationFixture(`${fixtureSeq}-${name}`, {
+        prefix: "peer-mut",
+        startMs: 1_710_000_000_000,
+        openApps,
+        ...options,
+    });
 }
 
 after(async () => {

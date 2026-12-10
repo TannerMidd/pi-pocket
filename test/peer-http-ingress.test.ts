@@ -2,6 +2,7 @@
 // signed empty probe, signed unlink), owner-only `/api/peers/*` management, credential/CSP/rate/
 // chunked-size/timeout gates, and fixed-op audit hygiene on disposable loopback profiles.
 import { cleanUp, openApp, root, scriptedModel } from "./helpers.ts";
+import { apiCall, closeServer, fakeClock, rawHttp } from "./peer-test-helpers.ts";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, readFileSync } from "node:fs";
 import {
@@ -41,17 +42,6 @@ const POSIX = process.platform !== "win32";
 const openServers: Server[] = [];
 const openApps: Awaited<ReturnType<typeof openApp>>[] = [];
 
-function fakeClock(startMs = 1_700_000_000_000) {
-    let current = startMs;
-
-    return {
-        now: () => current,
-        advance(ms: number) {
-            current += ms;
-        },
-    };
-}
-
 async function startTestServer(
     app: Awaited<ReturnType<typeof openApp>>,
     peerIngress?: Partial<PeerIngressLimits>,
@@ -70,102 +60,6 @@ async function startTestServer(
     const port = (server.address() as { port: number }).port;
 
     return { server, port, base: `http://127.0.0.1:${port}` };
-}
-
-async function closeServer(server: Server): Promise<void> {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-}
-
-/** Raw HTTP/1.1 request helper that preserves exact raw paths (no URL normalization) and supports chunked bodies. */
-function rawHttp(
-    port: number,
-    options: {
-        method: string;
-        rawPath: string;
-        headers?: Record<string, string>;
-        body?: Buffer | string;
-        chunks?: Buffer[];
-    },
-): Promise<{
-    status: number;
-    headers: Record<string, string | string[] | undefined>;
-    body: Buffer;
-}> {
-    return new Promise((resolve, reject) => {
-        const req = httpRequest(
-            {
-                host: "127.0.0.1",
-                port,
-                method: options.method,
-                path: options.rawPath,
-                headers: options.headers,
-            },
-            (res) => {
-                const chunks: Buffer[] = [];
-
-                res.on("data", (chunk: Buffer) => chunks.push(chunk));
-                res.on("end", () =>
-                    resolve({
-                        status: res.statusCode ?? 0,
-                        headers: res.headers,
-                        body: Buffer.concat(chunks),
-                    }),
-                );
-            },
-        );
-
-        req.on("error", reject);
-
-        if (options.chunks !== undefined) {
-            for (const chunk of options.chunks) {
-                req.write(chunk);
-            }
-
-            req.end();
-        } else if (options.body !== undefined) {
-            req.end(options.body);
-        } else {
-            req.end();
-        }
-    });
-}
-
-async function apiCall(
-    base: string,
-    token: string | undefined,
-    path: string,
-    options: { method?: string; body?: unknown; csrf?: boolean } = {},
-) {
-    const method = options.method ?? (options.body === undefined ? "GET" : "POST");
-    const headers: Record<string, string> = {};
-
-    if (token !== undefined) {
-        headers.authorization = `Bearer ${token}`;
-    }
-
-    if (options.csrf !== false && method !== "GET") {
-        headers["x-pocket"] = "1";
-    }
-
-    if (options.body !== undefined) {
-        headers["content-type"] = "application/json";
-    }
-
-    const res = await fetch(`${base}${path}`, {
-        method,
-        headers,
-        ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-    });
-    const text = await res.text();
-    let data: unknown = text;
-
-    try {
-        data = JSON.parse(text);
-    } catch {
-        // non-JSON
-    }
-
-    return { status: res.status, headers: res.headers, data };
 }
 
 after(async () => {

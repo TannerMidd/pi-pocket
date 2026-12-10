@@ -12,6 +12,7 @@
  *   Tailscale overlay interfaces, physical Tailscale ACLs, live profiles, or external endpoints.
  */
 import { cleanUp, home, owner, root, scriptedModel, until } from "./helpers.ts";
+import { apiJson, createDeferred as makeDeferred, makeOpKey } from "./peer-test-helpers.ts";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -40,7 +41,6 @@ import {
     createPeerTlsServer,
     ED25519_SPKI_PREFIX,
     type ExternalServeDiscoveryOptions,
-    formatPeerOperationKey,
     normalizePeerEndpoint,
     PAIRING_STRING_PREFIX,
     parseEd25519PublicKey,
@@ -60,27 +60,6 @@ import {
 
 const ALLOWED_MODEL = "faux/faux-1";
 const SENTINEL_REPLY = "Direct tailnet disposable worker reply.";
-
-interface Deferred<T = void> {
-    readonly promise: Promise<T>;
-    resolve(value: T): void;
-    reject(error: unknown): void;
-}
-
-function makeDeferred<T = void>(): Deferred<T> {
-    let resolve!: (value: T) => void;
-    let reject!: (error: unknown) => void;
-    const promise = new Promise<T>((res, rej) => {
-        resolve = res;
-        reject = rej;
-    });
-
-    return { promise, resolve, reject };
-}
-
-function makeOpKey(): string {
-    return formatPeerOperationKey(Date.now(), randomBytes(8).toString("hex"));
-}
 
 function ifaceV4(address: string, internal = false): NetworkInterfaceInfo {
     return {
@@ -258,39 +237,6 @@ async function startDisposablePocket(
     activePockets.add(pocket);
 
     return pocket;
-}
-
-async function apiJson<T = Record<string, unknown>>(
-    base: string,
-    token: string,
-    path: string,
-    method: "GET" | "POST" = "GET",
-    body?: unknown,
-): Promise<{ readonly status: number; readonly rawText: string; readonly data: T }> {
-    const headers: Record<string, string> = {
-        authorization: `Bearer ${token}`,
-        "x-pocket": "1",
-    };
-
-    if (body !== undefined) {
-        headers["content-type"] = "application/json";
-    }
-
-    const res = await fetch(`${base}${path}`, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-    });
-    const rawText = await res.text();
-    let data: T;
-
-    try {
-        data = JSON.parse(rawText) as T;
-    } catch {
-        data = {} as T;
-    }
-
-    return { status: res.status, rawText, data };
 }
 
 /** Perform a direct TLS 1.3 HTTP request to a peer direct listener, verifying the pinned Ed25519 cert. */

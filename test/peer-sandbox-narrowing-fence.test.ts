@@ -11,36 +11,18 @@
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
-import { join, posix } from "node:path";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ConversationId, SubmissionId, TaskId } from "@earendil-works/pi-durable";
-import { PocketApp } from "../src/server/app.ts";
+import type { PocketApp } from "../src/server/app.ts";
 import {
     PeerAdmissionDoc,
     PeerQueueDoc,
     PeerStartInputDoc,
     SessionsDoc,
 } from "../src/server/docs.ts";
-import type {
-    GuestChunk,
-    GuestFs,
-    GuestProcess,
-    GuestVm,
-    HostCheck,
-    SandboxDriver,
-    VmSpec,
-} from "../src/server/extensions/gondolin/guest.ts";
-import {
-    SANDBOX_SCHEME,
-    SandboxManager,
-    type SandboxSettings,
-} from "../src/server/extensions/gondolin/manager.ts";
-import { PeerGondolinSandboxAdapter } from "../src/server/extensions/gondolin/peer-sandbox.ts";
-import { createHandler } from "../src/server/http.ts";
 import {
     assertPeerSessionAccess,
     ceilingFromPreset,
@@ -64,314 +46,27 @@ import {
     pruneWorktreeRepoRootsToCeiling,
     resolvePeerAllowedFolders,
 } from "../src/server/peers/index.ts";
+import { cleanUp, context, lastText, modelTexts, newSession, root, say, until } from "./helpers.ts";
 import {
-    cleanUp,
-    context,
-    home,
-    lastText,
-    modelTexts,
-    newSession,
-    root,
-    say,
-    scriptedModel,
-    until,
-} from "./helpers.ts";
+    attachFakeGondolin as attachSharedFakeGondolin,
+    createLatch as makeLatch,
+    makeBag,
+    openNode as openPeerNode,
+    pairTwoApps,
+    type PeerResourceBag,
+    releaseBag,
+    waitLatchOrAbort,
+} from "./peer-test-helpers.ts";
 
 const ALLOWED_MODEL = "faux/faux-1";
 
-interface Latch {
-    readonly promise: Promise<void>;
-    release(): void;
-}
-
-function makeLatch(): Latch {
-    let releaseFn: (() => void) | undefined;
-    const promise = new Promise<void>((resolve) => {
-        releaseFn = resolve;
-    });
-
-    return {
-        promise,
-        release() {
-            releaseFn?.();
-        },
-    };
-}
-
-async function waitLatchOrAbort(latch: Latch, signal?: AbortSignal): Promise<void> {
-    if (signal?.aborted) {
-        return;
-    }
-
-    await new Promise<void>((resolve) => {
-        const onAbort = () => resolve();
-
-        signal?.addEventListener("abort", onAbort, { once: true });
-        void latch.promise.then(() => {
-            signal?.removeEventListener("abort", onAbort);
-            resolve();
-        });
-    });
-}
-
-interface ResourceBag {
-    latches: Latch[];
-    servers: Server[];
-    apps: PocketApp[];
-    providers: { app: PocketApp; providerId: string }[];
-    managers: SandboxManager[];
-    tempDirs: string[];
-    cleanups: (() => void)[];
-}
-
-function makeBag(): ResourceBag {
-    return {
-        latches: [],
-        servers: [],
-        apps: [],
-        providers: [],
-        managers: [],
-        tempDirs: [],
-        cleanups: [],
-    };
-}
-
-async function releaseBag(bag: ResourceBag): Promise<void> {
-    for (const latch of bag.latches.splice(0)) {
-        try {
-            latch.release();
-        } catch {
-            // best effort
-        }
-    }
-
-    for (const fn of bag.cleanups.splice(0).reverse()) {
-        try {
-            fn();
-        } catch {
-            // best effort
-        }
-    }
-
-    for (const srv of bag.servers.splice(0).reverse()) {
-        srv.closeAllConnections?.();
-        await new Promise<void>((resolve) => srv.close(() => resolve()));
-    }
-
-    for (const { app, providerId } of bag.providers.splice(0).reverse()) {
-        try {
-            app.models.unregisterProvider(providerId);
-        } catch {
-            // already unregistered
-        }
-    }
-
-    for (const manager of bag.managers.splice(0).reverse()) {
-        try {
-            await manager.closeAll();
-        } catch {
-            // best effort
-        }
-    }
-
-    for (const app of bag.apps.splice(0).reverse()) {
-        try {
-            await app.close();
-        } catch {
-            // already closed
-        }
-    }
-
-    for (const dir of bag.tempDirs.splice(0).reverse()) {
-        try {
-            rmSync(dir, { recursive: true, force: true });
-        } catch {
-            // best effort
-        }
-    }
-}
-
-class FakeVm implements GuestVm {
-    readonly id: string;
-    readonly rootDir: string;
-    readonly fs: GuestFs;
-    readonly executedCommands: string[] = [];
-    closed = false;
-
-    constructor(id: string, bag: ResourceBag) {
-        this.id = id;
-        this.rootDir = mkdtempSync(join(tmpdir(), `fake-narrow-vm-${id}-`));
-        bag.tempDirs.push(this.rootDir);
-        mkdirSync(join(this.rootDir, "workspace"), { recursive: true });
-        mkdirSync(join(this.rootDir, "tmp"), { recursive: true });
-
-        const map = (guestPath: string): string => {
-            const norm = posix.normalize(guestPath.startsWith("/") ? guestPath : `/${guestPath}`);
-
-            return join(this.rootDir, norm.replace(/^\/+/, ""));
-        };
-
-        this.fs = {
-            readFile: async (path: string) => readFileSync(map(path)),
-            writeFile: async (path: string, data: Uint8Array) => {
-                const target = map(path);
-
-                mkdirSync(join(target, ".."), { recursive: true });
-                writeFileSync(target, data);
-            },
-            mkdir: async (path: string) => {
-                mkdirSync(map(path), { recursive: true });
-            },
-            stat: async (path: string) => {
-                const target = map(path);
-
-                if (!existsSync(target)) {
-                    const err = new Error(`ENOENT: ${path}`) as NodeJS.ErrnoException;
-
-                    err.code = "ENOENT";
-
-                    throw err;
-                }
-
-                return {
-                    kind: "directory" as const,
-                    size: 0,
-                    mtimeMs: Date.now(),
-                };
-            },
-            list: async () => [],
-            remove: async (path: string) => {
-                rmSync(map(path), { recursive: true, force: true });
-            },
-            rename: async () => {},
-        };
-    }
-
-    hostPid(): number | null {
-        return null;
-    }
-
-    onExit(): void {}
-
-    exec(argv: string[]): GuestProcess {
-        const cmd = argv.join(" ");
-
-        this.executedCommands.push(cmd);
-
-        const out = `fake-vm:${this.id}\n`;
-
-        return {
-            output: async function* (): AsyncIterable<GuestChunk> {
-                yield { stream: "stdout", data: Buffer.from(out, "utf8") };
-            },
-            result: Promise.resolve({ exitCode: 0 }),
-            write: () => {},
-            end: () => {},
-        };
-    }
-
-    async close(): Promise<void> {
-        this.closed = true;
-    }
-}
-
-class FakeGondolinDriver implements SandboxDriver {
-    installedFlag = true;
-    availableFlag = true;
-    readonly startedSpecs: VmSpec[] = [];
-    readonly vms = new Map<string, FakeVm>();
-    readonly #bag: ResourceBag;
-
-    constructor(bag: ResourceBag) {
-        this.#bag = bag;
-    }
-
-    installed(): boolean {
-        return this.installedFlag;
-    }
-
-    async check(): Promise<HostCheck> {
-        if (!this.availableFlag) {
-            return {
-                ok: false,
-                lines: [{ name: "backend", ok: false, detail: "unavailable (fake)" }],
-                images: [],
-            };
-        }
-
-        return {
-            ok: true,
-            lines: [{ name: "backend", ok: true, detail: "qemu (fake)" }],
-            backend: "qemu",
-            images: [{ name: "alpine-base:latest" }],
-        };
-    }
-
-    async setup(): Promise<void> {}
-
-    async start(spec: VmSpec): Promise<GuestVm> {
-        this.startedSpecs.push(spec);
-
-        const vm = new FakeVm(spec.sandboxId, this.#bag);
-
-        this.vms.set(spec.sandboxId, vm);
-
-        return vm;
-    }
-}
-
-function attachFakeGondolin(
-    app: PocketApp,
-    bag: ResourceBag,
-    dataDir: string,
-): {
-    driver: FakeGondolinDriver;
-    manager: SandboxManager;
-    adapter: PeerGondolinSandboxAdapter;
-} {
-    const dir = join(dataDir, "gondolin");
-    const driver = new FakeGondolinDriver(bag);
-    const readSettings = (): SandboxSettings => ({
-        backend: "auto",
-        image: "alpine-base:latest",
-        networkMode: "allowlist",
+const attachFakeGondolin = (app: PocketApp, bag: PeerResourceBag, dataDir: string) =>
+    attachSharedFakeGondolin(app, bag, dataDir, {
         allowedHosts: ["example.com"],
-        memoryMb: 512,
-        cpus: 1,
-        diskMb: 1024,
-        idleMinutes: 30,
+        unavailableReason: "unavailable (fake)",
+        vmDirPrefix: "fake-narrow-vm",
+        execOutputPrefix: "fake-vm",
     });
-    const manager = new SandboxManager({
-        dir,
-        dataDir,
-        driver,
-        settings: readSettings,
-    });
-
-    bag.managers.push(manager);
-
-    const adapter = new PeerGondolinSandboxAdapter({
-        manager,
-        dir,
-        settings: readSettings,
-    });
-    const unregisterProvider = app.registerWorkspaceProvider(SANDBOX_SCHEME, {
-        isolated: true,
-        env: (cwd) => manager.env(cwd),
-        resolveCwd: (cwd, signal) => manager.resolveCwd(cwd, signal),
-        disposeWorkspace: (cwd) => manager.disposeWorkspace(cwd),
-        unavailable: (cwd) => manager.unavailable(cwd),
-    });
-    const unregisterPeer = app.registerPeerSandboxProvisioner(adapter);
-
-    bag.cleanups.push(() => {
-        unregisterPeer();
-        adapter.dispose();
-        unregisterProvider();
-    });
-
-    return { driver, manager, adapter };
-}
 
 function initGitRepo(repoDir: string): void {
     mkdirSync(repoDir, { recursive: true });
@@ -392,7 +87,7 @@ interface ScriptCall {
 }
 
 async function openNode(
-    bag: ResourceBag,
+    bag: PeerResourceBag,
     options: {
         dataDir: string;
         cwd: string;
@@ -404,105 +99,29 @@ async function openNode(
             | ReturnType<typeof fauxAssistantMessage>;
         peerFolderBindings?: Record<string, string>;
     },
-): Promise<{ app: PocketApp; server: Server; base: string }> {
-    mkdirSync(options.dataDir, { recursive: true });
-    mkdirSync(options.cwd, { recursive: true });
-
-    const model = scriptedModel((transcriptContext, streamOptions) => {
-        const text = lastText(
-            transcriptContext as { messages: readonly { role: string; content: unknown }[] },
-        ).text;
-
-        if (options.script === undefined) {
-            return fauxAssistantMessage([fauxText("ok")]);
-        }
-
-        return options.script({
-            lastUserText: text,
-            signal: streamOptions?.signal,
-        });
-    });
-    const app = await PocketApp.open({
+) {
+    return openPeerNode(bag, {
         dataDir: options.dataDir,
-        defaultCwd: options.cwd,
-        supervised: false,
-        log: () => {},
-        configureModels: (models) => models.registerNativeProvider(model.provider),
-        home,
-        peerDisplayName: options.displayName,
-        ...(options.peerFolderBindings === undefined
-            ? {}
-            : { peerFolderBindings: options.peerFolderBindings }),
+        cwd: options.cwd,
+        displayName: options.displayName,
+        peerFolderBindings: options.peerFolderBindings,
+        maxPerAddress: 300,
+        script:
+            options.script === undefined
+                ? undefined
+                : (transcriptContext, streamOptions) => {
+                      const text = lastText(
+                          transcriptContext as {
+                              messages: readonly { role: string; content: unknown }[];
+                          },
+                      ).text;
+
+                      return options.script!({
+                          lastUserText: text,
+                          signal: streamOptions?.signal,
+                      });
+                  },
     });
-
-    bag.apps.push(app);
-    bag.providers.push({ app, providerId: model.provider.id });
-
-    const handler = createHandler({
-        app,
-        listen: { host: "127.0.0.1", port: 0 },
-        restart: () => {},
-        peerIngress: { maxPerAddress: 300 },
-    });
-    const server = createServer(handler);
-
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    bag.servers.push(server);
-
-    const port = (server.address() as { port: number }).port;
-
-    return { app, server, base: `http://127.0.0.1:${port}` };
-}
-
-async function pairTwoApps(
-    appA: PocketApp,
-    appB: PocketApp,
-    baseB: string,
-    options: {
-        preset?: "orchestrate" | "drive";
-        folders?: string[];
-        folderBindings?: Record<string, string>;
-        allowWorktree?: boolean;
-        allowApprove?: boolean;
-        allowAgents?: boolean;
-        sandboxOnly?: boolean;
-    } = {},
-): Promise<{ linkId: string }> {
-    appA.enablePeers();
-    appB.enablePeers();
-
-    const serviceA = appA.peerService()!;
-    const serviceB = appB.peerService()!;
-    const ceiling = ceilingFromPreset(options.preset ?? "orchestrate", {
-        folders: options.folders ?? [],
-        models: [ALLOWED_MODEL],
-        ...(options.allowWorktree === true ? { allowWorktree: true } : {}),
-        ...(options.allowApprove === true ? { allowApprove: true } : {}),
-        ...(options.allowAgents === undefined ? {} : { allowAgents: options.allowAgents }),
-        ...(options.sandboxOnly === true ? { sandboxOnly: true } : {}),
-    });
-    const offer = serviceB.createPairingOffer({
-        endpoint: baseB,
-        ceiling,
-        ...(options.folderBindings === undefined ? {} : { folderBindings: options.folderBindings }),
-    });
-    const paired = await appA.peerClient().pair({
-        pairingString: offer.pairingString,
-    });
-    const pending = serviceB
-        .listPendingConfirmations()
-        .find((entry) => entry.linkId === paired.link.linkId);
-
-    assert.ok(pending, "expected pending pairing confirmation on B");
-    serviceB.confirmPendingPairing(pending.linkId, pending.callerFingerprint);
-
-    if (ceiling.allowAgents) {
-        serviceA.setOutgoingAgentsEnabled(paired.link.linkId, true);
-    }
-
-    await appA.peerClient().probe(paired.link.linkId);
-
-    return { linkId: paired.link.linkId };
 }
 
 async function signedPeerRequest<T = Record<string, unknown>>(
