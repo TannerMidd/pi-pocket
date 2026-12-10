@@ -163,6 +163,18 @@ When a paired peer **B** sits behind a NAT or firewall that allows outbound conn
     - If files under `x.pocket-peers/` are damaged or have unsafe permissions, Peers fails closed until repaired.
 - **Activity log:** Open **Activity** in **Machines → Peers** to inspect recent redacted events from `x.pocket-peers/audit.jsonl` (mode `0600`, rotates at 5 MiB keeping `audit.jsonl.1`).
 
+## Testing two machines safely (isolated profile)
+
+To test Peers between two machines without touching your normal `~/.pi-pocket` profile, `~/.pi/agent` sign-ins, or default port `8787`, start a disposable instance on each machine with its own data folder, agent directory, workspace folder, and non-default port:
+
+```bash
+PI_POCKET_DIR=/tmp/pi-pocket-test-data \
+PI_CODING_AGENT_DIR=/tmp/pi-pocket-test-agent \
+pi-pocket --access local --port 18787 --cwd /tmp/pi-pocket-test-project --data /tmp/pi-pocket-test-data
+```
+
+On the same tailnet, `--access local` works with **Direct Tailscale** (`tailnet-pin`) without configuring Tailscale Serve; use `--access tailscale-serve` instead if you also want HTTPS web-app links (`Open on <machine>`). Sign into a model provider inside the isolated instance's **Providers** sheet (or pass an API key environment variable to that shell) so your primary `~/.pi/agent/auth.json` stays untouched. Stop the temporary instance with `q` (interactive) or `Ctrl+C` / `SIGTERM`, then remove the temporary `/tmp/pi-pocket-test-*` folders.
+
 ## Explicit limits
 
 - **Owner only, own machines only:** Guests, viewers, and one-session invitees never see or use Peers, peer orchestration, or remote approvals.
