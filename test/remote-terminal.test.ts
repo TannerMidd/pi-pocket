@@ -613,6 +613,96 @@ describe("remote terminal sanitizer and manager unit tests", () => {
         }
     });
 
+    test("streaming hidden-value redaction prevents reconstruction across PTY-echo chunk splits, mid-secret read polls, and ANSI-split markers", async () => {
+        const hidden = new HiddenValues();
+        const marker = "SYNTH_MARKER_TOKEN_8842";
+        const shortMarker = "SYNTH_MARKER";
+
+        hidden.add({ value: marker, label: "redacted" });
+        hidden.add({ value: shortMarker, label: "short" });
+
+        let ctrl!: FakeTerminalController;
+        const manager = new RemoteTerminalManager(
+            makeHiddenRuntime(async (_id, options) => {
+                ctrl = createFakeTerminal(options.onData);
+
+                return ctrl.handle;
+            }, hidden),
+        );
+
+        try {
+            const opened = await manager.open(openReq());
+
+            assert.equal(opened.ok, true);
+
+            const auth = authOf(opened);
+            let seq = opened.nextSeq;
+            let echoText = "";
+
+            // PTY echo split mid-marker with a read() poll right at the split boundary.
+            ctrl.emit("hello ^[[31mworld^[[0m SYNTH_MARK");
+
+            const midPoll = await manager.read({ ...auth, afterSeq: seq, waitMs: 0 });
+
+            echoText += midPoll.output;
+            seq = midPoll.nextSeq;
+            assert.equal(midPoll.output, "hello ^[[31mworld^[[0m ");
+            assert.ok(!echoText.includes("SYNTH_MARK"));
+
+            ctrl.emit("ER_TOKEN_8842\r\n");
+            ctrl.emit(`ECHO:hello \x1b[31mworld\x1b[0m ${marker}\r\n`);
+
+            const afterEcho = await drainReadable(manager, auth, seq);
+
+            echoText += afterEcho.output;
+            seq = afterEcho.nextSeq;
+            assert.equal(
+                echoText,
+                "hello ^[[31mworld^[[0m [redacted]\nECHO:hello world [redacted]\n",
+            );
+            assert.ok(!echoText.includes("\x1b"));
+            assert.ok(!echoText.includes(marker));
+
+            // Marker split by an ANSI escape itself split across chunks, with read() after each chunk.
+            let ansiOut = "";
+
+            for (const part of ["ECHO:SYNTH_\x1b[", "31mMARKER_", "TOKEN_8842\r\n"]) {
+                ctrl.emit(part);
+
+                const step = await drainReadable(manager, auth, seq);
+
+                ansiOut += step.output;
+                seq = step.nextSeq;
+                assert.ok(!ansiOut.includes("SYNTH_"));
+                assert.ok(!ansiOut.includes(marker));
+                assert.ok(!ansiOut.includes(shortMarker));
+            }
+
+            assert.equal(ansiOut, "ECHO:[redacted]\n");
+
+            // Prefix-overlapping shorter marker held at tail redacts cleanly on EOF flush.
+            ctrl.emit("eof=");
+            ctrl.emit("SYNTH_");
+            ctrl.emit("MARKER");
+
+            const beforeEof = await drainReadable(manager, auth, seq);
+
+            seq = beforeEof.nextSeq;
+            assert.equal(beforeEof.output, "eof=");
+
+            ctrl.exit(0);
+            await delay(10);
+
+            const atEof = await drainReadable(manager, auth, seq);
+
+            assert.equal(atEof.closed, true);
+            assert.equal(atEof.output, "[short]");
+            assert.ok(!atEof.output.includes(shortMarker));
+        } finally {
+            manager.terminateAll();
+        }
+    });
+
     test("streaming Tailscale check URL scrubbing spans pre-open, arbitrary splits, long tails fail-closed, and EOF flush", async () => {
         let ctrl!: FakeTerminalController;
         const manager = new RemoteTerminalManager(
@@ -1063,9 +1153,14 @@ describe("real user-level loopback sshd + pi-env terminal integration", () => {
         await seedSshMachine(dataDir, "box", sshd);
 
         const secretValue = "SUPER_SECRET_TOKEN_7741";
+        const hidden = new HiddenValues();
+
+        hidden.add({ value: secretValue, label: "redacted" });
+
         const runtime = createRemoteMachinesRuntime({
             dataDir,
-            redactHidden: (text) => text.replaceAll(secretValue, "[redacted]"),
+            redactHidden: (text, id) => hidden.replace(text, id),
+            redactHiddenSafe: (text, id) => hidden.safe(text, id),
         });
         const activeTransitions: string[] = [];
         const manager = new RemoteTerminalManager(runtime, {
@@ -1136,6 +1231,127 @@ describe("real user-level loopback sshd + pi-env terminal integration", () => {
                 () => manager.read({ ...auth, afterSeq: seq, waitMs: 0 }),
                 httpStatus(404),
             );
+        } finally {
+            manager.terminateAll();
+            runtime.close();
+        }
+    });
+
+    test("real PTY over pinned sshd redacts marker split across write/echo chunks, read polls, and ANSI escapes", async (t) => {
+        if (sshdSkip !== undefined || sshd === undefined) {
+            t.skip(sshdSkip ?? "sshd unavailable");
+
+            return;
+        }
+
+        const dataDir = join(tempRoot, "sshd-split-redact");
+
+        mkdirSync(dataDir, { recursive: true });
+        await seedSshMachine(dataDir, "box", sshd);
+
+        const marker = "SYNTH_SPLIT_PTY_TOKEN_9913";
+        const hidden = new HiddenValues();
+
+        hidden.add({ value: marker, label: "redacted" });
+
+        const runtime = createRemoteMachinesRuntime({
+            dataDir,
+            redactHidden: (text, id) => hidden.replace(text, id),
+            redactHiddenSafe: (text, id) => hidden.safe(text, id),
+        });
+        const manager = new RemoteTerminalManager(runtime, { fixedArgv: echoFixtureArgv });
+
+        try {
+            const opened = await manager.open(
+                openReq({ cwd: sshd.home, pinKey: "pin-real-split" }),
+            );
+
+            assert.equal(opened.ok, true);
+
+            const auth = authOf(opened, { pinKey: "pin-real-split" });
+            let seq = opened.nextSeq;
+            let readyText = opened.output;
+            const readyDeadline = Date.now() + 10_000;
+
+            while (!readyText.includes("READY") && Date.now() < readyDeadline) {
+                const chunk = await manager.read({ ...auth, afterSeq: seq, waitMs: 500 });
+
+                readyText += chunk.output;
+                seq = chunk.nextSeq;
+            }
+
+            assert.ok(
+                readyText.includes("READY"),
+                `expected READY in ${JSON.stringify(readyText)}`,
+            );
+
+            // Deliberately split input mid-marker and poll read() between halves so kernel PTY echo
+            // arrives in separate chunks across a client read boundary.
+            manager.writeInput({
+                ...auth,
+                data: "hello \x1b[31mworld\x1b[0m before_split SYNTH_SPLIT_PTY_",
+            });
+
+            let echoText = "";
+            const midDeadline = Date.now() + 5_000;
+
+            while (!echoText.includes("before_split ") && Date.now() < midDeadline) {
+                const midChunk = await manager.read({ ...auth, afterSeq: seq, waitMs: 300 });
+
+                echoText += midChunk.output;
+                seq = midChunk.nextSeq;
+                assert.ok(!echoText.includes("SYNTH_SPLIT_PTY_"));
+                assert.ok(!echoText.includes(marker));
+            }
+
+            assert.ok(
+                echoText.includes("before_split "),
+                `expected pre-marker PTY echo before split in ${JSON.stringify(echoText)}`,
+            );
+
+            manager.writeInput({ ...auth, data: "TOKEN_9913\n" });
+
+            const echoDeadline = Date.now() + 10_000;
+
+            while (
+                !echoText.includes("ECHO:hello world before_split [redacted]") &&
+                Date.now() < echoDeadline
+            ) {
+                const chunk = await manager.read({ ...auth, afterSeq: seq, waitMs: 500 });
+
+                echoText += chunk.output;
+                seq = chunk.nextSeq;
+                assert.ok(!echoText.includes(marker));
+            }
+
+            assert.ok(
+                echoText.includes("ECHO:hello world before_split [redacted]"),
+                `expected redacted echo in ${JSON.stringify(echoText)}`,
+            );
+            assert.ok(!echoText.includes("\x1b"));
+            assert.ok(!echoText.includes(marker));
+
+            // Also verify an ANSI escape splitting the marker in shell output redacts cleanly.
+            manager.writeInput({ ...auth, data: "ansi SYNTH_SPLIT_\x1b[31mPTY_TOKEN_9913\n" });
+
+            let ansiEchoText = "";
+            const ansiDeadline = Date.now() + 10_000;
+
+            while (!ansiEchoText.includes("ECHO:ansi [redacted]") && Date.now() < ansiDeadline) {
+                const chunk = await manager.read({ ...auth, afterSeq: seq, waitMs: 500 });
+
+                ansiEchoText += chunk.output;
+                seq = chunk.nextSeq;
+                assert.ok(!ansiEchoText.includes(marker));
+            }
+
+            assert.ok(
+                ansiEchoText.includes("ECHO:ansi [redacted]"),
+                `expected ANSI-split redacted echo in ${JSON.stringify(ansiEchoText)}`,
+            );
+            assert.ok(!ansiEchoText.includes("\x1b"));
+            assert.ok(!ansiEchoText.includes(marker));
+            assert.equal(manager.close(auth).closed, true);
         } finally {
             manager.terminateAll();
             runtime.close();
