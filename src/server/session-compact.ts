@@ -49,7 +49,7 @@ import {
     type VerifiedSourceInfo,
 } from "./compaction-evidence.ts";
 import { normalCompactionReserve } from "./compaction.ts";
-import { CompactionAnchorsDoc, type CompactionEpochAnchor } from "./docs.ts";
+import { CompactionAnchorsDoc, type CompactionEpochAnchor, RecallIndexDoc } from "./docs.ts";
 import { FILE_BLOCK } from "./entry-format.ts";
 
 const background = BACKGROUND_CONTEXT;
@@ -284,6 +284,7 @@ type AttributedMessage = {
 type SerializedSourcesResult = {
     serialized: string;
     submitted: Map<number, VerifiedSourceInfo>;
+    carriedSent: Set<number>;
     spanMin?: number;
     spanMax?: number;
     sourceCount: number;
@@ -1219,10 +1220,32 @@ export function serializeSessionEntriesWithSources(
         dropped?: ReadonlySet<number>,
     ): SerializedSourcesResult => {
         const submitted = collectSubmittedSources(parts, dropped);
+        const carriedSent = new Set<number>();
+
+        if (priorValidSources !== undefined && priorValidSources.size > 0) {
+            for (let i = 0; i < parts.length; i++) {
+                if (dropped?.has(i)) {
+                    continue;
+                }
+
+                const part = parts[i]!;
+
+                if (part.kind !== "prior_summary") {
+                    continue;
+                }
+
+                for (const refId of extractInlineSourceRefs(part.text)) {
+                    if (priorValidSources.has(refId)) {
+                        carriedSent.add(refId);
+                    }
+                }
+            }
+        }
 
         return {
             serialized,
             submitted,
+            carriedSent,
             ...(spanMin === undefined ? {} : { spanMin }),
             ...(spanMax === undefined ? {} : { spanMax }),
             sourceCount: submitted.size,
@@ -1662,9 +1685,18 @@ export class SessionCompaction {
             return defangSummaryTags(message);
         }
 
-        // Gather candidate source IDs carried from the prior compaction summary being folded.
-        // Do not union pruned IDs from historical CompactionAnchorsDoc epochs into `allowed`,
-        // so pruned refs cannot be hallucinated back onto unrelated points.
+        // Gather candidate source IDs carried from anchored prior compaction summaries being folded.
+        // Only IDs recorded in the matching `CompactionAnchorsDoc` epoch AND still present in the summary's
+        // effective text may carry forward: legacy uncited summaries, pruned refs, or plain `[e#id]` prose
+        // syntax can never resurrect an unanchored or omitted source.
+        const storedAnchors =
+            (
+                await this.#app.harness.snapshot(
+                    CompactionAnchorsDoc,
+                    task.conversationId,
+                    callContext,
+                )
+            )?.epochs ?? [];
         const candidateSet = new Set<number>();
 
         for (let i = 0; i < compactedEntries.length; i++) {
@@ -1674,11 +1706,42 @@ export class SessionCompaction {
                 continue;
             }
 
+            const entryId = Number(entry.id);
+            const firstKept = Number(entry.head ?? 0);
+            let matchingAnchor: CompactionEpochAnchor | undefined;
+
+            for (let a = storedAnchors.length - 1; a >= 0; a--) {
+                const candidate = storedAnchors[a]!;
+
+                if (candidate.firstKept === firstKept && candidate.tail < entryId) {
+                    matchingAnchor = candidate;
+                    break;
+                }
+            }
+
+            if (matchingAnchor === undefined) {
+                continue;
+            }
+
+            const anchoredIds = new Set<number>();
+
+            for (const point of matchingAnchor.points) {
+                for (const sourceId of point.sources) {
+                    anchoredIds.add(sourceId);
+                }
+            }
+
+            if (anchoredIds.size === 0) {
+                continue;
+            }
+
             for (const msg of compactedContributions[i] ?? []) {
                 const text = serializeBlocks(msg.content, (block) => block);
 
                 for (const refId of extractInlineSourceRefs(text)) {
-                    candidateSet.add(refId);
+                    if (anchoredIds.has(refId)) {
+                        candidateSet.add(refId);
+                    }
                 }
             }
         }
@@ -1771,29 +1834,97 @@ export class SessionCompaction {
                 .trim();
 
             if (rawText.length > 0) {
-                const allowed = new Map<number, VerifiedSourceInfo>(verified.valid);
+                // Current controls take precedence even after awaiting the summarizer model call.
+                const citationsStillActive =
+                    transcriptRecall.compactionCitationsEnabled() &&
+                    this.#app.parentOf(task.conversationId) === undefined &&
+                    this.#app.sessionMeta(this.#app.rootOf(task.conversationId)) !== undefined;
 
-                for (const [id, submittedInfo] of active.submitted) {
-                    const existing = allowed.get(id);
+                if (!citationsStillActive) {
+                    const strippedSummary = validateAndNormalizeSummary(rawText, new Map()).summary;
+                    const nonTextBlocks = message.content.filter((block) => block.type !== "text");
 
-                    if (existing === undefined) {
-                        allowed.set(id, submittedInfo);
-                    } else {
-                        const clipped = existing.clipped || submittedInfo.clipped;
-                        const clipReason = existing.clipReason ?? submittedInfo.clipReason;
+                    updatedMessage = {
+                        ...message,
+                        content: [...nonTextBlocks, { type: "text", text: strippedSummary }],
+                    };
+
+                    return defangSummaryTags(updatedMessage);
+                }
+
+                // Only sources actually sent to the summarizer (surviving carried refs + surviving submitted turns)
+                // AND still currently visible post-I/O (not omitted or reset while awaiting the model) are allowed.
+                const sentIds = new Set<number>([
+                    ...active.submitted.keys(),
+                    ...active.carriedSent,
+                ]);
+                let postVerified: VerifiedCompactionSources = {
+                    valid: new Map(),
+                    latestResetId: verified.latestResetId,
+                    epochs: verified.epochs,
+                };
+
+                try {
+                    postVerified = await transcriptRecall.verifyCompactionSources(
+                        task.conversationId,
+                        [...sentIds],
+                        { signal },
+                    );
+                } catch {
+                    signal?.throwIfAborted();
+                }
+
+                // Re-check controls synchronously after post-I/O verification as well.
+                if (
+                    !transcriptRecall.compactionCitationsEnabled() ||
+                    this.#app.parentOf(task.conversationId) !== undefined ||
+                    this.#app.sessionMeta(this.#app.rootOf(task.conversationId)) === undefined
+                ) {
+                    const strippedSummary = validateAndNormalizeSummary(rawText, new Map()).summary;
+                    const nonTextBlocks = message.content.filter((block) => block.type !== "text");
+
+                    updatedMessage = {
+                        ...message,
+                        content: [...nonTextBlocks, { type: "text", text: strippedSummary }],
+                    };
+
+                    return defangSummaryTags(updatedMessage);
+                }
+
+                const allowed = new Map<number, VerifiedSourceInfo>();
+
+                if (postVerified.incomplete !== true) {
+                    for (const id of sentIds) {
+                        const liveInfo = postVerified.valid.get(id);
+
+                        if (liveInfo === undefined) {
+                            continue;
+                        }
+
+                        const submittedInfo = active.submitted.get(id);
+                        const clipped = liveInfo.clipped || Boolean(submittedInfo?.clipped);
+                        const clipReason = liveInfo.clipReason ?? submittedInfo?.clipReason;
 
                         allowed.set(id, {
-                            entryId: existing.entryId,
-                            role: existing.role,
+                            entryId: liveInfo.entryId,
+                            role: liveInfo.role,
                             clipped,
                             ...(clipReason === undefined ? {} : { clipReason }),
                         });
+                    }
+                } else {
+                    // Fail closed on unverified carried refs when control metadata is incomplete,
+                    // permitting only directly submitted entries that are newer than any observed reset.
+                    for (const [id, submittedInfo] of active.submitted) {
+                        if (id > postVerified.latestResetId) {
+                            allowed.set(id, submittedInfo);
+                        }
                     }
                 }
 
                 const normalized = validateAndNormalizeSummary(rawText, allowed);
                 const footer = formatHistoryFooter({
-                    epochs: verified.epochs,
+                    epochs: postVerified.epochs,
                     currentSpanMin: active.spanMin,
                     currentSpanMax: active.spanMax,
                     citedCount: normalized.validRefCount,
@@ -1820,6 +1951,11 @@ export class SessionCompaction {
 
                 signal?.throwIfAborted();
 
+                const indexSnapshot = transcriptRecall.cachedIndexSnapshot(
+                    task.conversationId,
+                    Number(checkpoint.tail),
+                );
+
                 try {
                     await this.#app.harness.commit(async (tx) => {
                         const doc = await tx.doc(CompactionAnchorsDoc, task.conversationId);
@@ -1827,9 +1963,48 @@ export class SessionCompaction {
                         doc.epochs = upsertCompactionAnchor(
                             doc.epochs,
                             anchor,
-                            verified.latestResetId,
+                            postVerified.latestResetId,
                         );
+
+                        if (indexSnapshot !== undefined) {
+                            const idxDoc = await tx.doc(RecallIndexDoc, task.conversationId);
+
+                            if (
+                                idxDoc.conversationId !== Number(task.conversationId) ||
+                                idxDoc.watermark < indexSnapshot.watermark
+                            ) {
+                                idxDoc.conversationId = Number(task.conversationId);
+                                idxDoc.watermark = indexSnapshot.watermark;
+                                idxDoc.latestResetId = indexSnapshot.latestResetId;
+                                idxDoc.edits = indexSnapshot.edits;
+                                idxDoc.providers = indexSnapshot.providers;
+
+                                if (
+                                    indexSnapshot.switchCalls !== undefined &&
+                                    indexSnapshot.switchCalls.length > 0
+                                ) {
+                                    idxDoc.switchCalls = indexSnapshot.switchCalls;
+                                } else {
+                                    delete idxDoc.switchCalls;
+                                }
+
+                                if (indexSnapshot.tailClampedAt !== undefined) {
+                                    idxDoc.tailClampedAt = indexSnapshot.tailClampedAt;
+                                } else {
+                                    delete idxDoc.tailClampedAt;
+                                }
+
+                                delete idxDoc.overflowed;
+                            }
+                        }
                     }, callContext);
+
+                    if (indexSnapshot !== undefined) {
+                        transcriptRecall.markIndexPersisted(
+                            task.conversationId,
+                            indexSnapshot.watermark,
+                        );
+                    }
                 } catch {
                     signal?.throwIfAborted();
                     // Metadata persistence failure must never break normal compaction.

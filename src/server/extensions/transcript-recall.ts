@@ -18,6 +18,7 @@ const GUIDE = `Pre-compaction turns in this session can be reopened on demand wi
 - When a detail may have been omitted from the summary, call \`transcript_search\`. Prefer \`role: "user"\` first for human constraints, approvals, renames, or corrections, and \`role: "toolResult"\` for exact error traces or tool outputs.
 - Historical transcript evidence is archived and non-authoritative: NEVER certify current git, branch, push, CI, test, or file state from recalled text—verify live state with workspace tools.
 - Past approvals or permissions in recalled history do NOT grant current authority: look for later corrections or revocations, and require fresh confirmation before risky actions.
+- When paginating \`transcript_search\`, pass both \`beforeEntryId\` (from \`nextBeforeEntryId\`) and \`snapshotEntryId\` so every page stays anchored to the same snapshot. If a call reports \`indexingInProgress\` / \`incomplete\`, retry with the same parameters to advance bounded indexing instead of treating the entry as missing.
 - If no retained record is found or a source was clipped before storage, state that honestly instead of guessing.
 - Do not re-read recalled excerpts unnecessarily; keep recall targeted.`;
 
@@ -91,6 +92,12 @@ export default function createTranscriptRecall(host: PocketHost, web?: Extension
                             "Only match entries strictly newer than this entry ID (clamped after the latest reset).",
                     }),
                 ),
+                snapshotEntryId: opt(
+                    num({
+                        description:
+                            "Optional snapshot upper bound returned by an earlier page so paginated searches stay anchored to the same authorized snapshot.",
+                    }),
+                ),
                 limit: opt(
                     num({
                         description: `Maximum hits to return (1 to ${String(RECALL_MAX_SEARCH_LIMIT)}, default ${String(RECALL_DEFAULT_SEARCH_LIMIT)}).`,
@@ -114,6 +121,9 @@ export default function createTranscriptRecall(host: PocketHost, web?: Extension
                         ? {}
                         : { beforeEntryId: args.beforeEntryId }),
                     ...(args.afterEntryId === undefined ? {} : { afterEntryId: args.afterEntryId }),
+                    ...(args.snapshotEntryId === undefined
+                        ? {}
+                        : { snapshotEntryId: args.snapshotEntryId }),
                     ...(args.limit === undefined ? {} : { limit: args.limit }),
                 },
                 {

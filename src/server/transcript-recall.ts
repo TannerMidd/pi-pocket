@@ -2,30 +2,45 @@
  * Authorized, bounded, same-session historical transcript recall (`transcript_search`, `transcript_read`)
  * and compaction citation verification (`verifyCompactionSources`).
  *
- * Enforces every Pi Pocket trust and privacy boundary:
- * - Same-session only (fork-aware through Pi Durable's `conversation.entries`, clamped to `<= parent.at`).
- * - Hard-clamped at the newest visible `pi.reset` (no override flag).
- * - Excludes `pi.system`, `pi.compaction`, `pi.reset`, `pocket.extension-command`, `pocket.from-pi`,
- *   non-context `!!` shell entries, omitted entries, aborted/error/deferred assistant messages,
- *   thinking/redacted_thinking blocks, raw image base64 data, and recursive recall tool calls/results.
- * - Redacts hidden values (`secrets.sync()` + `hidden.replace`) BEFORE search matching or snippet creation.
- * - Neutralizes `[from: Name] ` into `author_at_time` metadata and defangs the entire payload inside one
- *   `<historical-transcript-evidence>` envelope.
- * - Withholds earlier-provider turns by default until `crossProviderRecall` is explicitly enabled.
- * - Enforces authorization both before scanning and synchronously right before returning, plus a
- *   `codemode`-proof per-turn cumulative call and character budget.
+ * Unified depth-independent contract over official `@earendil-works/pi-durable` APIs:
+ * - Anchors every operation to an authorized committed `snapshotTail` captured on Durable's read line.
+ * - Uses `Storage.findLatestHeadMarker` (indexed `entry_heads_by_conversation`) to prove `pi.reset` and
+ *   `pi.compaction` boundaries in O(epochs) without loading or decoding entry bodies or base64 blobs.
+ * - Maintains compact, bounded, non-text control metadata (`RecallIndexDoc`, `pocket.recall-index` + live
+ *   commit tracking) recording only `entry.edits` pointers (never replacement text), `pi.reset`, and
+ *   run-length provider spans. On unindexed pre-upgrade gaps, advances bounded forward-progressing
+ *   checkpoints and returns explicit continuation/incomplete states rather than false "Entry not found"
+ *   or insufficiently verified fallbacks.
+ * - Uses `Storage.entry(conversationId, id)` (fork-checked PK lookup) and directional
+ *   `Conversation.entries({ minEntryId, maxEntryId, order })` range seeks so direct citations, neighbor
+ *   windows, compaction verification, and paginated search work at arbitrary depth without walking recent
+ *   entry bodies from the head.
+ * - Enforces all trust/privacy invariants: fork clamping (`<= parent.at`), hard `pi.reset` clamp,
+ *   descending `entry.edits` (`omit`/`replace`), strict exclusions, pre-match `hidden.replace` redaction,
+ *   conservative cross-provider withholding, single-envelope `defang()` + `[from: ...]` neutralization,
+ *   dual pre/post-I/O authorization & control re-checks, and `codemode`-proof per-turn budgets.
  */
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import type {
+    CommitPublication,
     ContextEdit,
+    Conversation,
     ConversationId,
     Cursor,
     EntryId,
     EntryRecord,
+    Storage,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
 import { detectClippedSource, isCitableEntry } from "./compaction-evidence.ts";
+import {
+    type RecallCallProviderRef,
+    type RecallEditRef,
+    RecallIndexDoc,
+    type RecallIndexState,
+    type RecallProviderSpan,
+} from "./docs.ts";
 import { FROM_PREFIX } from "./entry-format.ts";
 import { defang } from "./fence.ts";
 
@@ -40,6 +55,8 @@ export const TRANSCRIPT_RECALL_TOOLS: ReadonlySet<string> = new Set([
 export const RECALL_SCAN_PAGE_SIZE = 64;
 export const RECALL_MAX_SCAN_ENTRIES = 2_000;
 export const RECALL_MAX_SCAN_CHARS = 4_000_000;
+export const RECALL_INDEX_STEP_ENTRIES = 2_000;
+export const RECALL_INDEX_STEP_CHARS = 4_000_000;
 export const RECALL_MAX_QUERY_CHARS = 200;
 export const RECALL_MAX_KEYWORDS = 8;
 export const RECALL_DEFAULT_SEARCH_LIMIT = 8;
@@ -73,6 +90,7 @@ export type VerifiedCompactionSources = {
     readonly valid: ReadonlyMap<number, VerifiedSourceInfo>;
     readonly latestResetId: number;
     readonly epochs: readonly CompactionEpochMarker[];
+    readonly incomplete?: boolean;
 };
 
 export type TranscriptSearchRequest = {
@@ -81,6 +99,7 @@ export type TranscriptSearchRequest = {
     role?: RecallSearchRole;
     beforeEntryId?: number;
     afterEntryId?: number;
+    snapshotEntryId?: number;
     limit?: number;
 };
 
@@ -105,6 +124,9 @@ export type TranscriptSearchResult = {
         totalHits: number;
         truncated?: boolean;
         nextBeforeEntryId?: number;
+        snapshotEntryId?: number;
+        indexingInProgress?: boolean;
+        indexedThrough?: number;
         providerWithheld?: boolean;
         hits: Array<{
             entryId: number;
@@ -132,6 +154,9 @@ export type TranscriptReadResult = {
         targetEntryId: number;
         hasMore?: boolean;
         nextOffset?: number;
+        incomplete?: boolean;
+        indexedThrough?: number;
+        snapshotEntryId?: number;
         entries: Array<{
             entryId: number;
             role: RecallRole;
@@ -154,6 +179,15 @@ export type VerifyCompactionSourcesOptions = {
     readonly signal?: AbortSignal;
 };
 
+export type RecallQueryStats = {
+    headMarkerQueries: number;
+    entryLookups: number;
+    entryPageScans: number;
+    entriesScanned: number;
+    indexCatchupEntries: number;
+    indexCommits: number;
+};
+
 type TurnBudget = {
     calls: number;
     chars: number;
@@ -173,6 +207,29 @@ type NormalizedEntry = {
     readonly providerWithheld: boolean;
 };
 
+type HeadMarkerScanResult = {
+    readonly latestResetId: number;
+    readonly epochs: readonly CompactionEpochMarker[];
+    readonly complete: boolean;
+};
+
+type CachedIndexEntry = {
+    state: RecallIndexState;
+    live: boolean;
+    catchingUp: boolean;
+    buffered: EntryRecord[];
+    persistedWatermark: number;
+    dirty: boolean;
+    ownCommitPending: boolean;
+};
+
+type ControlIndexResult = {
+    readonly complete: boolean;
+    readonly state: RecallIndexState;
+    readonly effectiveResetId: number;
+    readonly indexedThrough: number;
+};
+
 const background = BACKGROUND_CONTEXT;
 
 const LINE_FROM_PREFIX = /^([ \t]*)\[from:\s*([^\]\n]{1,60})\]/gm;
@@ -187,9 +244,14 @@ const EVIDENCE_OVERHEAD = EVIDENCE_OPEN.length + EVIDENCE_CLOSE.length;
 
 const MAX_BUDGET_KEYS = 500;
 const MIN_RESPONSE_BUDGET = EVIDENCE_OVERHEAD + 64;
-const MAX_HEADER_WALK_ENTRIES = 20_000;
-const MAX_VERIFY_SCAN_ENTRIES = RECALL_MAX_SCAN_ENTRIES * 5;
-const MAX_READ_SCAN_ENTRIES = RECALL_MAX_SCAN_ENTRIES * 2;
+const MAX_HEAD_MARKER_STEPS = 512;
+const MAX_INDEXED_EDITS = 2_048;
+const MAX_INDEXED_PROVIDERS = 1_024;
+const MAX_INDEXED_SWITCH_CALLS = 512;
+const MAX_INDEX_CACHE_CONVERSATIONS = 256;
+const MAX_NEIGHBOR_SEEK_ENTRIES = 256;
+const MAX_TOOL_CALL_BACKTRACK = 128;
+const PERSIST_WATERMARK_DELTA = 64;
 const MAX_TOOL_ARG_VALUE_CHARS = 200;
 const MAX_TOOL_CALL_CHARS = 600;
 const MAX_META_VALUE_CHARS = 80;
@@ -201,6 +263,92 @@ function yieldToEventLoop(): Promise<void> {
     return new Promise((resolve) => {
         setImmediate(resolve);
     });
+}
+
+function emptyIndexState(conversationId: number): RecallIndexState {
+    return {
+        conversationId,
+        watermark: 0,
+        latestResetId: 0,
+        edits: [],
+        providers: [],
+    };
+}
+
+function cloneIndexState(state: RecallIndexState): RecallIndexState {
+    return {
+        conversationId: state.conversationId,
+        watermark: state.watermark,
+        latestResetId: state.latestResetId,
+        edits: state.edits.map((edit) => ({ ...edit })),
+        providers: state.providers.map((span) => ({ ...span })),
+        ...(state.switchCalls !== undefined && state.switchCalls.length > 0
+            ? { switchCalls: state.switchCalls.map((call) => ({ ...call })) }
+            : {}),
+        ...(state.tailClampedAt === undefined ? {} : { tailClampedAt: state.tailClampedAt }),
+        ...(state.overflowed === true ? { overflowed: true } : {}),
+    };
+}
+
+/**
+ * Prune a copied `RecallIndexState` to a fork point `<= at` for conversation `conversationId`.
+ * Never retains edits, resets, or provider transitions past `at`.
+ */
+export function pruneRecallIndexAt(
+    state: RecallIndexState,
+    at: number,
+    conversationId: number,
+): RecallIndexState {
+    if (
+        !Number.isSafeInteger(at) ||
+        at <= 0 ||
+        state.watermark <= 0 ||
+        state.overflowed === true ||
+        state.latestResetId > at
+    ) {
+        return emptyIndexState(conversationId);
+    }
+
+    const edits = state.edits.filter((edit) => edit.editEntryId <= at).map((edit) => ({ ...edit }));
+    const providers: RecallProviderSpan[] = [];
+    let tailClampedAt: number | undefined =
+        state.tailClampedAt !== undefined && state.tailClampedAt <= at
+            ? state.tailClampedAt
+            : undefined;
+
+    for (const span of state.providers) {
+        if (span.startId > at) {
+            break;
+        }
+
+        if (span.endId > at) {
+            providers.push({
+                startId: span.startId,
+                endId: at,
+                provider: span.provider,
+            });
+
+            if (span.provider !== "") {
+                tailClampedAt = at;
+            }
+        } else {
+            providers.push({ ...span });
+        }
+    }
+
+    const switchCalls = state.switchCalls
+        ?.filter((call) => call.entryId <= at)
+        .map((call) => ({ ...call }));
+
+    return {
+        conversationId,
+        watermark: Math.min(state.watermark, at),
+        latestResetId: state.latestResetId,
+        edits,
+        providers,
+        ...(switchCalls !== undefined && switchCalls.length > 0 ? { switchCalls } : {}),
+        ...(tailClampedAt === undefined ? {} : { tailClampedAt }),
+    };
 }
 
 function sanitizeMetaValue(value: string, maxLen = MAX_META_VALUE_CHARS): string {
@@ -262,22 +410,6 @@ function entryTimestamp(messages: readonly Message[] | undefined): number | unde
     return undefined;
 }
 
-/** Collect `entry.edits` in descending scan order (first-seen-wins; reverse within one entry's array). */
-function collectEdits(edits: Map<number, ContextEdit>, entry: EntryRecord): void {
-    if (entry.edits === undefined || entry.edits.length === 0) {
-        return;
-    }
-
-    for (let i = entry.edits.length - 1; i >= 0; i--) {
-        const edit = entry.edits[i]!;
-        const targetId = Number(edit.target);
-
-        if (!edits.has(targetId)) {
-            edits.set(targetId, edit);
-        }
-    }
-}
-
 /**
  * Extract provider from ANY assistant message in `messages` (including `aborted`, `error`, and `deferred`)
  * so failed or stopped turns still establish conservative provider-switch boundaries.
@@ -330,86 +462,177 @@ function toolResultCallIdOf(messages: readonly Message[]): string | undefined {
     return undefined;
 }
 
-type ProviderTraceRecord = {
-    readonly entryId: number;
-    readonly isCompaction: boolean;
-    readonly assistantProvider?: string;
-    readonly callIds: readonly string[];
-    readonly resultCallId?: string;
-};
+/** Fold one committed entry into `state` in ascending ID order. Never stores user text or base64 blobs. */
+function applyEntryToIndex(state: RecallIndexState, entry: EntryRecord): void {
+    const entryId = Number(entry.id);
 
-/**
- * Resolve conservative per-entry provider attribution from a descending trace of visited entries.
- * - Assistant entries carry their own provider (including aborted/error/deferred turns).
- * - Tool results inherit their calling assistant's provider via `toolCallId` (falling back to preceding/next assistant).
- * - User/note/shell turns inherit the assistant provider in their compaction epoch (next assistant in the same epoch,
- *   else preceding assistant so unreplied pre-switch turns stay conservatively attributed to the prior provider).
- */
-function resolveProviderMap(
-    descendingTrace: readonly ProviderTraceRecord[],
-    currentProvider: string | undefined,
-): Map<number, string | undefined> {
-    const chrono = [...descendingTrace].reverse();
-    const n = chrono.length;
-    const prevAssistant: (string | undefined)[] = new Array<string | undefined>(n);
-    const nextAssistant: (string | undefined)[] = new Array<string | undefined>(n);
-    const callProvider = new Map<string, string>();
+    if (entryId <= state.watermark) {
+        return;
+    }
 
-    let prev: string | undefined;
+    if (entry.kind === "pi.reset") {
+        state.latestResetId = entryId;
+        state.edits = [];
+        state.providers = [];
+        delete state.switchCalls;
+        delete state.tailClampedAt;
+        delete state.overflowed;
+        state.watermark = entryId;
 
-    for (let i = 0; i < n; i++) {
-        const rec = chrono[i]!;
+        return;
+    }
 
-        prevAssistant[i] = prev;
+    if (state.overflowed === true) {
+        state.watermark = entryId;
 
-        if (rec.assistantProvider !== undefined) {
-            prev = rec.assistantProvider;
+        return;
+    }
 
-            for (const callId of rec.callIds) {
-                callProvider.set(callId, rec.assistantProvider);
+    if (entry.edits !== undefined && entry.edits.length > 0) {
+        for (let editIndex = 0; editIndex < entry.edits.length; editIndex++) {
+            const edit = entry.edits[editIndex]!;
+
+            if (state.edits.length >= MAX_INDEXED_EDITS) {
+                state.overflowed = true;
+                break;
+            }
+
+            state.edits.push({
+                target: Number(edit.target),
+                editEntryId: entryId,
+                editIndex,
+                action: edit.action,
+            });
+        }
+    }
+
+    if (entry.kind === "pi.compaction") {
+        if (state.providers.length >= MAX_INDEXED_PROVIDERS) {
+            state.overflowed = true;
+        } else {
+            state.providers.push({ startId: entryId, endId: entryId, provider: "" });
+        }
+    } else if (entry.kind !== "pi.system" && entry.model !== undefined && entry.model.length > 0) {
+        const provider = assistantProviderOf(entry.model);
+
+        if (provider !== undefined) {
+            const last = state.providers.at(-1);
+
+            if (last !== undefined && last.provider === provider) {
+                last.endId = entryId;
+            } else if (state.providers.length >= MAX_INDEXED_PROVIDERS) {
+                state.overflowed = true;
+            } else {
+                state.providers.push({ startId: entryId, endId: entryId, provider });
+            }
+
+            const callIds = assistantToolCallIds(entry.model);
+
+            if (callIds.length > 0) {
+                const calls: RecallCallProviderRef[] = state.switchCalls ?? [];
+
+                for (const callId of callIds) {
+                    calls.push({ entryId, callId, provider });
+                }
+
+                if (calls.length > MAX_INDEXED_SWITCH_CALLS) {
+                    calls.splice(0, calls.length - MAX_INDEXED_SWITCH_CALLS);
+                }
+
+                state.switchCalls = calls;
             }
         }
     }
 
-    let next: string | undefined;
+    state.watermark = entryId;
+}
 
-    for (let i = n - 1; i >= 0; i--) {
-        const rec = chrono[i]!;
+/** Build effective newest-wins edit map at cutoff `<= snapshotTail` from chronological `RecallEditRef[]`. */
+function effectiveEditMapAt(
+    edits: readonly RecallEditRef[],
+    snapshotTail: number,
+): Map<number, RecallEditRef> {
+    const out = new Map<number, RecallEditRef>();
 
-        if (rec.isCompaction) {
-            next = undefined;
-            nextAssistant[i] = undefined;
+    for (let i = edits.length - 1; i >= 0; i--) {
+        const ref = edits[i]!;
+
+        if (ref.editEntryId > snapshotTail) {
             continue;
         }
 
-        if (rec.assistantProvider !== undefined) {
-            next = rec.assistantProvider;
-        }
-
-        nextAssistant[i] = next;
-    }
-
-    const providers = new Map<number, string | undefined>();
-
-    for (let i = 0; i < n; i++) {
-        const rec = chrono[i]!;
-
-        if (rec.assistantProvider !== undefined) {
-            providers.set(rec.entryId, rec.assistantProvider);
-        } else if (rec.resultCallId !== undefined) {
-            providers.set(
-                rec.entryId,
-                callProvider.get(rec.resultCallId) ??
-                    prevAssistant[i] ??
-                    nextAssistant[i] ??
-                    currentProvider,
-            );
-        } else {
-            providers.set(rec.entryId, nextAssistant[i] ?? prevAssistant[i] ?? currentProvider);
+        if (!out.has(ref.target)) {
+            out.set(ref.target, ref);
         }
     }
 
-    return providers;
+    return out;
+}
+
+/** Distinct non-empty providers present in `spans` at or below `snapshotTail`. */
+function distinctProvidersAt(
+    spans: readonly RecallProviderSpan[],
+    snapshotTail: number,
+): Set<string> {
+    const set = new Set<string>();
+
+    for (const span of spans) {
+        if (span.startId > snapshotTail) {
+            break;
+        }
+
+        if (span.provider !== "") {
+            set.add(span.provider);
+        }
+    }
+
+    return set;
+}
+
+/**
+ * Resolve `prevAssistant` and `nextAssistant` for `entryId` from run-length provider spans at `<= snapshotTail`.
+ * Respects `pi.compaction` barriers (`provider === ""`) unless that compaction entry was omitted by `editMap`.
+ */
+function lookupAdjacentProviders(
+    spans: readonly RecallProviderSpan[],
+    editMap: ReadonlyMap<number, RecallEditRef>,
+    entryId: number,
+    snapshotTail: number,
+): { prevAssistant: string | undefined; nextAssistant: string | undefined } {
+    let prevAssistant: string | undefined;
+    let nextAssistant: string | undefined;
+
+    for (const span of spans) {
+        if (span.startId > snapshotTail) {
+            break;
+        }
+
+        const effectiveEnd = Math.min(span.endId, snapshotTail);
+
+        if (span.provider === "") {
+            if (editMap.get(span.startId)?.action === "omit") {
+                continue;
+            }
+
+            if (span.startId > entryId) {
+                nextAssistant = undefined;
+                break;
+            }
+
+            continue;
+        }
+
+        if (span.startId < entryId) {
+            prevAssistant = span.provider;
+        }
+
+        if (effectiveEnd > entryId) {
+            nextAssistant = span.provider;
+            break;
+        }
+    }
+
+    return { prevAssistant, nextAssistant };
 }
 
 /** Estimate raw character weight of an entry (including image base64 lengths without copying or matching them). */
@@ -701,9 +924,34 @@ function formatSearchHitLine(hit: TranscriptSearchHit): string {
 export class TranscriptRecall {
     readonly #app: PocketApp;
     readonly #budgets = new Map<string, TurnBudget>();
+    readonly #indexCache = new Map<ConversationId, CachedIndexEntry>();
+    readonly #pendingCatchup = new Map<ConversationId, Promise<void>>();
+    readonly #stats: RecallQueryStats = {
+        headMarkerQueries: 0,
+        entryLookups: 0,
+        entryPageScans: 0,
+        entriesScanned: 0,
+        indexCatchupEntries: 0,
+        indexCommits: 0,
+    };
 
     constructor(app: PocketApp) {
         this.#app = app;
+    }
+
+    /** Internal diagnostic counters for verifying bounded Durable query work in tests. */
+    stats(): Readonly<RecallQueryStats> {
+        return { ...this.#stats };
+    }
+
+    /** Reset diagnostic counters (for tests). */
+    resetStats(): void {
+        this.#stats.headMarkerQueries = 0;
+        this.#stats.entryLookups = 0;
+        this.#stats.entryPageScans = 0;
+        this.#stats.entriesScanned = 0;
+        this.#stats.indexCatchupEntries = 0;
+        this.#stats.indexCommits = 0;
     }
 
     enabled(): boolean {
@@ -730,6 +978,1018 @@ export class TranscriptRecall {
         return this.enabled() && this.#setting("crossProviderRecall") === true;
     }
 
+    #storage(): Storage {
+        const storage = this.#app.durableStorage();
+
+        if (storage === undefined) {
+            throw new Error("Transcript recall storage is unavailable.");
+        }
+
+        return storage;
+    }
+
+    #touchCache(id: ConversationId, entry: CachedIndexEntry): void {
+        this.#indexCache.delete(id);
+        this.#indexCache.set(id, entry);
+
+        if (this.#indexCache.size > MAX_INDEX_CACHE_CONVERSATIONS) {
+            for (const [oldestId, oldest] of this.#indexCache) {
+                if (!oldest.catchingUp && oldestId !== id) {
+                    this.#indexCache.delete(oldestId);
+                    break;
+                }
+            }
+        }
+    }
+
+    /**
+     * Synchronously update in-memory recall control metadata from Durable's commit stream.
+     * Costs O(1) per committed entry with zero extra SQLite reads or writes and zero base64 decoding.
+     */
+    observeCommit(publication: CommitPublication): void {
+        const entries: EntryRecord[] = [];
+
+        for (const change of publication.changes) {
+            if (change.type === "conversation") {
+                if (change.value.parent === undefined && !this.#indexCache.has(change.value.id)) {
+                    this.#touchCache(change.value.id, {
+                        state: emptyIndexState(Number(change.value.id)),
+                        live: true,
+                        catchingUp: false,
+                        buffered: [],
+                        persistedWatermark: 0,
+                        dirty: false,
+                        ownCommitPending: false,
+                    });
+                }
+            } else if (change.type === "entry") {
+                entries.push(change.value);
+            } else if (
+                change.type === "document" &&
+                change.record.kind === RecallIndexDoc.definition.kind &&
+                change.conversationId !== undefined
+            ) {
+                const cached = this.#indexCache.get(change.conversationId);
+
+                if (cached !== undefined) {
+                    if (cached.ownCommitPending) {
+                        cached.ownCommitPending = false;
+                    } else if (change.kind === "retire") {
+                        this.#indexCache.delete(change.conversationId);
+                    } else if (change.kind === "change") {
+                        const docVal = change.value as unknown as RecallIndexState;
+
+                        // External update or reset (e.g., fork pruning or test resetting index to cold).
+                        if (docVal.watermark < cached.state.watermark || docVal.watermark === 0) {
+                            this.#indexCache.delete(change.conversationId);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (entries.length === 0) {
+            return;
+        }
+
+        entries.sort((a, b) => Number(a.id) - Number(b.id));
+
+        for (const entry of entries) {
+            const cached = this.#indexCache.get(entry.conversationId);
+
+            if (cached === undefined) {
+                continue;
+            }
+
+            if (cached.live) {
+                applyEntryToIndex(cached.state, entry);
+                cached.dirty = true;
+            } else if (cached.catchingUp) {
+                cached.buffered.push(entry);
+            }
+        }
+    }
+
+    /** Return a clean snapshot of the in-memory recall control index for `id` if completely up to `tail`. */
+    cachedIndexSnapshot(id: ConversationId, minWatermark: number): RecallIndexState | undefined {
+        const cached = this.#indexCache.get(id);
+
+        if (
+            cached === undefined ||
+            cached.state.overflowed === true ||
+            cached.state.watermark < minWatermark
+        ) {
+            return undefined;
+        }
+
+        return cloneIndexState(cached.state);
+    }
+
+    /** Mark that `RecallIndexDoc` for `id` was persisted externally (e.g., inside compaction's commit). */
+    markIndexPersisted(id: ConversationId, watermark: number): void {
+        const cached = this.#indexCache.get(id);
+
+        if (cached !== undefined && watermark >= cached.persistedWatermark) {
+            cached.persistedWatermark = watermark;
+            cached.dirty = cached.state.watermark > cached.persistedWatermark;
+        }
+    }
+
+    /** Persist dirty recall control checkpoints before graceful shutdown so restarts never re-scan. */
+    async flushDirty(): Promise<void> {
+        if (this.#app.harness === undefined) {
+            return;
+        }
+
+        const targets: Array<{ id: ConversationId; entry: CachedIndexEntry }> = [];
+
+        for (const [id, entry] of this.#indexCache) {
+            if (
+                !entry.dirty ||
+                entry.catchingUp ||
+                entry.state.watermark <= entry.persistedWatermark
+            ) {
+                continue;
+            }
+
+            // Only flush ordinary sessions (never PiP, subagents, or deleted sessions).
+            if (
+                this.#app.pip.ownerOf(id) !== undefined ||
+                this.#app.parentOf(id) !== undefined ||
+                this.#app.sessionMeta(this.#app.rootOf(id)) === undefined
+            ) {
+                continue;
+            }
+
+            targets.push({ id, entry });
+        }
+
+        for (const { id, entry } of targets) {
+            await this.#persistIndex(id, entry, background);
+        }
+    }
+
+    async #persistIndex(
+        id: ConversationId,
+        cached: CachedIndexEntry,
+        callContext: typeof background,
+    ): Promise<void> {
+        if (cached.state.watermark <= 0) {
+            return;
+        }
+
+        const snapshot = cloneIndexState(cached.state);
+
+        snapshot.conversationId = Number(id);
+        cached.ownCommitPending = true;
+
+        try {
+            await this.#app.harness.commit(async (tx) => {
+                const doc = await tx.doc(RecallIndexDoc, id);
+
+                // Never regress a newer persisted watermark.
+                if (doc.conversationId === Number(id) && doc.watermark >= snapshot.watermark) {
+                    return;
+                }
+
+                doc.conversationId = snapshot.conversationId;
+                doc.watermark = snapshot.watermark;
+                doc.latestResetId = snapshot.latestResetId;
+                doc.edits = snapshot.edits;
+                doc.providers = snapshot.providers;
+
+                if (snapshot.switchCalls !== undefined && snapshot.switchCalls.length > 0) {
+                    doc.switchCalls = snapshot.switchCalls;
+                } else {
+                    delete doc.switchCalls;
+                }
+
+                if (snapshot.tailClampedAt !== undefined) {
+                    doc.tailClampedAt = snapshot.tailClampedAt;
+                } else {
+                    delete doc.tailClampedAt;
+                }
+
+                if (snapshot.overflowed === true) {
+                    doc.overflowed = true;
+                } else {
+                    delete doc.overflowed;
+                }
+            }, callContext);
+
+            this.#stats.indexCommits++;
+            cached.persistedWatermark = Math.max(cached.persistedWatermark, snapshot.watermark);
+            cached.dirty = cached.state.watermark > cached.persistedWatermark;
+        } catch {
+            cached.ownCommitPending = false;
+            // Control metadata persistence is an optimization; never break recall or shutdown.
+        }
+    }
+
+    /**
+     * Capture the authorized committed tail entry ID (`<= maxAt`) on Durable's read line.
+     * Guarantees every entry `<= snapshotTail` is flushed to SQLite and fork-clamped.
+     */
+    async #captureSnapshotTail(
+        conversation: Conversation,
+        maxAt: EntryId | undefined,
+        callContext: typeof background,
+    ): Promise<number> {
+        this.#stats.entryPageScans++;
+        const page = await conversation.entries(
+            maxAt === undefined ? {} : { maxEntryId: maxAt },
+            1,
+            undefined,
+            callContext,
+        );
+
+        return page.items.length > 0 ? Number(page.items[0]!.id) : 0;
+    }
+
+    /**
+     * Walk `pi.compaction` and `pi.reset` head markers via Durable's indexed `Storage.findLatestHeadMarker`.
+     * Runs in O(epochs) without loading or decoding ordinary user/assistant/toolResult/base64 entries.
+     */
+    async #scanHeadMarkers(
+        id: ConversationId,
+        snapshotTail: number,
+        callContext: typeof background,
+    ): Promise<HeadMarkerScanResult> {
+        const storage = this.#storage();
+        const epochs: CompactionEpochMarker[] = [];
+        let latestResetId = 0;
+        let cutoff: number | undefined = snapshotTail;
+
+        for (let step = 0; step < MAX_HEAD_MARKER_STEPS; step++) {
+            callContext.abortSignal?.throwIfAborted();
+            this.#stats.headMarkerQueries++;
+
+            const marker = await storage.findLatestHeadMarker(
+                id,
+                cutoff as unknown as EntryId,
+                callContext,
+            );
+
+            if (marker === undefined) {
+                return { latestResetId, epochs, complete: true };
+            }
+
+            const markerId = Number(marker.id);
+
+            if (marker.kind === "pi.reset") {
+                latestResetId = markerId;
+
+                return { latestResetId, epochs, complete: true };
+            }
+
+            if (marker.kind === "pi.compaction") {
+                const at = entryTimestamp(marker.model);
+
+                epochs.push({
+                    compactionId: markerId,
+                    firstKept: Number(marker.head ?? 0),
+                    ...(at === undefined ? {} : { at }),
+                });
+            }
+
+            if (markerId <= 1) {
+                return { latestResetId, epochs, complete: true };
+            }
+
+            cutoff = markerId - 1;
+        }
+
+        return { latestResetId, epochs, complete: false };
+    }
+
+    /** Fork-checked O(fork depth) direct lookup of a single entry via official `Storage.entry(convId, id)`. */
+    async #lookupVisibleEntry(
+        id: ConversationId,
+        entryId: number,
+        callContext: typeof background,
+    ): Promise<EntryRecord | undefined> {
+        this.#stats.entryLookups++;
+        const stored = await this.#storage().entry(id, entryId as unknown as EntryId, callContext);
+
+        return stored?.entry;
+    }
+
+    /** Resolve a `RecallEditRef` (`action === "replace"`) on demand without storing replacement text in metadata. */
+    async #lookupReplacementEdit(
+        id: ConversationId,
+        ref: RecallEditRef,
+        editEntryCache: Map<number, EntryRecord | null>,
+        callContext: typeof background,
+    ): Promise<ContextEdit | undefined> {
+        if (ref.action === "omit") {
+            return { target: ref.target as unknown as EntryId, action: "omit" };
+        }
+
+        let editEntry = editEntryCache.get(ref.editEntryId);
+
+        if (editEntry === undefined) {
+            editEntry = (await this.#lookupVisibleEntry(id, ref.editEntryId, callContext)) ?? null;
+            editEntryCache.set(ref.editEntryId, editEntry);
+        }
+
+        const raw = editEntry?.edits?.[ref.editIndex];
+
+        if (raw === undefined || Number(raw.target) !== ref.target) {
+            return undefined;
+        }
+
+        return raw;
+    }
+
+    /**
+     * Ensure `RecallIndexState` covers `(effectiveResetId, snapshotTail]`.
+     * - Live / checkpointed sessions return immediately in O(1) with zero entry scans.
+     * - Cold pre-upgrade gaps advance strictly forward by at most `RECALL_INDEX_STEP_ENTRIES` /
+     *   `RECALL_INDEX_STEP_CHARS` per call, persisting progress in `RecallIndexDoc` so subsequent calls
+     *   converge cleanly to `complete: true`.
+     */
+    async #ensureControlIndex(
+        id: ConversationId,
+        conversation: Conversation,
+        snapshotTail: number,
+        headInfo: HeadMarkerScanResult,
+        callContext: typeof background,
+        options?: { readonly persistOnComplete?: boolean },
+    ): Promise<ControlIndexResult> {
+        const pending = this.#pendingCatchup.get(id);
+
+        if (pending !== undefined) {
+            await pending;
+        }
+
+        let cached = this.#indexCache.get(id);
+
+        if (cached === undefined) {
+            const placeholder: CachedIndexEntry = {
+                state: emptyIndexState(Number(id)),
+                live: false,
+                catchingUp: true,
+                buffered: [],
+                persistedWatermark: 0,
+                dirty: false,
+                ownCommitPending: false,
+            };
+
+            this.#touchCache(id, placeholder);
+            cached = placeholder;
+
+            const loadAndCatchUp = (async () => {
+                const stored = await this.#app.harness.snapshot(RecallIndexDoc, id, callContext);
+                let state =
+                    stored === undefined ? emptyIndexState(Number(id)) : cloneIndexState(stored);
+
+                if (state.conversationId !== Number(id)) {
+                    const conv = await this.#storage().conversation(id, callContext);
+
+                    if (conv?.parent !== undefined && state.watermark > 0) {
+                        state = pruneRecallIndexAt(state, Number(conv.parent.at), Number(id));
+                    } else if (state.conversationId !== 0) {
+                        state = emptyIndexState(Number(id));
+                    } else {
+                        state.conversationId = Number(id);
+                    }
+                }
+
+                placeholder.state = state;
+                placeholder.persistedWatermark =
+                    stored !== undefined && stored.conversationId === Number(id)
+                        ? stored.watermark
+                        : 0;
+            })();
+
+            this.#pendingCatchup.set(id, loadAndCatchUp);
+
+            try {
+                await loadAndCatchUp;
+            } finally {
+                if (this.#pendingCatchup.get(id) === loadAndCatchUp) {
+                    this.#pendingCatchup.delete(id);
+                }
+
+                placeholder.catchingUp = false;
+            }
+        }
+
+        if (!headInfo.complete) {
+            return {
+                complete: false,
+                state: cloneIndexState(cached.state),
+                effectiveResetId: Math.max(headInfo.latestResetId, cached.state.latestResetId),
+                indexedThrough: cached.state.watermark,
+            };
+        }
+
+        // If a newer `pi.reset` exists in `headInfo` beyond what `cached.state` knew, jump straight past it.
+        if (
+            headInfo.latestResetId > cached.state.latestResetId &&
+            headInfo.latestResetId <= snapshotTail
+        ) {
+            cached.state = {
+                conversationId: Number(id),
+                watermark: headInfo.latestResetId,
+                latestResetId: headInfo.latestResetId,
+                edits: [],
+                providers: [],
+            };
+            cached.dirty = true;
+        }
+
+        // If `cached.state` was live past `snapshotTail` (e.g. compaction verifying an older `at`),
+        // a later reset past `snapshotTail` would have cleared pre-reset edits from the live cache.
+        if (cached.state.latestResetId > snapshotTail) {
+            // Re-derive on a temporary pruned state without disturbing the live cache.
+            const temp = emptyIndexState(Number(id));
+
+            temp.watermark = headInfo.latestResetId;
+            temp.latestResetId = headInfo.latestResetId;
+
+            return this.#boundedScanRangeIntoState(
+                id,
+                conversation,
+                temp,
+                snapshotTail,
+                headInfo.latestResetId,
+                callContext,
+                undefined,
+            );
+        }
+
+        if (cached.state.overflowed === true) {
+            return {
+                complete: false,
+                state: cloneIndexState(cached.state),
+                effectiveResetId: Math.max(headInfo.latestResetId, cached.state.latestResetId),
+                indexedThrough: cached.state.watermark,
+            };
+        }
+
+        // Fast path: index already covers `snapshotTail`!
+        if (cached.state.watermark >= snapshotTail) {
+            if (
+                cached.state.tailClampedAt !== undefined &&
+                distinctProvidersAt(cached.state.providers, snapshotTail).size > 1
+            ) {
+                await this.#refineClampedProviderTail(conversation, cached.state, callContext);
+                cached.dirty = true;
+            }
+
+            if (
+                options?.persistOnComplete !== false &&
+                cached.dirty &&
+                cached.state.watermark - cached.persistedWatermark >= PERSIST_WATERMARK_DELTA
+            ) {
+                await this.#persistIndex(id, cached, callContext);
+            }
+
+            const effectiveResetId = Math.max(
+                headInfo.latestResetId,
+                cached.state.latestResetId <= snapshotTail ? cached.state.latestResetId : 0,
+            );
+
+            return {
+                complete: true,
+                state: cloneIndexState(cached.state),
+                effectiveResetId,
+                indexedThrough: snapshotTail,
+            };
+        }
+
+        // Bounded incremental catch-up across `(max(watermark, latestResetId), snapshotTail]`.
+        cached.catchingUp = true;
+        cached.buffered = [];
+        let result!: ControlIndexResult;
+
+        const catchUpPromise = (async () => {
+            result = await this.#boundedScanRangeIntoState(
+                id,
+                conversation,
+                cached.state,
+                snapshotTail,
+                headInfo.latestResetId,
+                callContext,
+                cached,
+            );
+
+            if (result.complete) {
+                if (cached.buffered.length > 0) {
+                    cached.buffered.sort((a, b) => Number(a.id) - Number(b.id));
+
+                    for (const bufferedEntry of cached.buffered) {
+                        applyEntryToIndex(cached.state, bufferedEntry);
+                    }
+
+                    cached.dirty = true;
+                }
+
+                cached.live = true;
+            } else {
+                cached.live = false;
+            }
+
+            cached.buffered = [];
+            cached.catchingUp = false;
+        })();
+
+        this.#pendingCatchup.set(id, catchUpPromise);
+
+        try {
+            await catchUpPromise;
+        } finally {
+            if (this.#pendingCatchup.get(id) === catchUpPromise) {
+                this.#pendingCatchup.delete(id);
+            }
+
+            cached.catchingUp = false;
+        }
+
+        return result;
+    }
+
+    async #boundedScanRangeIntoState(
+        id: ConversationId,
+        conversation: Conversation,
+        state: RecallIndexState,
+        snapshotTail: number,
+        headResetId: number,
+        callContext: typeof background,
+        persistTarget: CachedIndexEntry | undefined,
+    ): Promise<ControlIndexResult> {
+        const startId = Math.max(state.watermark, headResetId) + 1;
+
+        if (startId > snapshotTail) {
+            state.watermark = Math.max(state.watermark, snapshotTail);
+
+            return {
+                complete: state.overflowed !== true,
+                state: cloneIndexState(state),
+                effectiveResetId: Math.max(headResetId, state.latestResetId),
+                indexedThrough: state.watermark,
+            };
+        }
+
+        let cursor: Cursor | undefined;
+        let stepEntries = 0;
+        let stepChars = 0;
+        let stoppedEarly = false;
+
+        do {
+            callContext.abortSignal?.throwIfAborted();
+            this.#stats.entryPageScans++;
+
+            const page = await conversation.entries(
+                {
+                    minEntryId: startId as unknown as EntryId,
+                    maxEntryId: snapshotTail as unknown as EntryId,
+                    order: "ascending",
+                },
+                RECALL_SCAN_PAGE_SIZE,
+                cursor,
+                callContext,
+            );
+
+            for (const entry of page.items) {
+                const chars = entry.model === undefined ? 0 : rawEntryChars(entry.model);
+
+                if (
+                    stepEntries >= RECALL_INDEX_STEP_ENTRIES ||
+                    (stepEntries > 0 && stepChars + chars > RECALL_INDEX_STEP_CHARS)
+                ) {
+                    stoppedEarly = true;
+                    break;
+                }
+
+                stepEntries++;
+                stepChars += chars;
+                this.#stats.indexCatchupEntries++;
+                applyEntryToIndex(state, entry);
+
+                if (state.overflowed === true) {
+                    stoppedEarly = true;
+                    break;
+                }
+            }
+
+            cursor = stoppedEarly ? undefined : page.next;
+
+            if (cursor !== undefined) {
+                await yieldToEventLoop();
+            }
+        } while (cursor !== undefined);
+
+        if (!stoppedEarly && state.overflowed !== true) {
+            state.watermark = Math.max(state.watermark, snapshotTail);
+        }
+
+        if (persistTarget !== undefined && stepEntries > 0) {
+            persistTarget.dirty = true;
+            await this.#persistIndex(id, persistTarget, callContext);
+        }
+
+        const complete =
+            !stoppedEarly && state.overflowed !== true && state.watermark >= snapshotTail;
+
+        return {
+            complete,
+            state: cloneIndexState(state),
+            effectiveResetId: Math.max(headResetId, state.latestResetId),
+            indexedThrough: state.watermark,
+        };
+    }
+
+    /** Refine a fork-clamped provider span's `endId` to the exact last assistant entry `<= tailClampedAt`. */
+    async #refineClampedProviderTail(
+        conversation: Conversation,
+        state: RecallIndexState,
+        callContext: typeof background,
+    ): Promise<void> {
+        const clampedAt = state.tailClampedAt;
+
+        if (clampedAt === undefined) {
+            return;
+        }
+
+        const idx = state.providers.findIndex(
+            (span) => span.provider !== "" && span.endId === clampedAt,
+        );
+
+        if (idx === -1) {
+            delete state.tailClampedAt;
+
+            return;
+        }
+
+        const span = state.providers[idx]!;
+        let cursor: Cursor | undefined;
+        let checked = 0;
+        let foundEnd: number | undefined;
+
+        do {
+            callContext.abortSignal?.throwIfAborted();
+            this.#stats.entryPageScans++;
+
+            const page = await conversation.entries(
+                {
+                    minEntryId: span.startId as unknown as EntryId,
+                    maxEntryId: clampedAt as unknown as EntryId,
+                    order: "descending",
+                },
+                16,
+                cursor,
+                callContext,
+            );
+
+            for (const entry of page.items) {
+                checked++;
+
+                if (
+                    entry.kind !== "pi.system" &&
+                    entry.kind !== "pi.compaction" &&
+                    entry.model !== undefined &&
+                    assistantProviderOf(entry.model) === span.provider
+                ) {
+                    foundEnd = Number(entry.id);
+                    break;
+                }
+
+                if (checked >= MAX_TOOL_CALL_BACKTRACK) {
+                    break;
+                }
+            }
+
+            cursor =
+                foundEnd !== undefined || checked >= MAX_TOOL_CALL_BACKTRACK
+                    ? undefined
+                    : page.next;
+        } while (cursor !== undefined);
+
+        if (foundEnd !== undefined) {
+            span.endId = foundEnd;
+            delete state.tailClampedAt;
+        }
+    }
+
+    /**
+     * Resolve exact conservative provider attribution for one entry at `<= snapshotTail`.
+     * - Assistant entries carry their own effective provider.
+     * - Tool results inherit their calling assistant's provider (checking `switchCalls`, else bounded
+     *   backward seek in multi-provider histories, else failing conservatively if another provider existed).
+     * - User/shell turns inherit `nextAssistant` in their compaction epoch, else `prevAssistant`, else `currentProvider`.
+     */
+    async #resolveEntryProvider(
+        id: ConversationId,
+        conversation: Conversation,
+        entry: EntryRecord,
+        effectiveMessages: readonly Message[],
+        state: RecallIndexState,
+        editMap: ReadonlyMap<number, RecallEditRef>,
+        editEntryCache: Map<number, EntryRecord | null>,
+        effectiveResetId: number,
+        snapshotTail: number,
+        currentProvider: string | undefined,
+        callContext: typeof background,
+    ): Promise<string | undefined> {
+        const ownAssistantProvider =
+            entry.kind === "pi.system" || entry.kind === "pi.compaction"
+                ? undefined
+                : assistantProviderOf(effectiveMessages);
+
+        if (ownAssistantProvider !== undefined) {
+            return ownAssistantProvider;
+        }
+
+        const entryId = Number(entry.id);
+        const distinct = distinctProvidersAt(state.providers, snapshotTail);
+
+        // Fast O(1) path when at most one provider ever answered in `(effectiveResetId, snapshotTail]`,
+        // unless a `replace` edit introduced another provider.
+        const hasReplaceEdit = [...editMap.values()].some((ref) => ref.action === "replace");
+        const { prevAssistant, nextAssistant } = lookupAdjacentProviders(
+            state.providers,
+            editMap,
+            entryId,
+            snapshotTail,
+        );
+
+        const resultCallId =
+            entry.kind === "pi.system" || entry.kind === "pi.compaction"
+                ? undefined
+                : toolResultCallIdOf(effectiveMessages);
+
+        if (resultCallId !== undefined) {
+            if (distinct.size <= 1 && !hasReplaceEdit) {
+                return prevAssistant ?? nextAssistant ?? currentProvider;
+            }
+
+            // Check indexed call providers first (newest matching call <= entryId, skipping omitted assistants).
+            if (state.switchCalls !== undefined) {
+                for (let i = state.switchCalls.length - 1; i >= 0; i--) {
+                    const call = state.switchCalls[i]!;
+
+                    if (
+                        call.callId === resultCallId &&
+                        call.entryId < entryId &&
+                        call.entryId > effectiveResetId &&
+                        editMap.get(call.entryId)?.action !== "omit"
+                    ) {
+                        const editRef = editMap.get(call.entryId);
+
+                        if (editRef?.action === "replace") {
+                            const rep = await this.#lookupReplacementEdit(
+                                id,
+                                editRef,
+                                editEntryCache,
+                                callContext,
+                            );
+
+                            if (rep?.action === "replace") {
+                                const repProv = assistantProviderOf(rep.messages);
+
+                                if (repProv !== undefined) {
+                                    return repProv;
+                                }
+                            }
+                        } else {
+                            return call.provider;
+                        }
+                    }
+                }
+            }
+
+            // Bounded backward seek to locate the calling assistant in multi-provider histories.
+            let cursor: Cursor | undefined;
+            let backtracked = 0;
+
+            do {
+                callContext.abortSignal?.throwIfAborted();
+                this.#stats.entryPageScans++;
+
+                const page = await conversation.entries(
+                    {
+                        minEntryId: (effectiveResetId + 1) as unknown as EntryId,
+                        maxEntryId: (entryId - 1) as unknown as EntryId,
+                        order: "descending",
+                    },
+                    32,
+                    cursor,
+                    callContext,
+                );
+
+                for (const candidate of page.items) {
+                    backtracked++;
+                    const cid = Number(candidate.id);
+                    const cEditRef = editMap.get(cid);
+
+                    if (cEditRef?.action === "omit") {
+                        continue;
+                    }
+
+                    const cEdit =
+                        cEditRef?.action === "replace"
+                            ? await this.#lookupReplacementEdit(
+                                  id,
+                                  cEditRef,
+                                  editEntryCache,
+                                  callContext,
+                              )
+                            : undefined;
+                    const msgs =
+                        cEdit?.action === "replace" ? cEdit.messages : (candidate.model ?? []);
+                    const prov =
+                        candidate.kind === "pi.system" || candidate.kind === "pi.compaction"
+                            ? undefined
+                            : assistantProviderOf(msgs);
+
+                    if (prov !== undefined && assistantToolCallIds(msgs).includes(resultCallId)) {
+                        return prov;
+                    }
+
+                    if (backtracked >= MAX_TOOL_CALL_BACKTRACK) {
+                        break;
+                    }
+                }
+
+                cursor = backtracked >= MAX_TOOL_CALL_BACKTRACK ? undefined : page.next;
+            } while (cursor !== undefined);
+
+            // Conservative fallback: if another provider existed before this toolResult and the calling
+            // assistant was beyond backtrack distance, report the foreign provider rather than leaking.
+            if (currentProvider !== undefined) {
+                for (const p of distinct) {
+                    if (p !== currentProvider) {
+                        return prevAssistant ?? p;
+                    }
+                }
+            }
+
+            return prevAssistant ?? nextAssistant ?? currentProvider;
+        }
+
+        // User/shell turn: check if an edit omitted or replaced an adjacent assistant boundary.
+        if (hasReplaceEdit || this.#hasAssistantOmitNear(state.providers, editMap, entryId)) {
+            const local = await this.#resolveLocalBoundaryProviders(
+                id,
+                conversation,
+                entryId,
+                effectiveResetId,
+                snapshotTail,
+                editMap,
+                editEntryCache,
+                callContext,
+            );
+
+            if (local.nextFound || local.prevFound) {
+                return (
+                    (local.nextFound ? local.nextProvider : nextAssistant) ??
+                    (local.prevFound ? local.prevProvider : prevAssistant) ??
+                    currentProvider
+                );
+            }
+        }
+
+        return nextAssistant ?? prevAssistant ?? currentProvider;
+    }
+
+    #hasAssistantOmitNear(
+        spans: readonly RecallProviderSpan[],
+        editMap: ReadonlyMap<number, RecallEditRef>,
+        entryId: number,
+    ): boolean {
+        for (const span of spans) {
+            if (span.provider === "") {
+                continue;
+            }
+
+            if (
+                (editMap.get(span.startId)?.action === "omit" ||
+                    editMap.get(span.endId)?.action === "omit") &&
+                Math.abs(span.startId - entryId) <= MAX_TOOL_CALL_BACKTRACK
+            ) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    async #resolveLocalBoundaryProviders(
+        id: ConversationId,
+        conversation: Conversation,
+        entryId: number,
+        effectiveResetId: number,
+        snapshotTail: number,
+        editMap: ReadonlyMap<number, RecallEditRef>,
+        editEntryCache: Map<number, EntryRecord | null>,
+        callContext: typeof background,
+    ): Promise<{
+        prevFound: boolean;
+        prevProvider: string | undefined;
+        nextFound: boolean;
+        nextProvider: string | undefined;
+    }> {
+        let nextFound = false;
+        let nextProvider: string | undefined;
+        let prevFound = false;
+        let prevProvider: string | undefined;
+
+        if (entryId < snapshotTail) {
+            this.#stats.entryPageScans++;
+            const fwd = await conversation.entries(
+                {
+                    minEntryId: (entryId + 1) as unknown as EntryId,
+                    maxEntryId: snapshotTail as unknown as EntryId,
+                    order: "ascending",
+                },
+                32,
+                undefined,
+                callContext,
+            );
+
+            for (const candidate of fwd.items) {
+                const cid = Number(candidate.id);
+                const cEditRef = editMap.get(cid);
+
+                if (cEditRef?.action === "omit") {
+                    continue;
+                }
+
+                if (candidate.kind === "pi.compaction") {
+                    nextFound = true;
+                    nextProvider = undefined;
+                    break;
+                }
+
+                const cEdit =
+                    cEditRef?.action === "replace"
+                        ? await this.#lookupReplacementEdit(
+                              id,
+                              cEditRef,
+                              editEntryCache,
+                              callContext,
+                          )
+                        : undefined;
+                const msgs = cEdit?.action === "replace" ? cEdit.messages : (candidate.model ?? []);
+                const prov = candidate.kind === "pi.system" ? undefined : assistantProviderOf(msgs);
+
+                if (prov !== undefined) {
+                    nextFound = true;
+                    nextProvider = prov;
+                    break;
+                }
+            }
+        }
+
+        if (entryId > effectiveResetId + 1) {
+            this.#stats.entryPageScans++;
+            const back = await conversation.entries(
+                {
+                    minEntryId: (effectiveResetId + 1) as unknown as EntryId,
+                    maxEntryId: (entryId - 1) as unknown as EntryId,
+                    order: "descending",
+                },
+                32,
+                undefined,
+                callContext,
+            );
+
+            for (const candidate of back.items) {
+                const cid = Number(candidate.id);
+                const cEditRef = editMap.get(cid);
+
+                if (cEditRef?.action === "omit") {
+                    continue;
+                }
+
+                const cEdit =
+                    cEditRef?.action === "replace"
+                        ? await this.#lookupReplacementEdit(
+                              id,
+                              cEditRef,
+                              editEntryCache,
+                              callContext,
+                          )
+                        : undefined;
+                const msgs = cEdit?.action === "replace" ? cEdit.messages : (candidate.model ?? []);
+                const prov =
+                    candidate.kind === "pi.system" || candidate.kind === "pi.compaction"
+                        ? undefined
+                        : assistantProviderOf(msgs);
+
+                if (prov !== undefined) {
+                    prevFound = true;
+                    prevProvider = prov;
+                    break;
+                }
+            }
+        }
+
+        return { prevFound, prevProvider, nextFound, nextProvider };
+    }
+
     #assertAuthorized(id: ConversationId, signal?: AbortSignal): void {
         signal?.throwIfAborted();
 
@@ -747,7 +2007,11 @@ export class TranscriptRecall {
 
         const by = this.#app.attribution.requesterOf(id);
 
-        if (by === undefined || this.#app.steeringUser(id, by) === undefined) {
+        if (
+            this.#app.sessionMeta(this.#app.rootOf(id)) === undefined ||
+            by === undefined ||
+            this.#app.steeringUser(id, by) === undefined
+        ) {
             throw new Error(
                 "Transcript recall requires an authorized steering user in this session.",
             );
@@ -993,6 +2257,16 @@ export class TranscriptRecall {
             afterEntryId = request.afterEntryId;
         }
 
+        let requestedSnapshot: number | undefined;
+
+        if (request.snapshotEntryId !== undefined) {
+            if (!Number.isSafeInteger(request.snapshotEntryId) || request.snapshotEntryId < 1) {
+                throw new Error("snapshotEntryId must be a positive integer.");
+            }
+
+            requestedSnapshot = request.snapshotEntryId;
+        }
+
         let limit = RECALL_DEFAULT_SEARCH_LIMIT;
 
         if (request.limit !== undefined) {
@@ -1015,21 +2289,204 @@ export class TranscriptRecall {
 
         const callContext = signal === undefined ? background : withAbortSignal(signal, background);
         const conversation = await this.#app.conversation(id);
-        const currentProvider = (await this.#app.agentState(id))?.model?.provider;
-        const crossProvider = this.crossProviderEnabled();
+        const liveTail = await this.#captureSnapshotTail(conversation, undefined, callContext);
 
-        const edits = new Map<number, ContextEdit>();
-        const providerTrace: ProviderTraceRecord[] = [];
+        if (liveTail === 0) {
+            this.#assertAuthorized(id, signal);
+            const inner = `Search query=${JSON.stringify(query)} | mode=${mode} | role=${role} | shown=0/0\n\nNo matching entries found.`;
+            const text = wrapEvidence(inner);
+
+            budget.chars += text.length;
+
+            return {
+                text,
+                details: {
+                    kind: "transcript_search",
+                    query,
+                    mode,
+                    role,
+                    totalHits: 0,
+                    hits: [],
+                },
+            };
+        }
+
+        const snapshotTail =
+            requestedSnapshot === undefined ? liveTail : Math.min(requestedSnapshot, liveTail);
+        const headInfo = await this.#scanHeadMarkers(id, snapshotTail, callContext);
+        const indexResult = await this.#ensureControlIndex(
+            id,
+            conversation,
+            snapshotTail,
+            headInfo,
+            callContext,
+        );
+
+        // If a cold unindexed legacy gap could not finish indexing in one bounded step, return an honest
+        // forward-progressing continuation state instead of claiming "No matching entries found."
+        if (!indexResult.complete) {
+            this.#assertAuthorized(id, signal);
+            const headerParts = [
+                `Search query=${JSON.stringify(query)}`,
+                `mode=${mode}`,
+                `role=${role}`,
+                "shown=0/0",
+                "truncated=true",
+                "indexingInProgress=true",
+                `indexedThrough=e#${String(indexResult.indexedThrough)}`,
+                `snapshotEntryId=${String(snapshotTail)}`,
+            ];
+
+            if (beforeEntryId !== undefined) {
+                headerParts.push(`nextBeforeEntryId=${String(beforeEntryId)}`);
+            }
+
+            const inner = `${headerParts.join(" | ")}\n\nHistorical control metadata is still being indexed across a large unindexed gap (through e#${String(indexResult.indexedThrough)} of e#${String(snapshotTail)}). Call transcript_search again with the same parameters and snapshotEntryId=${String(snapshotTail)} to continue.`;
+            const text = wrapEvidence(inner);
+
+            budget.chars += text.length;
+
+            return {
+                text,
+                details: {
+                    kind: "transcript_search",
+                    query,
+                    mode,
+                    role,
+                    totalHits: 0,
+                    truncated: true,
+                    indexingInProgress: true,
+                    indexedThrough: indexResult.indexedThrough,
+                    snapshotEntryId: snapshotTail,
+                    ...(beforeEntryId === undefined ? {} : { nextBeforeEntryId: beforeEntryId }),
+                    hits: [],
+                },
+            };
+        }
+
+        const editMap = effectiveEditMapAt(indexResult.state.edits, snapshotTail);
+        const editEntryCache = new Map<number, EntryRecord | null>();
+        const minId = Math.max(
+            indexResult.effectiveResetId + 1,
+            afterEntryId === undefined ? 1 : afterEntryId + 1,
+        );
+        const maxId =
+            beforeEntryId === undefined ? snapshotTail : Math.min(snapshotTail, beforeEntryId - 1);
+
+        const initialProvider = (await this.#app.agentState(id))?.model?.provider;
         const scannedCandidates: NormalizedEntry[] = [];
-        let sawProviderWithheld = false;
         let scannedEntries = 0;
         let scannedChars = 0;
-        let walkedTotal = 0;
         let truncatedByScan = false;
         let lastScannedEntryId: number | undefined;
-        let totalHits = 0;
-        const userHits: TranscriptSearchHit[] = [];
-        const otherHits: TranscriptSearchHit[] = [];
+
+        if (maxId >= minId) {
+            let cursor: Cursor | undefined;
+            let stop = false;
+
+            do {
+                signal?.throwIfAborted();
+                this.#stats.entryPageScans++;
+
+                const page = await conversation.entries(
+                    {
+                        minEntryId: minId as unknown as EntryId,
+                        maxEntryId: maxId as unknown as EntryId,
+                        order: "descending",
+                    },
+                    RECALL_SCAN_PAGE_SIZE,
+                    cursor,
+                    callContext,
+                );
+
+                for (const entry of page.items) {
+                    const entryId = Number(entry.id);
+
+                    if (entry.kind === "pi.reset") {
+                        stop = true;
+                        break;
+                    }
+
+                    const editRef = editMap.get(entryId);
+                    const edit =
+                        editRef === undefined
+                            ? undefined
+                            : await this.#lookupReplacementEdit(
+                                  id,
+                                  editRef,
+                                  editEntryCache,
+                                  callContext,
+                              );
+                    const effectiveMessages =
+                        edit?.action === "omit"
+                            ? []
+                            : edit?.action === "replace"
+                              ? edit.messages
+                              : (entry.model ?? []);
+                    const entryChars = rawEntryChars(effectiveMessages);
+
+                    if (
+                        scannedEntries >= RECALL_MAX_SCAN_ENTRIES ||
+                        (scannedEntries > 0 && scannedChars + entryChars > RECALL_MAX_SCAN_CHARS)
+                    ) {
+                        truncatedByScan = true;
+                        stop = true;
+                        break;
+                    }
+
+                    scannedEntries++;
+                    scannedChars += entryChars;
+                    this.#stats.entriesScanned++;
+                    lastScannedEntryId = entryId;
+
+                    const normalized = this.#normalizeEntry(
+                        id,
+                        entry,
+                        edit,
+                        undefined,
+                        initialProvider,
+                        true,
+                        true,
+                    );
+
+                    if (normalized === undefined) {
+                        continue;
+                    }
+
+                    const entryProvider = await this.#resolveEntryProvider(
+                        id,
+                        conversation,
+                        entry,
+                        effectiveMessages,
+                        indexResult.state,
+                        editMap,
+                        editEntryCache,
+                        indexResult.effectiveResetId,
+                        snapshotTail,
+                        initialProvider,
+                        callContext,
+                    );
+
+                    scannedCandidates.push({
+                        ...normalized,
+                        ...(entryProvider === undefined ? {} : { providerAtTime: entryProvider }),
+                    });
+                }
+
+                cursor = stop ? undefined : page.next;
+
+                if (cursor !== undefined) {
+                    await yieldToEventLoop();
+                }
+            } while (cursor !== undefined);
+        }
+
+        // Re-check current controls (auth, provider, cross-provider setting, secrets) after awaiting I/O.
+        const currentProvider = (await this.#app.agentState(id))?.model?.provider;
+
+        this.#app.secrets.sync();
+        this.#assertAuthorized(id, signal);
+        const crossProvider = this.crossProviderEnabled();
 
         const matchText = (text: string): number => {
             const lower = text.toLowerCase();
@@ -1055,137 +2512,13 @@ export class TranscriptRecall {
             return earliest;
         };
 
-        let cursor: Cursor | undefined;
-        let stop = false;
-        let pendingCallIds = new Set<string>();
-
-        do {
-            signal?.throwIfAborted();
-
-            const page = await conversation.entries({}, RECALL_SCAN_PAGE_SIZE, cursor, callContext);
-
-            for (const entry of page.items) {
-                walkedTotal++;
-
-                if (walkedTotal > MAX_HEADER_WALK_ENTRIES) {
-                    truncatedByScan = true;
-                    stop = true;
-                    break;
-                }
-
-                const entryId = Number(entry.id);
-
-                if (entry.kind === "pi.reset") {
-                    stop = true;
-                    break;
-                }
-
-                collectEdits(edits, entry);
-
-                const edit = edits.get(entryId);
-                const effectiveMessages =
-                    edit?.action === "omit"
-                        ? []
-                        : edit?.action === "replace"
-                          ? edit.messages
-                          : (entry.model ?? []);
-
-                if (edit?.action !== "omit") {
-                    const assistantProvider =
-                        entry.kind === "pi.system" || entry.kind === "pi.compaction"
-                            ? undefined
-                            : assistantProviderOf(effectiveMessages);
-                    const callIds =
-                        assistantProvider === undefined
-                            ? []
-                            : assistantToolCallIds(effectiveMessages);
-                    const resultCallId =
-                        entry.kind === "pi.system" || entry.kind === "pi.compaction"
-                            ? undefined
-                            : toolResultCallIdOf(effectiveMessages);
-
-                    providerTrace.push({
-                        entryId,
-                        isCompaction: entry.kind === "pi.compaction",
-                        ...(assistantProvider === undefined ? {} : { assistantProvider }),
-                        callIds,
-                        ...(resultCallId === undefined ? {} : { resultCallId }),
-                    });
-
-                    for (const callId of callIds) {
-                        pendingCallIds.delete(callId);
-                    }
-                }
-
-                const outsideRange =
-                    (afterEntryId !== undefined && entryId <= afterEntryId) ||
-                    (beforeEntryId !== undefined && entryId >= beforeEntryId);
-
-                if (afterEntryId !== undefined && entryId <= afterEntryId) {
-                    // Keep walking only while needed to resolve calling assistant provider of already-scanned tool results.
-                    if (crossProvider || pendingCallIds.size === 0) {
-                        stop = true;
-                        break;
-                    }
-
-                    continue;
-                }
-
-                if (outsideRange) {
-                    continue;
-                }
-
-                const entryChars = rawEntryChars(effectiveMessages);
-
-                if (
-                    scannedEntries >= RECALL_MAX_SCAN_ENTRIES ||
-                    (scannedEntries > 0 && scannedChars + entryChars > RECALL_MAX_SCAN_CHARS)
-                ) {
-                    truncatedByScan = true;
-                    stop = true;
-                    break;
-                }
-
-                scannedEntries++;
-                scannedChars += entryChars;
-                lastScannedEntryId = entryId;
-
-                const normalized = this.#normalizeEntry(
-                    id,
-                    entry,
-                    edit,
-                    undefined,
-                    currentProvider,
-                    true,
-                    true,
-                );
-
-                if (normalized === undefined) {
-                    continue;
-                }
-
-                if (!crossProvider) {
-                    const resultCallId = toolResultCallIdOf(effectiveMessages);
-
-                    if (resultCallId !== undefined) {
-                        pendingCallIds.add(resultCallId);
-                    }
-                }
-
-                scannedCandidates.push(normalized);
-            }
-
-            cursor = stop ? undefined : page.next;
-
-            if (cursor !== undefined) {
-                await yieldToEventLoop();
-            }
-        } while (cursor !== undefined);
-
-        const providerMap = resolveProviderMap(providerTrace, currentProvider);
+        let sawProviderWithheld = false;
+        let totalHits = 0;
+        const userHits: TranscriptSearchHit[] = [];
+        const otherHits: TranscriptSearchHit[] = [];
 
         for (const normalized of scannedCandidates) {
-            const entryProvider = providerMap.get(normalized.entryId);
+            const entryProvider = normalized.providerAtTime;
             const providerWithheld =
                 !crossProvider &&
                 currentProvider !== undefined &&
@@ -1201,7 +2534,9 @@ export class TranscriptRecall {
                 continue;
             }
 
-            const matchPos = matchText(normalized.text);
+            // Re-apply latest hidden values in case a secret was registered while awaiting I/O.
+            const freshText = this.#app.hidden.replace(normalized.text, id);
+            const matchPos = matchText(freshText);
 
             if (matchPos === -1) {
                 continue;
@@ -1211,12 +2546,14 @@ export class TranscriptRecall {
             const hit: TranscriptSearchHit = {
                 entryId: normalized.entryId,
                 role: normalized.role,
-                ...(normalized.toolName === undefined ? {} : { toolName: normalized.toolName }),
+                ...(normalized.toolName === undefined
+                    ? {}
+                    : { toolName: this.#app.hidden.replace(normalized.toolName, id) }),
                 ...(normalized.authorAtTime === undefined
                     ? {}
-                    : { authorAtTime: normalized.authorAtTime }),
+                    : { authorAtTime: this.#app.hidden.replace(normalized.authorAtTime, id) }),
                 ...(normalized.at === undefined ? {} : { at: normalized.at }),
-                snippet: buildSnippet(normalized.text, matchPos, RECALL_MAX_SNIPPET_CHARS),
+                snippet: buildSnippet(freshText, matchPos, RECALL_MAX_SNIPPET_CHARS),
                 ...(normalized.clipped ? { clipped: true } : {}),
                 ...(normalized.clipReason === undefined
                     ? {}
@@ -1253,9 +2590,6 @@ export class TranscriptRecall {
             );
         }
 
-        // Re-check authorization synchronously right before formatting/returning.
-        this.#assertAuthorized(id, signal);
-
         const remainingBudget = RECALL_MAX_CHARS_PER_TURN - budget.chars;
 
         if (remainingBudget < MIN_RESPONSE_BUDGET) {
@@ -1268,7 +2602,10 @@ export class TranscriptRecall {
         const maxInnerChars = Math.max(64, maxResponseChars - EVIDENCE_OVERHEAD);
 
         let truncated = truncatedByScan || totalHits > selected.length;
-        let nextBeforeEntryId = truncatedByScan ? lastScannedEntryId : undefined;
+        let nextBeforeEntryId =
+            truncatedByScan && lastScannedEntryId !== undefined && lastScannedEntryId > minId
+                ? lastScannedEntryId
+                : undefined;
 
         const buildHeader = (shownCount: number, isTruncated: boolean, nextBefore?: number) => {
             const headerParts = [
@@ -1284,6 +2621,7 @@ export class TranscriptRecall {
 
             if (nextBefore !== undefined) {
                 headerParts.push(`nextBeforeEntryId=${String(nextBefore)}`);
+                headerParts.push(`snapshotEntryId=${String(snapshotTail)}`);
             }
 
             if (sawProviderWithheld) {
@@ -1347,6 +2685,7 @@ export class TranscriptRecall {
                 totalHits,
                 ...(truncated ? { truncated: true } : {}),
                 ...(nextBeforeEntryId === undefined ? {} : { nextBeforeEntryId }),
+                snapshotEntryId: snapshotTail,
                 ...(sawProviderWithheld ? { providerWithheld: true } : {}),
                 hits: included.map((hit) => ({
                     entryId: hit.entryId,
@@ -1429,227 +2768,122 @@ export class TranscriptRecall {
 
         const callContext = signal === undefined ? background : withAbortSignal(signal, background);
         const conversation = await this.#app.conversation(id);
-        const currentProvider = (await this.#app.agentState(id))?.model?.provider;
-        const crossProvider = this.crossProviderEnabled();
+        const snapshotTail = await this.#captureSnapshotTail(conversation, undefined, callContext);
 
-        const edits = new Map<number, ContextEdit>();
-        const providerTrace: ProviderTraceRecord[] = [];
-        const rawAfterBuffer: NormalizedEntry[] = [];
-        const rawBeforeBuffer: NormalizedEntry[] = [];
-        let rawTarget: NormalizedEntry | undefined;
-        let unresolvedCallIds = new Set<string>();
-        let needsPrecedingAssistant = false;
-        let scanned = 0;
-        let cursor: Cursor | undefined;
-        let stop = false;
+        if (snapshotTail === 0 || targetEntryId > snapshotTail) {
+            this.#assertAuthorized(id, signal);
 
-        do {
-            signal?.throwIfAborted();
-
-            const page = await conversation.entries({}, RECALL_SCAN_PAGE_SIZE, cursor, callContext);
-
-            for (const entry of page.items) {
-                scanned++;
-
-                if (scanned > MAX_READ_SCAN_ENTRIES) {
-                    stop = true;
-                    break;
-                }
-
-                const entryId = Number(entry.id);
-
-                if (entry.kind === "pi.reset") {
-                    stop = true;
-                    break;
-                }
-
-                collectEdits(edits, entry);
-
-                const edit = edits.get(entryId);
-                const effectiveMessages =
-                    edit?.action === "omit"
-                        ? []
-                        : edit?.action === "replace"
-                          ? edit.messages
-                          : (entry.model ?? []);
-
-                if (edit?.action !== "omit") {
-                    const assistantProvider =
-                        entry.kind === "pi.system" || entry.kind === "pi.compaction"
-                            ? undefined
-                            : assistantProviderOf(effectiveMessages);
-                    const callIds =
-                        assistantProvider === undefined
-                            ? []
-                            : assistantToolCallIds(effectiveMessages);
-                    const resultCallId =
-                        entry.kind === "pi.system" || entry.kind === "pi.compaction"
-                            ? undefined
-                            : toolResultCallIdOf(effectiveMessages);
-
-                    providerTrace.push({
-                        entryId,
-                        isCompaction: entry.kind === "pi.compaction",
-                        ...(assistantProvider === undefined ? {} : { assistantProvider }),
-                        callIds,
-                        ...(resultCallId === undefined ? {} : { resultCallId }),
-                    });
-
-                    if (assistantProvider !== undefined) {
-                        needsPrecedingAssistant = false;
-
-                        for (const callId of callIds) {
-                            unresolvedCallIds.delete(callId);
-                        }
-                    }
-                }
-
-                if (entryId > targetEntryId) {
-                    if (after > 0 && offset === 0) {
-                        const normalized = this.#normalizeEntry(
-                            id,
-                            entry,
-                            edit,
-                            undefined,
-                            currentProvider,
-                            true,
-                            true,
-                        );
-
-                        if (normalized !== undefined) {
-                            rawAfterBuffer.push(normalized);
-
-                            if (rawAfterBuffer.length > after * 4) {
-                                rawAfterBuffer.shift();
-                            }
-                        }
-                    }
-
-                    continue;
-                }
-
-                if (entryId === targetEntryId) {
-                    rawTarget = this.#normalizeEntry(
-                        id,
-                        entry,
-                        edit,
-                        undefined,
-                        currentProvider,
-                        true,
-                        true,
-                    );
-
-                    if (rawTarget === undefined) {
-                        stop = true;
-                        break;
-                    }
-
-                    if (!crossProvider) {
-                        const resultCallId = toolResultCallIdOf(effectiveMessages);
-
-                        if (resultCallId !== undefined) {
-                            unresolvedCallIds.add(resultCallId);
-                        }
-
-                        if (rawTarget.role !== "assistant") {
-                            needsPrecedingAssistant = true;
-                        }
-                    }
-
-                    if (
-                        (before === 0 || offset > 0) &&
-                        unresolvedCallIds.size === 0 &&
-                        !needsPrecedingAssistant
-                    ) {
-                        stop = true;
-                        break;
-                    }
-
-                    continue;
-                }
-
-                // entryId < targetEntryId
-                if (rawTarget === undefined) {
-                    stop = true;
-                    break;
-                }
-
-                if (offset === 0 && rawBeforeBuffer.length < before) {
-                    const normalized = this.#normalizeEntry(
-                        id,
-                        entry,
-                        edit,
-                        undefined,
-                        currentProvider,
-                        true,
-                        true,
-                    );
-
-                    if (normalized !== undefined) {
-                        if (!crossProvider) {
-                            const resultCallId = toolResultCallIdOf(effectiveMessages);
-
-                            if (resultCallId !== undefined) {
-                                unresolvedCallIds.add(resultCallId);
-                            }
-                        }
-
-                        rawBeforeBuffer.push(normalized);
-                    }
-                }
-
-                if (
-                    (offset > 0 || rawBeforeBuffer.length >= before) &&
-                    unresolvedCallIds.size === 0 &&
-                    !needsPrecedingAssistant
-                ) {
-                    stop = true;
-                    break;
-                }
-            }
-
-            cursor = stop ? undefined : page.next;
-
-            if (cursor !== undefined) {
-                await yieldToEventLoop();
-            }
-        } while (cursor !== undefined);
-
-        // Re-check authorization synchronously right before returning.
-        this.#assertAuthorized(id, signal);
-
-        if (rawTarget === undefined) {
             throw new Error("Entry not found.");
         }
 
-        const providerMap = resolveProviderMap(providerTrace, currentProvider);
+        // O(epochs) head-marker lookup proves `pi.reset` boundary without reading entry bodies/blobs.
+        const headInfo = await this.#scanHeadMarkers(id, snapshotTail, callContext);
 
-        const attachProvider = (entry: NormalizedEntry): NormalizedEntry => {
-            const entryProvider = providerMap.get(entry.entryId);
-            const providerWithheld =
-                !crossProvider &&
-                currentProvider !== undefined &&
-                entryProvider !== undefined &&
-                entryProvider !== currentProvider;
+        if (headInfo.complete && targetEntryId <= headInfo.latestResetId) {
+            this.#assertAuthorized(id, signal);
+
+            throw new Error("Entry not found.");
+        }
+
+        // O(fork depth) direct lookup checks existence & fork lineage before any control catch-up.
+        const targetEntry = await this.#lookupVisibleEntry(id, targetEntryId, callContext);
+
+        if (targetEntry === undefined || !isCitableEntry(targetEntry)) {
+            this.#assertAuthorized(id, signal);
+
+            throw new Error("Entry not found.");
+        }
+
+        // Prove complete post-reset edit & provider boundaries through `snapshotTail`.
+        const indexResult = await this.#ensureControlIndex(
+            id,
+            conversation,
+            snapshotTail,
+            headInfo,
+            callContext,
+        );
+
+        if (!indexResult.complete) {
+            this.#assertAuthorized(id, signal);
+            const message = wrapEvidence(
+                `--- e#${String(targetEntryId)} [indexing in progress] ---\nstatus=incomplete | indexedThrough=e#${String(indexResult.indexedThrough)} | snapshotEntryId=${String(snapshotTail)}\nHistorical control metadata (resets, edits, provider boundaries) is still being indexed across a large unindexed gap. Call transcript_read({ entryId: ${String(targetEntryId)} }) again to continue verification.`,
+            );
+
+            budget.chars += message.length;
 
             return {
-                ...entry,
-                ...(entryProvider === undefined ? {} : { providerAtTime: entryProvider }),
-                providerWithheld,
+                text: message,
+                details: {
+                    kind: "transcript_read",
+                    targetEntryId,
+                    incomplete: true,
+                    indexedThrough: indexResult.indexedThrough,
+                    snapshotEntryId: snapshotTail,
+                    entries: [],
+                },
             };
-        };
+        }
 
-        const target = attachProvider(rawTarget);
-        const afterBuffer = rawAfterBuffer
-            .map(attachProvider)
-            .filter((entry) => !entry.providerWithheld)
-            .slice(-after);
-        const beforeBuffer = rawBeforeBuffer
-            .map(attachProvider)
-            .filter((entry) => !entry.providerWithheld)
-            .slice(0, before);
+        if (targetEntryId <= indexResult.effectiveResetId) {
+            this.#assertAuthorized(id, signal);
+
+            throw new Error("Entry not found.");
+        }
+
+        const editMap = effectiveEditMapAt(indexResult.state.edits, snapshotTail);
+        const editEntryCache = new Map<number, EntryRecord | null>();
+        const targetEditRef = editMap.get(targetEntryId);
+
+        if (targetEditRef?.action === "omit") {
+            this.#assertAuthorized(id, signal);
+
+            throw new Error("Entry not found.");
+        }
+
+        const targetEdit =
+            targetEditRef === undefined
+                ? undefined
+                : await this.#lookupReplacementEdit(id, targetEditRef, editEntryCache, callContext);
+        const targetEffectiveMessages =
+            targetEdit?.action === "replace" ? targetEdit.messages : (targetEntry.model ?? []);
+        const currentProvider = (await this.#app.agentState(id))?.model?.provider;
+
+        this.#app.secrets.sync();
+        this.#assertAuthorized(id, signal);
+        const crossProvider = this.crossProviderEnabled();
+
+        const targetProvider = await this.#resolveEntryProvider(
+            id,
+            conversation,
+            targetEntry,
+            targetEffectiveMessages,
+            indexResult.state,
+            editMap,
+            editEntryCache,
+            indexResult.effectiveResetId,
+            snapshotTail,
+            currentProvider,
+            callContext,
+        );
+
+        const target = this.#normalizeEntry(
+            id,
+            targetEntry,
+            targetEdit,
+            targetProvider,
+            currentProvider,
+            crossProvider,
+            true,
+        );
+
+        if (target === undefined) {
+            this.#assertAuthorized(id, signal);
+
+            throw new Error("Entry not found.");
+        }
 
         if (target.providerWithheld) {
+            this.#assertAuthorized(id, signal);
             budget.chars += PROVIDER_WITHHELD_MESSAGE.length;
 
             return {
@@ -1662,6 +2896,230 @@ export class TranscriptRecall {
             };
         }
 
+        // Seek visible nearby `before` and `after` entries directly around `targetEntryId` (O(window)).
+        const beforeBuffer: NormalizedEntry[] = [];
+        const afterBuffer: NormalizedEntry[] = [];
+
+        if (offset === 0 && before > 0 && targetEntryId > indexResult.effectiveResetId + 1) {
+            let cursor: Cursor | undefined;
+            let checked = 0;
+
+            do {
+                signal?.throwIfAborted();
+                this.#stats.entryPageScans++;
+
+                const page = await conversation.entries(
+                    {
+                        minEntryId: (indexResult.effectiveResetId + 1) as unknown as EntryId,
+                        maxEntryId: (targetEntryId - 1) as unknown as EntryId,
+                        order: "descending",
+                    },
+                    Math.max(16, before * 4),
+                    cursor,
+                    callContext,
+                );
+
+                for (const entry of page.items) {
+                    checked++;
+                    this.#stats.entriesScanned++;
+
+                    if (entry.kind === "pi.reset" || checked > MAX_NEIGHBOR_SEEK_ENTRIES) {
+                        cursor = undefined;
+                        break;
+                    }
+
+                    const entryId = Number(entry.id);
+                    const editRef = editMap.get(entryId);
+
+                    if (editRef?.action === "omit") {
+                        continue;
+                    }
+
+                    const edit =
+                        editRef === undefined
+                            ? undefined
+                            : await this.#lookupReplacementEdit(
+                                  id,
+                                  editRef,
+                                  editEntryCache,
+                                  callContext,
+                              );
+                    const effectiveMessages =
+                        edit?.action === "replace" ? edit.messages : (entry.model ?? []);
+                    const prov = await this.#resolveEntryProvider(
+                        id,
+                        conversation,
+                        entry,
+                        effectiveMessages,
+                        indexResult.state,
+                        editMap,
+                        editEntryCache,
+                        indexResult.effectiveResetId,
+                        snapshotTail,
+                        currentProvider,
+                        callContext,
+                    );
+                    const normalized = this.#normalizeEntry(
+                        id,
+                        entry,
+                        edit,
+                        prov,
+                        currentProvider,
+                        crossProvider,
+                        true,
+                    );
+
+                    if (normalized !== undefined && !normalized.providerWithheld) {
+                        beforeBuffer.push(normalized);
+
+                        if (beforeBuffer.length >= before) {
+                            break;
+                        }
+                    }
+                }
+
+                cursor =
+                    beforeBuffer.length >= before || checked >= MAX_NEIGHBOR_SEEK_ENTRIES
+                        ? undefined
+                        : page.next;
+            } while (cursor !== undefined);
+        }
+
+        if (offset === 0 && after > 0 && targetEntryId < snapshotTail) {
+            let cursor: Cursor | undefined;
+            let checked = 0;
+
+            do {
+                signal?.throwIfAborted();
+                this.#stats.entryPageScans++;
+
+                const page = await conversation.entries(
+                    {
+                        minEntryId: (targetEntryId + 1) as unknown as EntryId,
+                        maxEntryId: snapshotTail as unknown as EntryId,
+                        order: "ascending",
+                    },
+                    Math.max(16, after * 4),
+                    cursor,
+                    callContext,
+                );
+
+                for (const entry of page.items) {
+                    checked++;
+                    this.#stats.entriesScanned++;
+
+                    if (entry.kind === "pi.reset" || checked > MAX_NEIGHBOR_SEEK_ENTRIES) {
+                        cursor = undefined;
+                        break;
+                    }
+
+                    const entryId = Number(entry.id);
+                    const editRef = editMap.get(entryId);
+
+                    if (editRef?.action === "omit") {
+                        continue;
+                    }
+
+                    const edit =
+                        editRef === undefined
+                            ? undefined
+                            : await this.#lookupReplacementEdit(
+                                  id,
+                                  editRef,
+                                  editEntryCache,
+                                  callContext,
+                              );
+                    const effectiveMessages =
+                        edit?.action === "replace" ? edit.messages : (entry.model ?? []);
+                    const prov = await this.#resolveEntryProvider(
+                        id,
+                        conversation,
+                        entry,
+                        effectiveMessages,
+                        indexResult.state,
+                        editMap,
+                        editEntryCache,
+                        indexResult.effectiveResetId,
+                        snapshotTail,
+                        currentProvider,
+                        callContext,
+                    );
+                    const normalized = this.#normalizeEntry(
+                        id,
+                        entry,
+                        edit,
+                        prov,
+                        currentProvider,
+                        crossProvider,
+                        true,
+                    );
+
+                    if (normalized !== undefined && !normalized.providerWithheld) {
+                        afterBuffer.push(normalized);
+
+                        if (afterBuffer.length >= after) {
+                            break;
+                        }
+                    }
+                }
+
+                cursor =
+                    afterBuffer.length >= after || checked >= MAX_NEIGHBOR_SEEK_ENTRIES
+                        ? undefined
+                        : page.next;
+            } while (cursor !== undefined);
+        }
+
+        // Re-check current controls synchronously right before formatting/returning.
+        const postProvider = (await this.#app.agentState(id))?.model?.provider;
+
+        this.#app.secrets.sync();
+        this.#assertAuthorized(id, signal);
+        const postCrossProvider = this.crossProviderEnabled();
+
+        const isWithheldNow = (entry: NormalizedEntry): boolean =>
+            !postCrossProvider &&
+            postProvider !== undefined &&
+            entry.providerAtTime !== undefined &&
+            entry.providerAtTime !== postProvider;
+
+        if (isWithheldNow(target)) {
+            budget.chars += PROVIDER_WITHHELD_MESSAGE.length;
+
+            return {
+                text: PROVIDER_WITHHELD_MESSAGE,
+                details: {
+                    kind: "transcript_read",
+                    targetEntryId,
+                    entries: [],
+                },
+            };
+        }
+
+        const freshRedactEntry = (entry: NormalizedEntry): NormalizedEntry => ({
+            ...entry,
+            text: this.#app.hidden.replace(entry.text, id),
+            ...(entry.toolName === undefined
+                ? {}
+                : { toolName: this.#app.hidden.replace(entry.toolName, id) }),
+            ...(entry.authorAtTime === undefined
+                ? {}
+                : { authorAtTime: this.#app.hidden.replace(entry.authorAtTime, id) }),
+        });
+
+        const finalTarget = freshRedactEntry(target);
+        const beforeEntries =
+            offset === 0
+                ? beforeBuffer
+                      .filter((entry) => !isWithheldNow(entry))
+                      .map(freshRedactEntry)
+                      .reverse()
+                : [];
+        const afterEntries =
+            offset === 0
+                ? afterBuffer.filter((entry) => !isWithheldNow(entry)).map(freshRedactEntry)
+                : [];
+
         const remainingBudget = RECALL_MAX_CHARS_PER_TURN - budget.chars;
 
         if (remainingBudget < MIN_RESPONSE_BUDGET) {
@@ -1673,13 +3131,11 @@ export class TranscriptRecall {
         const effectiveMaxChars = Math.min(maxChars, remainingBudget);
         const maxInnerChars = Math.max(64, effectiveMaxChars - EVIDENCE_OVERHEAD);
         const showCrossProviderFor = (entry: NormalizedEntry): boolean =>
-            crossProvider &&
-            currentProvider !== undefined &&
+            postCrossProvider &&
+            postProvider !== undefined &&
             entry.providerAtTime !== undefined &&
-            entry.providerAtTime !== currentProvider;
+            entry.providerAtTime !== postProvider;
 
-        const beforeEntries = offset === 0 ? beforeBuffer.reverse() : [];
-        const afterEntries = offset === 0 ? afterBuffer.reverse() : [];
         const allNeighbors = [...beforeEntries, ...afterEntries];
 
         const formatNeighbor = (entry: NormalizedEntry, bodyCap: number): string => {
@@ -1695,8 +3151,8 @@ export class TranscriptRecall {
             return `${header}${entry.text.slice(0, keep)}${notice}`;
         };
 
-        const targetHeader = formatReadHeader(target, true, showCrossProviderFor(target));
-        const footerEstimate = `\n--- more: call transcript_read({ entryId: ${String(target.entryId)}, offset: ${String(target.text.length)} }) ---`;
+        const targetHeader = formatReadHeader(finalTarget, true, showCrossProviderFor(finalTarget));
+        const footerEstimate = `\n--- more: call transcript_read({ entryId: ${String(finalTarget.entryId)}, offset: ${String(finalTarget.text.length)} }) ---`;
 
         const neighborBudgetTotal = allNeighbors.length > 0 ? Math.floor(maxInnerChars * 0.4) : 0;
         const perNeighborCap =
@@ -1734,24 +3190,24 @@ export class TranscriptRecall {
         let hasMore = false;
         let nextOffset: number | undefined;
 
-        if (offset >= target.text.length) {
+        if (offset >= finalTarget.text.length) {
             targetBody =
-                target.text.length === 0
+                finalTarget.text.length === 0
                     ? "(empty)"
-                    : `(end of entry reached at offset ${String(offset)}; total length ${String(target.text.length)} chars)`;
+                    : `(end of entry reached at offset ${String(offset)}; total length ${String(finalTarget.text.length)} chars)`;
         } else {
-            const remainingTextLen = target.text.length - offset;
+            const remainingTextLen = finalTarget.text.length - offset;
 
             if (remainingTextLen <= availableForTargetFull) {
-                targetBody = target.text.slice(offset);
+                targetBody = finalTarget.text.slice(offset);
             } else {
                 const sliceLen = Math.max(
                     1,
                     Math.min(remainingTextLen, availableForTargetWithFooter),
                 );
 
-                targetBody = target.text.slice(offset, offset + sliceLen);
-                hasMore = offset + sliceLen < target.text.length;
+                targetBody = finalTarget.text.slice(offset, offset + sliceLen);
+                hasMore = offset + sliceLen < finalTarget.text.length;
 
                 if (hasMore) {
                     nextOffset = offset + sliceLen;
@@ -1761,7 +3217,7 @@ export class TranscriptRecall {
 
         const footer =
             hasMore && nextOffset !== undefined
-                ? `\n--- more: call transcript_read({ entryId: ${String(target.entryId)}, offset: ${String(nextOffset)} }) ---`
+                ? `\n--- more: call transcript_read({ entryId: ${String(finalTarget.entryId)}, offset: ${String(nextOffset)} }) ---`
                 : "";
         const targetBlock = `${targetHeader}${targetBody}${footer}`;
         const blocks = [...formattedBefore, targetBlock, ...formattedAfter];
@@ -1779,26 +3235,29 @@ export class TranscriptRecall {
                 maxInnerChars - headerDefangedLen - footerDefangedLen,
             );
 
-            if (offset >= target.text.length) {
+            if (offset >= finalTarget.text.length) {
                 targetBody = fitDefanged(targetBody, soloFull);
                 hasMore = false;
                 nextOffset = undefined;
                 inner = `${targetHeader}${targetBody}`;
-            } else if (defang(target.text.slice(offset)).length <= soloFull) {
-                targetBody = target.text.slice(offset);
+            } else if (defang(finalTarget.text.slice(offset)).length <= soloFull) {
+                targetBody = finalTarget.text.slice(offset);
                 hasMore = false;
                 nextOffset = undefined;
                 inner = `${targetHeader}${targetBody}`;
             } else {
-                const fitted = fitDefanged(target.text.slice(offset), Math.max(1, soloWithFooter));
+                const fitted = fitDefanged(
+                    finalTarget.text.slice(offset),
+                    Math.max(1, soloWithFooter),
+                );
                 const sliceLen = Math.max(1, fitted.length);
 
-                targetBody = target.text.slice(offset, offset + sliceLen);
-                hasMore = offset + sliceLen < target.text.length;
+                targetBody = finalTarget.text.slice(offset, offset + sliceLen);
+                hasMore = offset + sliceLen < finalTarget.text.length;
                 nextOffset = hasMore ? offset + sliceLen : undefined;
                 const soloFooter =
                     hasMore && nextOffset !== undefined
-                        ? `\n--- more: call transcript_read({ entryId: ${String(target.entryId)}, offset: ${String(nextOffset)} }) ---`
+                        ? `\n--- more: call transcript_read({ entryId: ${String(finalTarget.entryId)}, offset: ${String(nextOffset)} }) ---`
                         : "";
 
                 inner = `${targetHeader}${targetBody}${soloFooter}`;
@@ -1813,20 +3272,20 @@ export class TranscriptRecall {
 
         budget.chars += text.length;
 
-        const windowEntries = [...includedBefore, target, ...includedAfter];
+        const windowEntries = [...includedBefore, finalTarget, ...includedAfter];
 
         return {
             text,
             details: {
                 kind: "transcript_read",
-                targetEntryId: target.entryId,
+                targetEntryId: finalTarget.entryId,
                 ...(hasMore ? { hasMore: true, nextOffset } : {}),
                 entries: windowEntries.map((entry) => ({
                     entryId: entry.entryId,
                     role: entry.role,
                     ...(entry.toolName === undefined ? {} : { toolName: entry.toolName }),
                     ...(entry.at === undefined ? {} : { at: entry.at }),
-                    ...(entry.entryId === target.entryId ? { isTarget: true } : {}),
+                    ...(entry.entryId === finalTarget.entryId ? { isTarget: true } : {}),
                     ...(entry.clipped ? { clipped: true } : {}),
                     ...(entry.clipReason === undefined ? {} : { clipReason: entry.clipReason }),
                 })),
@@ -1844,14 +3303,13 @@ export class TranscriptRecall {
         signal?.throwIfAborted();
 
         const valid = new Map<number, VerifiedSourceInfo>();
-        const epochs: CompactionEpochMarker[] = [];
 
         if (
             this.#app.pip.ownerOf(id) !== undefined ||
             this.#app.parentOf(id) !== undefined ||
             this.#app.sessionMeta(this.#app.rootOf(id)) === undefined
         ) {
-            return { valid, latestResetId: 0, epochs };
+            return { valid, latestResetId: 0, epochs: [] };
         }
 
         const wanted = new Set<number>();
@@ -1866,144 +3324,103 @@ export class TranscriptRecall {
         const conversation = await this.#app.harness.conversation(id, callContext);
 
         if (conversation === undefined) {
-            return { valid, latestResetId: 0, epochs };
+            return { valid, latestResetId: 0, epochs: [] };
         }
 
-        const edits = new Map<number, ContextEdit>();
-        let latestResetId = 0;
-        let scanned = 0;
-        let cursor: Cursor | undefined;
-        let stop = false;
-        const query = options?.at === undefined ? {} : { maxEntryId: options.at };
+        const snapshotTail = await this.#captureSnapshotTail(
+            conversation,
+            options?.at,
+            callContext,
+        );
 
-        do {
+        if (snapshotTail === 0) {
+            return { valid, latestResetId: 0, epochs: [] };
+        }
+
+        const headInfo = await this.#scanHeadMarkers(id, snapshotTail, callContext);
+        const indexResult = await this.#ensureControlIndex(
+            id,
+            conversation,
+            snapshotTail,
+            headInfo,
+            callContext,
+            { persistOnComplete: false },
+        );
+
+        // Fail closed: never certify carried candidates from incomplete reset/edit metadata
+        // (no fallback to bare fork-only `visibleEntry`).
+        if (!indexResult.complete) {
+            return {
+                valid,
+                latestResetId: indexResult.effectiveResetId,
+                epochs: [...headInfo.epochs].reverse(),
+                incomplete: true,
+            };
+        }
+
+        const editMap = effectiveEditMapAt(indexResult.state.edits, snapshotTail);
+        const editEntryCache = new Map<number, EntryRecord | null>();
+        const epochs = headInfo.epochs
+            .filter((epoch) => editMap.get(epoch.compactionId)?.action !== "omit")
+            .reverse();
+        const effectiveResetId = indexResult.effectiveResetId;
+
+        for (const candidateId of wanted) {
             signal?.throwIfAborted();
 
-            const page = await conversation.entries(
-                query,
-                RECALL_SCAN_PAGE_SIZE,
-                cursor,
-                callContext,
+            if (candidateId <= effectiveResetId || candidateId > snapshotTail) {
+                continue;
+            }
+
+            const editRef = editMap.get(candidateId);
+
+            if (editRef?.action === "omit") {
+                continue;
+            }
+
+            const entry = await this.#lookupVisibleEntry(id, candidateId, callContext);
+
+            if (entry === undefined) {
+                continue;
+            }
+
+            const edit =
+                editRef === undefined
+                    ? undefined
+                    : await this.#lookupReplacementEdit(id, editRef, editEntryCache, callContext);
+            const normalized = this.#normalizeEntry(
+                id,
+                entry,
+                edit,
+                undefined,
+                undefined,
+                true,
+                false,
             );
 
-            for (const entry of page.items) {
-                scanned++;
-
-                if (scanned > MAX_VERIFY_SCAN_ENTRIES) {
-                    stop = true;
-                    break;
-                }
-
-                const entryId = Number(entry.id);
-
-                if (entry.kind === "pi.reset") {
-                    latestResetId = entryId;
-                    stop = true;
-                    break;
-                }
-
-                collectEdits(edits, entry);
-
-                if (entry.kind === "pi.compaction") {
-                    if (edits.get(entryId)?.action === "omit") {
-                        continue;
-                    }
-
-                    const at = entryTimestamp(entry.model);
-
-                    epochs.push({
-                        compactionId: entryId,
-                        firstKept: Number(entry.head ?? 0),
-                        ...(at === undefined ? {} : { at }),
-                    });
-                    continue;
-                }
-
-                if (!wanted.has(entryId)) {
-                    continue;
-                }
-
-                const normalized = this.#normalizeEntry(
-                    id,
-                    entry,
-                    edits.get(entryId),
-                    undefined,
-                    undefined,
-                    true,
-                    false,
-                );
-
-                if (normalized === undefined) {
-                    continue;
-                }
-
-                valid.set(entryId, {
-                    entryId,
-                    role: normalized.role,
-                    clipped: normalized.clipped,
-                    ...(normalized.clipReason === undefined
-                        ? {}
-                        : { clipReason: normalized.clipReason }),
-                });
+            if (normalized === undefined) {
+                continue;
             }
 
-            cursor = stop ? undefined : page.next;
-
-            if (cursor !== undefined) {
-                await yieldToEventLoop();
-            }
-        } while (cursor !== undefined);
-
-        // If the linear scan hit its cap before reaching older carried IDs, verify remaining candidates directly
-        // through fork-aware `visibleEntry` (still honoring `latestResetId`, `options.at`, and collected `edits`).
-        if (scanned > MAX_VERIFY_SCAN_ENTRIES && valid.size < wanted.size) {
-            const upperBound =
-                options?.at === undefined ? Number.POSITIVE_INFINITY : Number(options.at);
-
-            for (const candidateId of wanted) {
-                signal?.throwIfAborted();
-
-                if (
-                    valid.has(candidateId) ||
-                    candidateId <= latestResetId ||
-                    candidateId > upperBound
-                ) {
-                    continue;
-                }
-
-                const entry = await this.#app.transcripts.visibleEntry(id, candidateId);
-
-                if (entry === undefined) {
-                    continue;
-                }
-
-                const normalized = this.#normalizeEntry(
-                    id,
-                    entry,
-                    edits.get(candidateId),
-                    undefined,
-                    undefined,
-                    true,
-                    false,
-                );
-
-                if (normalized === undefined) {
-                    continue;
-                }
-
-                valid.set(candidateId, {
-                    entryId: candidateId,
-                    role: normalized.role,
-                    clipped: normalized.clipped,
-                    ...(normalized.clipReason === undefined
-                        ? {}
-                        : { clipReason: normalized.clipReason }),
-                });
-            }
+            valid.set(candidateId, {
+                entryId: candidateId,
+                role: normalized.role,
+                clipped: normalized.clipped,
+                ...(normalized.clipReason === undefined
+                    ? {}
+                    : { clipReason: normalized.clipReason }),
+            });
         }
 
-        epochs.reverse();
+        // Re-check session eligibility after awaiting I/O.
+        if (
+            this.#app.pip.ownerOf(id) !== undefined ||
+            this.#app.parentOf(id) !== undefined ||
+            this.#app.sessionMeta(this.#app.rootOf(id)) === undefined
+        ) {
+            return { valid: new Map(), latestResetId: 0, epochs: [] };
+        }
 
-        return { valid, latestResetId, epochs };
+        return { valid, latestResetId: effectiveResetId, epochs };
     }
 }

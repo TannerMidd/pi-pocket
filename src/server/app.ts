@@ -662,6 +662,7 @@ export class PocketApp {
     #releaseLock: (() => void) | undefined;
     #db: NodeSqliteDatabase | undefined;
     #dbPath: string | undefined;
+    #storage: Storage | undefined;
     #openingStorage: Storage | undefined;
     #restoredThrough = 0;
     #closing: Promise<void> | undefined;
@@ -1252,6 +1253,7 @@ export class PocketApp {
 
         this.#db = db;
         this.#dbPath = dbPath;
+        this.#storage = storage;
         this.#openingStorage = storage;
         this.harness = await Harness.open(
             storage,
@@ -1591,6 +1593,9 @@ export class PocketApp {
         if (sessionsChanged) {
             this.#scheduleSessions();
         }
+
+        // Keep the in-memory recall control index synchronized with committed entries (zero DB reads/writes).
+        this.transcriptRecall.observeCommit(publication);
 
         // After `#endedBy` is set above: a turn that wakes for its run's end reads when PiP became idle.
         for (const id of touched) {
@@ -4179,6 +4184,11 @@ export class PocketApp {
             : undefined;
     }
 
+    /** Internal read-only reference to the official Durable `Storage` handle (for `findLatestHeadMarker` / `entry`). */
+    durableStorage(): Storage | undefined {
+        return this.#storage;
+    }
+
     /** The catalogue entry of a session; undefined for subagents and other conversations. */
     sessionMeta(id: ConversationId): SessionMeta | undefined {
         return this.#sessions[String(id)];
@@ -4925,6 +4935,16 @@ export class PocketApp {
             let storageClosed = false;
 
             try {
+                // Persist any dirty compact recall control checkpoints before closing storage.
+                if (this.harness !== undefined) {
+                    await Promise.race([
+                        this.transcriptRecall.flushDirty().catch(() => {}),
+                        new Promise<void>((resolve) => {
+                            setTimeout(resolve, 1_500);
+                        }),
+                    ]);
+                }
+
                 // Close writes no outcome: running work resumes when the next process opens the storage.
                 if (this.harness !== undefined) {
                     await this.harness.close(context);

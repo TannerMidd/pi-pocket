@@ -24,6 +24,7 @@ export type VerifiedCompactionSources = {
     readonly valid: ReadonlyMap<number, VerifiedSourceInfo>;
     readonly latestResetId: number;
     readonly epochs: readonly CompactionEpochMarker[];
+    readonly incomplete?: boolean;
 };
 
 export const MAX_REFS_PER_POINT = 5;

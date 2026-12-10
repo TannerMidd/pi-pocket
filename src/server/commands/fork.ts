@@ -25,6 +25,7 @@ import {
     NotesDoc,
     PinsDoc,
     PlanDoc,
+    RecallIndexDoc,
     SessionsDoc,
 } from "../docs.ts";
 import {
@@ -35,6 +36,7 @@ import {
 } from "../entry-format.ts";
 import { HttpError, optionalText } from "../errors.ts";
 import { type Resend, resendDraft, type resendTask, userContent } from "../resend.ts";
+import { pruneRecallIndexAt } from "../transcript-recall.ts";
 import { sameContent, uploadContent, type UploadContent } from "../upload-content.ts";
 import { uploadRefs } from "../upload-references.ts";
 import type { MessagePrep } from "./message-prep.ts";
@@ -565,6 +567,16 @@ export class Forks {
 
                     return { ...epoch, points };
                 });
+
+            // Recall control metadata past the fork point belongs only to the parent's later history.
+            const liveSourceIndex = app.transcriptRecall.cachedIndexSnapshot(id, at);
+            const recallIndex = await tx.doc(RecallIndexDoc, forked);
+            const baseIndex =
+                liveSourceIndex !== undefined && liveSourceIndex.watermark > recallIndex.watermark
+                    ? liveSourceIndex
+                    : recallIndex;
+
+            Object.assign(recallIndex, pruneRecallIndexAt(baseIndex, at, Number(forked)));
         };
 
         const ownership = { kind: "ownerless" } as const;
