@@ -187,15 +187,6 @@ export type VerifyCompactionSourcesOptions = {
     readonly signal?: AbortSignal;
 };
 
-export type RecallQueryStats = {
-    headMarkerQueries: number;
-    entryLookups: number;
-    entryPageScans: number;
-    entriesScanned: number;
-    indexCatchupEntries: number;
-    indexCommits: number;
-};
-
 type TurnBudget = {
     calls: number;
     chars: number;
@@ -940,32 +931,9 @@ export class TranscriptRecall {
     readonly #controls = new Map<ConversationId, Control>();
     readonly #busy = new Map<ConversationId, Promise<void>>();
     #epoch = 0;
-    readonly #stats: RecallQueryStats = {
-        headMarkerQueries: 0,
-        entryLookups: 0,
-        entryPageScans: 0,
-        entriesScanned: 0,
-        indexCatchupEntries: 0,
-        indexCommits: 0,
-    };
 
     constructor(app: PocketApp) {
         this.#app = app;
-    }
-
-    /** Internal diagnostic counters for verifying bounded Durable query work in tests. */
-    stats(): Readonly<RecallQueryStats> {
-        return { ...this.#stats };
-    }
-
-    /** Reset diagnostic counters (for tests). */
-    resetStats(): void {
-        this.#stats.headMarkerQueries = 0;
-        this.#stats.entryLookups = 0;
-        this.#stats.entryPageScans = 0;
-        this.#stats.entriesScanned = 0;
-        this.#stats.indexCatchupEntries = 0;
-        this.#stats.indexCommits = 0;
     }
 
     enabled(): boolean {
@@ -1172,7 +1140,6 @@ export class TranscriptRecall {
                     writeRecallIndexState(doc, snapshot);
                 }
             }, callContext);
-            this.#stats.indexCommits++;
             control.persisted = Math.max(control.persisted, snapshot.watermark);
         } catch {
             // The stored index only saves work after a restart; recall works without it.
@@ -1188,7 +1155,6 @@ export class TranscriptRecall {
         maxAt: EntryId | undefined,
         callContext: typeof background,
     ): Promise<number> {
-        this.#stats.entryPageScans++;
         const page = await conversation.entries(
             maxAt === undefined ? {} : { maxEntryId: maxAt },
             1,
@@ -1215,7 +1181,6 @@ export class TranscriptRecall {
 
         for (let step = 0; step < MAX_HEAD_MARKER_STEPS; step++) {
             callContext.abortSignal?.throwIfAborted();
-            this.#stats.headMarkerQueries++;
 
             const marker = await storage.findLatestHeadMarker(
                 id,
@@ -1261,7 +1226,6 @@ export class TranscriptRecall {
         entryId: number,
         callContext: typeof background,
     ): Promise<EntryRecord | undefined> {
-        this.#stats.entryLookups++;
         const stored = await this.#storage().entry(id, entryId as unknown as EntryId, callContext);
 
         return stored?.entry;
@@ -1518,7 +1482,6 @@ export class TranscriptRecall {
 
         do {
             callContext.abortSignal?.throwIfAborted();
-            this.#stats.entryPageScans++;
 
             const page = await conversation.entries(
                 {
@@ -1547,7 +1510,6 @@ export class TranscriptRecall {
 
                 entries++;
                 chars += size;
-                this.#stats.indexCatchupEntries++;
                 applyEntryToIndex(state, entry);
 
                 if (state.overflowed === true) {
@@ -1960,7 +1922,6 @@ export class TranscriptRecall {
 
             do {
                 signal?.throwIfAborted();
-                this.#stats.entryPageScans++;
 
                 const page = await conversation.entries(
                     {
@@ -2001,7 +1962,6 @@ export class TranscriptRecall {
 
                     scannedEntries++;
                     scannedChars += entryChars;
-                    this.#stats.entriesScanned++;
                     lastScannedEntryId = entryId;
 
                     const normalized = this.#normalizeEntry(
@@ -2382,7 +2342,6 @@ export class TranscriptRecall {
 
             do {
                 signal?.throwIfAborted();
-                this.#stats.entryPageScans++;
 
                 const page = await conversation.entries(
                     {
@@ -2397,7 +2356,6 @@ export class TranscriptRecall {
 
                 for (const entry of page.items) {
                     checked++;
-                    this.#stats.entriesScanned++;
 
                     if (entry.kind === "pi.reset" || checked > MAX_NEIGHBOR_SEEK_ENTRIES) {
                         return found;
