@@ -1,25 +1,3 @@
-/**
- * Authorized, bounded, same-session historical transcript recall (`transcript_search`, `transcript_read`)
- * and compaction citation verification (`verifyCompactionSources`).
- *
- * Unified depth-independent contract over official `@earendil-works/pi-durable` APIs:
- * - Anchors every operation to an authorized committed `snapshotTail` captured on Durable's read line.
- * - Uses `Storage.findLatestHeadMarker` (indexed `entry_heads_by_conversation`) to prove `pi.reset` and
- *   `pi.compaction` boundaries in O(epochs) without loading or decoding entry bodies or base64 blobs.
- * - Maintains compact, bounded, non-text control metadata (`RecallIndexDoc`, `pocket.recall-index` + live
- *   commit tracking) recording only `entry.edits` pointers (never replacement text), `pi.reset`, and
- *   run-length provider spans. On unindexed pre-upgrade gaps, advances bounded forward-progressing
- *   checkpoints and returns explicit continuation/incomplete states rather than false "Entry not found"
- *   or insufficiently verified fallbacks.
- * - Uses `Storage.entry(conversationId, id)` (fork-checked PK lookup) and directional
- *   `Conversation.entries({ minEntryId, maxEntryId, order })` range seeks so direct citations, neighbor
- *   windows, compaction verification, and paginated search work at arbitrary depth without walking recent
- *   entry bodies from the head.
- * - Enforces all trust/privacy invariants: fork clamping (`<= parent.at`), hard `pi.reset` clamp,
- *   descending `entry.edits` (`omit`/`replace`), strict exclusions, pre-match `hidden.replace` redaction,
- *   conservative cross-provider withholding, single-envelope `defang()` + `[from: ...]` neutralization,
- *   dual pre/post-I/O authorization & control re-checks, and `codemode`-proof per-turn budgets.
- */
 import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/context";
 import type { Message } from "@earendil-works/pi-ai";
 import type {
@@ -200,7 +178,6 @@ type Control = {
     state: RecallIndexState;
     /** `state` covers every committed entry, and `observeCommit` keeps it current. */
     live: boolean;
-    /** Entries committed while an index scan runs. */
     buffered: EntryRecord[] | undefined;
     persisted: number;
     writing: number | undefined;
@@ -294,7 +271,6 @@ function cloneIndexState(state: RecallIndexState): RecallIndexState {
     };
 }
 
-/** Overwrite `doc` with `state`, deleting fields that `state` does not have. */
 function writeRecallIndexState(doc: RecallIndexState, state: RecallIndexState): void {
     for (const key of Object.keys(doc)) {
         if (!Object.hasOwn(state, key)) {
@@ -305,10 +281,6 @@ function writeRecallIndexState(doc: RecallIndexState, state: RecallIndexState): 
     Object.assign(doc, state);
 }
 
-/**
- * Prune a copied `RecallIndexState` to a fork point `<= at` for conversation `conversationId`.
- * Never retains edits, resets, or provider transitions past `at`.
- */
 function pruneRecallIndexAt(
     state: RecallIndexState,
     at: number,
@@ -397,10 +369,7 @@ function entryTimestamp(messages: readonly Message[] | undefined): number | unde
     return undefined;
 }
 
-/**
- * Extract provider from ANY assistant message in `messages` (including `aborted`, `error`, and `deferred`)
- * so failed or stopped turns still establish conservative provider-switch boundaries.
- */
+/** Any assistant message counts, also an aborted or failed one, so every turn marks its provider. */
 function assistantProviderOf(messages: readonly Message[]): string | undefined {
     for (const message of messages) {
         if (
@@ -415,7 +384,6 @@ function assistantProviderOf(messages: readonly Message[]): string | undefined {
     return undefined;
 }
 
-/** Extract all `toolCall.id` values from assistant messages (including aborted/error turns) for provider attribution. */
 function applyEntryToIndex(state: RecallIndexState, entry: EntryRecord): void {
     const entryId = Number(entry.id);
 
@@ -487,7 +455,6 @@ function applyEntryToIndex(state: RecallIndexState, entry: EntryRecord): void {
     state.watermark = entryId;
 }
 
-/** Build effective newest-wins edit map at cutoff `<= snapshotTail` from chronological `RecallEditRef[]`. */
 function effectiveEditMapAt(
     edits: readonly RecallEditRef[],
     snapshotTail: number,
@@ -512,12 +479,9 @@ function effectiveEditMapAt(
 const EDITED_PROVIDER = "unknown (edited history)";
 
 /**
- * The provider an entry was recorded under: its own assistant provider, else that of the nearest assistant run.
- * A tool result takes the run before it, because a conversation runs one turn at a time and results follow their
- * call. A user turn takes the run that answered it. An edit that replaces an entry in the neighboring runs with an
- * assistant message can change their provider, so such an entry gets `EDITED_PROVIDER` and stays withheld while
- * cross-provider recall is off.
- * Compaction barriers (`provider === ""`) end the search for the next run, unless an edit omitted them.
+ * The provider an entry was recorded under: its own assistant provider, else the nearest assistant run's. A tool
+ * result follows its call, so it takes the run before it; a user turn takes the run that answered it. A neighbor
+ * replaced with an assistant message can change that, so such an entry gets `EDITED_PROVIDER` (withheld).
  */
 function resolveEntryProvider(
     entry: EntryRecord,
@@ -583,7 +547,6 @@ function resolveEntryProvider(
         : (next?.provider ?? prev?.provider ?? currentProvider);
 }
 
-/** Estimate raw character weight of an entry (including image base64 lengths without copying or matching them). */
 function rawEntryChars(messages: readonly Message[]): number {
     let chars = 0;
 
@@ -774,7 +737,6 @@ function buildSnippet(text: string, matchPos: number, maxChars: number): string 
         return flat;
     }
 
-    // Approximate position in flattened text by mapping relative offset safely.
     const prefixFlat = text.slice(0, Math.max(0, matchPos)).replace(/\s+/g, " ").trimStart();
     const flatPos = Math.min(prefixFlat.length, Math.max(0, flat.length - 1));
     const half = Math.floor(maxChars / 2);
@@ -869,7 +831,6 @@ function formatSearchHitLine(hit: TranscriptSearchHit): string {
     return `${meta.join(" | ")}\n  ${hit.snippet}`;
 }
 
-/** An optional numeric argument, truncated and clamped to `[min, max]`. */
 function clampedArg(
     value: unknown,
     name: string,
@@ -888,7 +849,6 @@ function clampedArg(
     return Math.max(min, Math.min(max, Math.trunc(value)));
 }
 
-/** An optional entry ID argument, at least `min`. */
 function entryIdArg(value: number | undefined, name: string, min: 0 | 1): number | undefined {
     if (value !== undefined && (!Number.isSafeInteger(value) || value < min)) {
         throw new Error(`${name} must be a ${min === 0 ? "non-negative" : "positive"} integer.`);
@@ -928,7 +888,6 @@ export class TranscriptRecall {
         );
     }
 
-    /** Discard volatile in-memory index state and fence any in-flight catch-up or flush commits. */
     onDisabled(): void {
         this.#epoch++;
         this.#controls.clear();
@@ -987,10 +946,6 @@ export class TranscriptRecall {
         }
     }
 
-    /**
-     * Keep the control metadata of each tracked session current from Durable's commit stream: O(1) per entry, with no
-     * reads. New sessions, and forks of tracked sessions, are tracked from their start. Does nothing while recall is off.
-     */
     observeCommit(publication: CommitPublication): void {
         if (!this.enabled()) {
             if (this.#controls.size > 0) {
@@ -1131,10 +1086,6 @@ export class TranscriptRecall {
         }
     }
 
-    /**
-     * Capture the authorized committed tail entry ID (`<= maxAt`) on Durable's read line.
-     * Guarantees every entry `<= snapshotTail` is flushed to SQLite and fork-clamped.
-     */
     async #captureSnapshotTail(
         conversation: Conversation,
         maxAt: EntryId | undefined,
@@ -1150,10 +1101,6 @@ export class TranscriptRecall {
         return page.items.length > 0 ? Number(page.items[0]!.id) : 0;
     }
 
-    /**
-     * Walk `pi.compaction` and `pi.reset` head markers via Durable's indexed `Storage.findLatestHeadMarker`.
-     * Runs in O(epochs) without loading or decoding ordinary user/assistant/toolResult/base64 entries.
-     */
     async #scanHeadMarkers(
         id: ConversationId,
         snapshotTail: number,
@@ -1205,7 +1152,6 @@ export class TranscriptRecall {
         return { latestResetId, epochs, complete: false };
     }
 
-    /** Fork-checked O(fork depth) direct lookup of a single entry via official `Storage.entry(convId, id)`. */
     async #lookupVisibleEntry(
         id: ConversationId,
         entryId: number,
@@ -1216,7 +1162,6 @@ export class TranscriptRecall {
         return stored?.entry;
     }
 
-    /** Resolve a `RecallEditRef` (`action === "replace"`) on demand without storing replacement text in metadata. */
     async #lookupReplacementEdit(
         id: ConversationId,
         ref: RecallEditRef,
@@ -1279,7 +1224,6 @@ export class TranscriptRecall {
             : pruneRecallIndexAt(base, Number(parent.at), Number(id));
     }
 
-    /** The replacing or omitting edit of `entry`, if any, and its messages after that edit. */
     async #effective(
         id: ConversationId,
         entry: EntryRecord,
@@ -1304,11 +1248,6 @@ export class TranscriptRecall {
         };
     }
 
-    /**
-     * Make the control metadata of `id` cover `(reset, snapshotTail]`. A tracked session returns at once. Otherwise
-     * one call indexes at most `RECALL_INDEX_STEP_ENTRIES` / `RECALL_INDEX_STEP_CHARS` and stores its progress, so
-     * the next call continues; commits during the scan are buffered and applied after it.
-     */
     async #ensureControlIndex(
         id: ConversationId,
         conversation: Conversation,
@@ -1448,7 +1387,6 @@ export class TranscriptRecall {
             : unavailable;
     }
 
-    /** Apply `(watermark, snapshotTail]` to `state` in one bounded step; returns the number of entries read. */
     async #scanIntoState(
         conversation: Conversation,
         state: RecallIndexState,
@@ -1856,8 +1794,7 @@ export class TranscriptRecall {
             };
         }
 
-        // Keep the caller's historical paging ceiling (`pageCeiling`), while ALWAYS building
-        // reset, edit, and provider controls against the current committed tail (`liveTail`).
+        // An older snapshot only bounds the page; the controls come from the live tail.
         const pageCeiling =
             requestedSnapshot === undefined ? liveTail : Math.min(requestedSnapshot, liveTail);
         const controlTail = liveTail;
@@ -1870,9 +1807,6 @@ export class TranscriptRecall {
             callContext,
         );
 
-        // If a cold unindexed legacy gap could not finish indexing in one bounded step, or if this
-        // epoch hit a permanent control-metadata ceiling, fail closed honestly instead of claiming
-        // "No matching entries found."
         if (!indexResult.complete) {
             return this.#incompleteSearchResult(id, signal, budget, {
                 query,
@@ -1977,7 +1911,7 @@ export class TranscriptRecall {
             } while (cursor !== undefined);
         }
 
-        // Re-check current controls (auth, provider, cross-provider setting, secrets) after awaiting I/O.
+        // Settings, permissions, and secrets can change while the scan awaits I/O.
         const currentProvider = (await this.#app.agentState(id))?.model?.provider;
 
         this.#app.secrets.sync();
@@ -2010,8 +1944,7 @@ export class TranscriptRecall {
 
         let sawProviderWithheld = false;
         let totalHits = 0;
-        // Collect eligible hits in strict descending entryId order so forward `beforeEntryId`
-        // pagination reaches every eligible hit exactly once with zero skips.
+        // Newest first, so `beforeEntryId` paging reaches every eligible hit exactly once.
         const selected: TranscriptSearchHit[] = [];
 
         for (const normalized of scannedCandidates) {
@@ -2308,7 +2241,6 @@ export class TranscriptRecall {
             return withheldResult();
         }
 
-        // Visible neighbors next to the target, at most `MAX_NEIGHBOR_SEEK_ENTRIES` away.
         const seek = async (
             count: number,
             order: "ascending" | "descending",
@@ -2369,7 +2301,6 @@ export class TranscriptRecall {
         const beforeBuffer = await seek(before, "descending");
         const afterBuffer = await seek(after, "ascending");
 
-        // Re-check current controls synchronously right before formatting/returning.
         const postProvider = (await this.#app.agentState(id))?.model?.provider;
 
         this.#app.secrets.sync();
@@ -2457,7 +2388,6 @@ export class TranscriptRecall {
             formattedAfter.reduce((sum, s) => sum + s.length, 0) +
             separatorChars(formattedBefore.length + 1 + formattedAfter.length);
 
-        // If headers + neighbors leave too little room for target, drop neighbors so target always fits cleanly.
         if (targetHeader.length + neighborsChars() + footerEstimate.length + 80 > maxInnerChars) {
             formattedBefore = [];
             formattedAfter = [];
@@ -2510,7 +2440,6 @@ export class TranscriptRecall {
         let inner = blocks.join("\n\n");
 
         if (defang(inner).length > maxInnerChars) {
-            // Re-slice target alone if needed so defanged length and nextOffset stay exact.
             includedBefore = [];
             includedAfter = [];
             const headerDefangedLen = defang(targetHeader).length;
@@ -2609,8 +2538,7 @@ export class TranscriptRecall {
             return { valid, latestResetId: 0, epochs: [] };
         }
 
-        // Keep any caller-supplied historical candidate ceiling (`options.at`), while ALWAYS
-        // building reset and edit controls against the current committed tail (`liveTail`).
+        // `options.at` only bounds the candidates; reset and edit controls come from the live tail.
         const liveTail = await this.#captureSnapshotTail(conversation, undefined, callContext);
 
         if (liveTail === 0) {
@@ -2634,8 +2562,7 @@ export class TranscriptRecall {
             { persistOnComplete: false },
         );
 
-        // Fail closed: never certify carried candidates from incomplete or cap-exceeded reset/edit
-        // metadata (no fallback to bare fork-only `visibleEntry`).
+        // Fail closed: incomplete or capped controls never certify a carried citation.
         if (!indexResult.complete) {
             return {
                 valid,
@@ -2704,7 +2631,6 @@ export class TranscriptRecall {
             });
         }
 
-        // Re-check feature enablement and session eligibility after awaiting I/O.
         if (!this.enabled() || !this.#isEligibleConversation(id)) {
             return { valid: new Map(), latestResetId: 0, epochs: [] };
         }

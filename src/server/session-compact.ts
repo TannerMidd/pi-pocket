@@ -872,10 +872,7 @@ function compressParts(
     };
 }
 
-/**
- * Serialize conversation messages for the session summarizer, preserving human instructions/corrections,
- * tool names/status, result/error tails, `[image]` markers, and intact trust fences within `max`.
- */
+/** Serialize messages for the summarizer within `max`, keeping human turns, tool status, and trust fences. */
 export function serializeSessionConversation(
     messages: readonly Message[],
     maxTotalChars?: number,
@@ -912,10 +909,7 @@ function cleanPriorSummary(
         : validateAndNormalizeSummary(stripped, priorValidSources).summary;
 }
 
-/**
- * Place each assistant's tool results directly after it in call order, matching Pi Durable's
- * `summarizedMessages()` / `orderToolResults()` semantics. A synthesized missing result has no entry ID.
- */
+/** Tool results after their assistant in call order, as Pi Durable orders them; a synthesized one has no entry ID. */
 function orderToolResults(items: readonly AttributedMessage[]): AttributedMessage[] {
     const ordered: AttributedMessage[] = [];
 
@@ -1491,7 +1485,6 @@ export class SessionCompaction {
                 ],
             });
         const uncited = () => withSummary(validateAndNormalizeSummary(rawText, new Map()).summary);
-        // Current controls take precedence even after awaiting the summarizer model call.
         const citationsActive = () =>
             transcriptRecall.compactionCitationsEnabled() &&
             this.#app.parentOf(task.conversationId) === undefined &&
@@ -1501,8 +1494,7 @@ export class SessionCompaction {
             return uncited();
         }
 
-        // Only sources actually sent to the summarizer (surviving carried refs + surviving submitted turns)
-        // AND still currently visible post-I/O (not omitted or reset while awaiting the model) are allowed.
+        // Only sources sent to the summarizer and still visible after the model call can be cited.
         const sentIds = new Set<number>([...active.submitted.keys(), ...active.carriedSent]);
         let postVerified: VerifiedCompactionSources = {
             valid: new Map(),
@@ -1546,8 +1538,7 @@ export class SessionCompaction {
                 });
             }
         } else {
-            // Fail closed on unverified carried refs when control metadata is incomplete,
-            // permitting only directly submitted entries that are newer than any observed reset.
+            // Incomplete controls: drop carried refs; keep submitted entries after the latest reset.
             for (const [id, submittedInfo] of active.submitted) {
                 if (id > postVerified.latestResetId) {
                     allowed.set(id, submittedInfo);
@@ -1609,7 +1600,6 @@ export class SessionCompaction {
         } catch {
             persistedAnchors = false;
             signal?.throwIfAborted();
-            // Metadata persistence failure must never break normal compaction.
         }
 
         return disabledDuringCommit ||
