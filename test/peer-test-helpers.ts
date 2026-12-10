@@ -50,7 +50,6 @@ import {
     parsePairingString,
     parsePeerReportPayload,
     parseUntrustedDescriptor,
-    PEER_REPORTS_CONFIG_FILE,
     PEER_REQUEST_HEADER,
     PEER_STORAGE_DIR,
     PeerMutationDelivery,
@@ -62,13 +61,7 @@ import {
     type PeerIdentity,
     type PeerPreset,
     PeerProtocolError,
-    type PeerReportAckDisposition,
-    type PeerReportDeliveryEvent,
     PeerReportSender,
-    type PeerReportSourceAdapter,
-    type PeerReportSourceEvent,
-    type PeerReportStatusPayload,
-    type PeerReportWirePayload,
     PeerService,
     type PeerServiceTimer,
     type PeerTransport,
@@ -78,6 +71,17 @@ import {
     type PresetCeilingOverrides,
     type StoredIncomingLink,
 } from "../src/server/peers/index.ts";
+import { PEER_REPORTS_CONFIG_FILE } from "../src/server/peers/limits.ts";
+import type {
+    PeerReportAckDisposition,
+    PeerReportStatusPayload,
+    PeerReportWirePayload,
+} from "../src/server/peers/reports-codec.ts";
+import type {
+    PeerReportDeliveryEvent,
+    PeerReportSourceAdapter,
+    PeerReportSourceEvent,
+} from "../src/server/peers/reports-sender.ts";
 
 // ---------------------------------------------------------------------------
 // Internal pure helpers (no import of ./helpers.ts at module load time)
