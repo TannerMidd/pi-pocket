@@ -24516,6 +24516,29 @@ button.live-why.open {
     overflow-wrap: anywhere;
 }
 
+.history-controls,
+.history-gap {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem 0.75rem;
+    margin: 0.65rem 0;
+}
+
+.history-gap {
+    padding: 0.55rem 0.75rem;
+    border: 1px dashed var(--line);
+    border-radius: var(--r-md);
+    background: var(--card-2);
+}
+
+.history-gap-label {
+    font-size: 12px;
+    color: var(--muted);
+    text-align: center;
+}
+
 /* Coarse-pointer touch targets */
 @media (pointer: coarse) {
     .evidence-chip {

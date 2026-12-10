@@ -836,6 +836,18 @@ export async function conversationRoutes(
     }
 
     if (third === "history" && method === "GET") {
+        const aroundRaw = url.searchParams.get("around");
+
+        if (aroundRaw !== null) {
+            const around = Number(aroundRaw);
+
+            if (!Number.isSafeInteger(around) || around < 1) {
+                throw new HttpError(400, "around must be a positive entry id");
+            }
+
+            return json(response, 200, await app.transcripts.historyAround(id, around));
+        }
+
         return json(
             response,
             200,

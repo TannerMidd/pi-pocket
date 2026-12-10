@@ -14,6 +14,7 @@ import {
     work,
 } from "./helpers.ts";
 import { clickNavigation } from "./navigation-click.ts";
+import { recallDemoModel, seedRecallDemo } from "./serve-recall-demo.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -986,5 +987,191 @@ test(
 
         await assertNoHorizontalOverflow("Mobile 390x844 legacy compaction summary");
         assertNoPageErrors("Legacy compaction summary");
+    },
+);
+
+test(
+    "Seeded recall demo & deep archived-window jump (>4,400 entries): user + toolResult chips, Load earlier, Back to current context",
+    real,
+    async () => {
+        const demo = recallDemoModel();
+        const demoApp = await openApp(demo.model, join(root, "recall-demo-ui-verify"));
+        const demoServer = createServer(
+            createHandler({ app: demoApp, listen: { host: loopback, port: 0 }, restart: () => {} }),
+        );
+
+        await new Promise<void>((resolve) => demoServer.listen(0, loopback, resolve));
+
+        try {
+            const addr = demoServer.address();
+
+            assert.ok(addr !== null && typeof addr === "object");
+            const demoBase = `http://${loopback}:${String(addr.port)}`;
+            const seeded = await seedRecallDemo(demoApp, demo.setDeepTarget, {
+                deepFillerCount: 4_400,
+            });
+
+            // Sign into the disposable demo instance.
+            await page.setViewport(MOBILE_VIEWPORT);
+            await page.navigate(
+                `${demoBase}/login?token=${encodeURIComponent(demoApp.config.ownerToken)}`,
+            );
+            await until(
+                async () =>
+                    (await inPage<boolean>(`
+                        return JSON.stringify(document.querySelector(".composer, .session-list, .rail") !== null);
+                    `)) === true,
+                "demo owner sign-in",
+                15_000,
+            );
+
+            // 1. Open the 4,400+ entry deep session at Mobile 390x844.
+            page.clearLogs();
+            await page.navigate(`${demoBase}/s/${String(seeded.deepSession)}`);
+            await until(
+                async () =>
+                    (await inPage<boolean>(`
+                        const button = [...document.querySelectorAll(".divider button.link")]
+                            .find((el) => /Context compacted/.test(el.textContent ?? ""));
+
+                        return JSON.stringify(Boolean(button));
+                    `)) === true,
+                "deep demo compaction divider",
+                20_000,
+            );
+
+            await expandCompactionDivider();
+            await clickCompactionChip(seeded.deepOriginEntryId);
+            await waitForEntryInView(
+                seeded.deepOriginEntryId,
+                `deep jump to #entry-${String(seeded.deepOriginEntryId)} (>4,400 entries back)`,
+            );
+
+            const deepUiState = await inPage<{
+                entryText: string;
+                gapLabel: string;
+                hasBackButton: boolean;
+                hasLoadEarlier: boolean;
+                renderedHistoryRows: number;
+            }>(`
+                const target = document.getElementById(${JSON.stringify(`entry-${String(seeded.deepOriginEntryId)}`)});
+                const gap = document.querySelector(".history-gap");
+                const backBtn = [...document.querySelectorAll(".history-gap button")]
+                    .find((el) => /Back to current context/i.test(el.textContent ?? ""));
+                const loadBtn = [...document.querySelectorAll(".history-controls button")]
+                    .find((el) => /Load earlier messages/i.test(el.textContent ?? ""));
+
+                return JSON.stringify({
+                    entryText: target?.textContent ?? "",
+                    gapLabel: gap?.querySelector(".history-gap-label")?.textContent ?? "",
+                    hasBackButton: Boolean(backBtn),
+                    hasLoadEarlier: Boolean(loadBtn),
+                    renderedHistoryRows: document.querySelectorAll(".history .row, .history .user-row, .history .activity").length,
+                });
+            `);
+
+            assert.match(deepUiState.entryText, /DEEP_ORIGIN_INVARIANT/);
+            assert.match(
+                deepUiState.gapLabel,
+                new RegExp(`Archived context around e#${String(seeded.deepOriginEntryId)}`),
+            );
+            assert.equal(deepUiState.hasBackButton, true);
+            assert.equal(deepUiState.hasLoadEarlier, true);
+            assert.ok(
+                deepUiState.renderedHistoryRows <= 60,
+                `expected bounded archived window DOM, got ${String(deepUiState.renderedHistoryRows)} rows`,
+            );
+            await assertNoHorizontalOverflow("Mobile 390x844 deep archived citation jump");
+
+            // Click "Back to current context" and verify detached window clears cleanly.
+            await page.evaluate(`
+                const backBtn = [...document.querySelectorAll(".history-gap button")]
+                    .find((el) => /Back to current context/i.test(el.textContent ?? ""));
+
+                backBtn?.click();
+            `);
+            await until(
+                async () =>
+                    (await inPage<boolean>(`
+                        return JSON.stringify(document.querySelector(".history-gap") === null);
+                    `)) === true,
+                "detached archived window cleared",
+                10_000,
+            );
+
+            // Jump to the deep toolResult citation (>4,400 entries back) and verify owning tool step opens.
+            const deepEntries = await demoApp.transcripts.allEntries(seeded.deepSession, true);
+            const deepToolEntry = deepEntries.find(
+                (entry) => entry.id === seeded.deepToolResultEntryId,
+            );
+
+            assert.ok(
+                deepToolEntry !== undefined && deepToolEntry.kind === "toolResult",
+                "deep toolResult entry exists",
+            );
+
+            await clickCompactionChip(seeded.deepToolResultEntryId);
+            await waitForOpenToolStepInView(
+                deepToolEntry.callId,
+                `deep jump to toolResult e#${String(seeded.deepToolResultEntryId)}`,
+            );
+            assertNoPageErrors("Mobile 390x844 deep archived jump");
+
+            // 2. Open the standard seeded demo session at Desktop 1280x800 and verify clipped badge + inline link click.
+            await page.setViewport(DESKTOP_VIEWPORT);
+            page.clearLogs();
+            await page.navigate(`${demoBase}/s/${String(seeded.standardSession)}`);
+            await until(
+                async () =>
+                    (await inPage<boolean>(`
+                        const button = [...document.querySelectorAll(".divider button.link")]
+                            .find((el) => /Context compacted/.test(el.textContent ?? ""));
+
+                        return JSON.stringify(Boolean(button));
+                    `)) === true,
+                "standard demo compaction divider",
+                20_000,
+            );
+
+            await expandCompactionDivider();
+            const stdState = await inPage<{
+                hasClippedBadge: boolean;
+                inlineHref: string | null;
+            }>(`
+                const badge = document.querySelector(".divider-body .evidence-badge");
+                const inlineLink = document.querySelector('.divider-body a[href^="#pocket-entry-"]');
+
+                return JSON.stringify({
+                    hasClippedBadge: Boolean(badge && /clipped/i.test(badge.textContent ?? "")),
+                    inlineHref: inlineLink?.getAttribute("href") ?? null,
+                });
+            `);
+
+            assert.equal(
+                stdState.hasClippedBadge,
+                true,
+                "standard demo shows (clipped) citation badge",
+            );
+            assert.ok(stdState.inlineHref !== null, "standard demo renders inline citation link");
+
+            const inlineEntryId = Number(stdState.inlineHref.replace("#pocket-entry-", ""));
+
+            await page.evaluate(`
+                const link = document.querySelector('.divider-body a[href^="#pocket-entry-"]');
+
+                link?.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+                link?.click();
+            `);
+            await waitForEntryInView(
+                inlineEntryId,
+                `inline citation link jump to #entry-${String(inlineEntryId)}`,
+            );
+            await assertNoHorizontalOverflow("Desktop 1280x800 standard demo");
+            assertNoPageErrors("Desktop 1280x800 standard demo");
+        } finally {
+            demoServer.closeAllConnections();
+            demoServer.close();
+            await demoApp.close();
+        }
     },
 );
