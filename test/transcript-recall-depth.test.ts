@@ -12,19 +12,25 @@ import {
     until,
     work,
 } from "./helpers.ts";
+import {
+    allRawEntries,
+    compactAndWait,
+    compactionUserPrompt,
+    entryText,
+    isCompactionPrompt,
+} from "./recall-helpers.ts";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
-import type { TranscriptContext } from "@earendil-works/pi-ai";
 import {
     fauxAssistantMessage,
     fauxProvider,
     fauxText,
     fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import type { ConversationId, Cursor, EntryId, EntryRecord } from "@earendil-works/pi-durable";
+import type { ConversationId, EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { PocketApp } from "../src/server/app.ts";
 import { CompactionAnchorsDoc, RecallIndexDoc, SubagentsDoc } from "../src/server/docs.ts";
 import { FROM_PI_ENTRY } from "../src/server/entry-format.ts";
@@ -156,82 +162,6 @@ async function appendSyntheticFiller(
     }
 
     return lastId;
-}
-
-function isCompactionPrompt(req: TranscriptContext): boolean {
-    return req.messages.some(
-        (message) =>
-            message.role === "system" &&
-            typeof message.content === "string" &&
-            message.content.includes("context summarization assistant"),
-    );
-}
-
-function compactionUserPrompt(req: TranscriptContext): string {
-    const user = req.messages.find((message) => message.role === "user");
-
-    if (user === undefined) {
-        return "";
-    }
-
-    if (typeof user.content === "string") {
-        return user.content;
-    }
-
-    return user.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
-}
-
-function entryText(entry: EntryRecord): string {
-    if (entry.model === undefined) {
-        return "";
-    }
-
-    const parts: string[] = [];
-
-    for (const message of entry.model) {
-        if (typeof message.content === "string") {
-            parts.push(message.content);
-            continue;
-        }
-
-        for (const block of message.content) {
-            if (block.type === "text") {
-                parts.push(block.text);
-            }
-        }
-    }
-
-    return parts.join("\n");
-}
-
-async function allRawEntries(app: App, id: ConversationId): Promise<EntryRecord[]> {
-    const conversation = await app.conversation(id);
-    const items: EntryRecord[] = [];
-    let cursor: Cursor | undefined;
-
-    do {
-        const page = await conversation.entries({}, 256, cursor, context);
-
-        items.push(...page.items);
-        cursor = page.next;
-    } while (cursor !== undefined);
-
-    return items.reverse();
-}
-
-async function compactAndWait(app: App, id: ConversationId): Promise<EntryRecord> {
-    const before = (await allRawEntries(app, id)).filter((entry) => entry.kind === "pi.compaction");
-
-    await app.commands.compact(id, owner(app), undefined);
-    await until(
-        async () =>
-            (await allRawEntries(app, id)).filter((entry) => entry.kind === "pi.compaction")
-                .length > before.length,
-        `compaction #${String(before.length + 1)}`,
-        15_000,
-    );
-
-    return (await allRawEntries(app, id)).filter((entry) => entry.kind === "pi.compaction").at(-1)!;
 }
 
 test("transcript_read reopens target + neighbors >5,500 entries back in O(1) work (with base64 blobs) and survives restart", async () => {
