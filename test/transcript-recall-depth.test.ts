@@ -637,8 +637,6 @@ test("cold unindexed legacy gap returns explicit bounded continuation (never fal
         doc.latestResetId = 0;
         doc.edits = [];
         doc.providers = [];
-        delete doc.switchCalls;
-        delete doc.tailClampedAt;
         delete doc.overflowed;
     }, context);
 
@@ -1470,16 +1468,11 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
 
     assert.equal(lateForkRejected, true, "late fork must honor omit made before its fork point");
 
-    // Forking while ON from a parent whose RecallIndexDoc has stale optional fields (`overflowed`,
-    // `switchCalls`, `tailClampedAt`) must cleanly delete them instead of leaving the fork wedged.
+    // Forking while ON from a parent whose RecallIndexDoc overflowed must not leave the fork wedged.
     await app.harness.commit(async (tx) => {
         const doc = await tx.doc(RecallIndexDoc, forkEarlyId);
 
         doc.overflowed = true;
-        doc.tailClampedAt = preToggleAssistant + 50;
-        doc.switchCalls = [
-            { entryId: preToggleAssistant + 50, callId: "stale-call", provider: "other" },
-        ];
     }, context);
     const { id: forkFromOverflowId } = await app.commands.fork(forkEarlyId, owner(app), {
         entryId: preToggleAssistant,
@@ -1491,8 +1484,6 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
     );
 
     assert.equal(prunedOverflowDoc?.overflowed, undefined);
-    assert.equal(prunedOverflowDoc?.tailClampedAt, undefined);
-    assert.equal(prunedOverflowDoc?.switchCalls, undefined);
     await say(app, forkFromOverflowId, "OVERFLOW_FORK_OWN_TURN");
     const overflowForkRead = await app.transcriptRecall.read(
         forkFromOverflowId,

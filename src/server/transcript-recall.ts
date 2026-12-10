@@ -35,7 +35,6 @@ import type {
 import type { PocketApp } from "./app.ts";
 import { detectClippedSource, isCitableEntry } from "./compaction-evidence.ts";
 import {
-    type RecallCallProviderRef,
     type RecallEditRef,
     RecallIndexDoc,
     type RecallIndexState,
@@ -258,10 +257,8 @@ const MIN_RESPONSE_BUDGET = EVIDENCE_OVERHEAD + 64;
 const MAX_HEAD_MARKER_STEPS = 512;
 const MAX_INDEXED_EDITS = 2_048;
 const MAX_INDEXED_PROVIDERS = 1_024;
-const MAX_INDEXED_SWITCH_CALLS = 512;
 const MAX_INDEX_CACHE_CONVERSATIONS = 256;
 const MAX_NEIGHBOR_SEEK_ENTRIES = 256;
-const MAX_TOOL_CALL_BACKTRACK = 128;
 const PERSIST_WATERMARK_DELTA = 64;
 const MAX_TOOL_ARG_VALUE_CHARS = 200;
 const MAX_TOOL_CALL_CHARS = 600;
@@ -318,39 +315,19 @@ function cloneIndexState(state: RecallIndexState): RecallIndexState {
         latestResetId: state.latestResetId,
         edits: state.edits.map((edit) => ({ ...edit })),
         providers: state.providers.map((span) => ({ ...span })),
-        ...(state.switchCalls !== undefined && state.switchCalls.length > 0
-            ? { switchCalls: state.switchCalls.map((call) => ({ ...call })) }
-            : {}),
-        ...(state.tailClampedAt === undefined ? {} : { tailClampedAt: state.tailClampedAt }),
         ...(state.overflowed === true ? { overflowed: true } : {}),
     };
 }
 
-/** Overwrite `doc` with every field of `state`, explicitly clearing omitted optional fields. */
+/** Overwrite `doc` with `state`, deleting fields that `state` does not have. */
 export function writeRecallIndexState(doc: RecallIndexState, state: RecallIndexState): void {
-    doc.conversationId = state.conversationId;
-    doc.watermark = state.watermark;
-    doc.latestResetId = state.latestResetId;
-    doc.edits = state.edits;
-    doc.providers = state.providers;
-
-    if (state.switchCalls !== undefined && state.switchCalls.length > 0) {
-        doc.switchCalls = state.switchCalls;
-    } else {
-        delete doc.switchCalls;
+    for (const key of Object.keys(doc)) {
+        if (!Object.hasOwn(state, key)) {
+            delete (doc as Partial<RecallIndexState>)[key as keyof RecallIndexState];
+        }
     }
 
-    if (state.tailClampedAt !== undefined) {
-        doc.tailClampedAt = state.tailClampedAt;
-    } else {
-        delete doc.tailClampedAt;
-    }
-
-    if (state.overflowed === true) {
-        doc.overflowed = true;
-    } else {
-        delete doc.overflowed;
-    }
+    Object.assign(doc, state);
 }
 
 /**
@@ -373,35 +350,9 @@ export function pruneRecallIndexAt(
     }
 
     const edits = state.edits.filter((edit) => edit.editEntryId <= at).map((edit) => ({ ...edit }));
-    const providers: RecallProviderSpan[] = [];
-    let tailClampedAt: number | undefined =
-        state.tailClampedAt !== undefined && state.tailClampedAt <= at
-            ? state.tailClampedAt
-            : undefined;
-
-    for (const span of state.providers) {
-        if (span.startId > at) {
-            break;
-        }
-
-        if (span.endId > at) {
-            providers.push({
-                startId: span.startId,
-                endId: at,
-                provider: span.provider,
-            });
-
-            if (span.provider !== "") {
-                tailClampedAt = at;
-            }
-        } else {
-            providers.push({ ...span });
-        }
-    }
-
-    const switchCalls = state.switchCalls
-        ?.filter((call) => call.entryId <= at)
-        .map((call) => ({ ...call }));
+    const providers = state.providers
+        .filter((span) => span.startId <= at)
+        .map((span) => ({ ...span, endId: Math.min(span.endId, at) }));
 
     return {
         conversationId,
@@ -409,8 +360,6 @@ export function pruneRecallIndexAt(
         latestResetId: state.latestResetId,
         edits,
         providers,
-        ...(switchCalls !== undefined && switchCalls.length > 0 ? { switchCalls } : {}),
-        ...(tailClampedAt === undefined ? {} : { tailClampedAt }),
     };
 }
 
@@ -492,40 +441,6 @@ function assistantProviderOf(messages: readonly Message[]): string | undefined {
 }
 
 /** Extract all `toolCall.id` values from assistant messages (including aborted/error turns) for provider attribution. */
-function assistantToolCallIds(messages: readonly Message[]): string[] {
-    const ids: string[] = [];
-
-    for (const message of messages) {
-        if (message.role !== "assistant" || !Array.isArray(message.content)) {
-            continue;
-        }
-
-        for (const block of message.content as { type?: string; id?: unknown }[]) {
-            if (block.type === "toolCall" && typeof block.id === "string" && block.id !== "") {
-                ids.push(block.id);
-            }
-        }
-    }
-
-    return ids;
-}
-
-/** Extract the `toolCallId` from a `toolResult` message, if any. */
-function toolResultCallIdOf(messages: readonly Message[]): string | undefined {
-    for (const message of messages) {
-        if (
-            message.role === "toolResult" &&
-            typeof message.toolCallId === "string" &&
-            message.toolCallId !== ""
-        ) {
-            return message.toolCallId;
-        }
-    }
-
-    return undefined;
-}
-
-/** Fold one committed entry into `state` in ascending ID order. Never stores user text or base64 blobs. */
 function applyEntryToIndex(state: RecallIndexState, entry: EntryRecord): void {
     const entryId = Number(entry.id);
 
@@ -537,8 +452,6 @@ function applyEntryToIndex(state: RecallIndexState, entry: EntryRecord): void {
         state.latestResetId = entryId;
         state.edits = [];
         state.providers = [];
-        delete state.switchCalls;
-        delete state.tailClampedAt;
         delete state.overflowed;
         state.watermark = entryId;
 
@@ -565,6 +478,10 @@ function applyEntryToIndex(state: RecallIndexState, entry: EntryRecord): void {
                 editEntryId: entryId,
                 editIndex,
                 action: edit.action,
+                ...(edit.action === "replace" &&
+                edit.messages.some((message) => message.role === "assistant")
+                    ? { assistant: true as const }
+                    : {}),
             });
         }
     }
@@ -587,22 +504,6 @@ function applyEntryToIndex(state: RecallIndexState, entry: EntryRecord): void {
                 state.overflowed = true;
             } else {
                 state.providers.push({ startId: entryId, endId: entryId, provider });
-            }
-
-            const callIds = assistantToolCallIds(entry.model);
-
-            if (callIds.length > 0) {
-                const calls: RecallCallProviderRef[] = state.switchCalls ?? [];
-
-                for (const callId of callIds) {
-                    calls.push({ entryId, callId, provider });
-                }
-
-                if (calls.length > MAX_INDEXED_SWITCH_CALLS) {
-                    calls.splice(0, calls.length - MAX_INDEXED_SWITCH_CALLS);
-                }
-
-                state.switchCalls = calls;
             }
         }
     }
@@ -632,53 +533,44 @@ function effectiveEditMapAt(
     return out;
 }
 
-/** Distinct non-empty providers present in `spans` at or below `snapshotTail`. */
-function distinctProvidersAt(
-    spans: readonly RecallProviderSpan[],
-    snapshotTail: number,
-): Set<string> {
-    const set = new Set<string>();
-
-    for (const span of spans) {
-        if (span.startId > snapshotTail) {
-            break;
-        }
-
-        if (span.provider !== "") {
-            set.add(span.provider);
-        }
-    }
-
-    return set;
-}
+const EDITED_PROVIDER = "unknown (edited history)";
 
 /**
- * Resolve `prevAssistant` and `nextAssistant` for `entryId` from run-length provider spans at `<= snapshotTail`.
- * Respects `pi.compaction` barriers (`provider === ""`) unless that compaction entry was omitted by `editMap`.
+ * The provider an entry was recorded under: its own assistant provider, else that of the nearest assistant run.
+ * A tool result takes the run before it, because a conversation runs one turn at a time and results follow their
+ * call. A user turn takes the run that answered it. An edit that replaces an entry in the neighboring runs with an
+ * assistant message can change their provider, so such an entry gets `EDITED_PROVIDER` and stays withheld while
+ * cross-provider recall is off.
+ * Compaction barriers (`provider === ""`) end the search for the next run, unless an edit omitted them.
  */
-function lookupAdjacentProviders(
+function resolveEntryProvider(
+    entry: EntryRecord,
+    effectiveMessages: readonly Message[],
     spans: readonly RecallProviderSpan[],
     editMap: ReadonlyMap<number, RecallEditRef>,
-    entryId: number,
     snapshotTail: number,
-): { prevAssistant: string | undefined; nextAssistant: string | undefined } {
-    let prevAssistant: string | undefined;
-    let nextAssistant: string | undefined;
+    currentProvider: string | undefined,
+): string | undefined {
+    const own =
+        entry.kind === "pi.system" || entry.kind === "pi.compaction"
+            ? undefined
+            : assistantProviderOf(effectiveMessages);
+
+    if (own !== undefined) {
+        return own;
+    }
+
+    const entryId = Number(entry.id);
+    let prev: RecallProviderSpan | undefined;
+    let next: RecallProviderSpan | undefined;
 
     for (const span of spans) {
         if (span.startId > snapshotTail) {
             break;
         }
 
-        const effectiveEnd = Math.min(span.endId, snapshotTail);
-
         if (span.provider === "") {
-            if (editMap.get(span.startId)?.action === "omit") {
-                continue;
-            }
-
-            if (span.startId > entryId) {
-                nextAssistant = undefined;
+            if (span.startId > entryId && editMap.get(span.startId)?.action !== "omit") {
                 break;
             }
 
@@ -686,16 +578,33 @@ function lookupAdjacentProviders(
         }
 
         if (span.startId < entryId) {
-            prevAssistant = span.provider;
+            prev = span;
         }
 
-        if (effectiveEnd > entryId) {
-            nextAssistant = span.provider;
+        if (Math.min(span.endId, snapshotTail) > entryId) {
+            next = span;
             break;
         }
     }
 
-    return { prevAssistant, nextAssistant };
+    const low = prev?.startId ?? 0;
+    const high = next === undefined ? entryId : Math.min(next.endId, snapshotTail);
+
+    for (const ref of editMap.values()) {
+        if (
+            ref.action === "replace" &&
+            ref.assistant === true &&
+            ref.target !== entryId &&
+            ref.target >= low &&
+            ref.target <= high
+        ) {
+            return EDITED_PROVIDER;
+        }
+    }
+
+    return effectiveMessages.some((message) => message.role === "toolResult")
+        ? (prev?.provider ?? next?.provider ?? currentProvider)
+        : (next?.provider ?? prev?.provider ?? currentProvider);
 }
 
 /** Estimate raw character weight of an entry (including image base64 lengths without copying or matching them). */
@@ -1624,24 +1533,6 @@ export class TranscriptRecall {
         // Fast path: index already covers `snapshotTail`!
         if (cached.state.watermark >= snapshotTail) {
             if (
-                cached.state.tailClampedAt !== undefined &&
-                distinctProvidersAt(cached.state.providers, snapshotTail).size > 1
-            ) {
-                await this.#refineClampedProviderTail(conversation, cached.state, callContext);
-
-                if (!this.enabled() || this.#epoch !== epoch || !this.#isEligibleConversation(id)) {
-                    return {
-                        complete: false,
-                        state: emptyIndexState(Number(id)),
-                        effectiveResetId: headInfo.latestResetId,
-                        indexedThrough: 0,
-                    };
-                }
-
-                cached.dirty = true;
-            }
-
-            if (
                 options?.persistOnComplete !== false &&
                 cached.dirty &&
                 cached.state.watermark - cached.persistedWatermark >= PERSIST_WATERMARK_DELTA
@@ -1875,395 +1766,6 @@ export class TranscriptRecall {
             effectiveResetId: Math.max(headResetId, state.latestResetId),
             indexedThrough: state.watermark,
         };
-    }
-
-    /** Refine a fork-clamped provider span's `endId` to the exact last assistant entry `<= tailClampedAt`. */
-    async #refineClampedProviderTail(
-        conversation: Conversation,
-        state: RecallIndexState,
-        callContext: typeof background,
-    ): Promise<void> {
-        const clampedAt = state.tailClampedAt;
-
-        if (clampedAt === undefined) {
-            return;
-        }
-
-        const idx = state.providers.findIndex(
-            (span) => span.provider !== "" && span.endId === clampedAt,
-        );
-
-        if (idx === -1) {
-            delete state.tailClampedAt;
-
-            return;
-        }
-
-        const span = state.providers[idx]!;
-        let cursor: Cursor | undefined;
-        let checked = 0;
-        let foundEnd: number | undefined;
-
-        do {
-            callContext.abortSignal?.throwIfAborted();
-            this.#stats.entryPageScans++;
-
-            const page = await conversation.entries(
-                {
-                    minEntryId: span.startId as unknown as EntryId,
-                    maxEntryId: clampedAt as unknown as EntryId,
-                    order: "descending",
-                },
-                16,
-                cursor,
-                callContext,
-            );
-
-            for (const entry of page.items) {
-                checked++;
-
-                if (
-                    entry.kind !== "pi.system" &&
-                    entry.kind !== "pi.compaction" &&
-                    entry.model !== undefined &&
-                    assistantProviderOf(entry.model) === span.provider
-                ) {
-                    foundEnd = Number(entry.id);
-                    break;
-                }
-
-                if (checked >= MAX_TOOL_CALL_BACKTRACK) {
-                    break;
-                }
-            }
-
-            cursor =
-                foundEnd !== undefined || checked >= MAX_TOOL_CALL_BACKTRACK
-                    ? undefined
-                    : page.next;
-        } while (cursor !== undefined);
-
-        if (foundEnd !== undefined) {
-            span.endId = foundEnd;
-            delete state.tailClampedAt;
-        }
-    }
-
-    /**
-     * Resolve exact conservative provider attribution for one entry at `<= snapshotTail`.
-     * - Assistant entries carry their own effective provider.
-     * - Tool results inherit their calling assistant's provider (checking `switchCalls`, else bounded
-     *   backward seek in multi-provider histories, else failing conservatively if another provider existed).
-     * - User/shell turns inherit `nextAssistant` in their compaction epoch, else `prevAssistant`, else `currentProvider`.
-     */
-    async #resolveEntryProvider(
-        id: ConversationId,
-        conversation: Conversation,
-        entry: EntryRecord,
-        effectiveMessages: readonly Message[],
-        state: RecallIndexState,
-        editMap: ReadonlyMap<number, RecallEditRef>,
-        editEntryCache: Map<number, EntryRecord | null>,
-        effectiveResetId: number,
-        snapshotTail: number,
-        currentProvider: string | undefined,
-        callContext: typeof background,
-    ): Promise<string | undefined> {
-        const ownAssistantProvider =
-            entry.kind === "pi.system" || entry.kind === "pi.compaction"
-                ? undefined
-                : assistantProviderOf(effectiveMessages);
-
-        if (ownAssistantProvider !== undefined) {
-            return ownAssistantProvider;
-        }
-
-        const entryId = Number(entry.id);
-        const distinct = distinctProvidersAt(state.providers, snapshotTail);
-
-        // Fast O(1) path when at most one provider ever answered in `(effectiveResetId, snapshotTail]`,
-        // unless a `replace` edit introduced another provider.
-        const hasReplaceEdit = [...editMap.values()].some((ref) => ref.action === "replace");
-        const { prevAssistant, nextAssistant } = lookupAdjacentProviders(
-            state.providers,
-            editMap,
-            entryId,
-            snapshotTail,
-        );
-
-        const resultCallId =
-            entry.kind === "pi.system" || entry.kind === "pi.compaction"
-                ? undefined
-                : toolResultCallIdOf(effectiveMessages);
-
-        if (resultCallId !== undefined) {
-            if (distinct.size <= 1 && !hasReplaceEdit) {
-                return prevAssistant ?? nextAssistant ?? currentProvider;
-            }
-
-            // Check indexed call providers first (newest matching call <= entryId, skipping omitted assistants).
-            if (state.switchCalls !== undefined) {
-                for (let i = state.switchCalls.length - 1; i >= 0; i--) {
-                    const call = state.switchCalls[i]!;
-
-                    if (
-                        call.callId === resultCallId &&
-                        call.entryId < entryId &&
-                        call.entryId > effectiveResetId &&
-                        editMap.get(call.entryId)?.action !== "omit"
-                    ) {
-                        const editRef = editMap.get(call.entryId);
-
-                        if (editRef?.action === "replace") {
-                            const rep = await this.#lookupReplacementEdit(
-                                id,
-                                editRef,
-                                editEntryCache,
-                                callContext,
-                            );
-
-                            if (rep?.action === "replace") {
-                                const repProv = assistantProviderOf(rep.messages);
-
-                                if (repProv !== undefined) {
-                                    return repProv;
-                                }
-                            }
-                        } else {
-                            return call.provider;
-                        }
-                    }
-                }
-            }
-
-            // Bounded backward seek to locate the calling assistant in multi-provider histories.
-            let cursor: Cursor | undefined;
-            let backtracked = 0;
-
-            do {
-                callContext.abortSignal?.throwIfAborted();
-                this.#stats.entryPageScans++;
-
-                const page = await conversation.entries(
-                    {
-                        minEntryId: (effectiveResetId + 1) as unknown as EntryId,
-                        maxEntryId: (entryId - 1) as unknown as EntryId,
-                        order: "descending",
-                    },
-                    32,
-                    cursor,
-                    callContext,
-                );
-
-                for (const candidate of page.items) {
-                    backtracked++;
-                    const cid = Number(candidate.id);
-                    const cEditRef = editMap.get(cid);
-
-                    if (cEditRef?.action === "omit") {
-                        continue;
-                    }
-
-                    const cEdit =
-                        cEditRef?.action === "replace"
-                            ? await this.#lookupReplacementEdit(
-                                  id,
-                                  cEditRef,
-                                  editEntryCache,
-                                  callContext,
-                              )
-                            : undefined;
-                    const msgs =
-                        cEdit?.action === "replace" ? cEdit.messages : (candidate.model ?? []);
-                    const prov =
-                        candidate.kind === "pi.system" || candidate.kind === "pi.compaction"
-                            ? undefined
-                            : assistantProviderOf(msgs);
-
-                    if (prov !== undefined && assistantToolCallIds(msgs).includes(resultCallId)) {
-                        return prov;
-                    }
-
-                    if (backtracked >= MAX_TOOL_CALL_BACKTRACK) {
-                        break;
-                    }
-                }
-
-                cursor = backtracked >= MAX_TOOL_CALL_BACKTRACK ? undefined : page.next;
-            } while (cursor !== undefined);
-
-            // Conservative fallback: if another provider existed before this toolResult and the calling
-            // assistant was beyond backtrack distance, report the foreign provider rather than leaking.
-            if (currentProvider !== undefined) {
-                for (const p of distinct) {
-                    if (p !== currentProvider) {
-                        return prevAssistant ?? p;
-                    }
-                }
-            }
-
-            return prevAssistant ?? nextAssistant ?? currentProvider;
-        }
-
-        // User/shell turn: check if an edit omitted or replaced an adjacent assistant boundary.
-        if (hasReplaceEdit || this.#hasAssistantOmitNear(state.providers, editMap, entryId)) {
-            const local = await this.#resolveLocalBoundaryProviders(
-                id,
-                conversation,
-                entryId,
-                effectiveResetId,
-                snapshotTail,
-                editMap,
-                editEntryCache,
-                callContext,
-            );
-
-            if (local.nextFound || local.prevFound) {
-                return (
-                    (local.nextFound ? local.nextProvider : nextAssistant) ??
-                    (local.prevFound ? local.prevProvider : prevAssistant) ??
-                    currentProvider
-                );
-            }
-        }
-
-        return nextAssistant ?? prevAssistant ?? currentProvider;
-    }
-
-    #hasAssistantOmitNear(
-        spans: readonly RecallProviderSpan[],
-        editMap: ReadonlyMap<number, RecallEditRef>,
-        entryId: number,
-    ): boolean {
-        for (const span of spans) {
-            if (span.provider === "") {
-                continue;
-            }
-
-            if (
-                (editMap.get(span.startId)?.action === "omit" ||
-                    editMap.get(span.endId)?.action === "omit") &&
-                Math.abs(span.startId - entryId) <= MAX_TOOL_CALL_BACKTRACK
-            ) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    async #resolveLocalBoundaryProviders(
-        id: ConversationId,
-        conversation: Conversation,
-        entryId: number,
-        effectiveResetId: number,
-        snapshotTail: number,
-        editMap: ReadonlyMap<number, RecallEditRef>,
-        editEntryCache: Map<number, EntryRecord | null>,
-        callContext: typeof background,
-    ): Promise<{
-        prevFound: boolean;
-        prevProvider: string | undefined;
-        nextFound: boolean;
-        nextProvider: string | undefined;
-    }> {
-        let nextFound = false;
-        let nextProvider: string | undefined;
-        let prevFound = false;
-        let prevProvider: string | undefined;
-
-        if (entryId < snapshotTail) {
-            this.#stats.entryPageScans++;
-            const fwd = await conversation.entries(
-                {
-                    minEntryId: (entryId + 1) as unknown as EntryId,
-                    maxEntryId: snapshotTail as unknown as EntryId,
-                    order: "ascending",
-                },
-                32,
-                undefined,
-                callContext,
-            );
-
-            for (const candidate of fwd.items) {
-                const cid = Number(candidate.id);
-                const cEditRef = editMap.get(cid);
-
-                if (cEditRef?.action === "omit") {
-                    continue;
-                }
-
-                if (candidate.kind === "pi.compaction") {
-                    nextFound = true;
-                    nextProvider = undefined;
-                    break;
-                }
-
-                const cEdit =
-                    cEditRef?.action === "replace"
-                        ? await this.#lookupReplacementEdit(
-                              id,
-                              cEditRef,
-                              editEntryCache,
-                              callContext,
-                          )
-                        : undefined;
-                const msgs = cEdit?.action === "replace" ? cEdit.messages : (candidate.model ?? []);
-                const prov = candidate.kind === "pi.system" ? undefined : assistantProviderOf(msgs);
-
-                if (prov !== undefined) {
-                    nextFound = true;
-                    nextProvider = prov;
-                    break;
-                }
-            }
-        }
-
-        if (entryId > effectiveResetId + 1) {
-            this.#stats.entryPageScans++;
-            const back = await conversation.entries(
-                {
-                    minEntryId: (effectiveResetId + 1) as unknown as EntryId,
-                    maxEntryId: (entryId - 1) as unknown as EntryId,
-                    order: "descending",
-                },
-                32,
-                undefined,
-                callContext,
-            );
-
-            for (const candidate of back.items) {
-                const cid = Number(candidate.id);
-                const cEditRef = editMap.get(cid);
-
-                if (cEditRef?.action === "omit") {
-                    continue;
-                }
-
-                const cEdit =
-                    cEditRef?.action === "replace"
-                        ? await this.#lookupReplacementEdit(
-                              id,
-                              cEditRef,
-                              editEntryCache,
-                              callContext,
-                          )
-                        : undefined;
-                const msgs = cEdit?.action === "replace" ? cEdit.messages : (candidate.model ?? []);
-                const prov =
-                    candidate.kind === "pi.system" || candidate.kind === "pi.compaction"
-                        ? undefined
-                        : assistantProviderOf(msgs);
-
-                if (prov !== undefined) {
-                    prevFound = true;
-                    prevProvider = prov;
-                    break;
-                }
-            }
-        }
-
-        return { prevFound, prevProvider, nextFound, nextProvider };
     }
 
     #assertAuthorized(id: ConversationId, signal?: AbortSignal): void {
@@ -2845,18 +2347,13 @@ export class TranscriptRecall {
                         continue;
                     }
 
-                    const entryProvider = await this.#resolveEntryProvider(
-                        id,
-                        conversation,
+                    const entryProvider = resolveEntryProvider(
                         entry,
                         effectiveMessages,
-                        indexResult.state,
+                        indexResult.state.providers,
                         editMap,
-                        editEntryCache,
-                        indexResult.effectiveResetId,
                         controlTail,
                         initialProvider,
-                        callContext,
                     );
 
                     scannedCandidates.push({
@@ -3212,18 +2709,13 @@ export class TranscriptRecall {
         this.#assertAuthorized(id, signal);
         const crossProvider = this.crossProviderEnabled();
 
-        const targetProvider = await this.#resolveEntryProvider(
-            id,
-            conversation,
+        const targetProvider = resolveEntryProvider(
             targetEntry,
             targetEffectiveMessages,
-            indexResult.state,
+            indexResult.state.providers,
             editMap,
-            editEntryCache,
-            indexResult.effectiveResetId,
             snapshotTail,
             currentProvider,
-            callContext,
         );
 
         const resolvedTarget = this.#normalizeEntry(
@@ -3306,18 +2798,13 @@ export class TranscriptRecall {
                               );
                     const effectiveMessages =
                         edit?.action === "replace" ? edit.messages : (entry.model ?? []);
-                    const prov = await this.#resolveEntryProvider(
-                        id,
-                        conversation,
+                    const prov = resolveEntryProvider(
                         entry,
                         effectiveMessages,
-                        indexResult.state,
+                        indexResult.state.providers,
                         editMap,
-                        editEntryCache,
-                        indexResult.effectiveResetId,
                         snapshotTail,
                         currentProvider,
-                        callContext,
                     );
                     const normalized = this.#normalizeEntry(
                         id,
@@ -3391,18 +2878,13 @@ export class TranscriptRecall {
                               );
                     const effectiveMessages =
                         edit?.action === "replace" ? edit.messages : (entry.model ?? []);
-                    const prov = await this.#resolveEntryProvider(
-                        id,
-                        conversation,
+                    const prov = resolveEntryProvider(
                         entry,
                         effectiveMessages,
-                        indexResult.state,
+                        indexResult.state.providers,
                         editMap,
-                        editEntryCache,
-                        indexResult.effectiveResetId,
                         snapshotTail,
                         currentProvider,
-                        callContext,
                     );
                     const normalized = this.#normalizeEntry(
                         id,

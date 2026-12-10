@@ -1019,6 +1019,72 @@ test("provider switch withholds earlier-provider turns until crossProviderRecall
         /^Error: Entry not found\.$/,
     );
 
+    // A turn next to an assistant entry that an edit replaced with another provider's answer stays withheld.
+    const assistantOf = (provider: string, text: string) => ({
+        role: "assistant" as const,
+        content: [{ type: "text" as const, text }],
+        api: provider,
+        provider,
+        model: "m",
+        usage: {
+            input: 0,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 0,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+        },
+        stopReason: "stop" as const,
+        timestamp: Date.now(),
+    });
+    let replacedAssistantId = 0;
+
+    await app.harness.commit(async (tx) => {
+        replacedAssistantId = Number(
+            (
+                await tx.appendEntry(id, {
+                    kind: "pi.assistant",
+                    model: [assistantOf("faux-b", "beta answer")],
+                })
+            ).id,
+        );
+        await tx.appendEntry(id, {
+            kind: "pi.user",
+            model: [{ role: "user", content: "REPLACE_GUARD_FACT", timestamp: Date.now() }],
+        });
+    }, context);
+
+    const beforeReplace = await app.transcriptRecall.search(
+        id,
+        { query: "REPLACE_GUARD_FACT" },
+        { turnKey: "prov-guard-1" },
+    );
+
+    assert.equal(beforeReplace.details.totalHits, 1);
+
+    await app.harness.commit(async (tx) => {
+        await tx.appendEntry(id, {
+            kind: FROM_PI_ENTRY,
+            data: {},
+            edits: [
+                {
+                    target: replacedAssistantId as unknown as EntryId,
+                    action: "replace",
+                    messages: [assistantOf("faux", "alpha answer")],
+                },
+            ],
+        });
+    }, context);
+
+    const afterReplace = await app.transcriptRecall.search(
+        id,
+        { query: "REPLACE_GUARD_FACT" },
+        { turnKey: "prov-guard-2" },
+    );
+
+    assert.equal(afterReplace.details.totalHits, 0);
+    assert.equal(afterReplace.details.providerWithheld, true);
+
     // Owner enables crossProviderRecall -> earlier-provider turns become searchable and readable with provenance.
     app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: true });
     assert.equal(app.transcriptRecall.crossProviderEnabled(), true);
