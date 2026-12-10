@@ -22,6 +22,7 @@ import { PocketApp } from "../src/server/app.ts";
 import { DeletedDoc, PeerAdmissionDoc, SessionsDoc, SpendDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 import { PEER_ADVERTISED_CAPABILITIES } from "../src/server/http/peer-routes.ts";
+import { DEFAULT_MAX_RECEIPTS_PER_LINK } from "../src/server/peers/limits.ts";
 import {
     ceilingFromPreset,
     createPairRequest,
@@ -3521,6 +3522,650 @@ describe("M3 slice 3b.1: B-side human admission and receipt foundation", () => {
         assert.equal(fifthOutcome.status, "executed");
         assert.ok(fifthOutcome.result.sessionId > 0);
 
+        await fixture.close();
+    });
+
+    test("general receipt retention crosses default 512 cap with bounded storage, replay before/after restart, evicted-key expiry, and conflict rejection", async () => {
+        const fixture = await createAdmissionFixture("cross-default-512-receipts");
+        const peer = fixture.pairIncoming(
+            ceilingFromPreset("drive", {
+                folders: ["Project A"],
+                models: [ALLOWED_MODEL],
+                maxRunningSessions: null,
+                maxStartsPerHour: null,
+                maxMessagesPerHour: null,
+            }),
+        );
+        const s1 = await fixture.createOrdinarySession({ title: "Long Running Work" });
+        const t0 = fixture.clock.now();
+        const totalOps = DEFAULT_MAX_RECEIPTS_PER_LINK + 8;
+        const keys: string[] = [];
+        let executions = 0;
+
+        for (let i = 0; i < totalOps; i += 1) {
+            const ts = t0 + i;
+
+            fixture.clock.set(ts);
+
+            const key = makeOpKey(`cross-512-${i}`, ts);
+
+            keys.push(key);
+
+            const archived = i % 2 === 0;
+            const out = await fixture.admission.admit(
+                peer.caller(),
+                {
+                    op: "archive",
+                    sessionId: s1,
+                    operationKey: key,
+                    payload: { archived },
+                },
+                async () => {
+                    executions += 1;
+
+                    return { op: "archive", sessionId: s1, archived, repeating: 0 };
+                },
+            );
+
+            assert.equal(out.status, "executed");
+        }
+
+        assert.equal(executions, totalOps);
+
+        const acct = await fixture.admission.getLinkAccounting(peer.link.linkId);
+
+        assert.equal(acct.receiptsCount, DEFAULT_MAX_RECEIPTS_PER_LINK);
+        assert.equal(acct.minIssuedAtMs, t0 + 8);
+        assert.equal(acct.accounting.archivesTotal, totalOps);
+
+        // Retained recent keys (both oldest surviving #8 and newest #totalOps-1) replay without re-executing.
+        const oldestRetainedIdx = 8;
+        const newestIdx = totalOps - 1;
+        const replayOldestRetained = await fixture.admission.admit(
+            peer.caller(),
+            {
+                op: "archive",
+                sessionId: s1,
+                operationKey: keys[oldestRetainedIdx]!,
+                payload: { archived: oldestRetainedIdx % 2 === 0 },
+            },
+            async () => {
+                executions += 1;
+
+                return { op: "archive", sessionId: s1, archived: false, repeating: 99 };
+            },
+        );
+        const replayNewest = await fixture.admission.admit(
+            peer.caller(),
+            {
+                op: "archive",
+                sessionId: s1,
+                operationKey: keys[newestIdx]!,
+                payload: { archived: newestIdx % 2 === 0 },
+            },
+            async () => {
+                executions += 1;
+
+                return { op: "archive", sessionId: s1, archived: false, repeating: 99 };
+            },
+        );
+
+        assert.equal(replayOldestRetained.status, "replayed");
+        assert.equal(replayNewest.status, "replayed");
+        assert.equal(executions, totalOps);
+
+        // Conflicting payload on retained recent key still fails closed with 409 OPERATION_KEY_CONFLICT.
+        await assertPeerError(
+            fixture.admission.admit(
+                peer.caller(),
+                {
+                    op: "archive",
+                    sessionId: s1,
+                    operationKey: keys[newestIdx]!,
+                    payload: { archived: newestIdx % 2 !== 0 },
+                },
+                async () => {
+                    executions += 1;
+
+                    return { op: "archive", sessionId: s1, archived: true, repeating: 0 };
+                },
+            ),
+            "OPERATION_KEY_CONFLICT",
+            409,
+        );
+
+        // Evicted older keys (#0 and #7) fail closed with 409 OPERATION_KEY_EXPIRED across all ops
+        // and NEVER re-execute duplicate work.
+        for (const evictedIdx of [0, 7]) {
+            await assertPeerError(
+                fixture.admission.admit(
+                    peer.caller(),
+                    {
+                        op: "archive",
+                        sessionId: s1,
+                        operationKey: keys[evictedIdx]!,
+                        payload: { archived: evictedIdx % 2 === 0 },
+                    },
+                    async () => {
+                        executions += 1;
+
+                        return { op: "archive", sessionId: s1, archived: true, repeating: 0 };
+                    },
+                ),
+                "OPERATION_KEY_EXPIRED",
+                409,
+            );
+            await assertPeerError(
+                fixture.admission.admit(
+                    peer.caller(),
+                    {
+                        op: "stop",
+                        sessionId: s1,
+                        operationKey: keys[evictedIdx]!,
+                        payload: {},
+                    },
+                    async () => {
+                        executions += 1;
+
+                        return { op: "stop", sessionId: s1, stopped: true, withdrawn: 0 };
+                    },
+                ),
+                "OPERATION_KEY_EXPIRED",
+                409,
+            );
+        }
+
+        assert.equal(executions, totalOps);
+
+        // Real restart/reopen: retained recent receipt still replays, evicted keys stay retired.
+        await fixture.reopen();
+
+        const replayAfterReopen = await fixture.admission.admit(
+            peer.caller(),
+            {
+                op: "archive",
+                sessionId: s1,
+                operationKey: keys[newestIdx]!,
+                payload: { archived: newestIdx % 2 === 0 },
+            },
+            async () => {
+                executions += 1;
+
+                return { op: "archive", sessionId: s1, archived: false, repeating: 99 };
+            },
+        );
+
+        assert.equal(replayAfterReopen.status, "replayed");
+
+        await assertPeerError(
+            fixture.admission.admit(
+                peer.caller(),
+                {
+                    op: "archive",
+                    sessionId: s1,
+                    operationKey: keys[0]!,
+                    payload: { archived: true },
+                },
+                async () => {
+                    executions += 1;
+
+                    return { op: "archive", sessionId: s1, archived: true, repeating: 0 };
+                },
+            ),
+            "OPERATION_KEY_EXPIRED",
+            409,
+        );
+        assert.equal(executions, totalOps);
+        await fixture.close();
+    });
+
+    test("pending receipts are never evicted or retired by minIssuedAtMs, saturation fails closed, and stop stays available across churn", async () => {
+        const fixture = await createAdmissionFixture("pending-and-stop-eviction-safety", {
+            admission: {
+                maxReceiptsPerLink: 3,
+                maxStopReceiptsPerLink: 2,
+            },
+        });
+        const peer = fixture.pairIncoming(
+            ceilingFromPreset("drive", {
+                folders: ["Project A"],
+                models: [ALLOWED_MODEL],
+                maxRunningSessions: null,
+                maxStartsPerHour: null,
+                maxMessagesPerHour: null,
+            }),
+        );
+        const s1 = await fixture.createOrdinarySession({ title: "Busy Target" });
+        const t0 = fixture.clock.now();
+
+        // 1. Record a settled recent stop at t0 (in dedicated stopReceipts bucket).
+        const recentStopKey = makeOpKey("recent-stop", t0);
+        let recentStopRuns = 0;
+        const recentStop = await fixture.admission.admit(
+            peer.caller(),
+            { op: "stop", sessionId: s1, operationKey: recentStopKey, payload: {} },
+            async () => {
+                recentStopRuns += 1;
+
+                return { op: "stop", sessionId: s1, stopped: true, withdrawn: 1 };
+            },
+        );
+
+        assert.equal(recentStop.status, "executed");
+
+        // 2. Churn general receipts past maxReceiptsPerLink (3): t0+1, t0+2, t0+3, t0+4.
+        //    t0+4 evicts t0+1 and advances minIssuedAtMs to t0+2.
+        const gen1Key = makeOpKey("gen-churn-1", t0 + 1);
+
+        for (let offset = 1; offset <= 4; offset += 1) {
+            fixture.clock.set(t0 + offset);
+            const res = await fixture.admission.admit(
+                peer.caller(),
+                {
+                    op: "archive",
+                    sessionId: s1,
+                    operationKey:
+                        offset === 1 ? gen1Key : makeOpKey(`gen-churn-${offset}`, t0 + offset),
+                    payload: { archived: offset % 2 === 0 },
+                },
+                async () => ({
+                    op: "archive",
+                    sessionId: s1,
+                    archived: offset % 2 === 0,
+                    repeating: 0,
+                }),
+            );
+
+            assert.equal(res.status, "executed");
+        }
+
+        const afterChurnAcct = await fixture.admission.getLinkAccounting(peer.link.linkId);
+
+        assert.equal(afterChurnAcct.receiptsCount, 3);
+        assert.equal(afterChurnAcct.stopReceiptsCount, 1);
+        assert.equal(afterChurnAcct.minIssuedAtMs, t0 + 2);
+
+        // Evicted general key t0+1 fails closed across all ops (including stop).
+        await assertPeerError(
+            fixture.admission.admit(
+                peer.caller(),
+                { op: "stop", sessionId: s1, operationKey: gen1Key, payload: {} },
+                async () => ({ op: "stop", sessionId: s1, stopped: false, withdrawn: 0 }),
+            ),
+            "OPERATION_KEY_EXPIRED",
+            409,
+        );
+
+        // Recent retained stop at t0 STILL replays cleanly (not stripped by general churn) and conflicts on mismatch.
+        const replayedRecentStop = await fixture.admission.admit(
+            peer.caller(),
+            { op: "stop", sessionId: s1, operationKey: recentStopKey, payload: {} },
+            async () => {
+                recentStopRuns += 1;
+
+                return { op: "stop", sessionId: s1, stopped: false, withdrawn: 99 };
+            },
+        );
+
+        assert.equal(replayedRecentStop.status, "replayed");
+        assert.deepEqual(replayedRecentStop.result, recentStop.result);
+        assert.equal(recentStopRuns, 1);
+
+        await assertPeerError(
+            fixture.admission.admit(
+                peer.caller(),
+                {
+                    op: "archive",
+                    sessionId: s1,
+                    operationKey: recentStopKey,
+                    payload: { archived: true },
+                },
+                async () => ({ op: "archive", sessionId: s1, archived: true, repeating: 0 }),
+            ),
+            "OPERATION_KEY_CONFLICT",
+            409,
+        );
+
+        // 3. Create an unfinished Commit 1 pending start at t0+5, then fill the remaining 2 general slots
+        //    at t0+6 and t0+7 so pending start t0+5 is the oldest entry in `receipts`.
+        fixture.clock.set(t0 + 5);
+        const pendingStartKey = makeOpKey("pending-start-protected", t0 + 5);
+        const pendingStartReq: PeerStartRequest = {
+            op: "start",
+            operationKey: pendingStartKey,
+            payload: {
+                folder: "Project A",
+                model: ALLOWED_MODEL,
+                message: "finish Commit 2 after crash",
+                worktree: false,
+            },
+        };
+        let pendingSessionId = -1;
+
+        await assert.rejects(
+            fixture.admission.admitStart(peer.caller(), pendingStartReq, {
+                createSession: async (tx, ctx) => {
+                    pendingSessionId = await fixture.createPeerSessionInTx(
+                        tx,
+                        ctx,
+                        "Pending Start Protected",
+                    );
+
+                    return {
+                        sessionId: pendingSessionId,
+                        initialRequestId: `peer:${ctx.durableKey}`,
+                    };
+                },
+                admitInitialInput: async () => {
+                    throw new Error("simulated crash before Commit 2");
+                },
+            }),
+            /simulated crash before Commit 2/,
+        );
+
+        // Two newer settled mutations at t0+6 and t0+7 cleanly evict older settled keys (t0+2, t0+3, t0+4)
+        // WITHOUT retiring pending start at t0+5 (minIssuedAtMs reaches t0+5 <= pendingStart.issuedAtMs!).
+        for (const offset of [6, 7]) {
+            fixture.clock.set(t0 + offset);
+            const res = await fixture.admission.admit(
+                peer.caller(),
+                {
+                    op: "archive",
+                    sessionId: s1,
+                    operationKey: makeOpKey(`after-pending-${offset}`, t0 + offset),
+                    payload: { archived: offset === 6 },
+                },
+                async () => ({
+                    op: "archive",
+                    sessionId: s1,
+                    archived: offset === 6,
+                    repeating: 0,
+                }),
+            );
+
+            assert.equal(res.status, "executed");
+        }
+
+        const blockedAcct = await fixture.admission.getLinkAccounting(peer.link.linkId);
+
+        assert.equal(blockedAcct.receiptsCount, 3);
+        assert.equal(blockedAcct.pendingCount, 1);
+        assert.equal(blockedAcct.minIssuedAtMs, t0 + 5);
+
+        // Next general mutation at t0+8 MUST fail closed with 503 RECEIPT_CAPACITY because the only
+        // settled entries (t0+6, t0+7) are newer than pending start t0+5; evicting them would retire t0+5!
+        fixture.clock.set(t0 + 8);
+        await assertPeerError(
+            fixture.admission.admit(
+                peer.caller(),
+                {
+                    op: "archive",
+                    sessionId: s1,
+                    operationKey: makeOpKey("blocked-by-pending-start", t0 + 8),
+                    payload: { archived: true },
+                },
+                async () => ({ op: "archive", sessionId: s1, archived: true, repeating: 0 }),
+            ),
+            "RECEIPT_CAPACITY",
+            503,
+        );
+
+        // While general receipts is blocked by pending start, Stop STILL succeeds via stopReceipts!
+        const stopWhileBlocked1 = await fixture.admission.admit(
+            peer.caller(),
+            {
+                op: "stop",
+                sessionId: s1,
+                operationKey: makeOpKey("stop-busy-1", t0 + 8),
+                payload: {},
+            },
+            async () => ({ op: "stop", sessionId: s1, stopped: true, withdrawn: 0 }),
+        );
+
+        assert.equal(stopWhileBlocked1.status, "executed");
+
+        // Second stop at t0+9 evicts older stop t0 (< pendingStart t0+5) cleanly without retiring t0+5!
+        fixture.clock.set(t0 + 9);
+        const stopWhileBlocked2 = await fixture.admission.admit(
+            peer.caller(),
+            {
+                op: "stop",
+                sessionId: s1,
+                operationKey: makeOpKey("stop-busy-2", t0 + 9),
+                payload: {},
+            },
+            async () => ({ op: "stop", sessionId: s1, stopped: true, withdrawn: 0 }),
+        );
+
+        assert.equal(stopWhileBlocked2.status, "executed");
+
+        // Now stopReceipts holds { t0+8, t0+9 } — both > pendingStart t0+5 — so a 3rd stop at t0+10
+        // MUST fail closed rather than advancing minIssuedAtMs past pending start t0+5!
+        fixture.clock.set(t0 + 10);
+        await assertPeerError(
+            fixture.admission.admit(
+                peer.caller(),
+                {
+                    op: "stop",
+                    sessionId: s1,
+                    operationKey: makeOpKey("stop-blocked-by-pending-start", t0 + 10),
+                    payload: {},
+                },
+                async () => ({ op: "stop", sessionId: s1, stopped: true, withdrawn: 0 }),
+            ),
+            "RECEIPT_CAPACITY",
+            503,
+        );
+
+        // Reopen and recover the pending start: MUST complete cleanly because it was never evicted or retired!
+        await fixture.reopen();
+
+        const recoveredStart = await fixture.admission.admitStart(peer.caller(), pendingStartReq, {
+            createSession: async () => {
+                throw new Error("createSession must not rerun during recovery");
+            },
+            admitInitialInput: async (tx, ctx) => {
+                const subId = await ctx.conversation.admit(tx, {
+                    type: "write",
+                    requestId: ctx.initialRequestId,
+                    entry: {
+                        kind: "peer.recovered-start",
+                        data: { recovered: true },
+                    },
+                });
+
+                return {
+                    op: "start",
+                    sessionId: ctx.sessionId,
+                    submissionId: String(subId),
+                };
+            },
+        });
+
+        assert.equal(recoveredStart.status, "recovered");
+        assert.equal(recoveredStart.result.sessionId, pendingSessionId);
+
+        // Once pending start has settled, general admission at t0+10 cleanly evicts t0+5 and succeeds!
+        const unblockedGeneral = await fixture.admission.admit(
+            peer.caller(),
+            {
+                op: "archive",
+                sessionId: s1,
+                operationKey: makeOpKey("unblocked-after-recovery", t0 + 10),
+                payload: { archived: true },
+            },
+            async () => ({ op: "archive", sessionId: s1, archived: true, repeating: 0 }),
+        );
+
+        assert.equal(unblockedGeneral.status, "executed");
+        assert.equal(
+            (await fixture.admission.getLinkAccounting(peer.link.linkId)).minIssuedAtMs,
+            t0 + 6,
+        );
+
+        // 4. Live pending STOP in stopReceipts blocks general eviction from advancing minIssuedAtMs past it!
+        fixture.clock.set(t0 + 20);
+        const pendingStopKey = makeOpKey("pending-stop-protected", t0 + 20);
+        const pendingStopReq = {
+            op: "stop" as const,
+            sessionId: s1,
+            operationKey: pendingStopKey,
+            payload: {},
+        };
+        const pendingStopDurableKey = derivePeerOperationKey(
+            peer.link.peerId,
+            peer.link.linkId,
+            pendingStopKey,
+        );
+        const pendingStopIntentHash = hashPeerMutationIntent(pendingStopReq, "person");
+
+        // Stage a crash-interrupted pending stop (Commit 1 committed, Phase 2 abort not yet settled).
+        await fixture.app.harness.commit(async (tx) => {
+            const doc = await tx.doc(PeerAdmissionDoc);
+            const ls = doc.links[peer.link.linkId]!;
+
+            ls.stopReceipts[pendingStopDurableKey] = {
+                op: "stop",
+                role: "person",
+                targetSessionId: s1,
+                issuedAtMs: t0 + 20,
+                acceptedAtMs: t0 + 20,
+                intentHash: pendingStopIntentHash,
+                status: "pending",
+                pending: {
+                    op: "stop",
+                    sessionId: s1,
+                    targetRunTaskId: 777777,
+                    targetQueuedIds: [],
+                    withdrawn: 0,
+                    callerPeerId: peer.link.peerId,
+                    role: "person",
+                },
+            };
+        }, context);
+
+        // Fill general receipts with 3 settled entries strictly AFTER pendingStop (t0+21, t0+22, t0+23).
+        for (const offset of [21, 22, 23]) {
+            fixture.clock.set(t0 + offset);
+            const res = await fixture.admission.admit(
+                peer.caller(),
+                {
+                    op: "archive",
+                    sessionId: s1,
+                    operationKey: makeOpKey(`after-pending-stop-${offset}`, t0 + offset),
+                    payload: { archived: offset % 2 === 0 },
+                },
+                async () => ({
+                    op: "archive",
+                    sessionId: s1,
+                    archived: offset % 2 === 0,
+                    repeating: 0,
+                }),
+            );
+
+            assert.equal(res.status, "executed");
+        }
+
+        // Next general mutation at t0+24 MUST fail closed with 503 RECEIPT_CAPACITY rather than
+        // advancing minIssuedAtMs past pendingStop t0+20!
+        fixture.clock.set(t0 + 24);
+        await assertPeerError(
+            fixture.admission.admit(
+                peer.caller(),
+                {
+                    op: "archive",
+                    sessionId: s1,
+                    operationKey: makeOpKey("blocked-by-pending-stop", t0 + 24),
+                    payload: { archived: true },
+                },
+                async () => ({ op: "archive", sessionId: s1, archived: true, repeating: 0 }),
+            ),
+            "RECEIPT_CAPACITY",
+            503,
+        );
+
+        // Pending stop recovers cleanly!
+        const recoveredStop = await fixture.admission.admitStop(
+            peer.caller(),
+            { op: "stop", sessionId: s1, operationKey: pendingStopKey, payload: {} },
+            {
+                captureAndWithdraw: async () => {
+                    throw new Error("captureAndWithdraw must not rerun during recovery");
+                },
+                abortCapturedTask: async () => {},
+            },
+        );
+
+        assert.equal(recoveredStop.status, "recovered");
+
+        // 5. All-pending general saturation fails closed for general mutations while Stop still works.
+        await fixture.reopen({ maxReceiptsPerLink: 2, maxStopReceiptsPerLink: 2 });
+        fixture.clock.set(t0 + 40);
+
+        for (const idx of [1, 2]) {
+            const ts = t0 + 40 + idx;
+
+            fixture.clock.set(ts);
+            await assert.rejects(
+                fixture.admission.admitStart(
+                    peer.caller(),
+                    {
+                        op: "start",
+                        operationKey: makeOpKey(`all-pending-${idx}`, ts),
+                        payload: {
+                            folder: "Project A",
+                            model: ALLOWED_MODEL,
+                            message: `pending #${idx}`,
+                            worktree: false,
+                        },
+                    },
+                    {
+                        createSession: async (tx, ctx) => ({
+                            sessionId: await fixture.createPeerSessionInTx(
+                                tx,
+                                ctx,
+                                `All Pending ${idx}`,
+                            ),
+                            initialRequestId: `peer:${ctx.durableKey}`,
+                        }),
+                        admitInitialInput: async () => {
+                            throw new Error("leave pending");
+                        },
+                    },
+                ),
+                /leave pending/,
+            );
+        }
+
+        fixture.clock.set(t0 + 50);
+        await assertPeerError(
+            fixture.admission.admit(
+                peer.caller(),
+                {
+                    op: "archive",
+                    sessionId: s1,
+                    operationKey: makeOpKey("all-pending-blocked", t0 + 50),
+                    payload: { archived: true },
+                },
+                async () => ({ op: "archive", sessionId: s1, archived: true, repeating: 0 }),
+            ),
+            "RECEIPT_CAPACITY",
+            503,
+        );
+
+        // Stop still works via dedicated stopReceipts even when general receipts are 100% pending!
+        const stopWhileAllPending = await fixture.admission.admit(
+            peer.caller(),
+            {
+                op: "stop",
+                sessionId: s1,
+                operationKey: makeOpKey("stop-under-all-pending", t0 + 50),
+                payload: {},
+            },
+            async () => ({ op: "stop", sessionId: s1, stopped: true, withdrawn: 0 }),
+        );
+
+        assert.equal(stopWhileAllPending.status, "executed");
         await fixture.close();
     });
 });

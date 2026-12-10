@@ -129,6 +129,12 @@ export const MAX_PEER_START_TITLE_LENGTH = 120;
 export const ONE_HOUR_MS = 60 * 60_000;
 export const DEFAULT_OPERATION_KEY_WINDOW_MS = 24 * ONE_HOUR_MS;
 export const OPERATION_KEY_FUTURE_SKEW_MS = 60_000;
+/**
+ * Bounded per-link durable receipt retention sizes (not owner-selected daily workload caps).
+ * When full, oldest settled millisecond groups are evicted while advancing persisted
+ * `minIssuedAtMs`; `503 RECEIPT_CAPACITY` is returned only when safe eviction cannot free a slot
+ * (all slots pending, same-ms saturation, or blocked by an older pending receipt).
+ */
 export const DEFAULT_MAX_RECEIPTS_PER_LINK = 512;
 export const DEFAULT_MAX_STOP_RECEIPTS_PER_LINK = 64;
 

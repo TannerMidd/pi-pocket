@@ -224,13 +224,41 @@ function ensureLinkState(doc: PeerAdmissionState, linkId: string): PeerLinkAdmis
     return doc.links[linkId]!;
 }
 
-function isKeyRetired(
+export type PeerReceiptBucketKind = "general" | "stop";
+
+export interface PeerReceiptCapacityPlan {
+    readonly ok: true;
+    readonly pruneReceiptKeys: readonly string[];
+    readonly pruneStopReceiptKeys: readonly string[];
+    readonly evictBucketKeys: readonly string[];
+    readonly nextMinIssuedAtMs: number;
+}
+
+export type PeerReceiptCapacityResult =
+    | PeerReceiptCapacityPlan
+    | {
+          readonly ok: false;
+          readonly message: string;
+      };
+
+export function isPeerOperationKeyWindowExpired(
+    issuedAtMs: number,
+    effectiveNowMs: number,
+    windowMs: number,
+): boolean {
+    return effectiveNowMs - issuedAtMs > windowMs;
+}
+
+export function isPeerOperationKeyRetired(
     issuedAtMs: number,
     effectiveNowMs: number,
     minIssuedAtMs: number,
     windowMs: number,
 ): boolean {
-    return issuedAtMs < minIssuedAtMs || effectiveNowMs - issuedAtMs > windowMs;
+    return (
+        issuedAtMs < minIssuedAtMs ||
+        isPeerOperationKeyWindowExpired(issuedAtMs, effectiveNowMs, windowMs)
+    );
 }
 
 function isTerminalPendingFailure(error: unknown): boolean {
@@ -448,10 +476,9 @@ function pruneSlidingHour(timestamps: number[], effectiveNowMs: number): number[
     return timestamps.filter((ts) => ts > cutoff);
 }
 
-function pruneRetiredReceiptsMap(
+export function pruneWindowExpiredPeerReceiptsMap(
     map: Record<string, PeerMutationReceipt>,
     effectiveNowMs: number,
-    minIssuedAtMs: number,
     windowMs: number,
 ): number {
     let pruned = 0;
@@ -459,7 +486,7 @@ function pruneRetiredReceiptsMap(
     for (const [key, receipt] of Object.entries(map)) {
         if (
             receipt.status !== "pending" &&
-            isKeyRetired(receipt.issuedAtMs, effectiveNowMs, minIssuedAtMs, windowMs)
+            isPeerOperationKeyWindowExpired(receipt.issuedAtMs, effectiveNowMs, windowMs)
         ) {
             delete map[key];
             pruned += 1;
@@ -467,6 +494,166 @@ function pruneRetiredReceiptsMap(
     }
 
     return pruned;
+}
+
+/**
+ * Pure planner for bounded per-link durable receipt storage (shared by read-only preflights and
+ * atomic commits across `PeerMutationAdmission` and `PeerTransferDestination`).
+ *
+ * Invariants:
+ * - Only prunes settled receipts whose `operationKeyWindowMs` has elapsed (never deletes pending
+ *   receipts and never strips recent retained receipts from the other bucket).
+ * - When the target bucket is at capacity (`>= maxEntries`), evicts the oldest settled
+ *   millisecond group(s) from that bucket and advances link-wide `minIssuedAtMs` to
+ *   `max(minIssuedAtMs, highestEvictedIssuedAt + 1)` so evicted keys can never be re-executed
+ *   across any operation.
+ * - Fails closed (`ok: false` -> `503 RECEIPT_CAPACITY`) whenever safe eviction cannot free a slot
+ *   without advancing `minIssuedAtMs` past `incomingIssuedAtMs` or past any active `pending`
+ *   receipt in either `receipts` or `stopReceipts`.
+ */
+export function planPeerReceiptCapacity(
+    linkState: Readonly<PeerLinkAdmissionState>,
+    bucketKind: PeerReceiptBucketKind,
+    incomingIssuedAtMs: number,
+    effectiveNowMs: number,
+    windowMs: number,
+    maxEntries: number,
+): PeerReceiptCapacityResult {
+    const pruneReceiptKeys: string[] = [];
+    const pruneStopReceiptKeys: string[] = [];
+    let minPendingIssuedAt: number | undefined;
+
+    for (const [key, receipt] of Object.entries(linkState.receipts)) {
+        if (receipt.status === "pending") {
+            if (minPendingIssuedAt === undefined || receipt.issuedAtMs < minPendingIssuedAt) {
+                minPendingIssuedAt = receipt.issuedAtMs;
+            }
+        } else if (isPeerOperationKeyWindowExpired(receipt.issuedAtMs, effectiveNowMs, windowMs)) {
+            pruneReceiptKeys.push(key);
+        }
+    }
+
+    for (const [key, receipt] of Object.entries(linkState.stopReceipts)) {
+        if (receipt.status === "pending") {
+            if (minPendingIssuedAt === undefined || receipt.issuedAtMs < minPendingIssuedAt) {
+                minPendingIssuedAt = receipt.issuedAtMs;
+            }
+        } else if (isPeerOperationKeyWindowExpired(receipt.issuedAtMs, effectiveNowMs, windowMs)) {
+            pruneStopReceiptKeys.push(key);
+        }
+    }
+
+    const targetMap = bucketKind === "stop" ? linkState.stopReceipts : linkState.receipts;
+    const prunedTargetSet = new Set(
+        bucketKind === "stop" ? pruneStopReceiptKeys : pruneReceiptKeys,
+    );
+    let remainingCount = Object.keys(targetMap).length - prunedTargetSet.size;
+
+    if (remainingCount < maxEntries) {
+        return {
+            ok: true,
+            pruneReceiptKeys,
+            pruneStopReceiptKeys,
+            evictBucketKeys: [],
+            nextMinIssuedAtMs: linkState.minIssuedAtMs,
+        };
+    }
+
+    const upperBoundExclusive =
+        minPendingIssuedAt === undefined
+            ? incomingIssuedAtMs
+            : Math.min(incomingIssuedAtMs, minPendingIssuedAt);
+    const evictableByIssuedAt = new Map<number, string[]>();
+
+    for (const [key, receipt] of Object.entries(targetMap)) {
+        if (
+            receipt.status === "pending" ||
+            prunedTargetSet.has(key) ||
+            receipt.issuedAtMs >= upperBoundExclusive
+        ) {
+            continue;
+        }
+
+        const group = evictableByIssuedAt.get(receipt.issuedAtMs);
+
+        if (group === undefined) {
+            evictableByIssuedAt.set(receipt.issuedAtMs, [key]);
+        } else {
+            group.push(key);
+        }
+    }
+
+    const sortedTimestamps = [...evictableByIssuedAt.keys()].sort((a, b) => a - b);
+    const evictBucketKeys: string[] = [];
+    let highestEvictedIssuedAt: number | undefined;
+
+    for (const ts of sortedTimestamps) {
+        const group = evictableByIssuedAt.get(ts)!;
+
+        evictBucketKeys.push(...group);
+        highestEvictedIssuedAt = ts;
+        remainingCount -= group.length;
+
+        if (remainingCount < maxEntries) {
+            break;
+        }
+    }
+
+    if (remainingCount >= maxEntries || highestEvictedIssuedAt === undefined) {
+        return {
+            ok: false,
+            message:
+                bucketKind === "stop"
+                    ? "Peer stop receipt store is at capacity."
+                    : "Peer operation receipt store is at capacity.",
+        };
+    }
+
+    return {
+        ok: true,
+        pruneReceiptKeys,
+        pruneStopReceiptKeys,
+        evictBucketKeys,
+        nextMinIssuedAtMs: Math.max(linkState.minIssuedAtMs, highestEvictedIssuedAt + 1),
+    };
+}
+
+export function enforcePeerReceiptCapacityInTx(
+    linkState: PeerLinkAdmissionState,
+    bucketKind: PeerReceiptBucketKind,
+    incomingIssuedAtMs: number,
+    effectiveNowMs: number,
+    windowMs: number,
+    maxEntries: number,
+): void {
+    const plan = planPeerReceiptCapacity(
+        linkState,
+        bucketKind,
+        incomingIssuedAtMs,
+        effectiveNowMs,
+        windowMs,
+        maxEntries,
+    );
+
+    if (!plan.ok) {
+        fail("RECEIPT_CAPACITY", 503, plan.message);
+    }
+
+    for (const key of plan.pruneReceiptKeys) {
+        delete linkState.receipts[key];
+    }
+
+    for (const key of plan.pruneStopReceiptKeys) {
+        delete linkState.stopReceipts[key];
+    }
+
+    const targetMap = bucketKind === "stop" ? linkState.stopReceipts : linkState.receipts;
+
+    for (const key of plan.evictBucketKeys) {
+        delete targetMap[key];
+    }
+
+    linkState.minIssuedAtMs = Math.max(linkState.minIssuedAtMs, plan.nextMinIssuedAtMs);
 }
 
 function incrementAccounting(
@@ -1475,7 +1662,7 @@ export class PeerMutationAdmission {
         const minIssuedAtMs = existingLinkState?.minIssuedAtMs ?? 0;
 
         if (
-            isKeyRetired(
+            isPeerOperationKeyRetired(
                 parsedKey.issuedAtMs,
                 effectiveNowMs,
                 minIssuedAtMs,
@@ -1525,24 +1712,17 @@ export class PeerMutationAdmission {
                 fail("RATE_LIMITED", 429, "Peer link exceeded its hourly session start limit.");
             }
 
-            let activeReceiptCount = 0;
+            const capacityPlan = planPeerReceiptCapacity(
+                existingLinkState,
+                "general",
+                parsedKey.issuedAtMs,
+                effectiveNowMs,
+                this.#operationKeyWindowMs,
+                this.#maxReceiptsPerLink,
+            );
 
-            for (const receipt of Object.values(existingLinkState.receipts)) {
-                if (
-                    receipt.status === "pending" ||
-                    !isKeyRetired(
-                        receipt.issuedAtMs,
-                        effectiveNowMs,
-                        minIssuedAtMs,
-                        this.#operationKeyWindowMs,
-                    )
-                ) {
-                    activeReceiptCount += 1;
-                }
-            }
-
-            if (activeReceiptCount >= this.#maxReceiptsPerLink) {
-                fail("RECEIPT_CAPACITY", 503, "Peer operation receipt store is at capacity.");
+            if (!capacityPlan.ok) {
+                fail("RECEIPT_CAPACITY", 503, capacityPlan.message);
             }
         }
 
@@ -1644,7 +1824,7 @@ export class PeerMutationAdmission {
         const minIssuedAtMs = existingLinkState?.minIssuedAtMs ?? 0;
 
         if (
-            isKeyRetired(
+            isPeerOperationKeyRetired(
                 parsedKey.issuedAtMs,
                 effectiveNowMs,
                 minIssuedAtMs,
@@ -1689,24 +1869,17 @@ export class PeerMutationAdmission {
                 fail("RATE_LIMITED", 429, "Peer link exceeded its hourly session start limit.");
             }
 
-            let activeReceiptCount = 0;
+            const capacityPlan = planPeerReceiptCapacity(
+                existingLinkState,
+                "general",
+                parsedKey.issuedAtMs,
+                effectiveNowMs,
+                this.#operationKeyWindowMs,
+                this.#maxReceiptsPerLink,
+            );
 
-            for (const receipt of Object.values(existingLinkState.receipts)) {
-                if (
-                    receipt.status === "pending" ||
-                    !isKeyRetired(
-                        receipt.issuedAtMs,
-                        effectiveNowMs,
-                        minIssuedAtMs,
-                        this.#operationKeyWindowMs,
-                    )
-                ) {
-                    activeReceiptCount += 1;
-                }
-            }
-
-            if (activeReceiptCount >= this.#maxReceiptsPerLink) {
-                fail("RECEIPT_CAPACITY", 503, "Peer operation receipt store is at capacity.");
+            if (!capacityPlan.ok) {
+                fail("RECEIPT_CAPACITY", 503, capacityPlan.message);
             }
         }
 
@@ -2297,7 +2470,6 @@ export class PeerMutationAdmission {
                 request,
                 parsedKey,
                 effectiveNowMs,
-                linkState.minIssuedAtMs,
                 receipt,
                 this.#verifyLiveAuthoritySync(caller, "stop"),
                 target.subject,
@@ -2502,7 +2674,6 @@ export class PeerMutationAdmission {
                 request,
                 parsedKey,
                 effectiveNowMs,
-                linkState.minIssuedAtMs,
                 receipt,
                 this.#verifyLiveAuthoritySync(caller, "start"),
                 undefined,
@@ -2571,7 +2742,7 @@ export class PeerMutationAdmission {
             principal = this.#verifyLiveAuthoritySync(caller, "start");
 
             if (
-                isKeyRetired(
+                isPeerOperationKeyRetired(
                     receipt.issuedAtMs,
                     effectiveNowMs,
                     linkState.minIssuedAtMs,
@@ -2857,7 +3028,6 @@ export class PeerMutationAdmission {
         request: PeerMutationRequest,
         parsedKey: ParsedPeerOperationKey,
         effectiveNowMs: number,
-        minIssuedAtMs: number,
         receipt: PeerMutationReceipt,
         principal: PeerPrincipal,
         targetSubject: PeerSessionSubject | undefined,
@@ -2866,10 +3036,9 @@ export class PeerMutationAdmission {
         readonly targetSubject: PeerSessionSubject | undefined;
     }> {
         if (
-            isKeyRetired(
+            isPeerOperationKeyWindowExpired(
                 parsedKey.issuedAtMs,
                 effectiveNowMs,
-                minIssuedAtMs,
                 this.#operationKeyWindowMs,
             )
         ) {
@@ -2931,62 +3100,13 @@ export class PeerMutationAdmission {
         issuedAtMs: number,
         effectiveNowMs: number,
     ): void {
-        pruneRetiredReceiptsMap(
-            linkState.receipts,
+        enforcePeerReceiptCapacityInTx(
+            linkState,
+            op === "stop" ? "stop" : "general",
+            issuedAtMs,
             effectiveNowMs,
-            linkState.minIssuedAtMs,
             this.#operationKeyWindowMs,
-        );
-        pruneRetiredReceiptsMap(
-            linkState.stopReceipts,
-            effectiveNowMs,
-            linkState.minIssuedAtMs,
-            this.#operationKeyWindowMs,
-        );
-
-        if (op !== "stop") {
-            if (Object.keys(linkState.receipts).length >= this.#maxReceiptsPerLink) {
-                fail("RECEIPT_CAPACITY", 503, "Peer operation receipt store is at capacity.");
-            }
-
-            return;
-        }
-
-        if (Object.keys(linkState.stopReceipts).length < this.#maxStopReceiptsPerLink) {
-            return;
-        }
-
-        let minSettledIssuedAt: number | undefined;
-
-        for (const entry of Object.values(linkState.stopReceipts)) {
-            if (
-                entry.status !== "pending" &&
-                (minSettledIssuedAt === undefined || entry.issuedAtMs < minSettledIssuedAt)
-            ) {
-                minSettledIssuedAt = entry.issuedAtMs;
-            }
-        }
-
-        if (minSettledIssuedAt === undefined || minSettledIssuedAt >= issuedAtMs) {
-            fail(
-                "RECEIPT_CAPACITY",
-                503,
-                "Peer stop receipt store is at capacity for the current millisecond.",
-            );
-        }
-
-        for (const [entryKey, entry] of Object.entries(linkState.stopReceipts)) {
-            if (entry.status !== "pending" && entry.issuedAtMs === minSettledIssuedAt) {
-                delete linkState.stopReceipts[entryKey];
-            }
-        }
-
-        linkState.minIssuedAtMs = Math.max(linkState.minIssuedAtMs, minSettledIssuedAt + 1);
-        pruneRetiredReceiptsMap(
-            linkState.receipts,
-            effectiveNowMs,
-            linkState.minIssuedAtMs,
-            this.#operationKeyWindowMs,
+            op === "stop" ? this.#maxStopReceiptsPerLink : this.#maxReceiptsPerLink,
         );
     }
 
@@ -3095,7 +3215,6 @@ export class PeerMutationAdmission {
                 request,
                 parsedKey,
                 effectiveNowMs,
-                minIssuedAtMs,
                 existingReceipt,
                 principal,
                 targetSubject,
@@ -3111,7 +3230,7 @@ export class PeerMutationAdmission {
         }
 
         if (
-            isKeyRetired(
+            isPeerOperationKeyRetired(
                 parsedKey.issuedAtMs,
                 effectiveNowMs,
                 minIssuedAtMs,
@@ -3479,7 +3598,7 @@ export class PeerMutationAdmission {
                         continue;
                     }
 
-                    const expired = isKeyRetired(
+                    const expired = isPeerOperationKeyRetired(
                         receipt.issuedAtMs,
                         effectiveNowMs,
                         linkState.minIssuedAtMs,
@@ -3532,7 +3651,7 @@ export class PeerMutationAdmission {
                         continue;
                     }
 
-                    const expired = isKeyRetired(
+                    const expired = isPeerOperationKeyRetired(
                         receipt.issuedAtMs,
                         effectiveNowMs,
                         linkState.minIssuedAtMs,
@@ -3600,16 +3719,14 @@ export class PeerMutationAdmission {
             let pruned = 0;
 
             for (const linkState of Object.values(doc.links)) {
-                pruned += pruneRetiredReceiptsMap(
+                pruned += pruneWindowExpiredPeerReceiptsMap(
                     linkState.receipts,
                     effectiveNowMs,
-                    linkState.minIssuedAtMs,
                     this.#operationKeyWindowMs,
                 );
-                pruned += pruneRetiredReceiptsMap(
+                pruned += pruneWindowExpiredPeerReceiptsMap(
                     linkState.stopReceipts,
                     effectiveNowMs,
-                    linkState.minIssuedAtMs,
                     this.#operationKeyWindowMs,
                 );
                 linkState.startTimestampsMs = pruneSlidingHour(
@@ -3801,7 +3918,7 @@ export class PeerMutationAdmission {
                 sessionsDoc.items,
                 deletedDoc.items,
             );
-            const expired = isKeyRetired(
+            const expired = isPeerOperationKeyRetired(
                 receipt.issuedAtMs,
                 effectiveNowMs,
                 linkState.minIssuedAtMs,
@@ -4186,7 +4303,7 @@ export class PeerMutationAdmission {
                 };
             }
 
-            const expired = isKeyRetired(
+            const expired = isPeerOperationKeyRetired(
                 receipt.issuedAtMs,
                 effectiveNowMs,
                 linkState.minIssuedAtMs,

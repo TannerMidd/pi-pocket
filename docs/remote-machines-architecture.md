@@ -204,7 +204,7 @@ Implementing modules:
 
 ## 4. Durable receipts, idempotent retry, stop, and restart/recovery
 
-Mutations never blind-retry across ambiguous transport failures. Callers persist or retain `{ operationKey, intentHash }` locally before sending so retries reconcile cleanly against **B**'s durable `PeerAdmissionDoc` receipt store. **B** enforces a **512-receipt receiver cap** per link for general mutations and transfers (failing closed with `503 RECEIPT_CAPACITY`) while reserving a dedicated **64-slot stop-receipt bucket** so `stop` stays available even under saturation or spend/rate limits. Session transfers (`POST /peer/v1/sessions/transfer`) dispatch through `PeerTransferDestination` directly into the shared 512-receipt bucket as a single-commit idle import, whereas link revocation (`stopPeerOriginRuns`) aborts `peerOrigin` tasks directly via `harness.abortTask` without going through `stopReceipts`.
+Mutations never blind-retry across ambiguous transport failures. Callers persist or retain `{ operationKey, intentHash }` locally before sending so retries reconcile cleanly against **B**'s durable `PeerAdmissionDoc` receipt store. **B** keeps storage strictly bounded with a **512-slot general retention window** per link (shared by `start`/`message`/`archive` and `transfer`) and a dedicated **64-slot stop-receipt bucket**, distinct from owner-selected policy ceilings (`maxSpendUsd`, `maxRunningSessions`, `maxStartsPerHour`, `maxMessagesPerHour`). When either bucket reaches capacity, **B** evicts the oldest settled millisecond group(s) from that bucket and advances the persisted link-wide `minIssuedAtMs` watermark so evicted keys permanently fail closed with `409 OPERATION_KEY_EXPIRED` across all operations (never re-executing), while retained receipts in the other bucket stay replayable within the 24-hour key window. Eviction never touches `pending` receipts or advances `minIssuedAtMs` past any active `pending` receipt in either bucket or the incoming key's millisecond—**B** fails closed with `503 RECEIPT_CAPACITY` only when safe eviction cannot free a slot (all slots pending, same-millisecond saturation, or blocked by an older pending receipt). Dedicated `stopReceipts` keep `stop` available even when general receipts are saturated or spend/rate/running caps are reached. Session transfers (`POST /peer/v1/sessions/transfer`) dispatch through `PeerTransferDestination` directly into the shared general receipt bucket as a single-commit idle import, whereas link revocation (`stopPeerOriginRuns`) aborts `peerOrigin` tasks directly via `harness.abortTask` without going through `stopReceipts`.
 
 ```mermaid
 flowchart TB
@@ -214,9 +214,9 @@ flowchart TB
     end
 
     subgraph AdmissionB["Server B durable admission & delivery (PeerAdmissionDoc)"]
-        RecGenB["PeerMutationAdmission<br/>24h key window, 60s skew<br/>shared 512/link receipts cap -> 503 RECEIPT_CAPACITY"]
-        TransferB["PeerTransferDestination (human-only)<br/>shares 512/link receipts bucket;<br/>single-commit idle import (no PeerQueueDoc)"]
-        RecStopB["Dedicated stop receipts: 64/link<br/>evicts oldest settled & advances link-wide minIssuedAtMs<br/>bypasses spend/rate/running caps (keeps stop scope)"]
+        RecGenB["PeerMutationAdmission<br/>24h key window, 60s skew; 512/link bounded retention<br/>evicts oldest settled & advances minIssuedAtMs<br/>(503 RECEIPT_CAPACITY only if pending/same-ms blocks)"]
+        TransferB["PeerTransferDestination (human-only)<br/>shares 512/link general retention & eviction planner;<br/>single-commit idle import (no PeerQueueDoc)"]
+        RecStopB["Dedicated stop receipts: 64/link bounded retention<br/>evicts oldest settled & advances minIssuedAtMs<br/>bypasses spend/rate/running caps (keeps stop scope)"]
         Commit1B["Start Commit 1: create peerOrigin session<br/>+ save B-fenced prompt in PeerStartInputDoc"]
         Commit2B["Start Commit 2 / Message:<br/>admit directly when idle, else PeerQueueDoc<br/>(pocket.peer-queue / pocket.peer-steer); clear pending"]
         StopExecB["Exact controlled-run Stop<br/>expectedSubmissionIds (max 16) + requireControlledRun"]
@@ -245,7 +245,7 @@ flowchart TB
     RevokeB -.->|"bypasses stopReceipts"| Commit2B
 ```
 
-_Caption: Both agent and human callers reuse the exact `operationKey` on retry. **B** splits general mutation/transfer receipts (`512`/link fail-closed) from stop receipts (`64`/link evicting oldest settled and advancing `minIssuedAtMs` link-wide), commits starts in two durable steps, imports idle transfers in a single commit via `PeerTransferDestination`, binds worker stops to exact `expectedSubmissionIds`, and recovers cleanly across restarts and revocations._
+_Caption: Both agent and human callers reuse the exact `operationKey` on retry. **B** bounds durable receipt storage per link (`512` general mutation/transfer slots and `64` dedicated stop slots) via oldest-settled millisecond eviction plus the persisted link-wide `minIssuedAtMs` watermark (retiring evicted keys with `409 OPERATION_KEY_EXPIRED`, never retiring active `pending` receipts, and failing closed with `503 RECEIPT_CAPACITY` only when safe eviction is blocked), commits starts in two durable steps, imports idle transfers in a single commit via `PeerTransferDestination`, binds worker stops to exact `expectedSubmissionIds`, and recovers cleanly across restarts and revocations._
 
 Implementing modules:
 

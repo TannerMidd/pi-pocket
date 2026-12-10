@@ -63,7 +63,14 @@ import {
     parsePeerOperationKey,
     type ParsedPeerOperationKey,
 } from "./admission-codec.ts";
-import type { PeerMutationAdmissionOptions, PeerMutationCaller } from "./admission.ts";
+import {
+    enforcePeerReceiptCapacityInTx,
+    isPeerOperationKeyRetired,
+    isPeerOperationKeyWindowExpired,
+    type PeerMutationAdmissionOptions,
+    type PeerMutationCaller,
+    planPeerReceiptCapacity,
+} from "./admission.ts";
 import {
     assertPeerIncomingOperationAccess,
     assertPeerModelAllowed,
@@ -171,35 +178,10 @@ function fail(code: PeerProtocolErrorCode, status: PeerHttpStatus, message: stri
     throw new PeerProtocolError(code, status, message);
 }
 
-function isKeyRetired(
-    issuedAtMs: number,
-    effectiveNowMs: number,
-    minIssuedAtMs: number,
-    windowMs: number,
-): boolean {
-    return issuedAtMs < minIssuedAtMs || effectiveNowMs - issuedAtMs > windowMs;
-}
-
 function pruneSlidingHour(timestamps: number[], effectiveNowMs: number): number[] {
     const cutoff = effectiveNowMs - ONE_HOUR_MS;
 
     return timestamps.filter((ts) => ts > cutoff);
-}
-
-function pruneRetiredReceiptsMap(
-    map: Record<string, PeerMutationReceipt>,
-    effectiveNowMs: number,
-    minIssuedAtMs: number,
-    windowMs: number,
-): void {
-    for (const [key, receipt] of Object.entries(map)) {
-        if (
-            receipt.status !== "pending" &&
-            isKeyRetired(receipt.issuedAtMs, effectiveNowMs, minIssuedAtMs, windowMs)
-        ) {
-            delete map[key];
-        }
-    }
 }
 
 function createEmptyLinkState(linkId: string): PeerLinkAdmissionState {
@@ -525,7 +507,6 @@ export class PeerTransferDestination {
                 parsedKey,
                 request.intentHash,
                 effectiveNowMs,
-                minIssuedAtMs,
                 existingReceipt,
                 sessionsSnap?.items,
                 deletedSnap?.items,
@@ -550,7 +531,7 @@ export class PeerTransferDestination {
         }
 
         if (
-            isKeyRetired(
+            isPeerOperationKeyRetired(
                 parsedKey.issuedAtMs,
                 effectiveNowMs,
                 minIssuedAtMs,
@@ -844,7 +825,6 @@ export class PeerTransferDestination {
         parsedKey: ParsedPeerOperationKey,
         intentHash: string,
         effectiveNowMs: number,
-        minIssuedAtMs: number,
         receipt: PeerMutationReceipt,
         sessionsItems?: Readonly<
             Record<
@@ -867,10 +847,9 @@ export class PeerTransferDestination {
         }
 
         if (
-            isKeyRetired(
+            isPeerOperationKeyWindowExpired(
                 parsedKey.issuedAtMs,
                 effectiveNowMs,
-                minIssuedAtMs,
                 this.#operationKeyWindowMs,
             )
         ) {
@@ -1321,7 +1300,6 @@ export class PeerTransferDestination {
                 parsedKey,
                 intentHash,
                 preflightNowMs,
-                minIssuedAtMs,
                 existingReceipt,
                 sessionsSnap?.items,
                 deletedSnap?.items,
@@ -1340,7 +1318,7 @@ export class PeerTransferDestination {
         const verifiedGrants = this.#verifyLiveTransferGrantsSync(caller, request);
 
         if (
-            isKeyRetired(
+            isPeerOperationKeyRetired(
                 parsedKey.issuedAtMs,
                 preflightNowMs,
                 minIssuedAtMs,
@@ -1386,24 +1364,17 @@ export class PeerTransferDestination {
                 fail("RATE_LIMITED", 429, "Peer link exceeded its hourly session start limit.");
             }
 
-            let activeReceiptCount = 0;
+            const capacityPlan = planPeerReceiptCapacity(
+                existingLinkState,
+                "general",
+                parsedKey.issuedAtMs,
+                preflightNowMs,
+                this.#operationKeyWindowMs,
+                this.#maxReceiptsPerLink,
+            );
 
-            for (const receipt of Object.values(existingLinkState.receipts)) {
-                if (
-                    receipt.status === "pending" ||
-                    !isKeyRetired(
-                        receipt.issuedAtMs,
-                        preflightNowMs,
-                        minIssuedAtMs,
-                        this.#operationKeyWindowMs,
-                    )
-                ) {
-                    activeReceiptCount += 1;
-                }
-            }
-
-            if (activeReceiptCount >= this.#maxReceiptsPerLink) {
-                fail("RECEIPT_CAPACITY", 503, "Peer operation receipt store is at capacity.");
+            if (!capacityPlan.ok) {
+                fail("RECEIPT_CAPACITY", 503, capacityPlan.message);
             }
         }
 
@@ -1645,7 +1616,6 @@ export class PeerTransferDestination {
                         parsedKey,
                         intentHash,
                         effectiveNowMs,
-                        txMinIssuedAtMs,
                         existingTxReceipt,
                         sessionsDoc.items,
                         deletedDoc.items,
@@ -1663,7 +1633,7 @@ export class PeerTransferDestination {
                 const liveGrants = this.#verifyLiveTransferGrantsSync(caller, request);
 
                 if (
-                    isKeyRetired(
+                    isPeerOperationKeyRetired(
                         parsedKey.issuedAtMs,
                         effectiveNowMs,
                         txMinIssuedAtMs,
@@ -1704,22 +1674,14 @@ export class PeerTransferDestination {
                 const linkState = ensureLinkState(admissionDoc, caller.linkId);
 
                 admissionDoc.monotoneNowMs = effectiveNowMs;
-                pruneRetiredReceiptsMap(
-                    linkState.receipts,
+                enforcePeerReceiptCapacityInTx(
+                    linkState,
+                    "general",
+                    parsedKey.issuedAtMs,
                     effectiveNowMs,
-                    linkState.minIssuedAtMs,
                     this.#operationKeyWindowMs,
+                    this.#maxReceiptsPerLink,
                 );
-                pruneRetiredReceiptsMap(
-                    linkState.stopReceipts,
-                    effectiveNowMs,
-                    linkState.minIssuedAtMs,
-                    this.#operationKeyWindowMs,
-                );
-
-                if (Object.keys(linkState.receipts).length >= this.#maxReceiptsPerLink) {
-                    fail("RECEIPT_CAPACITY", 503, "Peer operation receipt store is at capacity.");
-                }
 
                 linkState.startTimestampsMs = pruneSlidingHour(
                     linkState.startTimestampsMs,

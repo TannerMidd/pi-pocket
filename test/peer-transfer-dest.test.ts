@@ -37,9 +37,11 @@ import { NOTE_ENTRY } from "../src/server/entry-format.ts";
 import {
     ceilingFromPreset,
     formatPeerOperationKey,
+    PeerMutationAdmission,
     type PeerCeiling,
     type PeerIdentity,
 } from "../src/server/peers/index.ts";
+import { DEFAULT_MAX_RECEIPTS_PER_LINK } from "../src/server/peers/limits.ts";
 import {
     HARD_TRANSFER_MAX_ENTRIES,
     HARD_TRANSFER_MAX_ENTRY_BYTES,
@@ -1631,6 +1633,395 @@ describe("PeerTransferDestination", () => {
             );
         } finally {
             await fx.close();
+        }
+    });
+
+    test("10. transfers roll past receipt cap (small and default 512) with bounded storage, replay/conflict/evicted expiry, and fail-closed preflight", async () => {
+        const fx = await createFixture("transfer-receipt-rolling-eviction");
+
+        try {
+            const peer = fx.pairIncoming(
+                ceilingFromPreset("drive", {
+                    folders: ["Plain", "Repo"],
+                    models: [ALLOWED_MODEL],
+                    allowTransfer: true,
+                    allowWorktree: true,
+                    maxRunningSessions: null,
+                    maxStartsPerHour: null,
+                    maxMessagesPerHour: null,
+                }),
+            );
+            const smallDest = fx.destination({ admissionOptions: { maxReceiptsPerLink: 2 } });
+            const smallAdmission = new PeerMutationAdmission(fx.app, {
+                clock: fx.clock,
+                maxReceiptsPerLink: 2,
+            });
+            const t0 = fx.clock.now();
+            const reqs: PeerTransferWireRequest[] = [];
+            const outcomes = [];
+
+            // Part A: 4 consecutive transfers past maxReceiptsPerLink = 2 all succeed cleanly.
+            for (let i = 0; i < 4; i += 1) {
+                fx.clock.advance(i === 0 ? 0 : 1);
+                const req = makeBaseTransferRequest(fx.clock, {
+                    operationKey: makeOpKey(fx.clock, `small-roll-${i}`),
+                    title: `Rolling transfer #${i}`,
+                });
+
+                reqs.push(req);
+                const outcome = await smallDest.admitTransfer(peer.caller(), req);
+
+                assert.equal(outcome.status, "executed");
+                outcomes.push(outcome);
+            }
+
+            const snapAfterSmall = await fx.app.harness.snapshot(PeerAdmissionDoc, context);
+            const linkAfterSmall = snapAfterSmall?.links[peer.link.linkId];
+
+            assert.ok(linkAfterSmall !== undefined);
+            assert.equal(Object.keys(linkAfterSmall.receipts).length, 2);
+            assert.equal(linkAfterSmall.minIssuedAtMs, t0 + 2);
+
+            // Exact replay of retained recent transfer #3 succeeds with zero duplicate sessions.
+            const replayRecent = await smallDest.admitTransfer(peer.caller(), reqs[3]!);
+
+            assert.equal(replayRecent.status, "replayed");
+            assert.deepEqual(replayRecent.result, outcomes[3]!.result);
+
+            // Conflict on retained recent transfer #3 fails with 409 OPERATION_KEY_CONFLICT.
+            await assertPeerError(
+                smallDest.admitTransfer(peer.caller(), {
+                    ...reqs[3]!,
+                    payload: { ...reqs[3]!.payload, title: "Altered title" },
+                }),
+                "OPERATION_KEY_CONFLICT",
+                409,
+            );
+
+            // Evicted transfer #0 fails closed (409 OPERATION_KEY_EXPIRED) on both admit and lookup.
+            await assertPeerError(
+                smallDest.admitTransfer(peer.caller(), reqs[0]!),
+                "OPERATION_KEY_EXPIRED",
+                409,
+            );
+            await assertPeerError(
+                smallDest.lookupTransferReceipt(peer.caller(), {
+                    mode: "reconcile",
+                    operationKey: reqs[0]!.operationKey,
+                    intentHash: hashPeerTransferIntent(reqs[0]!, "person"),
+                }),
+                "OPERATION_KEY_EXPIRED",
+                409,
+            );
+
+            // Worktree preflight ALSO succeeds when older settled receipts can be evicted cleanly!
+            fx.clock.advance(1);
+            const wtPreflightFresh = await smallAdmission.preflightWorktreeStart(peer.caller(), {
+                op: "start",
+                operationKey: makeOpKey(fx.clock, "wt-preflight-evict-ok"),
+                payload: {
+                    folder: "Repo",
+                    model: ALLOWED_MODEL,
+                    message: "worktree start past receipt cap",
+                    worktree: true,
+                },
+            });
+
+            assert.equal(wtPreflightFresh.kind, "fresh");
+
+            // Same-ms burst filling maxReceiptsPerLink = 2 causes Git transfer & worktree preflight
+            // to fail closed with 503 RECEIPT_CAPACITY BEFORE touching Git or creating any worktree!
+            fx.clock.advance(10);
+            const sameMs = fx.clock.now();
+            const burst1 = makeBaseTransferRequest(fx.clock, {
+                operationKey: formatPeerOperationKey(sameMs, "same_ms_burst_000001"),
+                title: "Same ms 1",
+            });
+            const burst2 = makeBaseTransferRequest(fx.clock, {
+                operationKey: formatPeerOperationKey(sameMs, "same_ms_burst_000002"),
+                title: "Same ms 2",
+            });
+
+            assert.equal((await smallDest.admitTransfer(peer.caller(), burst1)).status, "executed");
+            assert.equal((await smallDest.admitTransfer(peer.caller(), burst2)).status, "executed");
+
+            const gitPatch = buildPatchFromRepoAtCommit(fx.repoDir, fx.initialSha, (dir) => {
+                writeFileSync(join(dir, "README.md"), "Line 1\nSame-ms blocked\nLine 3\n", "utf8");
+            });
+            const blockedGitTransfer = makeBaseTransferRequest(fx.clock, {
+                operationKey: formatPeerOperationKey(sameMs, "same_ms_burst_000003"),
+                folder: "Repo",
+                title: "Blocked Git transfer",
+                git: {
+                    headSha: fx.initialSha,
+                    branch: "main",
+                    changedFiles: gitPatch.changedFiles,
+                    diffPatch: gitPatch.diffPatch,
+                    diffBytes: gitPatch.diffBytes,
+                },
+            });
+
+            await assertPeerError(
+                smallDest.admitTransfer(peer.caller(), blockedGitTransfer),
+                "RECEIPT_CAPACITY",
+                503,
+            );
+            await assertPeerError(
+                smallAdmission.preflightWorktreeStart(peer.caller(), {
+                    op: "start",
+                    operationKey: formatPeerOperationKey(sameMs, "same_ms_wt_blocked_01"),
+                    payload: {
+                        folder: "Repo",
+                        model: ALLOWED_MODEL,
+                        message: "same ms worktree blocked",
+                        worktree: true,
+                    },
+                }),
+                "RECEIPT_CAPACITY",
+                503,
+            );
+            assert.equal(listWorktreeDirs(fx.dataDir).length, 0);
+            assert.equal(listPeerMoveBranches(fx.repoDir).length, 0);
+
+            // Older pending start in PeerAdmissionDoc blocks transfer eviction at preflight too!
+            fx.clock.advance(1);
+            const pendingTs = fx.clock.now();
+
+            await assert.rejects(
+                smallAdmission.admitStart(
+                    peer.caller(),
+                    {
+                        op: "start",
+                        operationKey: formatPeerOperationKey(pendingTs, "pending_blocks_xfer_1"),
+                        payload: {
+                            folder: "Plain",
+                            model: ALLOWED_MODEL,
+                            message: "pending start before transfer",
+                            worktree: false,
+                        },
+                    },
+                    {
+                        createSession: async (tx, ctx) => {
+                            const created = await tx.createConversation({
+                                ownership: { kind: "ownerless" },
+                            });
+                            const agent = await tx.doc(AgentDoc, created.id);
+
+                            agent.cwd = ctx.resolvedFolderPath!;
+                            agent.model = { provider: "faux", modelId: "faux-1" };
+
+                            const sessions = await tx.doc(SessionsDoc);
+
+                            sessions.items[String(created.id)] = {
+                                cwd: ctx.resolvedFolderPath!,
+                                createdAt: ctx.effectiveNowMs,
+                                updatedAt: ctx.effectiveNowMs,
+                                createdBy: ctx.principal.id,
+                                peerOrigin: { ...ctx.peerOrigin! },
+                            };
+
+                            return {
+                                sessionId: Number(created.id),
+                                initialRequestId: `peer:${ctx.durableKey}`,
+                            };
+                        },
+                        admitInitialInput: async () => {
+                            throw new Error("leave start pending");
+                        },
+                    },
+                ),
+                /leave start pending/,
+            );
+
+            // Fill 2nd slot at pendingTs + 1 so pending start at pendingTs is the oldest receipt.
+            fx.clock.advance(1);
+            const afterPendingXfer = makeBaseTransferRequest(fx.clock, {
+                operationKey: makeOpKey(fx.clock, "after-pending-slot2"),
+                title: "Fills second slot",
+            });
+
+            assert.equal(
+                (await smallDest.admitTransfer(peer.caller(), afterPendingXfer)).status,
+                "executed",
+            );
+
+            // Transfer at pendingTs + 2 MUST fail closed at preflight (zero worktrees created!)
+            // because evicting pendingTs + 1 would retire pending start at pendingTs!
+            fx.clock.advance(1);
+            const blockedByPendingXfer = makeBaseTransferRequest(fx.clock, {
+                operationKey: makeOpKey(fx.clock, "blocked-by-pending-git"),
+                folder: "Repo",
+                title: "Blocked by pending start",
+                git: {
+                    headSha: fx.initialSha,
+                    branch: "main",
+                    changedFiles: gitPatch.changedFiles,
+                    diffPatch: gitPatch.diffPatch,
+                    diffBytes: gitPatch.diffBytes,
+                },
+            });
+
+            await assertPeerError(
+                smallDest.admitTransfer(peer.caller(), blockedByPendingXfer),
+                "RECEIPT_CAPACITY",
+                503,
+            );
+            assert.equal(listWorktreeDirs(fx.dataDir).length, 0);
+            assert.equal(listPeerMoveBranches(fx.repoDir).length, 0);
+
+            // Clear the test pending start so Part B can test crossing the default 512 cap cleanly.
+            await fx.app.harness.commit(async (tx) => {
+                const doc = await tx.doc(PeerAdmissionDoc);
+                const ls = doc.links[peer.link.linkId]!;
+
+                ls.receipts = {};
+                ls.stopReceipts = {};
+                ls.minIssuedAtMs = 0;
+            }, context);
+
+            // Part B: Cross default DEFAULT_MAX_RECEIPTS_PER_LINK (512) with benign mutations + real transfers.
+            const defaultDest = fx.destination();
+            const defaultAdmission = new PeerMutationAdmission(fx.app, { clock: fx.clock });
+            const targetSessionId = outcomes[0]!.result.sessionId;
+            const partBStart = fx.clock.now() + 100;
+            const firstKey = formatPeerOperationKey(partBStart, "partb_benign_00000000");
+
+            for (let i = 0; i < DEFAULT_MAX_RECEIPTS_PER_LINK; i += 1) {
+                const ts = partBStart + i;
+
+                fx.clock.set(ts);
+                const key =
+                    i === 0
+                        ? firstKey
+                        : formatPeerOperationKey(ts, `partb_benign_${String(i).padStart(8, "0")}`);
+                const res = await defaultAdmission.admit(
+                    peer.caller(),
+                    {
+                        op: "archive",
+                        sessionId: targetSessionId,
+                        operationKey: key,
+                        payload: { archived: i % 2 === 0 },
+                    },
+                    async () => ({
+                        op: "archive",
+                        sessionId: targetSessionId,
+                        archived: i % 2 === 0,
+                        repeating: 0,
+                    }),
+                );
+
+                assert.equal(res.status, "executed");
+            }
+
+            // Now execute transfers #513 and #514 past the default 512 receipt retention size!
+            fx.clock.set(partBStart + DEFAULT_MAX_RECEIPTS_PER_LINK);
+            const xfer513Req = makeBaseTransferRequest(fx.clock, {
+                operationKey: makeOpKey(fx.clock, "xfer-513"),
+                title: "Transfer 513 past 512 cap",
+            });
+            const xfer513 = await defaultDest.admitTransfer(peer.caller(), xfer513Req);
+
+            assert.equal(xfer513.status, "executed");
+
+            fx.clock.set(partBStart + DEFAULT_MAX_RECEIPTS_PER_LINK + 1);
+            const xfer514Req = makeBaseTransferRequest(fx.clock, {
+                operationKey: makeOpKey(fx.clock, "xfer-514"),
+                title: "Transfer 514 past 512 cap",
+            });
+            const xfer514 = await defaultDest.admitTransfer(peer.caller(), xfer514Req);
+
+            assert.equal(xfer514.status, "executed");
+
+            const snapAfter514 = await fx.app.harness.snapshot(PeerAdmissionDoc, context);
+            const linkAfter514 = snapAfter514?.links[peer.link.linkId];
+
+            assert.ok(linkAfter514 !== undefined);
+            assert.equal(Object.keys(linkAfter514.receipts).length, DEFAULT_MAX_RECEIPTS_PER_LINK);
+            assert.equal(linkAfter514.minIssuedAtMs, partBStart + 2);
+
+            // Transfer #514 replays idempotently before AND after restart; evicted key #0 stays retired.
+            const xfer514Replay = await defaultDest.admitTransfer(peer.caller(), xfer514Req);
+
+            assert.equal(xfer514Replay.status, "replayed");
+            assert.deepEqual(xfer514Replay.result, xfer514.result);
+
+            await assertPeerError(
+                defaultAdmission.admit(
+                    peer.caller(),
+                    {
+                        op: "archive",
+                        sessionId: targetSessionId,
+                        operationKey: firstKey,
+                        payload: { archived: true },
+                    },
+                    async () => ({
+                        op: "archive",
+                        sessionId: targetSessionId,
+                        archived: true,
+                        repeating: 0,
+                    }),
+                ),
+                "OPERATION_KEY_EXPIRED",
+                409,
+            );
+
+            // Real restart/reopen on the same dataDir: transfer #514 still replays, evicted key stays expired.
+            await fx.close();
+
+            const reopenedModel = scriptedModel(() =>
+                fauxAssistantMessage([fauxText("unused-after-reopen")]),
+            );
+            const reopenedApp = await PocketApp.open({
+                dataDir: fx.dataDir,
+                defaultCwd: fx.plainDir,
+                supervised: false,
+                log: () => {},
+                now: () => fx.clock.now(),
+                home,
+                peerFolderBindings: { Plain: fx.plainDir, Repo: fx.repoDir },
+                configureModels: (models) => models.registerNativeProvider(reopenedModel.provider),
+            });
+
+            openApps.add(reopenedApp);
+            reopenedApp.enablePeers();
+
+            try {
+                const reopenedService = reopenedApp.peerService()!;
+                const reopenedCaller = {
+                    callerPeerId: peer.link.peerId,
+                    linkId: peer.link.linkId,
+                    role: "person" as const,
+                    service: reopenedService,
+                    expectedServiceGeneration: reopenedService.generation,
+                    expectedPolicyGeneration: reopenedService.policyGeneration,
+                };
+                const reopenedDest = new PeerTransferDestination(reopenedApp, { clock: fx.clock });
+                const replayAfterRestart = await reopenedDest.admitTransfer(
+                    reopenedCaller,
+                    xfer514Req,
+                );
+
+                assert.equal(replayAfterRestart.status, "replayed");
+                assert.deepEqual(replayAfterRestart.result, xfer514.result);
+
+                await assertPeerError(
+                    reopenedDest.admitTransfer(reopenedCaller, {
+                        ...xfer514Req,
+                        operationKey: firstKey,
+                    }),
+                    "OPERATION_KEY_EXPIRED",
+                    409,
+                );
+            } finally {
+                openApps.delete(reopenedApp);
+                await reopenedApp.close();
+            }
+
+            assert.equal(fx.modelCalls.count, 0);
+        } finally {
+            if (openApps.has(fx.app)) {
+                await fx.close();
+            }
         }
     });
 });
