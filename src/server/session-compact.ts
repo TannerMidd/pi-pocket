@@ -273,7 +273,6 @@ type SerializedPart = {
     role?: "user" | "assistant" | "toolResult";
     clipped?: boolean;
     clipReason?: string;
-    trimmedBySerializer?: boolean;
 };
 
 type AttributedMessage = {
@@ -374,16 +373,12 @@ export function boundFencedData(text: string, maxChars = PASS_LIMITS[0]!.fencedD
 }
 
 /** Format a single tool-call argument value, preserving short/identifier values and head+tail bounding bulky payloads. */
-function formatArgValueTracked(
-    key: string,
-    value: unknown,
-    limits: SerializationLimits,
-): { text: string; clipped: boolean } {
+function formatArgValue(key: string, value: unknown, limits: SerializationLimits): string {
     const limit = IDENTIFIER_ARG_KEYS.has(key) ? limits.toolArgKey : limits.toolArgValue;
 
     if (typeof value === "string") {
         if (value.length <= limit) {
-            return { text: JSON.stringify(value), clipped: false };
+            return JSON.stringify(value);
         }
 
         const clipped = clipMiddle(
@@ -393,58 +388,21 @@ function formatArgValueTracked(
             0.5,
         );
 
-        return { text: JSON.stringify(clipped), clipped: clipped !== value };
+        return JSON.stringify(clipped);
     }
 
     const serialized = JSON.stringify(value) ?? "undefined";
 
     if (serialized.length <= limit) {
-        return { text: serialized, clipped: false };
+        return serialized;
     }
 
-    const clipped = clipMiddle(
+    return clipMiddle(
         serialized,
         limit,
         (omitted) => ` ... [${String(omitted)} chars omitted] ... `,
         0.5,
     );
-
-    return { text: clipped, clipped: clipped !== serialized };
-}
-
-function formatToolArgumentsTracked(
-    args: Record<string, unknown> | undefined,
-    limits: SerializationLimits = PASS_LIMITS[0]!,
-): { text: string; clipped: boolean } {
-    if (args === undefined || args === null) {
-        return { text: "", clipped: false };
-    }
-
-    let clipped = false;
-    const formatted = Object.entries(args)
-        .map(([key, value]) => {
-            const part = formatArgValueTracked(key, value, limits);
-
-            if (part.clipped) {
-                clipped = true;
-            }
-
-            return `${key}=${part.text}`;
-        })
-        .join(", ");
-
-    if (formatted.length <= limits.toolCall) {
-        return { text: formatted, clipped };
-    }
-
-    const bounded = clipMiddle(
-        formatted,
-        limits.toolCall,
-        (omitted) => ` ... [${String(omitted)} chars omitted from tool arguments] ... `,
-        0.4,
-    );
-
-    return { text: bounded, clipped: clipped || bounded !== formatted };
 }
 
 /** Format a tool call's arguments with structural preservation of identifier keys and bounded bulky payloads. */
@@ -452,7 +410,24 @@ export function formatToolArguments(
     args: Record<string, unknown> | undefined,
     limits: SerializationLimits = PASS_LIMITS[0]!,
 ): string {
-    return formatToolArgumentsTracked(args, limits).text;
+    if (args === undefined || args === null) {
+        return "";
+    }
+
+    const formatted = Object.entries(args)
+        .map(([key, value]) => `${key}=${formatArgValue(key, value, limits)}`)
+        .join(", ");
+
+    if (formatted.length <= limits.toolCall) {
+        return formatted;
+    }
+
+    return clipMiddle(
+        formatted,
+        limits.toolCall,
+        (omitted) => ` ... [${String(omitted)} chars omitted from tool arguments] ... `,
+        0.4,
+    );
 }
 
 /** Serialize content blocks, preserving text and marking images explicitly as `[image]`. */
@@ -732,17 +707,11 @@ function waterFillUserTurns(parts: SerializedPart[], maxTotalChars: number): Ser
     const availableForUsers = maxTotalChars - nonUserLen;
 
     if (availableForUsers <= 0) {
-        return parts.map((part) => {
-            if (part.kind !== "user_human" && part.kind !== "user_forwarded") {
-                return part;
-            }
-
-            const nextText = trimUserPreservingFences(part.text, MIN_USER_TRIM_CAP);
-
-            return nextText === part.text
-                ? part
-                : { ...part, text: nextText, trimmedBySerializer: true };
-        });
+        return parts.map((part) =>
+            part.kind === "user_human" || part.kind === "user_forwarded"
+                ? { ...part, text: trimUserPreservingFences(part.text, MIN_USER_TRIM_CAP) }
+                : part,
+        );
     }
 
     const lengths = userIndices.map((idx) => parts[idx]!.text.length).sort((a, b) => a - b);
@@ -767,11 +736,7 @@ function waterFillUserTurns(parts: SerializedPart[], maxTotalChars: number): Ser
             part.text.length > cap
         ) {
             // Reserve space for the omission marker so trimmed text stays close to `cap`.
-            const nextText = trimUserPreservingFences(part.text, Math.max(200, cap - 80));
-
-            return nextText === part.text
-                ? part
-                : { ...part, text: nextText, trimmedBySerializer: true };
+            return { ...part, text: trimUserPreservingFences(part.text, Math.max(200, cap - 80)) };
         }
 
         return part;
@@ -1029,12 +994,12 @@ function renderAttributedParts(
                     return [];
                 }
 
-                const formatted = formatToolArgumentsTracked(
+                const formatted = formatToolArguments(
                     block.arguments as Record<string, unknown> | undefined,
                     limits,
                 );
 
-                return [`${block.name}(${formatted.text})`];
+                return [`${block.name}(${formatted})`];
             });
             const preClip =
                 entry !== undefined ? detectClippedSource(entry, rawText) : { clipped: false };
