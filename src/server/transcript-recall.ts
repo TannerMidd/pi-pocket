@@ -40,6 +40,7 @@ import {
     RecallIndexDoc,
     type RecallIndexState,
     type RecallProviderSpan,
+    SessionsDoc,
 } from "./docs.ts";
 import { FROM_PREFIX } from "./entry-format.ts";
 import { defang } from "./fence.ts";
@@ -288,6 +289,33 @@ function cloneIndexState(state: RecallIndexState): RecallIndexState {
         ...(state.tailClampedAt === undefined ? {} : { tailClampedAt: state.tailClampedAt }),
         ...(state.overflowed === true ? { overflowed: true } : {}),
     };
+}
+
+/** Overwrite `doc` with every field of `state`, explicitly clearing omitted optional fields. */
+export function writeRecallIndexState(doc: RecallIndexState, state: RecallIndexState): void {
+    doc.conversationId = state.conversationId;
+    doc.watermark = state.watermark;
+    doc.latestResetId = state.latestResetId;
+    doc.edits = state.edits;
+    doc.providers = state.providers;
+
+    if (state.switchCalls !== undefined && state.switchCalls.length > 0) {
+        doc.switchCalls = state.switchCalls;
+    } else {
+        delete doc.switchCalls;
+    }
+
+    if (state.tailClampedAt !== undefined) {
+        doc.tailClampedAt = state.tailClampedAt;
+    } else {
+        delete doc.tailClampedAt;
+    }
+
+    if (state.overflowed === true) {
+        doc.overflowed = true;
+    } else {
+        delete doc.overflowed;
+    }
 }
 
 /**
@@ -926,6 +954,7 @@ export class TranscriptRecall {
     readonly #budgets = new Map<string, TurnBudget>();
     readonly #indexCache = new Map<ConversationId, CachedIndexEntry>();
     readonly #pendingCatchup = new Map<ConversationId, Promise<void>>();
+    #epoch = 0;
     readonly #stats: RecallQueryStats = {
         headMarkerQueries: 0,
         entryLookups: 0,
@@ -955,7 +984,25 @@ export class TranscriptRecall {
     }
 
     enabled(): boolean {
-        return this.#app.loader.enabled(TRANSCRIPT_RECALL_FILE);
+        return (
+            this.#app.config.extensionChoice(TRANSCRIPT_RECALL_FILE) === true &&
+            this.#app.loader?.extensionNames().includes(TRANSCRIPT_RECALL_EXTENSION) === true
+        );
+    }
+
+    /** Discard volatile in-memory index state and fence any in-flight catch-up or flush commits. */
+    onDisabled(): void {
+        this.#epoch++;
+        this.#indexCache.clear();
+        this.#pendingCatchup.clear();
+    }
+
+    #isEligibleConversation(id: ConversationId): boolean {
+        return (
+            this.#app.pip.ownerOf(id) === undefined &&
+            this.#app.parentOf(id) === undefined &&
+            this.#app.sessionMeta(id) !== undefined
+        );
     }
 
     #setting(name: string): string | number | boolean | undefined {
@@ -1005,13 +1052,27 @@ export class TranscriptRecall {
     /**
      * Synchronously update in-memory recall control metadata from Durable's commit stream.
      * Costs O(1) per committed entry with zero extra SQLite reads or writes and zero base64 decoding.
+     * Does nothing while transcript recall is off or for excluded worker contexts (PiP, subagents, non-sessions).
      */
     observeCommit(publication: CommitPublication): void {
+        if (!this.enabled()) {
+            if (this.#indexCache.size > 0 || this.#pendingCatchup.size > 0) {
+                this.onDisabled();
+            }
+
+            return;
+        }
+
         const entries: EntryRecord[] = [];
+        let sessionsUpdated = false;
 
         for (const change of publication.changes) {
             if (change.type === "conversation") {
-                if (change.value.parent === undefined && !this.#indexCache.has(change.value.id)) {
+                if (
+                    change.value.parent === undefined &&
+                    this.#isEligibleConversation(change.value.id) &&
+                    !this.#indexCache.has(change.value.id)
+                ) {
                     this.#touchCache(change.value.id, {
                         state: emptyIndexState(Number(change.value.id)),
                         live: true,
@@ -1024,6 +1085,11 @@ export class TranscriptRecall {
                 }
             } else if (change.type === "entry") {
                 entries.push(change.value);
+            } else if (
+                change.type === "document" &&
+                change.record.kind === SessionsDoc.definition.kind
+            ) {
+                sessionsUpdated = true;
             } else if (
                 change.type === "document" &&
                 change.record.kind === RecallIndexDoc.definition.kind &&
@@ -1048,6 +1114,14 @@ export class TranscriptRecall {
             }
         }
 
+        if (sessionsUpdated && this.#indexCache.size > 0) {
+            for (const id of [...this.#indexCache.keys()]) {
+                if (!this.#isEligibleConversation(id)) {
+                    this.#indexCache.delete(id);
+                }
+            }
+        }
+
         if (entries.length === 0) {
             return;
         }
@@ -1058,6 +1132,11 @@ export class TranscriptRecall {
             const cached = this.#indexCache.get(entry.conversationId);
 
             if (cached === undefined) {
+                continue;
+            }
+
+            if (!this.#isEligibleConversation(entry.conversationId)) {
+                this.#indexCache.delete(entry.conversationId);
                 continue;
             }
 
@@ -1072,10 +1151,16 @@ export class TranscriptRecall {
 
     /** Return a clean snapshot of the in-memory recall control index for `id` if completely up to `tail`. */
     cachedIndexSnapshot(id: ConversationId, minWatermark: number): RecallIndexState | undefined {
+        if (!this.enabled() || !this.#isEligibleConversation(id)) {
+            return undefined;
+        }
+
         const cached = this.#indexCache.get(id);
 
         if (
             cached === undefined ||
+            !cached.live ||
+            cached.catchingUp ||
             cached.state.overflowed === true ||
             cached.state.watermark < minWatermark
         ) {
@@ -1087,6 +1172,10 @@ export class TranscriptRecall {
 
     /** Mark that `RecallIndexDoc` for `id` was persisted externally (e.g., inside compaction's commit). */
     markIndexPersisted(id: ConversationId, watermark: number): void {
+        if (!this.enabled()) {
+            return;
+        }
+
         const cached = this.#indexCache.get(id);
 
         if (cached !== undefined && watermark >= cached.persistedWatermark) {
@@ -1097,15 +1186,25 @@ export class TranscriptRecall {
 
     /** Persist dirty recall control checkpoints before graceful shutdown so restarts never re-scan. */
     async flushDirty(): Promise<void> {
+        if (!this.enabled()) {
+            if (this.#indexCache.size > 0 || this.#pendingCatchup.size > 0) {
+                this.onDisabled();
+            }
+
+            return;
+        }
+
         if (this.#app.harness === undefined) {
             return;
         }
 
+        const epoch = this.#epoch;
         const targets: Array<{ id: ConversationId; entry: CachedIndexEntry }> = [];
 
         for (const [id, entry] of this.#indexCache) {
             if (
                 !entry.dirty ||
+                !entry.live ||
                 entry.catchingUp ||
                 entry.state.watermark <= entry.persistedWatermark
             ) {
@@ -1113,11 +1212,7 @@ export class TranscriptRecall {
             }
 
             // Only flush ordinary sessions (never PiP, subagents, or deleted sessions).
-            if (
-                this.#app.pip.ownerOf(id) !== undefined ||
-                this.#app.parentOf(id) !== undefined ||
-                this.#app.sessionMeta(this.#app.rootOf(id)) === undefined
-            ) {
+            if (!this.#isEligibleConversation(id)) {
                 continue;
             }
 
@@ -1125,7 +1220,11 @@ export class TranscriptRecall {
         }
 
         for (const { id, entry } of targets) {
-            await this.#persistIndex(id, entry, background);
+            if (!this.enabled() || this.#epoch !== epoch) {
+                break;
+            }
+
+            await this.#persistIndex(id, entry, background, epoch);
         }
     }
 
@@ -1133,53 +1232,67 @@ export class TranscriptRecall {
         id: ConversationId,
         cached: CachedIndexEntry,
         callContext: typeof background,
+        expectedEpoch: number,
     ): Promise<void> {
-        if (cached.state.watermark <= 0) {
+        if (
+            !this.enabled() ||
+            this.#epoch !== expectedEpoch ||
+            !this.#isEligibleConversation(id) ||
+            cached.state.watermark <= 0
+        ) {
             return;
         }
 
         const snapshot = cloneIndexState(cached.state);
 
         snapshot.conversationId = Number(id);
-        cached.ownCommitPending = true;
+        let committed = false;
 
         try {
             await this.#app.harness.commit(async (tx) => {
+                // Re-check on Durable's mutation line so a flush scheduled before opt-out never writes.
+                if (
+                    !this.enabled() ||
+                    this.#epoch !== expectedEpoch ||
+                    !this.#isEligibleConversation(id)
+                ) {
+                    return;
+                }
+
                 const doc = await tx.doc(RecallIndexDoc, id);
+
+                // Abort the transaction if disabled while awaiting `tx.doc` so no empty doc is created.
+                if (
+                    !this.enabled() ||
+                    this.#epoch !== expectedEpoch ||
+                    !this.#isEligibleConversation(id)
+                ) {
+                    throw new Error("recall index persist aborted: disabled");
+                }
 
                 // Never regress a newer persisted watermark.
                 if (doc.conversationId === Number(id) && doc.watermark >= snapshot.watermark) {
                     return;
                 }
 
-                doc.conversationId = snapshot.conversationId;
-                doc.watermark = snapshot.watermark;
-                doc.latestResetId = snapshot.latestResetId;
-                doc.edits = snapshot.edits;
-                doc.providers = snapshot.providers;
-
-                if (snapshot.switchCalls !== undefined && snapshot.switchCalls.length > 0) {
-                    doc.switchCalls = snapshot.switchCalls;
-                } else {
-                    delete doc.switchCalls;
-                }
-
-                if (snapshot.tailClampedAt !== undefined) {
-                    doc.tailClampedAt = snapshot.tailClampedAt;
-                } else {
-                    delete doc.tailClampedAt;
-                }
-
-                if (snapshot.overflowed === true) {
-                    doc.overflowed = true;
-                } else {
-                    delete doc.overflowed;
-                }
+                cached.ownCommitPending = true;
+                writeRecallIndexState(doc, snapshot);
+                committed = true;
             }, callContext);
 
-            this.#stats.indexCommits++;
-            cached.persistedWatermark = Math.max(cached.persistedWatermark, snapshot.watermark);
-            cached.dirty = cached.state.watermark > cached.persistedWatermark;
+            if (committed) {
+                this.#stats.indexCommits++;
+
+                if (this.#epoch === expectedEpoch) {
+                    cached.persistedWatermark = Math.max(
+                        cached.persistedWatermark,
+                        snapshot.watermark,
+                    );
+                    cached.dirty = cached.state.watermark > cached.persistedWatermark;
+                }
+            } else {
+                cached.ownCommitPending = false;
+            }
         } catch {
             cached.ownCommitPending = false;
             // Control metadata persistence is an optimization; never break recall or shutdown.
@@ -1316,10 +1429,29 @@ export class TranscriptRecall {
         callContext: typeof background,
         options?: { readonly persistOnComplete?: boolean },
     ): Promise<ControlIndexResult> {
+        if (!this.enabled() || !this.#isEligibleConversation(id)) {
+            return {
+                complete: false,
+                state: emptyIndexState(Number(id)),
+                effectiveResetId: headInfo.latestResetId,
+                indexedThrough: 0,
+            };
+        }
+
+        const epoch = this.#epoch;
         const pending = this.#pendingCatchup.get(id);
 
         if (pending !== undefined) {
             await pending;
+        }
+
+        if (!this.enabled() || this.#epoch !== epoch || !this.#isEligibleConversation(id)) {
+            return {
+                complete: false,
+                state: emptyIndexState(Number(id)),
+                effectiveResetId: headInfo.latestResetId,
+                indexedThrough: 0,
+            };
         }
 
         let cached = this.#indexCache.get(id);
@@ -1340,11 +1472,24 @@ export class TranscriptRecall {
 
             const loadAndCatchUp = (async () => {
                 const stored = await this.#app.harness.snapshot(RecallIndexDoc, id, callContext);
+
+                if (!this.enabled() || this.#epoch !== epoch || !this.#isEligibleConversation(id)) {
+                    return;
+                }
+
                 let state =
                     stored === undefined ? emptyIndexState(Number(id)) : cloneIndexState(stored);
 
                 if (state.conversationId !== Number(id)) {
                     const conv = await this.#storage().conversation(id, callContext);
+
+                    if (
+                        !this.enabled() ||
+                        this.#epoch !== epoch ||
+                        !this.#isEligibleConversation(id)
+                    ) {
+                        return;
+                    }
 
                     if (conv?.parent !== undefined && state.watermark > 0) {
                         state = pruneRecallIndexAt(state, Number(conv.parent.at), Number(id));
@@ -1372,6 +1517,24 @@ export class TranscriptRecall {
                 }
 
                 placeholder.catchingUp = false;
+            }
+
+            if (
+                !this.enabled() ||
+                this.#epoch !== epoch ||
+                !this.#isEligibleConversation(id) ||
+                this.#indexCache.get(id) !== cached
+            ) {
+                if (this.#indexCache.get(id) === cached) {
+                    this.#indexCache.delete(id);
+                }
+
+                return {
+                    complete: false,
+                    state: emptyIndexState(Number(id)),
+                    effectiveResetId: headInfo.latestResetId,
+                    indexedThrough: 0,
+                };
             }
         }
 
@@ -1416,6 +1579,7 @@ export class TranscriptRecall {
                 headInfo.latestResetId,
                 callContext,
                 undefined,
+                epoch,
             );
         }
 
@@ -1435,6 +1599,16 @@ export class TranscriptRecall {
                 distinctProvidersAt(cached.state.providers, snapshotTail).size > 1
             ) {
                 await this.#refineClampedProviderTail(conversation, cached.state, callContext);
+
+                if (!this.enabled() || this.#epoch !== epoch || !this.#isEligibleConversation(id)) {
+                    return {
+                        complete: false,
+                        state: emptyIndexState(Number(id)),
+                        effectiveResetId: headInfo.latestResetId,
+                        indexedThrough: 0,
+                    };
+                }
+
                 cached.dirty = true;
             }
 
@@ -1443,7 +1617,16 @@ export class TranscriptRecall {
                 cached.dirty &&
                 cached.state.watermark - cached.persistedWatermark >= PERSIST_WATERMARK_DELTA
             ) {
-                await this.#persistIndex(id, cached, callContext);
+                await this.#persistIndex(id, cached, callContext, epoch);
+
+                if (!this.enabled() || this.#epoch !== epoch || !this.#isEligibleConversation(id)) {
+                    return {
+                        complete: false,
+                        state: emptyIndexState(Number(id)),
+                        effectiveResetId: headInfo.latestResetId,
+                        indexedThrough: 0,
+                    };
+                }
             }
 
             const effectiveResetId = Math.max(
@@ -1473,7 +1656,27 @@ export class TranscriptRecall {
                 headInfo.latestResetId,
                 callContext,
                 cached,
+                epoch,
             );
+
+            if (
+                !this.enabled() ||
+                this.#epoch !== epoch ||
+                !this.#isEligibleConversation(id) ||
+                this.#indexCache.get(id) !== cached
+            ) {
+                result = {
+                    complete: false,
+                    state: emptyIndexState(Number(id)),
+                    effectiveResetId: headInfo.latestResetId,
+                    indexedThrough: 0,
+                };
+                cached.live = false;
+                cached.buffered = [];
+                cached.catchingUp = false;
+
+                return;
+            }
 
             if (result.complete) {
                 if (cached.buffered.length > 0) {
@@ -1518,7 +1721,17 @@ export class TranscriptRecall {
         headResetId: number,
         callContext: typeof background,
         persistTarget: CachedIndexEntry | undefined,
+        expectedEpoch: number,
     ): Promise<ControlIndexResult> {
+        if (!this.enabled() || this.#epoch !== expectedEpoch || !this.#isEligibleConversation(id)) {
+            return {
+                complete: false,
+                state: cloneIndexState(state),
+                effectiveResetId: Math.max(headResetId, state.latestResetId),
+                indexedThrough: state.watermark,
+            };
+        }
+
         const startId = Math.max(state.watermark, headResetId) + 1;
 
         if (startId > snapshotTail) {
@@ -1539,6 +1752,16 @@ export class TranscriptRecall {
 
         do {
             callContext.abortSignal?.throwIfAborted();
+
+            if (
+                !this.enabled() ||
+                this.#epoch !== expectedEpoch ||
+                !this.#isEligibleConversation(id)
+            ) {
+                stoppedEarly = true;
+                break;
+            }
+
             this.#stats.entryPageScans++;
 
             const page = await conversation.entries(
@@ -1551,6 +1774,15 @@ export class TranscriptRecall {
                 cursor,
                 callContext,
             );
+
+            if (
+                !this.enabled() ||
+                this.#epoch !== expectedEpoch ||
+                !this.#isEligibleConversation(id)
+            ) {
+                stoppedEarly = true;
+                break;
+            }
 
             for (const entry of page.items) {
                 const chars = entry.model === undefined ? 0 : rawEntryChars(entry.model);
@@ -1581,13 +1813,22 @@ export class TranscriptRecall {
             }
         } while (cursor !== undefined);
 
+        if (!this.enabled() || this.#epoch !== expectedEpoch || !this.#isEligibleConversation(id)) {
+            return {
+                complete: false,
+                state: cloneIndexState(state),
+                effectiveResetId: Math.max(headResetId, state.latestResetId),
+                indexedThrough: state.watermark,
+            };
+        }
+
         if (!stoppedEarly && state.overflowed !== true) {
             state.watermark = Math.max(state.watermark, snapshotTail);
         }
 
         if (persistTarget !== undefined && stepEntries > 0) {
             persistTarget.dirty = true;
-            await this.#persistIndex(id, persistTarget, callContext);
+            await this.#persistIndex(id, persistTarget, callContext, expectedEpoch);
         }
 
         const complete =
@@ -3304,11 +3545,7 @@ export class TranscriptRecall {
 
         const valid = new Map<number, VerifiedSourceInfo>();
 
-        if (
-            this.#app.pip.ownerOf(id) !== undefined ||
-            this.#app.parentOf(id) !== undefined ||
-            this.#app.sessionMeta(this.#app.rootOf(id)) === undefined
-        ) {
+        if (!this.enabled() || !this.#isEligibleConversation(id)) {
             return { valid, latestResetId: 0, epochs: [] };
         }
 
@@ -3412,12 +3649,8 @@ export class TranscriptRecall {
             });
         }
 
-        // Re-check session eligibility after awaiting I/O.
-        if (
-            this.#app.pip.ownerOf(id) !== undefined ||
-            this.#app.parentOf(id) !== undefined ||
-            this.#app.sessionMeta(this.#app.rootOf(id)) === undefined
-        ) {
+        // Re-check feature enablement and session eligibility after awaiting I/O.
+        if (!this.enabled() || !this.#isEligibleConversation(id)) {
             return { valid: new Map(), latestResetId: 0, epochs: [] };
         }
 

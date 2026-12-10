@@ -5,6 +5,7 @@ import {
     context,
     home,
     newSession,
+    offerSubagents,
     openApp,
     owner,
     root,
@@ -13,18 +14,26 @@ import {
     work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { after, test } from "node:test";
 import type { TranscriptContext } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai/providers/faux";
+import {
+    fauxAssistantMessage,
+    fauxProvider,
+    fauxText,
+    fauxToolCall,
+} from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId, Cursor, EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { PocketApp } from "../src/server/app.ts";
-import { CompactionAnchorsDoc, RecallIndexDoc } from "../src/server/docs.ts";
+import { CompactionAnchorsDoc, RecallIndexDoc, SubagentsDoc } from "../src/server/docs.ts";
 import { FROM_PI_ENTRY } from "../src/server/entry-format.ts";
 import { serializeSessionEntriesWithSources } from "../src/server/session-compact.ts";
 import {
     RECALL_INDEX_STEP_ENTRIES,
     RECALL_MAX_SCAN_ENTRIES,
+    TRANSCRIPT_RECALL_EXTENSION,
     TRANSCRIPT_RECALL_FILE,
 } from "../src/server/transcript-recall.ts";
 
@@ -1017,4 +1026,638 @@ test("compaction carry blocks legacy ID-syntax resurrection, enforces sent-and-v
         anchorsBeforeC4,
         "no anchor written after citations disabled mid-IO",
     );
+});
+
+function countRecallDocRows(dataDir: string): {
+    recallIndex: number;
+    compactionAnchors: number;
+    liveRecallIndex: number;
+    liveCompactionAnchors: number;
+} {
+    const db = new DatabaseSync(join(dataDir, "pocket.sqlite"), { readOnly: true });
+
+    try {
+        const recallIndex = Number(
+            (
+                db
+                    .prepare("SELECT COUNT(*) AS count FROM documents WHERE kind = ?")
+                    .get(RecallIndexDoc.definition.kind) as { count: number }
+            ).count,
+        );
+        const compactionAnchors = Number(
+            (
+                db
+                    .prepare("SELECT COUNT(*) AS count FROM documents WHERE kind = ?")
+                    .get(CompactionAnchorsDoc.definition.kind) as { count: number }
+            ).count,
+        );
+        const liveRecallIndex = Number(
+            (
+                db
+                    .prepare(
+                        "SELECT COUNT(*) AS count FROM documents WHERE kind = ? AND retired_at IS NULL",
+                    )
+                    .get(RecallIndexDoc.definition.kind) as { count: number }
+            ).count,
+        );
+        const liveCompactionAnchors = Number(
+            (
+                db
+                    .prepare(
+                        "SELECT COUNT(*) AS count FROM documents WHERE kind = ? AND retired_at IS NULL",
+                    )
+                    .get(CompactionAnchorsDoc.definition.kind) as { count: number }
+            ).count,
+        );
+
+        return { recallIndex, compactionAnchors, liveRecallIndex, liveCompactionAnchors };
+    } finally {
+        db.close();
+    }
+}
+
+// ============================================================================
+// 7. Genuine opt-in: never-enabled & legacy profiles produce zero recall docs/indexing
+// ============================================================================
+
+test("never-enabled fresh and legacy profiles do zero recall indexing and write zero recall docs across messages, compaction, fork, PiP, and restart", async () => {
+    const dataDir = join(root, "optin-never-enabled");
+    const app = await openApp(makeSimpleProvider() as never, dataDir);
+
+    openApps.push(app);
+    assert.equal(app.transcriptRecall.enabled(), false);
+    assert.equal(app.loader.extensionNames().includes(TRANSCRIPT_RECALL_EXTENSION), false);
+    app.settings.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 20 } });
+
+    const id = await newSession(app, work);
+
+    await say(app, id, "OFF_PROFILE_FACT_ONE");
+    await say(app, id, `OFF_PROFILE_FILLER ${"a ".repeat(40)}`);
+
+    // Append an edit and run manual compaction while disabled.
+    const rawEntries = await allRawEntries(app, id);
+    const firstUser = rawEntries.find((entry) => entryText(entry).includes("OFF_PROFILE_FACT_ONE"));
+    const lastAssistant = [...rawEntries].reverse().find((entry) => entry.kind === "pi.assistant");
+
+    assert.ok(firstUser !== undefined);
+    assert.ok(lastAssistant !== undefined);
+
+    await app.harness.commit(async (tx) => {
+        await tx.appendEntry(id, {
+            kind: FROM_PI_ENTRY,
+            data: {},
+            edits: [
+                {
+                    target: firstUser.id,
+                    action: "replace",
+                    messages: [
+                        { role: "user", content: "EDITED_WHILE_OFF", timestamp: Date.now() },
+                    ],
+                },
+            ],
+        });
+    }, context);
+    await compactAndWait(app, id);
+
+    // Fork and continue chatting while disabled.
+    const { id: forkedId } = await app.commands.fork(id, owner(app), {
+        entryId: Number(lastAssistant.id),
+    });
+
+    await say(app, forkedId, "OFF_FORK_TURN");
+
+    // Excluded worker contexts while disabled: PiP + raw non-session conversation.
+    const pipId = await app.pip.ensure(owner(app));
+
+    await say(app, pipId, "OFF_PIP_TURN");
+    const worker = await app.harness.createConversation(
+        { ownership: { kind: "ownerless" } },
+        context,
+    );
+
+    await app.harness.commit(async (tx) => {
+        await tx.appendEntry(worker.id, {
+            kind: "pi.user",
+            model: [{ role: "user", content: "OFF_WORKER_TURN", timestamp: Date.now() }],
+        });
+    }, context);
+
+    // Zero in-memory indexing and zero recall metadata reads/writes.
+    assert.equal(app.transcriptRecall.cachedIndexSnapshot(id, 1), undefined);
+    assert.equal(app.transcriptRecall.cachedIndexSnapshot(forkedId, 1), undefined);
+    assert.equal(app.transcriptRecall.cachedIndexSnapshot(pipId, 1), undefined);
+    assert.equal(app.transcriptRecall.cachedIndexSnapshot(worker.id, 1), undefined);
+
+    const verifiedWhileOff = await app.transcriptRecall.verifyCompactionSources(id, [
+        Number(firstUser.id),
+    ]);
+
+    assert.equal(verifiedWhileOff.valid.size, 0);
+    await app.transcriptRecall.flushDirty();
+
+    const statsBeforeClose = app.transcriptRecall.stats();
+
+    assert.equal(statsBeforeClose.indexCommits, 0);
+    assert.equal(statsBeforeClose.indexCatchupEntries, 0);
+    assert.equal(statsBeforeClose.entriesScanned, 0);
+    assert.equal(statsBeforeClose.headMarkerQueries, 0);
+
+    // Graceful shutdown + reopen (exercises shutdown flush path and loader startup).
+    await app.close();
+    openApps.pop();
+
+    assert.deepEqual(countRecallDocRows(dataDir), {
+        recallIndex: 0,
+        compactionAnchors: 0,
+        liveRecallIndex: 0,
+        liveCompactionAnchors: 0,
+    });
+
+    const reopened = await openApp(makeSimpleProvider() as never, dataDir);
+
+    openApps.push(reopened);
+    assert.equal(reopened.transcriptRecall.enabled(), false);
+    await say(reopened, id, "OFF_AFTER_REOPEN");
+    await reopened.commands.fork(id, owner(reopened), {});
+    await reopened.close();
+    openApps.pop();
+
+    assert.deepEqual(countRecallDocRows(dataDir), {
+        recallIndex: 0,
+        compactionAnchors: 0,
+        liveRecallIndex: 0,
+        liveCompactionAnchors: 0,
+    });
+
+    // Legacy profile (config.json without enabledExtensions/disabledExtensions) stays off safely.
+    const configPath = join(dataDir, "config.json");
+    const legacyConfig = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+
+    delete legacyConfig.enabledExtensions;
+    delete legacyConfig.disabledExtensions;
+    writeFileSync(configPath, `${JSON.stringify(legacyConfig, null, "\t")}\n`);
+
+    const legacyApp = await openApp(makeSimpleProvider() as never, dataDir);
+
+    openApps.push(legacyApp);
+    assert.equal(legacyApp.transcriptRecall.enabled(), false);
+    assert.equal(legacyApp.loader.extensionNames().includes(TRANSCRIPT_RECALL_EXTENSION), false);
+    await say(legacyApp, id, "LEGACY_OFF_TURN");
+    await legacyApp.commands.fork(id, owner(legacyApp), {});
+    await legacyApp.close();
+    openApps.pop();
+
+    assert.deepEqual(countRecallDocRows(dataDir), {
+        recallIndex: 0,
+        compactionAnchors: 0,
+        liveRecallIndex: 0,
+        liveCompactionAnchors: 0,
+    });
+});
+
+// ============================================================================
+// 8. ON -> OFF -> edits/reset/fork/scheduled flush -> ON convergence & zero writes while off
+// ============================================================================
+
+test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing while off and converges accurately via bounded catch-up", async () => {
+    const dataDir = join(root, "optin-toggle-cycle");
+    const app = await openApp(makeSimpleProvider() as never, dataDir);
+
+    openApps.push(app);
+    app.settings.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 20 } });
+    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
+    assert.equal(app.transcriptRecall.enabled(), true);
+    assert.equal(app.loader.extensionNames().includes(TRANSCRIPT_RECALL_EXTENSION), true);
+
+    const id = await newSession(app, work);
+
+    await say(app, id, "TOGGLE_BOOTSTRAP");
+
+    let keepId = 0;
+    let omitId = 0;
+    let replaceId = 0;
+
+    await app.harness.commit(async (tx) => {
+        const k = await tx.appendEntry(id, {
+            kind: "pi.user",
+            model: [{ role: "user", content: "TOGGLE_KEEP_FACT", timestamp: Date.now() }],
+        });
+        const o = await tx.appendEntry(id, {
+            kind: "pi.user",
+            model: [{ role: "user", content: "TOGGLE_OMIT_SECRET", timestamp: Date.now() + 1 }],
+        });
+        const r = await tx.appendEntry(id, {
+            kind: "pi.user",
+            model: [{ role: "user", content: "TOGGLE_ORIGINAL_TEXT", timestamp: Date.now() + 2 }],
+        });
+
+        keepId = Number(k.id);
+        omitId = Number(o.id);
+        replaceId = Number(r.id);
+    }, context);
+
+    const preToggleAssistant = await appendSyntheticFiller(app, id, 80, { prefix: "pre" });
+
+    // Compact while ON so parent `id` has BOTH a real CompactionAnchorsDoc and a persisted RecallIndexDoc.
+    await compactAndWait(app, id);
+    await app.transcriptRecall.flushDirty();
+    const persistedBeforeOff = await app.harness.snapshot(RecallIndexDoc, id, context);
+    const anchorsBeforeOff = await app.harness.snapshot(CompactionAnchorsDoc, id, context);
+
+    assert.ok(
+        persistedBeforeOff !== undefined && persistedBeforeOff.watermark >= preToggleAssistant,
+    );
+    assert.ok(anchorsBeforeOff !== undefined && anchorsBeforeOff.epochs.length > 0);
+    const watermarkBeforeOff = persistedBeforeOff.watermark;
+    const anchorCountBeforeOff = anchorsBeforeOff.epochs.length;
+
+    // Second session S2 has ONLY unpersisted in-memory live cache before opt-out.
+    const idReset = await newSession(app, work);
+
+    await say(app, idReset, "RESET_SESSION_BEFORE_OFF");
+    const resetPreEntry = (await allRawEntries(app, idReset)).find((entry) =>
+        entryText(entry).includes("RESET_SESSION_BEFORE_OFF"),
+    )!;
+
+    assert.ok(app.transcriptRecall.cachedIndexSnapshot(idReset, 1) !== undefined);
+    assert.equal(await app.harness.snapshot(RecallIndexDoc, idReset, context), undefined);
+
+    // Queue an asynchronous flush right as the owner toggles Recall OFF -> must NOT write!
+    const racingFlush = app.transcriptRecall.flushDirty();
+
+    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, false);
+    await racingFlush;
+
+    assert.equal(app.transcriptRecall.enabled(), false);
+    assert.equal(app.loader.extensionNames().includes(TRANSCRIPT_RECALL_EXTENSION), false);
+    await assert.rejects(
+        () => app.transcriptRecall.read(id, { entryId: keepId, before: 0, after: 0 }),
+        /turned off/,
+    );
+    await assert.rejects(
+        () => app.transcriptRecall.search(id, { query: "TOGGLE_KEEP_FACT" }),
+        /turned off/,
+    );
+
+    // Old persisted metadata on S is preserved untouched (not deleted), and S2 received NO write.
+    const afterOffS = await app.harness.snapshot(RecallIndexDoc, id, context);
+    const afterOffAnchors = await app.harness.snapshot(CompactionAnchorsDoc, id, context);
+
+    assert.equal(afterOffS?.watermark, watermarkBeforeOff);
+    assert.equal(afterOffAnchors?.epochs.length, anchorCountBeforeOff);
+    assert.equal(await app.harness.snapshot(RecallIndexDoc, idReset, context), undefined);
+
+    // While OFF: fork S before the edits, then add >RECALL_INDEX_STEP_ENTRIES filler + omit/replace edits,
+    // then fork S after the edits; also reset S2 while OFF.
+    const { id: forkEarlyId } = await app.commands.fork(id, owner(app), {
+        entryId: preToggleAssistant,
+    });
+
+    assert.equal(
+        await app.harness.snapshot(RecallIndexDoc, forkEarlyId, context),
+        undefined,
+        "fork while off must not inherit stale live RecallIndexDoc",
+    );
+    assert.equal(
+        await app.harness.snapshot(CompactionAnchorsDoc, forkEarlyId, context),
+        undefined,
+        "fork while off must not create or inherit live CompactionAnchorsDoc",
+    );
+
+    await appendSyntheticFiller(app, id, RECALL_INDEX_STEP_ENTRIES + 300, { prefix: "offgap" });
+    await app.harness.commit(async (tx) => {
+        await tx.appendEntry(id, {
+            kind: FROM_PI_ENTRY,
+            data: {},
+            edits: [
+                { target: omitId as unknown as EntryId, action: "omit" },
+                {
+                    target: replaceId as unknown as EntryId,
+                    action: "replace",
+                    messages: [
+                        {
+                            role: "user",
+                            content: "TOGGLE_REPLACED_WHILE_OFF",
+                            timestamp: Date.now(),
+                        },
+                    ],
+                },
+            ],
+        });
+    }, context);
+    const postEditAssistant = await appendSyntheticFiller(app, id, 2, { prefix: "postoff" });
+    const { id: forkLateId } = await app.commands.fork(id, owner(app), {
+        entryId: postEditAssistant,
+    });
+
+    assert.equal(await app.harness.snapshot(RecallIndexDoc, forkLateId, context), undefined);
+
+    await app.commands.reset(idReset, owner(app), "RESET_WHILE_OFF");
+    await say(app, idReset, "RESET_SESSION_AFTER_OFF");
+
+    // Flush while STILL OFF -> zero new metadata writes, and old metadata on S stays intact!
+    app.transcriptRecall.resetStats();
+    await app.transcriptRecall.flushDirty();
+    assert.equal(app.transcriptRecall.stats().indexCommits, 0);
+    assert.equal(
+        (await app.harness.snapshot(RecallIndexDoc, id, context))?.watermark,
+        watermarkBeforeOff,
+    );
+    assert.equal(await app.harness.snapshot(RecallIndexDoc, idReset, context), undefined);
+    assert.equal(await app.harness.snapshot(RecallIndexDoc, forkEarlyId, context), undefined);
+    assert.equal(await app.harness.snapshot(RecallIndexDoc, forkLateId, context), undefined);
+
+    // Re-enable Recall IN THE SAME PROCESS! Add a post-re-enable entry BEFORE first recall
+    // to prove no stale in-memory `live` watermark is trusted across the disabled gap.
+    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
+    await say(app, id, "POST_REENABLE_TURN");
+
+    // Bounded catch-up advances across the disabled gap on demand and converges to exact post-edit truth.
+    let sawIncomplete = false;
+    let prevThrough = watermarkBeforeOff;
+    let finalKeepRead: Awaited<ReturnType<typeof app.transcriptRecall.read>> | undefined;
+
+    for (let step = 0; step < 5; step++) {
+        const res = await app.transcriptRecall.read(
+            id,
+            { entryId: keepId, before: 0, after: 0 },
+            { turnKey: "reenable-catchup" },
+        );
+
+        if (res.details.incomplete === true) {
+            sawIncomplete = true;
+            assert.ok(
+                (res.details.indexedThrough ?? 0) > prevThrough,
+                `indexedThrough must advance past ${String(prevThrough)}, got ${String(res.details.indexedThrough)}`,
+            );
+            prevThrough = res.details.indexedThrough ?? 0;
+            continue;
+        }
+
+        finalKeepRead = res;
+        break;
+    }
+
+    assert.equal(sawIncomplete, true, "expected bounded catch-up step across disabled gap");
+    assert.ok(finalKeepRead !== undefined && finalKeepRead.text.includes("TOGGLE_KEEP_FACT"));
+
+    // Edits made while OFF take precedence!
+    await assert.rejects(
+        () =>
+            app.transcriptRecall.read(
+                id,
+                { entryId: omitId, before: 0, after: 0 },
+                { turnKey: "reenable-check" },
+            ),
+        /Entry not found/,
+    );
+    const replacedRead = await app.transcriptRecall.read(
+        id,
+        { entryId: replaceId, before: 0, after: 0 },
+        { turnKey: "reenable-check" },
+    );
+
+    assert.ok(replacedRead.text.includes("TOGGLE_REPLACED_WHILE_OFF"), replacedRead.text);
+    assert.ok(!replacedRead.text.includes("TOGGLE_ORIGINAL_TEXT"), replacedRead.text);
+
+    // Reset made while OFF takes precedence in S2 (even though S2 had a live in-memory cache before opt-out)!
+    await assert.rejects(
+        () =>
+            app.transcriptRecall.read(
+                idReset,
+                { entryId: Number(resetPreEntry.id), before: 0, after: 0 },
+                { turnKey: "reenable-reset" },
+            ),
+        /Entry not found/,
+    );
+    const resetSearch = await app.transcriptRecall.search(
+        idReset,
+        { query: "RESET_SESSION_AFTER_OFF" },
+        { turnKey: "reenable-reset" },
+    );
+
+    assert.equal(resetSearch.details.totalHits, 1);
+
+    // Forks made while OFF do not resurrect stale metadata and reflect exact fork-point visibility!
+    await say(app, forkEarlyId, "EARLY_FORK_OWN_TURN");
+    await say(app, forkLateId, "LATE_FORK_OWN_TURN");
+
+    const earlyForkOmitRead = await app.transcriptRecall.read(
+        forkEarlyId,
+        { entryId: omitId, before: 0, after: 0 },
+        { turnKey: "reenable-fork-early" },
+    );
+
+    assert.ok(earlyForkOmitRead.text.includes("TOGGLE_OMIT_SECRET"), earlyForkOmitRead.text);
+
+    let lateForkRejected = false;
+
+    for (let step = 0; step < 5; step++) {
+        try {
+            const res = await app.transcriptRecall.read(
+                forkLateId,
+                { entryId: omitId, before: 0, after: 0 },
+                { turnKey: "reenable-fork-late" },
+            );
+
+            assert.equal(res.details.incomplete, true);
+        } catch (error) {
+            assert.match(String(error), /Entry not found/);
+            lateForkRejected = true;
+            break;
+        }
+    }
+
+    assert.equal(lateForkRejected, true, "late fork must honor omit made before its fork point");
+
+    // Forking while ON from a parent whose RecallIndexDoc has stale optional fields (`overflowed`,
+    // `switchCalls`, `tailClampedAt`) must cleanly delete them instead of leaving the fork wedged.
+    await app.harness.commit(async (tx) => {
+        const doc = await tx.doc(RecallIndexDoc, forkEarlyId);
+
+        doc.overflowed = true;
+        doc.tailClampedAt = preToggleAssistant + 50;
+        doc.switchCalls = [
+            { entryId: preToggleAssistant + 50, callId: "stale-call", provider: "other" },
+        ];
+    }, context);
+    const { id: forkFromOverflowId } = await app.commands.fork(forkEarlyId, owner(app), {
+        entryId: preToggleAssistant,
+    });
+    const prunedOverflowDoc = await app.harness.snapshot(
+        RecallIndexDoc,
+        forkFromOverflowId,
+        context,
+    );
+
+    assert.equal(prunedOverflowDoc?.overflowed, undefined);
+    assert.equal(prunedOverflowDoc?.tailClampedAt, undefined);
+    assert.equal(prunedOverflowDoc?.switchCalls, undefined);
+    await say(app, forkFromOverflowId, "OVERFLOW_FORK_OWN_TURN");
+    const overflowForkRead = await app.transcriptRecall.read(
+        forkFromOverflowId,
+        { entryId: keepId, before: 0, after: 0 },
+        { turnKey: "overflow-fork-read" },
+    );
+
+    assert.ok(overflowForkRead.text.includes("TOGGLE_KEEP_FACT"), overflowForkRead.text);
+
+    // Toggle OFF again, add a new message, and close/reopen -> shutdown writes nothing while OFF
+    // and preserves the previously stored watermark untouched.
+    const watermarkBeforeSecondOff = (await app.harness.snapshot(RecallIndexDoc, id, context))!
+        .watermark;
+
+    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, false);
+    await say(app, id, "AFTER_SECOND_OPT_OUT");
+    await app.close();
+    openApps.pop();
+
+    const reopenedOff = await openApp(makeSimpleProvider() as never, dataDir);
+
+    openApps.push(reopenedOff);
+    assert.equal(reopenedOff.transcriptRecall.enabled(), false);
+    assert.equal(
+        (await reopenedOff.harness.snapshot(RecallIndexDoc, id, context))?.watermark,
+        watermarkBeforeSecondOff,
+    );
+});
+
+// ============================================================================
+// 9. Fresh opt-in profile keeps O(1) deep recall while excluding PiP & subagents
+// ============================================================================
+
+test("fresh opt-in profile keeps O(1) deep recall across restart while doing zero recall indexing for PiP and subagents", async () => {
+    const dataDir = join(root, "optin-fresh-and-workers");
+    const faux = fauxProvider({
+        tokensPerSecond: 100_000,
+        models: [{ id: "faux-1", contextWindow: 200_000, maxTokens: 16_384 }],
+    });
+
+    let spawnedSubagent = false;
+
+    faux.setResponses(
+        Array.from({ length: 40 }, () => (req) => {
+            const lastUser = [...req.messages].reverse().find((message) => message.role === "user");
+            const text =
+                typeof lastUser?.content === "string"
+                    ? lastUser.content
+                    : (lastUser?.content
+                          .flatMap((block) => (block.type === "text" ? [block.text] : []))
+                          .join("\n") ?? "");
+
+            if (!spawnedSubagent && text.includes("SPAWN_EXCLUDED_SUBAGENT")) {
+                spawnedSubagent = true;
+
+                return fauxAssistantMessage(
+                    [
+                        fauxToolCall("subagent", {
+                            action: "spawn",
+                            name: "worker",
+                            message: "WORKER_TASK_PING",
+                        }),
+                    ],
+                    { stopReason: "toolUse" },
+                );
+            }
+
+            return fauxAssistantMessage([fauxText("ok")]);
+        }),
+    );
+
+    const app = await openApp(faux as never, dataDir);
+
+    openApps.push(app);
+    offerSubagents(app);
+    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
+
+    const id = await newSession(app, work);
+
+    await say(app, id, "OPTIN_FRESH_BOOTSTRAP");
+
+    let targetId = 0;
+
+    await app.harness.commit(async (tx) => {
+        const t = await tx.appendEntry(id, {
+            kind: "pi.user",
+            model: [{ role: "user", content: "OPTIN_DEEP_TARGET_4500", timestamp: Date.now() }],
+        });
+
+        targetId = Number(t.id);
+    }, context);
+    await appendSyntheticFiller(app, id, 4_500, { prefix: "optin" });
+
+    // Exercise excluded worker contexts while Recall IS enabled: PiP, subagent, and raw non-session conversation.
+    const pipId = await app.pip.ensure(owner(app));
+
+    await say(app, pipId, "OPTIN_PIP_TURN");
+
+    const parentForSub = await newSession(app, work);
+
+    await say(app, parentForSub, "SPAWN_EXCLUDED_SUBAGENT");
+    let subId: ConversationId | undefined;
+
+    await until(async () => {
+        const subDoc = await app.harness.snapshot(SubagentsDoc, parentForSub, context);
+        const rec = subDoc?.agents.worker;
+
+        if (rec !== undefined) {
+            subId = rec.conversationId;
+        }
+
+        return subId !== undefined && rec?.answeredAt !== undefined;
+    }, "excluded subagent to finish");
+
+    const workerConv = await app.harness.createConversation(
+        { ownership: { kind: "ownerless" } },
+        context,
+    );
+
+    await app.harness.commit(async (tx) => {
+        await tx.appendEntry(workerConv.id, {
+            kind: "pi.user",
+            model: [{ role: "user", content: "RAW_WORKER_ENTRY", timestamp: Date.now() }],
+        });
+    }, context);
+
+    // Excluded contexts must NOT be indexed in memory.
+    assert.equal(app.transcriptRecall.cachedIndexSnapshot(pipId, 1), undefined);
+    assert.equal(app.transcriptRecall.cachedIndexSnapshot(subId!, 1), undefined);
+    assert.equal(app.transcriptRecall.cachedIndexSnapshot(workerConv.id, 1), undefined);
+
+    // Ordinary opt-in session keeps O(1) deep recall with zero catch-up scan.
+    app.transcriptRecall.resetStats();
+    const liveRead = await app.transcriptRecall.read(
+        id,
+        { entryId: targetId, before: 0, after: 0 },
+        { turnKey: "optin-live" },
+    );
+
+    assert.ok(liveRead.text.includes("OPTIN_DEEP_TARGET_4500"), liveRead.text);
+    assert.equal(app.transcriptRecall.stats().indexCatchupEntries, 0);
+    assert.ok(app.transcriptRecall.stats().entriesScanned <= 2);
+
+    // Close & reopen -> ordinary session flushes cleanly and stays O(1); excluded contexts have ZERO RecallIndexDoc rows!
+    await app.close();
+    openApps.pop();
+
+    const reopened = await openApp(makeSimpleProvider() as never, dataDir);
+
+    openApps.push(reopened);
+    assert.equal(await reopened.harness.snapshot(RecallIndexDoc, pipId, context), undefined);
+    assert.equal(await reopened.harness.snapshot(RecallIndexDoc, subId!, context), undefined);
+    assert.equal(
+        await reopened.harness.snapshot(RecallIndexDoc, workerConv.id, context),
+        undefined,
+    );
+
+    reopened.transcriptRecall.resetStats();
+    const afterRestart = await reopened.transcriptRecall.read(
+        id,
+        { entryId: targetId, before: 0, after: 0 },
+        { turnKey: "optin-restart" },
+    );
+
+    assert.ok(afterRestart.text.includes("OPTIN_DEEP_TARGET_4500"), afterRestart.text);
+    assert.equal(reopened.transcriptRecall.stats().indexCatchupEntries, 0);
+    assert.ok(reopened.transcriptRecall.stats().entriesScanned <= 2);
 });

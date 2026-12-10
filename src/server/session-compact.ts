@@ -51,6 +51,7 @@ import {
 import { normalCompactionReserve } from "./compaction.ts";
 import { CompactionAnchorsDoc, type CompactionEpochAnchor, RecallIndexDoc } from "./docs.ts";
 import { FILE_BLOCK } from "./entry-format.ts";
+import { writeRecallIndexState } from "./transcript-recall.ts";
 
 const background = BACKGROUND_CONTEXT;
 
@@ -1955,59 +1956,87 @@ export class SessionCompaction {
                     task.conversationId,
                     Number(checkpoint.tail),
                 );
+                let persistedAnchors = false;
+                let persistedIndex = false;
+                let disabledDuringCommit = false;
 
                 try {
                     await this.#app.harness.commit(async (tx) => {
+                        const citationsActiveNow = () =>
+                            transcriptRecall.compactionCitationsEnabled() &&
+                            this.#app.pip.ownerOf(task.conversationId) === undefined &&
+                            this.#app.parentOf(task.conversationId) === undefined &&
+                            this.#app.sessionMeta(this.#app.rootOf(task.conversationId)) !==
+                                undefined;
+
+                        if (!citationsActiveNow()) {
+                            disabledDuringCommit = true;
+
+                            return;
+                        }
+
                         const doc = await tx.doc(CompactionAnchorsDoc, task.conversationId);
+
+                        if (!citationsActiveNow()) {
+                            disabledDuringCommit = true;
+
+                            throw new Error("compaction metadata aborted: disabled");
+                        }
 
                         doc.epochs = upsertCompactionAnchor(
                             doc.epochs,
                             anchor,
                             postVerified.latestResetId,
                         );
+                        persistedAnchors = true;
 
                         if (indexSnapshot !== undefined) {
                             const idxDoc = await tx.doc(RecallIndexDoc, task.conversationId);
+
+                            if (!citationsActiveNow()) {
+                                disabledDuringCommit = true;
+                                persistedAnchors = false;
+
+                                throw new Error("compaction metadata aborted: disabled");
+                            }
 
                             if (
                                 idxDoc.conversationId !== Number(task.conversationId) ||
                                 idxDoc.watermark < indexSnapshot.watermark
                             ) {
-                                idxDoc.conversationId = Number(task.conversationId);
-                                idxDoc.watermark = indexSnapshot.watermark;
-                                idxDoc.latestResetId = indexSnapshot.latestResetId;
-                                idxDoc.edits = indexSnapshot.edits;
-                                idxDoc.providers = indexSnapshot.providers;
-
-                                if (
-                                    indexSnapshot.switchCalls !== undefined &&
-                                    indexSnapshot.switchCalls.length > 0
-                                ) {
-                                    idxDoc.switchCalls = indexSnapshot.switchCalls;
-                                } else {
-                                    delete idxDoc.switchCalls;
-                                }
-
-                                if (indexSnapshot.tailClampedAt !== undefined) {
-                                    idxDoc.tailClampedAt = indexSnapshot.tailClampedAt;
-                                } else {
-                                    delete idxDoc.tailClampedAt;
-                                }
-
+                                writeRecallIndexState(idxDoc, {
+                                    ...indexSnapshot,
+                                    conversationId: Number(task.conversationId),
+                                });
                                 delete idxDoc.overflowed;
+                                persistedIndex = true;
                             }
                         }
                     }, callContext);
 
-                    if (indexSnapshot !== undefined) {
+                    if (persistedIndex && indexSnapshot !== undefined) {
                         transcriptRecall.markIndexPersisted(
                             task.conversationId,
                             indexSnapshot.watermark,
                         );
                     }
                 } catch {
+                    persistedAnchors = false;
+                    persistedIndex = false;
                     signal?.throwIfAborted();
                     // Metadata persistence failure must never break normal compaction.
+                }
+
+                if (
+                    disabledDuringCommit ||
+                    (!persistedAnchors && !transcriptRecall.compactionCitationsEnabled())
+                ) {
+                    const strippedSummary = validateAndNormalizeSummary(rawText, new Map()).summary;
+
+                    updatedMessage = {
+                        ...message,
+                        content: [...nonTextBlocks, { type: "text", text: strippedSummary }],
+                    };
                 }
             }
         }

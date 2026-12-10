@@ -4936,13 +4936,16 @@ export class PocketApp {
 
             try {
                 // Persist any dirty compact recall control checkpoints before closing storage.
-                if (this.harness !== undefined) {
+                if (this.harness !== undefined && this.transcriptRecall.enabled()) {
+                    let flushLimit: NodeJS.Timeout | undefined;
+
                     await Promise.race([
                         this.transcriptRecall.flushDirty().catch(() => {}),
                         new Promise<void>((resolve) => {
-                            setTimeout(resolve, 1_500);
+                            flushLimit = setTimeout(resolve, 1_500);
                         }),
                     ]);
+                    clearTimeout(flushLimit);
                 }
 
                 // Close writes no outcome: running work resumes when the next process opens the storage.
