@@ -206,6 +206,23 @@ const EVIDENCE_OVERHEAD = EVIDENCE_OPEN.length + EVIDENCE_CLOSE.length;
 
 const MAX_BUDGET_KEYS = 500;
 const MIN_RESPONSE_BUDGET = EVIDENCE_OVERHEAD + 64;
+
+const budgetReached = () =>
+    new Error(
+        `Per-turn transcript recall character budget (${String(RECALL_MAX_CHARS_PER_TURN)}) reached. Continue with what you already recalled or verify live state directly.`,
+    );
+
+/** The characters a response can hold inside its evidence envelope, within `max` and the turn budget. */
+function innerCharsFor(budget: TurnBudget, max: number): number {
+    const remaining = RECALL_MAX_CHARS_PER_TURN - budget.chars;
+
+    if (remaining < MIN_RESPONSE_BUDGET) {
+        throw budgetReached();
+    }
+
+    return Math.max(64, Math.min(max, remaining) - EVIDENCE_OVERHEAD);
+}
+
 const MAX_HEAD_MARKER_STEPS = 512;
 const MAX_INDEXED_EDITS = 2_048;
 const MAX_INDEXED_PROVIDERS = 1_024;
@@ -1516,9 +1533,7 @@ export class TranscriptRecall {
         }
 
         if (RECALL_MAX_CHARS_PER_TURN - budget.chars < MIN_RESPONSE_BUDGET) {
-            throw new Error(
-                `Per-turn transcript recall character budget (${String(RECALL_MAX_CHARS_PER_TURN)}) reached. Continue with what you already recalled or verify live state directly.`,
-            );
+            throw budgetReached();
         }
 
         budget.calls += 1;
@@ -1987,16 +2002,7 @@ export class TranscriptRecall {
             }
         }
 
-        const remainingBudget = RECALL_MAX_CHARS_PER_TURN - budget.chars;
-
-        if (remainingBudget < MIN_RESPONSE_BUDGET) {
-            throw new Error(
-                `Per-turn transcript recall character budget (${String(RECALL_MAX_CHARS_PER_TURN)}) reached. Continue with what you already recalled or verify live state directly.`,
-            );
-        }
-
-        const maxResponseChars = Math.min(RECALL_MAX_SEARCH_RESPONSE_CHARS, remainingBudget);
-        const maxInnerChars = Math.max(64, maxResponseChars - EVIDENCE_OVERHEAD);
+        const maxInnerChars = innerCharsFor(budget, RECALL_MAX_SEARCH_RESPONSE_CHARS);
         const effectiveMinId = Math.max(minId, indexResult.effectiveResetId + 1);
         const scanContinuation =
             truncatedByScan &&
@@ -2055,9 +2061,7 @@ export class TranscriptRecall {
         }
 
         if (totalHits > 0 && included.length === 0) {
-            throw new Error(
-                `Per-turn transcript recall character budget (${String(RECALL_MAX_CHARS_PER_TURN)}) reached. Continue with what you already recalled or verify live state directly.`,
-            );
+            throw budgetReached();
         }
 
         const hasMoreInScan = included.length < totalHits;
@@ -2337,152 +2341,80 @@ export class TranscriptRecall {
                 ? afterBuffer.filter((entry) => !isWithheldNow(entry)).map(freshRedactEntry)
                 : [];
 
-        const remainingBudget = RECALL_MAX_CHARS_PER_TURN - budget.chars;
-
-        if (remainingBudget < MIN_RESPONSE_BUDGET) {
-            throw new Error(
-                `Per-turn transcript recall character budget (${String(RECALL_MAX_CHARS_PER_TURN)}) reached. Continue with what you already recalled or verify live state directly.`,
-            );
-        }
-
-        const effectiveMaxChars = Math.min(maxChars, remainingBudget);
-        const maxInnerChars = Math.max(64, effectiveMaxChars - EVIDENCE_OVERHEAD);
+        const maxInnerChars = innerCharsFor(budget, maxChars);
         const showCrossProviderFor = (entry: NormalizedEntry): boolean =>
             postCrossProvider &&
             postProvider !== undefined &&
             entry.providerAtTime !== undefined &&
             entry.providerAtTime !== postProvider;
+        const neighborCount = beforeEntries.length + afterEntries.length;
+        const perNeighborCap =
+            neighborCount > 0
+                ? Math.max(160, Math.floor(Math.floor(maxInnerChars * 0.4) / neighborCount))
+                : 0;
 
-        const allNeighbors = [...beforeEntries, ...afterEntries];
-
-        const formatNeighbor = (entry: NormalizedEntry, bodyCap: number): string => {
+        const formatNeighbor = (entry: NormalizedEntry): string => {
             const header = formatReadHeader(entry, false, showCrossProviderFor(entry));
 
-            if (entry.text.length <= bodyCap) {
+            if (entry.text.length <= perNeighborCap) {
                 return `${header}${entry.text}`;
             }
 
             const notice = `\n… [neighbor truncated; call transcript_read({ entryId: ${String(entry.entryId)} }) for full text]`;
-            const keep = Math.max(1, bodyCap - notice.length);
 
-            return `${header}${entry.text.slice(0, keep)}${notice}`;
+            return `${header}${entry.text.slice(0, Math.max(1, perNeighborCap - notice.length))}${notice}`;
         };
 
+        const targetText = finalTarget.text;
         const targetHeader = formatReadHeader(finalTarget, true, showCrossProviderFor(finalTarget));
-        const footerEstimate = `\n--- more: call transcript_read({ entryId: ${String(finalTarget.entryId)}, offset: ${String(finalTarget.text.length)} }) ---`;
-
-        const neighborBudgetTotal = allNeighbors.length > 0 ? Math.floor(maxInnerChars * 0.4) : 0;
-        const perNeighborCap =
-            allNeighbors.length > 0
-                ? Math.max(160, Math.floor(neighborBudgetTotal / allNeighbors.length))
-                : 0;
-
-        let formattedBefore = beforeEntries.map((entry) => formatNeighbor(entry, perNeighborCap));
-        let formattedAfter = afterEntries.map((entry) => formatNeighbor(entry, perNeighborCap));
+        const moreFooter = (next: number) =>
+            `\n--- more: call transcript_read({ entryId: ${String(finalTarget.entryId)}, offset: ${String(next)} }) ---`;
         let includedBefore = beforeEntries;
         let includedAfter = afterEntries;
-
-        const separatorChars = (count: number) => Math.max(0, count - 1) * 2;
-        const neighborsChars = () =>
-            formattedBefore.reduce((sum, s) => sum + s.length, 0) +
-            formattedAfter.reduce((sum, s) => sum + s.length, 0) +
-            separatorChars(formattedBefore.length + 1 + formattedAfter.length);
-
-        if (targetHeader.length + neighborsChars() + footerEstimate.length + 80 > maxInnerChars) {
-            formattedBefore = [];
-            formattedAfter = [];
-            includedBefore = [];
-            includedAfter = [];
-        }
-
-        const fixedOverhead = targetHeader.length + neighborsChars();
-        const availableForTargetWithFooter = Math.max(
-            1,
-            maxInnerChars - fixedOverhead - footerEstimate.length,
-        );
-        const availableForTargetFull = Math.max(1, maxInnerChars - fixedOverhead);
-
-        let targetBody: string;
-        let hasMore = false;
         let nextOffset: number | undefined;
 
-        if (offset >= finalTarget.text.length) {
-            targetBody =
-                finalTarget.text.length === 0
-                    ? "(empty)"
-                    : `(end of entry reached at offset ${String(offset)}; total length ${String(finalTarget.text.length)} chars)`;
-        } else {
-            const remainingTextLen = finalTarget.text.length - offset;
+        const render = (): string => {
+            const shownBefore = includedBefore.map(formatNeighbor);
+            const shownAfter = includedAfter.map(formatNeighbor);
+            const room =
+                maxInnerChars -
+                defang([...shownBefore, targetHeader, ...shownAfter].join("\n\n")).length;
+            const rest = targetText.slice(offset);
+            let body = rest;
 
-            if (remainingTextLen <= availableForTargetFull) {
-                targetBody = finalTarget.text.slice(offset);
-            } else {
-                const sliceLen = Math.max(
-                    1,
-                    Math.min(remainingTextLen, availableForTargetWithFooter),
-                );
+            nextOffset = undefined;
 
-                targetBody = finalTarget.text.slice(offset, offset + sliceLen);
-                hasMore = offset + sliceLen < finalTarget.text.length;
+            if (offset >= targetText.length) {
+                body =
+                    targetText.length === 0
+                        ? "(empty)"
+                        : `(end of entry reached at offset ${String(offset)}; total length ${String(targetText.length)} chars)`;
+            } else if (defang(rest).length > room) {
+                const fitted = fitDefanged(rest, room - moreFooter(targetText.length).length);
+                const end = offset + Math.max(1, fitted.length);
 
-                if (hasMore) {
-                    nextOffset = offset + sliceLen;
-                }
+                body = targetText.slice(offset, end);
+                nextOffset = end < targetText.length ? end : undefined;
             }
-        }
 
-        const footer =
-            hasMore && nextOffset !== undefined
-                ? `\n--- more: call transcript_read({ entryId: ${String(finalTarget.entryId)}, offset: ${String(nextOffset)} }) ---`
-                : "";
-        const targetBlock = `${targetHeader}${targetBody}${footer}`;
-        const blocks = [...formattedBefore, targetBlock, ...formattedAfter];
-        let inner = blocks.join("\n\n");
+            const footer = nextOffset === undefined ? "" : moreFooter(nextOffset);
 
-        if (defang(inner).length > maxInnerChars) {
+            return [...shownBefore, `${targetHeader}${body}${footer}`, ...shownAfter].join("\n\n");
+        };
+
+        let inner = render();
+
+        if (defang(inner).length > maxInnerChars && neighborCount > 0) {
             includedBefore = [];
             includedAfter = [];
-            const headerDefangedLen = defang(targetHeader).length;
-            const footerDefangedLen = defang(footerEstimate).length;
-            const soloFull = Math.max(0, maxInnerChars - headerDefangedLen);
-            const soloWithFooter = Math.max(
-                0,
-                maxInnerChars - headerDefangedLen - footerDefangedLen,
-            );
-
-            if (offset >= finalTarget.text.length) {
-                targetBody = fitDefanged(targetBody, soloFull);
-                hasMore = false;
-                nextOffset = undefined;
-                inner = `${targetHeader}${targetBody}`;
-            } else if (defang(finalTarget.text.slice(offset)).length <= soloFull) {
-                targetBody = finalTarget.text.slice(offset);
-                hasMore = false;
-                nextOffset = undefined;
-                inner = `${targetHeader}${targetBody}`;
-            } else {
-                const fitted = fitDefanged(
-                    finalTarget.text.slice(offset),
-                    Math.max(1, soloWithFooter),
-                );
-                const sliceLen = Math.max(1, fitted.length);
-
-                targetBody = finalTarget.text.slice(offset, offset + sliceLen);
-                hasMore = offset + sliceLen < finalTarget.text.length;
-                nextOffset = hasMore ? offset + sliceLen : undefined;
-                const soloFooter =
-                    hasMore && nextOffset !== undefined
-                        ? `\n--- more: call transcript_read({ entryId: ${String(finalTarget.entryId)}, offset: ${String(nextOffset)} }) ---`
-                        : "";
-
-                inner = `${targetHeader}${targetBody}${soloFooter}`;
-            }
-
-            if (defang(inner).length > maxInnerChars) {
-                inner = fitDefanged(inner, maxInnerChars);
-            }
+            inner = render();
         }
 
+        if (defang(inner).length > maxInnerChars) {
+            inner = fitDefanged(inner, maxInnerChars);
+        }
+
+        const hasMore = nextOffset !== undefined;
         const text = wrapEvidence(inner);
 
         budget.chars += text.length;

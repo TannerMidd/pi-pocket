@@ -1827,3 +1827,54 @@ test("a jump window within 400 entries of the transcript runs on to join it", as
     assert.equal(joined.filter((entry) => entry.id > around).length, 299);
     assert.equal(detached.filter((entry) => entry.id > tail - 450).length, 15);
 });
+
+test("transcript_read pages a long entry with its neighbors in contiguous, bounded slices", async () => {
+    const faux = fauxProvider({ tokensPerSecond: 100_000, models: [{ id: "faux-1" }] });
+
+    faux.setResponses([fauxAssistantMessage([fauxText("ok")])]);
+
+    const app = await openApp(faux as never, join(root, "recall-read-paging"));
+
+    openApps.push(app);
+    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
+
+    const id = await newSession(app, work);
+
+    await say(app, id, "seed requester");
+
+    const full = Array.from({ length: 1_500 }, (_, n) => `w${String(n)}`).join(" ");
+    let targetId = 0;
+
+    await app.harness.commit(async (tx) => {
+        for (const text of ["PAGING_BEFORE", full, "PAGING_AFTER"]) {
+            const entry = await tx.appendEntry(UserEntry, id, {
+                model: [{ role: "user", content: text, timestamp: Date.now() }],
+            });
+
+            if (text === full) {
+                targetId = Number(entry.id);
+            }
+        }
+    }, context);
+
+    let offset: number | undefined = 0;
+    let pages = 0;
+
+    while (offset !== undefined) {
+        const page = await app.transcriptRecall.read(
+            id,
+            { entryId: targetId, offset, maxChars: 2_000 },
+            { turnKey: `paging-${String(pages)}` },
+        );
+        const next = page.details.nextOffset;
+
+        assert.ok(page.text.length <= 2_000, String(page.text.length));
+        assert.ok(page.text.includes(full.slice(offset, next ?? full.length)));
+        assert.equal(page.text.includes("PAGING_BEFORE"), offset === 0);
+        assert.ok(next === undefined || next > offset);
+        offset = next;
+        pages++;
+    }
+
+    assert.ok(pages >= 5, String(pages));
+});
