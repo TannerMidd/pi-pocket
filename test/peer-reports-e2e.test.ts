@@ -17,95 +17,15 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { PocketApp } from "../src/server/app.ts";
 import { createHandler } from "../src/server/http.ts";
 import {
-    createNodePeerTransport,
     encodePeerReportPayload,
     parsePeerReportAck,
     PEER_REPORTS_PATH,
     PeerProtocolError,
-    type PeerTransport,
-    type PeerTransportRequest,
-    type PeerTransportResponse,
 } from "../src/server/peers/index.ts";
 import { cleanUp, home, owner, root, scriptedModel, until } from "./helpers.ts";
+import { apiJson, createSpyTransport, type SpyTransportHandle } from "./peer-test-helpers.ts";
 
 const ALLOWED_MODEL = "faux/faux-1";
-
-interface CapturedTransportCall {
-    readonly operation: PeerTransportRequest["operation"];
-    readonly origin: string;
-    readonly method: string;
-    readonly path: string;
-    readonly rawBodyText: string;
-    readonly status?: number;
-    readonly errorCode?: string;
-}
-
-interface SpyTransportHandle {
-    readonly transport: PeerTransport;
-    readonly calls: CapturedTransportCall[];
-    setIntercept(
-        fn:
-            | ((
-                  req: PeerTransportRequest,
-                  next: (req: PeerTransportRequest) => Promise<PeerTransportResponse>,
-              ) => Promise<PeerTransportResponse>)
-            | undefined,
-    ): void;
-}
-
-function createSpyTransport(): SpyTransportHandle {
-    const base = createNodePeerTransport();
-    const calls: CapturedTransportCall[] = [];
-    let intercept:
-        | ((
-              req: PeerTransportRequest,
-              next: (req: PeerTransportRequest) => Promise<PeerTransportResponse>,
-          ) => Promise<PeerTransportResponse>)
-        | undefined;
-
-    const transport: PeerTransport = {
-        async send(req: PeerTransportRequest): Promise<PeerTransportResponse> {
-            const rawBodyText = Buffer.from(req.rawBody).toString("utf8");
-
-            try {
-                const response =
-                    intercept !== undefined
-                        ? await intercept(req, (inner) => base.send(inner))
-                        : await base.send(req);
-
-                calls.push({
-                    operation: req.operation,
-                    origin: req.endpoint.origin,
-                    method: req.method,
-                    path: req.path,
-                    rawBodyText,
-                    status: response.status,
-                });
-
-                return response;
-            } catch (error) {
-                calls.push({
-                    operation: req.operation,
-                    origin: req.endpoint.origin,
-                    method: req.method,
-                    path: req.path,
-                    rawBodyText,
-                    errorCode: error instanceof PeerProtocolError ? error.code : "ERROR",
-                });
-
-                throw error;
-            }
-        },
-    };
-
-    return {
-        transport,
-        calls,
-        setIntercept(fn) {
-            intercept = fn;
-        },
-    };
-}
 
 interface DisposablePeerServer {
     readonly dir: string;
@@ -249,33 +169,6 @@ async function startPeerServer(
     activeServers.push(node);
 
     return node;
-}
-
-async function apiJson<T>(
-    base: string,
-    token: string,
-    path: string,
-    method: "GET" | "POST" = "GET",
-    body?: unknown,
-): Promise<{ readonly status: number; readonly data: T }> {
-    const headers: Record<string, string> = {
-        authorization: `Bearer ${token}`,
-    };
-
-    if (method === "POST") {
-        headers["x-pocket"] = "1";
-        headers["content-type"] = "application/json";
-    }
-
-    const res = await fetch(`${base}${path}`, {
-        method,
-        headers,
-        body: method === "POST" ? JSON.stringify(body ?? {}) : undefined,
-    });
-    const text = await res.text();
-    const data = text === "" ? ({} as T) : (JSON.parse(text) as T);
-
-    return { status: res.status, data };
 }
 
 async function pairAndStartPeerOriginSession(

@@ -8,44 +8,28 @@
  * - Never touches live hosts, real sockets, real micro-VMs, or external networks.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import { after, describe, test } from "node:test";
 import type { PocketApp } from "../src/server/app.ts";
 import type { PeerCeiling } from "../src/server/peers/descriptor.ts";
-import {
-    ceilingFromPreset,
-    parseUntrustedDescriptor,
-    pinPeerDescriptor,
-} from "../src/server/peers/descriptor.ts";
+import { ceilingFromPreset } from "../src/server/peers/descriptor.ts";
 import { peerPrincipalId, type PeerSessionSubject } from "../src/server/peers/fence.ts";
 import { PeerProtocolError } from "../src/server/peers/limits.ts";
-import { parsePairingString } from "../src/server/peers/pairing.ts";
-import {
-    encodePeerReportAck,
-    parsePeerReportPayload,
-    type PeerReportAckDisposition,
-    type PeerReportStatusPayload,
-    type PeerReportWirePayload,
-} from "../src/server/peers/reports-codec.ts";
+import type { PeerReportStatusPayload } from "../src/server/peers/reports-codec.ts";
 import {
     createAppReportSourceAdapter,
     type PeerReportDeliveryEvent,
-    PeerReportSender,
+    type PeerReportSender,
     type PeerReportSourceEvent,
 } from "../src/server/peers/reports-sender.ts";
+import type { PeerService } from "../src/server/peers/service.ts";
 import {
-    type PeerLifecycleEvent,
-    PeerService,
-    type PeerServiceTimer,
-} from "../src/server/peers/service.ts";
-import type {
-    PeerTransport,
-    PeerTransportRequest,
-    PeerTransportResponse,
-} from "../src/server/peers/transport.ts";
-import { PEER_REQUEST_HEADER } from "../src/server/peers/wire.ts";
+    createLatch as makeLatch,
+    createPeerReportHarness,
+    type FakeClockWithTimers,
+    type RecordedReportWireCall as RecordedWireCall,
+    type ReportTransportHandler,
+} from "./peer-test-helpers.ts";
 
 const tempDirs: string[] = [];
 
@@ -54,113 +38,6 @@ after(() => {
         rmSync(dir, { recursive: true, force: true });
     }
 });
-
-function makeTempDir(prefix: string): string {
-    const dir = mkdtempSync(join(tmpdir(), prefix));
-
-    tempDirs.push(dir);
-
-    return dir;
-}
-
-interface Latch {
-    readonly promise: Promise<void>;
-    release(): void;
-}
-
-function makeLatch(): Latch {
-    let releaseFn: (() => void) | undefined;
-    const promise = new Promise<void>((resolve) => {
-        releaseFn = resolve;
-    });
-
-    return {
-        promise,
-        release() {
-            releaseFn?.();
-        },
-    };
-}
-
-interface FakeClockWithTimers {
-    now(): number;
-    advance(ms: number): void;
-    readonly timers: PeerServiceTimer;
-    pendingTimerCount(): number;
-}
-
-function createFakeClockWithTimers(
-    initialMs = Date.UTC(2026, 7, 1, 12, 0, 0),
-): FakeClockWithTimers {
-    let current = initialMs;
-    let nextId = 1;
-    const scheduled = new Map<number, { readonly dueAt: number; readonly fn: () => void }>();
-
-    const fireDue = (): void => {
-        for (;;) {
-            let earliestId: number | undefined;
-            let earliestDue = Number.POSITIVE_INFINITY;
-
-            for (const [id, entry] of scheduled) {
-                if (entry.dueAt <= current && entry.dueAt < earliestDue) {
-                    earliestDue = entry.dueAt;
-                    earliestId = id;
-                }
-            }
-
-            if (earliestId === undefined) {
-                break;
-            }
-
-            const entry = scheduled.get(earliestId)!;
-
-            scheduled.delete(earliestId);
-            entry.fn();
-        }
-    };
-
-    return {
-        now: () => current,
-        advance(ms: number) {
-            assert.ok(ms >= 0, "fake clock advance must be non-negative");
-
-            const target = current + ms;
-
-            for (;;) {
-                let nextDue = Number.POSITIVE_INFINITY;
-
-                for (const entry of scheduled.values()) {
-                    if (entry.dueAt < nextDue) {
-                        nextDue = entry.dueAt;
-                    }
-                }
-
-                if (nextDue <= target) {
-                    current = Math.max(current, nextDue);
-                    fireDue();
-                } else {
-                    current = target;
-                    break;
-                }
-            }
-        },
-        timers: {
-            setTimeout(fn: () => void, ms: number) {
-                const id = nextId++;
-
-                scheduled.set(id, { dueAt: current + Math.max(0, ms), fn });
-
-                return id;
-            },
-            clearTimeout(handle: unknown) {
-                if (typeof handle === "number") {
-                    scheduled.delete(handle);
-                }
-            },
-        },
-        pendingTimerCount: () => scheduled.size,
-    };
-}
 
 interface FakeAppHarness {
     readonly app: PocketApp;
@@ -254,12 +131,6 @@ function createFakeAppHarness(serviceB: PeerService, clock: FakeClockWithTimers)
     };
 }
 
-interface RecordedWireCall {
-    readonly request: PeerTransportRequest;
-    readonly payload: PeerReportWirePayload;
-    readonly nonce: string;
-}
-
 interface EligibilityFixture {
     readonly clock: FakeClockWithTimers;
     readonly dirB: string;
@@ -270,13 +141,7 @@ interface EligibilityFixture {
     readonly wireCalls: RecordedWireCall[];
     readonly delivered: PeerReportDeliveryEvent[];
     senderPendingTimerCount(): number;
-    setTransportHandler(
-        fn: (
-            request: PeerTransportRequest,
-            payload: PeerReportWirePayload,
-            defaultReply: () => PeerTransportResponse,
-        ) => Promise<PeerTransportResponse> | PeerTransportResponse,
-    ): void;
+    setTransportHandler(fn: ReportTransportHandler | undefined): void;
     createSender(): PeerReportSender;
     dispose(): void;
 }
@@ -284,32 +149,6 @@ interface EligibilityFixture {
 function createEligibilityFixture(
     options: { readonly ceiling?: PeerCeiling } = {},
 ): EligibilityFixture {
-    const clock = createFakeClockWithTimers();
-    const dirA = makeTempDir("pocket-reports-elig-a-");
-    const dirB = makeTempDir("pocket-reports-elig-b-");
-    const lifecycleListeners = new Set<(event: PeerLifecycleEvent) => void>();
-
-    const serviceA = new PeerService({
-        dataDir: dirA,
-        displayName: "Home A",
-        clock,
-        timers: clock.timers,
-    });
-    const serviceB = new PeerService({
-        dataDir: dirB,
-        displayName: "Remote B",
-        clock,
-        timers: clock.timers,
-        onLifecycleEvent: (event) => {
-            for (const listener of [...lifecycleListeners]) {
-                listener(event);
-            }
-        },
-    });
-
-    serviceA.enable();
-    serviceB.enable();
-
     const ceiling =
         options.ceiling ??
         ceilingFromPreset("drive", {
@@ -318,177 +157,33 @@ function createEligibilityFixture(
             allowApprove: true,
             allowAgents: true,
         });
-    const offer = serviceB.createPairingOffer({
-        endpoint: "https://worker-b.tailnet.ts.net",
+    const harness = createPeerReportHarness({
+        tempDirPrefix: "pocket-reports-elig-",
+        tempDirs,
         ceiling,
+        displayNameB: "Remote B",
     });
-    const parsedPairing = parsePairingString(offer.pairingString);
-    const pinnedB = pinPeerDescriptor(
-        parseUntrustedDescriptor(serviceB.descriptor()),
-        parsedPairing.fingerprint,
-        clock,
-    );
-    const { rawBody: pairReqBytes, exchange } = serviceA.beginOutgoingPairing({
-        parsedPairing,
-        pinnedDescriptorB: pinnedB,
-    });
-    const redeemed = serviceB.redeemPairingOffer(pairReqBytes);
-    const verifiedOnA = exchange.verifyResponse(redeemed.rawResponse, { clock });
-
-    serviceA.saveOutgoingLink(verifiedOnA);
-
-    const incoming = serviceB.confirmPendingPairing(
-        redeemed.pendingConfirmation.linkId,
-        redeemed.pendingConfirmation.callerFingerprint,
-    );
-
-    const appHarness = createFakeAppHarness(serviceB, clock);
-    const wireCalls: RecordedWireCall[] = [];
-    const delivered: PeerReportDeliveryEvent[] = [];
-    const seenReportIds = new Set<string>();
-
-    const makeSignedAck = (request: PeerTransportRequest): PeerTransportResponse => {
-        const verified = serviceA.verifyOutgoingReportRequest({
-            method: request.method,
-            path: request.path,
-            headers: request.headers,
-            rawBody: request.rawBody,
-        });
-        const payload = parsePeerReportPayload(request.rawBody, {
-            linkId: verified.link.linkId,
-            senderPeerId: verified.link.peerId,
-            receiverPeerId: serviceA.publicIdentity().id,
-        });
-        let disposition: PeerReportAckDisposition;
-
-        if (payload.kind === "verify") {
-            disposition = "verified";
-        } else if (seenReportIds.has(payload.reportId)) {
-            disposition = "duplicate";
-        } else {
-            seenReportIds.add(payload.reportId);
-            disposition = "accepted";
-        }
-
-        const ackBody = encodePeerReportAck({
-            version: 1,
-            ok: true,
-            kind: payload.kind,
-            linkId: payload.linkId,
-            ...(payload.kind === "status" ? { reportId: payload.reportId } : {}),
-            disposition,
-            receivedAt: clock.now(),
-        });
-        const signed = serviceA.signOutgoingReportResponse({
-            callerPeerId: verified.verified.callerPeerId,
-            linkId: verified.verified.linkId,
-            requestNonce: verified.verified.nonce,
-            status: 200,
-            rawBody: ackBody,
-        });
-
-        return {
-            status: 200,
-            headers: signed.headers,
-            rawBody: ackBody,
-        };
-    };
-
-    let customHandler:
-        | ((
-              request: PeerTransportRequest,
-              payload: PeerReportWirePayload,
-              defaultReply: () => PeerTransportResponse,
-          ) => Promise<PeerTransportResponse> | PeerTransportResponse)
-        | undefined;
-
-    const transport: PeerTransport = {
-        async send(request) {
-            const payload = parsePeerReportPayload(request.rawBody);
-            const rawNonce = request.headers[PEER_REQUEST_HEADER.nonce];
-            const nonce = typeof rawNonce === "string" ? rawNonce : "";
-
-            wireCalls.push({ request, payload, nonce });
-
-            const defaultReply = () => makeSignedAck(request);
-
-            if (customHandler !== undefined) {
-                return await customHandler(request, payload, defaultReply);
-            }
-
-            return defaultReply();
-        },
-    };
-
-    const senders = new Set<PeerReportSender>();
-    const activeSenderTimers = new Set<unknown>();
-    const senderTimers: PeerServiceTimer = {
-        setTimeout(fn, ms) {
-            let handle: unknown;
-
-            handle = clock.timers.setTimeout(() => {
-                activeSenderTimers.delete(handle);
-                fn();
-            }, ms);
-            activeSenderTimers.add(handle);
-
-            return handle;
-        },
-        clearTimeout(handle) {
-            activeSenderTimers.delete(handle);
-            clock.timers.clearTimeout(handle);
-        },
-    };
+    const appHarness = createFakeAppHarness(harness.serviceB, harness.clock);
 
     return {
-        clock,
-        dirB,
-        serviceA,
-        serviceB,
-        linkId: incoming.linkId,
+        clock: harness.clock,
+        dirB: harness.dirB,
+        serviceA: harness.serviceA,
+        serviceB: harness.serviceB,
+        linkId: harness.linkId,
         appHarness,
-        wireCalls,
-        delivered,
-        senderPendingTimerCount: () => activeSenderTimers.size,
-        setTransportHandler(fn) {
-            customHandler = fn;
-        },
-        createSender() {
-            const sender = new PeerReportSender({
-                dataDir: dirB,
-                service: serviceB,
-                transport,
+        wireCalls: harness.wireCalls,
+        delivered: harness.delivered,
+        senderPendingTimerCount: () => harness.clock.pendingSenderTimerCount(),
+        setTransportHandler: (fn) => harness.setTransportHandler(fn),
+        createSender: () =>
+            harness.createSender({
                 source: createAppReportSourceAdapter(appHarness.app),
-                clock,
-                timers: senderTimers,
                 retryBaseMs: 1_000,
                 retryMaxMs: 8_000,
                 maxAttempts: 4,
-                onDeliveryEvent: (event) => delivered.push(event),
-            });
-            const listener = (event: PeerLifecycleEvent) => sender.handleLifecycleEvent(event);
-
-            lifecycleListeners.add(listener);
-            senders.add(sender);
-
-            const originalDispose = sender.dispose.bind(sender);
-
-            sender.dispose = () => {
-                lifecycleListeners.delete(listener);
-                senders.delete(sender);
-                originalDispose();
-            };
-
-            return sender;
-        },
-        dispose() {
-            for (const sender of [...senders]) {
-                sender.dispose();
-            }
-
-            serviceA.dispose();
-            serviceB.dispose();
-        },
+            }),
+        dispose: () => harness.dispose(),
     };
 }
 

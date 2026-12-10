@@ -4,14 +4,12 @@ import assert from "node:assert/strict";
 import {
     chmodSync,
     existsSync,
-    mkdtempSync,
     readFileSync,
     rmSync,
     statSync,
     symlinkSync,
     writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import {
@@ -57,6 +55,7 @@ import {
     peerReportsInboxPath,
     REPORT_RETENTION_MS,
 } from "../src/server/peers/reports-inbox.ts";
+import { fakeClock, makeTempDir as makeTrackedTempDir } from "./peer-test-helpers.ts";
 
 const POSIX = process.platform !== "win32";
 const tempDirs: string[] = [];
@@ -67,27 +66,7 @@ const LINK_ID_2 = "fedcba9876543210fedcba9876543210";
 const EPOCH_1 = "aaaaaaaaaaaaaaaaaaaaaaaa";
 const EPOCH_2 = "bbbbbbbbbbbbbbbbbbbbbbbb";
 
-function makeTempDir(): string {
-    const dir = mkdtempSync(join(tmpdir(), "pi-pocket-peer-reports-inbox-"));
-
-    tempDirs.push(dir);
-
-    return dir;
-}
-
-function fakeClock(startMs = 1_700_000_000_000) {
-    let current = startMs;
-
-    return {
-        now: () => current,
-        advance(deltaMs: number) {
-            current += deltaMs;
-        },
-        set(ms: number) {
-            current = ms;
-        },
-    };
-}
+const makeTempDir = (): string => makeTrackedTempDir("pi-pocket-peer-reports-inbox-", tempDirs);
 
 function track(service: PeerService): PeerService {
     servicesToDispose.push(service);

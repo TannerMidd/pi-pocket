@@ -12,43 +12,15 @@
  *    `reports-config.json`, even if E1's transport ignores `AbortSignal` and resolves later.
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { existsSync, rmSync } from "node:fs";
 import { after, describe, test } from "node:test";
+import { PeerProtocolError } from "../src/server/peers/limits.ts";
+import type { PeerReportSender } from "../src/server/peers/reports-sender.ts";
 import {
-    ceilingFromPreset,
-    parseUntrustedDescriptor,
-    pinPeerDescriptor,
-} from "../src/server/peers/descriptor.ts";
-import {
-    PEER_REPORTS_CONFIG_FILE,
-    PEER_STORAGE_DIR,
-    PeerProtocolError,
-} from "../src/server/peers/limits.ts";
-import { parsePairingString } from "../src/server/peers/pairing.ts";
-import {
-    encodePeerReportAck,
-    parsePeerReportPayload,
-    type PeerReportAckDisposition,
-    type PeerReportWirePayload,
-} from "../src/server/peers/reports-codec.ts";
-import {
-    type PeerReportDeliveryEvent,
-    PeerReportSender,
-    type PeerReportSourceAdapter,
-    type PeerReportSourceEvent,
-} from "../src/server/peers/reports-sender.ts";
-import {
-    type PeerLifecycleEvent,
-    PeerService,
-    type PeerServiceTimer,
-} from "../src/server/peers/service.ts";
-import type {
-    PeerTransport,
-    PeerTransportRequest,
-    PeerTransportResponse,
-} from "../src/server/peers/transport.ts";
+    createDeferred,
+    createPeerReportHarness,
+    type PeerReportHarness,
+} from "./peer-test-helpers.ts";
 
 const tempDirs: string[] = [];
 
@@ -58,298 +30,19 @@ after(() => {
     }
 });
 
-function makeTempDir(prefix: string): string {
-    const dir = mkdtempSync(join(tmpdir(), prefix));
-
-    tempDirs.push(dir);
-
-    return dir;
-}
-
-interface Deferred<T = void> {
-    readonly promise: Promise<T>;
-    resolve(value: T): void;
-}
-
-function createDeferred<T = void>(): Deferred<T> {
-    let resolveFn: ((value: T) => void) | undefined;
-    let settled = false;
-    const promise = new Promise<T>((resolve) => {
-        resolveFn = resolve;
-    });
-
-    return {
-        promise,
-        resolve(value: T) {
-            if (!settled) {
-                settled = true;
-                resolveFn?.(value);
-            }
-        },
-    };
-}
-
-interface FakeClockWithTimers {
-    now(): number;
-    readonly timers: PeerServiceTimer;
-}
-
-function createFakeClockWithTimers(
-    initialMs = Date.UTC(2026, 7, 1, 12, 0, 0),
-): FakeClockWithTimers {
-    let nextId = 1;
-    const scheduled = new Map<number, () => void>();
-
-    return {
-        now: () => initialMs,
-        timers: {
-            setTimeout(fn: () => void, _ms: number) {
-                const id = nextId++;
-
-                scheduled.set(id, fn);
-
-                return id;
-            },
-            clearTimeout(handle: unknown) {
-                if (typeof handle === "number") {
-                    scheduled.delete(handle);
-                }
-            },
-        },
-    };
-}
-
-interface FakeSourceController {
-    readonly adapter: PeerReportSourceAdapter;
-    emit(event: PeerReportSourceEvent): void;
-}
-
-function createFakeSource(): FakeSourceController {
-    const listeners = new Set<(event: PeerReportSourceEvent) => void>();
-
-    return {
-        adapter: {
-            observe(listener) {
-                listeners.add(listener);
-
-                return () => {
-                    listeners.delete(listener);
-                };
-            },
-            isSessionEligibleForLink() {
-                return true;
-            },
-            countActiveEligibleRuns() {
-                return 1;
-            },
-        },
-        emit(event) {
-            for (const listener of [...listeners]) {
-                listener(event);
-            }
-        },
-    };
-}
-
-interface RecordedWireCall {
-    readonly request: PeerTransportRequest;
-    readonly payload: PeerReportWirePayload;
-}
-
-interface StoredConfigSnapshot {
-    readonly version: number;
-    readonly localPeerId: string;
-    readonly send: Readonly<
-        Record<
-            string,
-            {
-                readonly enabled: boolean;
-                readonly endpoint: string;
-                readonly epoch: string;
-                readonly nextSeq: number;
-            }
-        >
-    >;
-}
-
-interface ConcurrencyFixture {
-    readonly clock: FakeClockWithTimers;
-    readonly dirB: string;
-    readonly configPath: string;
-    readonly linkId: string;
-    readonly source: FakeSourceController;
-    readonly wireCalls: RecordedWireCall[];
-    readonly delivered: PeerReportDeliveryEvent[];
-    readonly sender: PeerReportSender;
-    setTransportHandler(
-        fn: (
-            request: PeerTransportRequest,
-            payload: PeerReportWirePayload,
-            defaultReply: () => PeerTransportResponse,
-        ) => Promise<PeerTransportResponse> | PeerTransportResponse,
-    ): void;
-    readStoredConfig(): StoredConfigSnapshot;
-    dispose(): void;
-}
+type ConcurrencyFixture = PeerReportHarness & { readonly sender: PeerReportSender };
 
 function createConcurrencyFixture(): ConcurrencyFixture {
-    const clock = createFakeClockWithTimers();
-    const dirA = makeTempDir("pocket-reports-conc-a-");
-    const dirB = makeTempDir("pocket-reports-conc-b-");
-    let senderRef: PeerReportSender | undefined;
-    const serviceA = new PeerService({
-        dataDir: dirA,
-        displayName: "Home A",
-        clock,
-        timers: clock.timers,
+    const harness = createPeerReportHarness({
+        tempDirPrefix: "pocket-reports-conc-",
+        tempDirs,
+        defaultActiveRuns: 1,
     });
-    const serviceB = new PeerService({
-        dataDir: dirB,
-        displayName: "Worker B",
-        clock,
-        timers: clock.timers,
-        onLifecycleEvent(event: PeerLifecycleEvent) {
-            senderRef?.handleLifecycleEvent(event);
-        },
-    });
-
-    serviceA.enable();
-    serviceB.enable();
-
-    const offer = serviceB.createPairingOffer({
-        endpoint: "https://worker-b.tailnet.ts.net",
-        ceiling: ceilingFromPreset("orchestrate"),
-    });
-    const parsedPairing = parsePairingString(offer.pairingString);
-    const pinnedB = pinPeerDescriptor(
-        parseUntrustedDescriptor(serviceB.descriptor()),
-        parsedPairing.fingerprint,
-        clock,
-    );
-    const { rawBody: pairReqBytes, exchange } = serviceA.beginOutgoingPairing({
-        parsedPairing,
-        pinnedDescriptorB: pinnedB,
-    });
-    const redeemed = serviceB.redeemPairingOffer(pairReqBytes);
-    const verifiedOnA = exchange.verifyResponse(redeemed.rawResponse, { clock });
-
-    serviceA.saveOutgoingLink(verifiedOnA);
-
-    const incomingOnB = serviceB.confirmPendingPairing(
-        redeemed.pendingConfirmation.linkId,
-        redeemed.pendingConfirmation.callerFingerprint,
-    );
-    const linkId = incomingOnB.linkId;
-    const source = createFakeSource();
-    const wireCalls: RecordedWireCall[] = [];
-    const delivered: PeerReportDeliveryEvent[] = [];
-    const seenReportIds = new Set<string>();
-
-    const defaultAcceptOnA = (request: PeerTransportRequest): PeerTransportResponse => {
-        const verified = serviceA.verifyOutgoingReportRequest({
-            method: request.method,
-            path: request.path,
-            headers: request.headers,
-            rawBody: request.rawBody,
-        });
-        const payload = parsePeerReportPayload(request.rawBody, {
-            linkId: verified.link.linkId,
-            senderPeerId: verified.link.peerId,
-            receiverPeerId: serviceA.publicIdentity().id,
-        });
-        let disposition: PeerReportAckDisposition;
-
-        if (payload.kind === "verify") {
-            disposition = "verified";
-        } else if (seenReportIds.has(payload.reportId)) {
-            disposition = "duplicate";
-        } else {
-            seenReportIds.add(payload.reportId);
-            disposition = "accepted";
-        }
-
-        const ackBody = encodePeerReportAck({
-            version: 1,
-            ok: true,
-            kind: payload.kind,
-            linkId: payload.linkId,
-            ...(payload.kind === "status" ? { reportId: payload.reportId } : {}),
-            disposition,
-            receivedAt: clock.now(),
-        });
-        const signed = serviceA.signOutgoingReportResponse({
-            callerPeerId: verified.verified.callerPeerId,
-            linkId: verified.verified.linkId,
-            requestNonce: verified.verified.nonce,
-            status: 200,
-            rawBody: ackBody,
-        });
-
-        return {
-            status: 200,
-            headers: signed.headers,
-            rawBody: ackBody,
-        };
-    };
-
-    let customHandler:
-        | ((
-              request: PeerTransportRequest,
-              payload: PeerReportWirePayload,
-              defaultReply: () => PeerTransportResponse,
-          ) => Promise<PeerTransportResponse> | PeerTransportResponse)
-        | undefined;
-
-    const transport: PeerTransport = {
-        async send(request: PeerTransportRequest): Promise<PeerTransportResponse> {
-            const payload = parsePeerReportPayload(request.rawBody);
-
-            wireCalls.push({ request, payload });
-
-            if (customHandler !== undefined) {
-                return await customHandler(request, payload, () => defaultAcceptOnA(request));
-            }
-
-            return defaultAcceptOnA(request);
-        },
-    };
-
-    const sender = new PeerReportSender({
-        dataDir: dirB,
-        service: serviceB,
-        transport,
-        source: source.adapter,
-        clock,
-        timers: clock.timers,
-        onDeliveryEvent(event) {
-            delivered.push(event);
-        },
-    });
-
-    senderRef = sender;
-
-    const configPath = join(dirB, PEER_STORAGE_DIR, PEER_REPORTS_CONFIG_FILE);
+    const sender = harness.createSender();
 
     return {
-        clock,
-        dirB,
-        configPath,
-        linkId,
-        source,
-        wireCalls,
-        delivered,
+        ...harness,
         sender,
-        setTransportHandler(fn) {
-            customHandler = fn;
-        },
-        readStoredConfig() {
-            return JSON.parse(readFileSync(configPath, "utf8")) as StoredConfigSnapshot;
-        },
-        dispose() {
-            sender.dispose();
-            serviceA.dispose();
-            serviceB.dispose();
-        },
     };
 }
 
