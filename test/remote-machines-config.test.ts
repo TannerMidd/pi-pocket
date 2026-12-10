@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import {
     chmodSync,
     existsSync,
@@ -28,7 +27,7 @@ import {
     validateAlias,
     validateMachine,
 } from "../src/server/extensions/remote-machines/ssh-config.ts";
-import { sshClientSkipReason } from "./ssh-fixture.ts";
+import { runSshG, sshClientSkipReason } from "./ssh-fixture.ts";
 
 delete process.env.SSH_AUTH_SOCK;
 
@@ -39,34 +38,6 @@ const tempRoot = realpathSync(mkdtempSync(join(tmpdir(), "pi-pocket-ssh-config-"
 after(() => {
     rmSync(tempRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
-
-function runSshG(args: readonly string[]): Map<string, string[]> {
-    const result = spawnSync("ssh", args, { encoding: "utf8" });
-
-    assert.strictEqual(
-        result.status,
-        0,
-        `ssh ${args.join(" ")} failed (exit ${result.status}): ${result.stderr}`,
-    );
-
-    const parsed = new Map<string, string[]>();
-
-    for (const line of result.stdout.split(/\r?\n/)) {
-        if (line.trim() === "") {
-            continue;
-        }
-
-        const split = line.indexOf(" ");
-        const key = (split === -1 ? line : line.slice(0, split)).toLowerCase();
-        const value = split === -1 ? "" : line.slice(split + 1);
-        const existing = parsed.get(key) ?? [];
-
-        existing.push(value);
-        parsed.set(key, existing);
-    }
-
-    return parsed;
-}
 
 /**
  * Expected `ssh -G` values for the §7 hardening set + round 2 hardening additions.

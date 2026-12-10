@@ -13,7 +13,6 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
-import { createServer as createNetServer } from "node:net";
 import { userInfo } from "node:os";
 import { join, posix } from "node:path";
 import { after, test } from "node:test";
@@ -31,7 +30,7 @@ import {
 import { INVALID_REMOTE_PATH_MESSAGE } from "../src/server/extensions/remote-machines/runtime.ts";
 import { createHandler } from "../src/server/http.ts";
 import { createFakeSsh, type FakeSshHandle, type FakeSshState } from "./fake-daemon.ts";
-import { startSshdOrSkip } from "./ssh-fixture.ts";
+import { allocateClosedLoopbackPort, startSshdOrSkip } from "./ssh-fixture.ts";
 
 delete process.env.SSH_AUTH_SOCK;
 
@@ -62,30 +61,6 @@ function writeAcceptedKey(dataDir: string, machineId: string): void {
         `${hostKeyAlias(machineId)} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockHostKeyForHostileTest12345678901234567\n`,
         { mode: 0o600 },
     );
-}
-
-async function allocateClosedLoopbackPort(): Promise<number> {
-    const netServer = createNetServer();
-
-    await new Promise<void>((resolve, reject) => {
-        netServer.once("error", reject);
-        netServer.listen(0, "127.0.0.1", () => {
-            netServer.off("error", reject);
-            resolve();
-        });
-    });
-
-    const address = netServer.address();
-
-    await new Promise<void>((resolve, reject) => {
-        netServer.close((error) => (error ? reject(error) : resolve()));
-    });
-
-    if (address === null || typeof address === "string") {
-        throw new Error("Could not allocate a closed loopback port");
-    }
-
-    return address.port;
 }
 
 interface HostileHarness {

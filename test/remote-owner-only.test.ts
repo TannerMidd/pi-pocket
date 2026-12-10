@@ -6,9 +6,7 @@
 // legitimate authenticated peer principals carrying authorized owner work.
 // All listeners bind strictly to 127.0.0.1; all latches are released in `finally` blocks.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
@@ -24,10 +22,8 @@ import { PocketApp } from "../src/server/app.ts";
 import { isUserEntryKind } from "../src/server/entry-format.ts";
 import { hostKeyAlias } from "../src/server/extensions/remote-machines/connections.ts";
 import { MachineRegistry } from "../src/server/extensions/remote-machines/registry.ts";
-import { createHandler } from "../src/server/http.ts";
 import { createNodePeerTransport, formatPeerOperationKey } from "../src/server/peers/index.ts";
 import {
-    type App,
     cleanUp,
     context,
     fakeTab,
@@ -43,6 +39,13 @@ import {
     until,
     work,
 } from "./helpers.ts";
+import {
+    apiJsonWithMethod as apiJson,
+    createLatch as makeLatch,
+    makeTempDir as makeTrackedTempDir,
+    startHttpServer as startHttp,
+    waitSubmission,
+} from "./peer-test-helpers.ts";
 
 const PNG = Buffer.from(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
@@ -51,13 +54,8 @@ const PNG = Buffer.from(
 
 const tempDirs: string[] = [];
 
-function makeTempDir(prefix: string): string {
-    const dir = mkdtempSync(join(tmpdir(), `pocket-m5-owner-only-${prefix}-`));
-
-    tempDirs.push(dir);
-
-    return dir;
-}
+const makeTempDir = (prefix: string): string =>
+    makeTrackedTempDir(`pocket-m5-owner-only-${prefix}-`, tempDirs);
 
 after(() => {
     for (const dir of tempDirs) {
@@ -66,47 +64,6 @@ after(() => {
 
     cleanUp();
 });
-
-async function startHttp(
-    app: App,
-): Promise<{ server: Server; base: string; close: () => Promise<void> }> {
-    const server = createServer(
-        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-    );
-
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const port = (server.address() as { port: number }).port;
-
-    return {
-        server,
-        base: `http://127.0.0.1:${port}`,
-        close: async () => {
-            server.closeAllConnections();
-            await new Promise<void>((resolve) => server.close(() => resolve()));
-        },
-    };
-}
-
-async function apiJson(
-    base: string,
-    token: string,
-    method: string,
-    path: string,
-    body?: unknown,
-): Promise<{ status: number; data: Record<string, unknown> }> {
-    const res = await fetch(`${base}${path}`, {
-        method,
-        headers: {
-            authorization: `Bearer ${token}`,
-            "x-pocket": "1",
-            ...(body === undefined ? {} : { "content-type": "application/json" }),
-        },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-
-    return { status: res.status, data };
-}
 
 function seedTrustedMachine(
     dataDir: string,
@@ -165,19 +122,6 @@ function seedTrustedMachine(
         lines += `${alias} ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMockKeyForLocalUnitTestOnly0000000000000000\n`;
         writeFileSync(knownHostsFile, lines, { mode: 0o600 });
     }
-}
-
-function makeLatch(): { promise: Promise<void>; release: () => void } {
-    let release!: () => void;
-    const promise = new Promise<void>((resolve) => {
-        release = resolve;
-    });
-
-    return { promise, release };
-}
-
-async function waitSubmission(app: App, submissionId: unknown): Promise<void> {
-    await (await app.harness.submission(submissionId as never, context))!.wait(context);
 }
 
 // ─── Test 1: No SSH guest-steering grant; stale enable fields ignored on read & rejected on write ─

@@ -2,7 +2,7 @@
 // Uses only disposable 127.0.0.1 listeners and a local user-mode sshd fixture; zero real hosts,
 // external auth, or non-loopback listeners.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import {
     createServer as createHttpServer,
     type IncomingHttpHeaders,
@@ -11,7 +11,7 @@ import {
     type ServerResponse,
 } from "node:http";
 import { createServer as createNetServer, type Server as NetServer, type Socket } from "node:net";
-import { tmpdir, userInfo } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { gzipSync } from "node:zlib";
@@ -19,7 +19,6 @@ import { HttpError } from "../src/server/errors.ts";
 import {
     HostKeyChangedError,
     HostKeyUnknownError,
-    hostKeyAlias,
     RemoteError,
     type RemoteProcessHandle,
     type RemoteProcessOpenOptions,
@@ -35,19 +34,16 @@ import {
     parseLoopbackHttpResponse,
     validateLoopbackPort,
 } from "../src/server/extensions/remote-machines/loopback-preview.ts";
-import { MachineRegistry } from "../src/server/extensions/remote-machines/registry.ts";
 import {
     createRemoteMachinesRuntime,
     type RemoteMachinesRuntime,
 } from "../src/server/extensions/remote-machines/runtime.ts";
 import { cleanRemoteText } from "../src/server/extensions/remote-machines/text.ts";
-import { findExecutable, type SshdFixture, startSshdOrSkip } from "./ssh-fixture.ts";
+import { findExecutable, seedSshMachine, startSshdOrSkip } from "./ssh-fixture.ts";
 
 delete process.env.SSH_AUTH_SOCK;
 
 const tempRoot = realpathSync(mkdtempSync(join(tmpdir(), "pi-pocket-loopback-preview-")));
-const currentUser = userInfo().username;
-const hostArch = process.arch === "arm64" ? "arm64" : "x64";
 
 const curlPath = findExecutable("curl");
 const sshdResult =
@@ -179,30 +175,6 @@ async function allocateClosedPort(): Promise<number> {
     assert.ok(address !== null && typeof address !== "string");
 
     return address.port;
-}
-
-async function seedSshMachine(dataDir: string, id: string, fixture: SshdFixture): Promise<void> {
-    const remoteDir = join(dataDir, "x.pocket-remote");
-    const registry = new MachineRegistry(remoteDir);
-
-    await registry.add({
-        id,
-        name: `Machine ${id}`,
-        host: "127.0.0.1",
-        port: fixture.port,
-        user: currentUser,
-        identityFile: fixture.userKeyFile,
-    });
-    await registry.setPlatform(id, {
-        platform: "linux",
-        arch: hostArch,
-        home: fixture.home,
-    });
-
-    const pub = readFileSync(`${fixture.hostKeyFile}.pub`, "utf8").trim();
-    const knownHostsFile = join(remoteDir, "known_hosts");
-
-    writeFileSync(knownHostsFile, `${hostKeyAlias(id)} ${pub}\n`, { mode: 0o600 });
 }
 
 describe("loopback preview unit helpers", () => {

@@ -1,3 +1,4 @@
+import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import {
     accessSync,
@@ -12,7 +13,7 @@ import {
     writeFileSync,
 } from "node:fs";
 import { createConnection, createServer } from "node:net";
-import { tmpdir } from "node:os";
+import { tmpdir, userInfo } from "node:os";
 import { delimiter, join } from "node:path";
 
 /** Locate the system `sshd` executable, if installed. */
@@ -560,4 +561,90 @@ export function findProcessesByMarker(marker: string): number[] {
     }
 
     return matches;
+}
+
+/**
+ * Run `ssh` with `args` (typically `["-G", ...]`), assert exit 0, and return a lowercase
+ * key -> values map of parsed OpenSSH effective configuration directives.
+ */
+export function runSshG(args: readonly string[]): Map<string, string[]> {
+    const result = spawnSync("ssh", args, { encoding: "utf8" });
+
+    assert.strictEqual(
+        result.status,
+        0,
+        `ssh ${args.join(" ")} failed (exit ${result.status}): ${result.stderr}`,
+    );
+
+    const parsed = new Map<string, string[]>();
+
+    for (const line of result.stdout.split(/\r?\n/)) {
+        if (line.trim() === "") {
+            continue;
+        }
+
+        const split = line.indexOf(" ");
+        const key = (split === -1 ? line : line.slice(0, split)).toLowerCase();
+        const value = split === -1 ? "" : line.slice(split + 1);
+        const existing = parsed.get(key) ?? [];
+
+        existing.push(value);
+        parsed.set(key, existing);
+    }
+
+    return parsed;
+}
+
+/** Bind an ephemeral `127.0.0.1` TCP port and close it immediately, returning a closed port number. */
+export async function allocateClosedLoopbackPort(): Promise<number> {
+    return allocatePort();
+}
+
+/**
+ * Register a disposable loopback `sshd` fixture in `MachineRegistry` under `dataDir/x.pocket-remote`
+ * and pin its host public key in `known_hosts` (mode 0600).
+ */
+export async function seedSshMachine(
+    dataDir: string,
+    id: string,
+    fixture: SshdFixture,
+    name = `Machine ${id}`,
+): Promise<void> {
+    const [{ hostKeyAlias }, { MachineRegistry }] = await Promise.all([
+        import("../src/server/extensions/remote-machines/connections.ts"),
+        import("../src/server/extensions/remote-machines/registry.ts"),
+    ]);
+    const remoteDir = join(dataDir, "x.pocket-remote");
+    const registry = new MachineRegistry(remoteDir);
+    const hostArch = process.arch === "arm64" ? "arm64" : "x64";
+
+    await registry.add({
+        id,
+        name,
+        host: "127.0.0.1",
+        port: fixture.port,
+        user: userInfo().username,
+        identityFile: fixture.userKeyFile,
+    });
+    await registry.setPlatform(id, {
+        platform: "linux",
+        arch: hostArch,
+        home: fixture.home,
+    });
+
+    const pub = readFileSync(`${fixture.hostKeyFile}.pub`, "utf8").trim();
+    const knownHostsFile = join(remoteDir, "known_hosts");
+    let existing = "";
+
+    try {
+        existing = readFileSync(knownHostsFile, "utf8");
+    } catch {
+        // Fresh known_hosts file.
+    }
+
+    const line = `${hostKeyAlias(id)} ${pub}\n`;
+
+    if (!existing.includes(line)) {
+        writeFileSync(knownHostsFile, `${existing}${line}`, { mode: 0o600 });
+    }
 }

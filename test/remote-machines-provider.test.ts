@@ -39,6 +39,7 @@ import {
 import { MachineRegistry } from "../src/server/extensions/remote-machines/registry.ts";
 import { INVALID_REMOTE_PATH_MESSAGE } from "../src/server/extensions/remote-machines/runtime.ts";
 import {
+    allocateClosedLoopbackPort,
     findProcessesByMarker,
     liveRecordedPids,
     startSshdOrSkip,
@@ -63,30 +64,6 @@ function countRecordedPids(pidFile: string): number {
     return readFileSync(pidFile, "utf8")
         .split(/\r?\n/)
         .filter((line) => line.trim() !== "").length;
-}
-
-async function allocateClosedLoopbackPort(): Promise<number> {
-    const server = createServer();
-
-    await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(0, "127.0.0.1", () => {
-            server.off("error", reject);
-            resolve();
-        });
-    });
-
-    const address = server.address();
-
-    await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-    });
-
-    if (address === null || typeof address === "string") {
-        throw new Error("Could not allocate a loopback port");
-    }
-
-    return address.port;
 }
 
 async function startBlackholeServer(): Promise<{

@@ -11,7 +11,6 @@ import {
     statSync,
     writeFileSync,
 } from "node:fs";
-import { createServer } from "node:net";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -23,7 +22,12 @@ import {
     MachineConnections,
     SshError,
 } from "../src/server/extensions/remote-machines/connections.ts";
-import { type SshdFixture, startSshdOrSkip, wrapSsh } from "./ssh-fixture.ts";
+import {
+    allocateClosedLoopbackPort,
+    type SshdFixture,
+    startSshdOrSkip,
+    wrapSsh,
+} from "./ssh-fixture.ts";
 
 delete process.env.SSH_AUTH_SOCK;
 
@@ -83,30 +87,6 @@ function countRecordedPids(pidFile: string): number {
     return readFileSync(pidFile, "utf8")
         .split(/\r?\n/)
         .filter((line) => line.trim() !== "").length;
-}
-
-async function allocateClosedLoopbackPort(): Promise<number> {
-    const server = createServer();
-
-    await new Promise<void>((resolve, reject) => {
-        server.once("error", reject);
-        server.listen(0, "127.0.0.1", () => {
-            server.off("error", reject);
-            resolve();
-        });
-    });
-
-    const address = server.address();
-
-    await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-    });
-
-    if (address === null || typeof address === "string") {
-        throw new Error("Could not allocate a loopback port");
-    }
-
-    return address.port;
 }
 
 test(

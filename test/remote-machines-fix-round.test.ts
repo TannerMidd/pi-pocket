@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
-import { spawnSync } from "node:child_process";
 import {
     chmodSync,
     existsSync,
@@ -29,7 +28,7 @@ import { registerMachineRoutes } from "../src/server/extensions/remote-machines/
 import { createRemoteMachinesRuntime } from "../src/server/extensions/remote-machines/runtime.ts";
 import { PRE_AUTH_SCAN_OPTIONS } from "../src/server/extensions/remote-machines/ssh-config.ts";
 import { runProcess } from "../src/server/extensions/remote-machines/ssh-tools.ts";
-import { sshClientSkipReason } from "./ssh-fixture.ts";
+import { runSshG, sshClientSkipReason } from "./ssh-fixture.ts";
 
 delete process.env.SSH_AUTH_SOCK;
 
@@ -86,34 +85,6 @@ function makeTestDir(name: string): string {
     mkdirSync(dir, { recursive: true });
 
     return dir;
-}
-
-function runSshG(args: readonly string[]): Map<string, string[]> {
-    const result = spawnSync("ssh", args, { encoding: "utf8" });
-
-    assert.strictEqual(
-        result.status,
-        0,
-        `ssh ${args.join(" ")} failed (exit ${result.status}): ${result.stderr}`,
-    );
-
-    const parsed = new Map<string, string[]>();
-
-    for (const line of result.stdout.split(/\r?\n/)) {
-        if (line.trim() === "") {
-            continue;
-        }
-
-        const split = line.indexOf(" ");
-        const key = (split === -1 ? line : line.slice(0, split)).toLowerCase();
-        const value = split === -1 ? "" : line.slice(split + 1);
-        const existing = parsed.get(key) ?? [];
-
-        existing.push(value);
-        parsed.set(key, existing);
-    }
-
-    return parsed;
 }
 
 test("SSH inspection enforces a combined output limit", async () => {

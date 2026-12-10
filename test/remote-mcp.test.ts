@@ -3,7 +3,6 @@
 // All listeners bind strictly to 127.0.0.1; zero real hosts, credentials, or live profiles; all
 // latches, servers, apps, runtimes, and sshd fixtures are cleaned up in `finally` / `after`.
 import {
-    type App,
     cleanUp,
     context,
     lastText,
@@ -21,7 +20,6 @@ import {
 } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer, type Server } from "node:http";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -43,9 +41,9 @@ import {
     createRemoteMachinesRuntime,
     type RemoteMachinesOptions,
 } from "../src/server/extensions/remote-machines/runtime.ts";
-import { createHandler } from "../src/server/http.ts";
 import { isolatedToolBlock } from "../src/server/isolated-workspace.ts";
-import { type SshdFixture, startSshdOrSkip } from "./ssh-fixture.ts";
+import { apiJsonWithMethod as apiJson, startHttpServer as startHttp } from "./peer-test-helpers.ts";
+import { seedSshMachine, type SshdFixture, startSshdOrSkip } from "./ssh-fixture.ts";
 
 delete process.env.SSH_AUTH_SOCK;
 
@@ -72,87 +70,6 @@ after(async () => {
     await sshdB?.stop();
     cleanUp();
 });
-
-async function startHttp(
-    app: App,
-): Promise<{ server: Server; base: string; close: () => Promise<void> }> {
-    const server = createServer(
-        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-    );
-
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-    const port = (server.address() as { port: number }).port;
-
-    return {
-        server,
-        base: `http://127.0.0.1:${port}`,
-        close: async () => {
-            server.closeAllConnections();
-            await new Promise<void>((resolve) => server.close(() => resolve()));
-        },
-    };
-}
-
-async function apiJson(
-    base: string,
-    token: string,
-    method: string,
-    path: string,
-    body?: unknown,
-): Promise<{ status: number; data: Record<string, unknown> }> {
-    const res = await fetch(`${base}${path}`, {
-        method,
-        headers: {
-            authorization: `Bearer ${token}`,
-            "x-pocket": "1",
-            ...(body === undefined ? {} : { "content-type": "application/json" }),
-        },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-
-    return { status: res.status, data };
-}
-
-async function seedSshMachine(
-    dataDir: string,
-    id: string,
-    sshd: SshdFixture,
-    name = `Machine ${id}`,
-): Promise<void> {
-    const remoteDir = join(dataDir, "x.pocket-remote");
-    const registry = new MachineRegistry(remoteDir);
-
-    await registry.add({
-        id,
-        name,
-        host: "127.0.0.1",
-        port: sshd.port,
-        user: currentUser,
-        identityFile: sshd.userKeyFile,
-    });
-    await registry.setPlatform(id, {
-        platform: "linux",
-        arch: hostArch,
-        home: sshd.home,
-    });
-
-    const pub = readFileSync(`${sshd.hostKeyFile}.pub`, "utf8").trim();
-    const knownHostsFile = join(remoteDir, "known_hosts");
-    let existing = "";
-
-    try {
-        existing = readFileSync(knownHostsFile, "utf8");
-    } catch {
-        // Fresh known_hosts file.
-    }
-
-    const line = `${hostKeyAlias(id)} ${pub}\n`;
-
-    if (!existing.includes(line)) {
-        writeFileSync(knownHostsFile, `${existing}${line}`, { mode: 0o600 });
-    }
-}
 
 function writeKnownHostPin(dataDir: string, id: string, sshd: SshdFixture): void {
     const remoteDir = join(dataDir, "x.pocket-remote");

@@ -11,7 +11,7 @@ import {
     rmSync,
     writeFileSync,
 } from "node:fs";
-import { tmpdir, userInfo } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, test } from "node:test";
 import { RemoteError } from "@earendil-works/pi-env";
@@ -19,7 +19,6 @@ import { HttpError } from "../src/server/errors.ts";
 import {
     HostKeyChangedError,
     HostKeyUnknownError,
-    hostKeyAlias,
     type RemoteProcessHandle,
     type RemoteProcessOpenOptions,
 } from "../src/server/extensions/remote-machines/connections.ts";
@@ -30,18 +29,15 @@ import {
     unsupportedPlatformReason,
     type DetachedJobRunOptions,
 } from "../src/server/extensions/remote-machines/detached-jobs.ts";
-import { MachineRegistry } from "../src/server/extensions/remote-machines/registry.ts";
 import {
     createRemoteMachinesRuntime,
     type RemoteMachinesRuntime,
 } from "../src/server/extensions/remote-machines/runtime.ts";
-import { type SshdFixture, startSshdOrSkip } from "./ssh-fixture.ts";
+import { seedSshMachine, startSshdOrSkip } from "./ssh-fixture.ts";
 
 delete process.env.SSH_AUTH_SOCK;
 
 const tempRoot = realpathSync(mkdtempSync(join(tmpdir(), "pi-pocket-detached-jobs-")));
-const currentUser = userInfo().username;
-const hostArch = process.arch === "arm64" ? "arm64" : "x64";
 const sshdResult = await startSshdOrSkip({ baseDir: tempRoot });
 const sshdSkip = sshdResult.skip;
 const sshd = sshdResult.fixture;
@@ -170,25 +166,6 @@ function runOpts(overrides: Partial<DetachedJobRunOptions> = {}): DetachedJobRun
 
 function fakeProc(exited: Promise<number>, onClose = () => {}): RemoteProcessHandle {
     return { pid: 10, exited, write: () => {}, closeStdin: () => {}, close: onClose };
-}
-
-async function seedSshMachine(dataDir: string, id: string, fixture: SshdFixture): Promise<void> {
-    const remoteDir = join(dataDir, "x.pocket-remote");
-    const registry = new MachineRegistry(remoteDir);
-
-    await registry.add({
-        id,
-        name: `Machine ${id}`,
-        host: "127.0.0.1",
-        port: fixture.port,
-        user: currentUser,
-        identityFile: fixture.userKeyFile,
-    });
-    await registry.setPlatform(id, { platform: "linux", arch: hostArch, home: fixture.home });
-
-    const pub = readFileSync(`${fixture.hostKeyFile}.pub`, "utf8").trim();
-
-    writeFileSync(join(remoteDir, "known_hosts"), `${hostKeyAlias(id)} ${pub}\n`, { mode: 0o600 });
 }
 
 describe("detached jobs unit validation, parser, and safety bounds", () => {

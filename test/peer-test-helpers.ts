@@ -553,7 +553,7 @@ export async function apiJsonWithMethod<T = Record<string, unknown>>(
         method,
         headers: {
             authorization: `Bearer ${token}`,
-            ...(method === "GET" ? {} : { "x-pocket": "1" }),
+            "x-pocket": "1",
             ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
