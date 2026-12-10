@@ -147,11 +147,6 @@ export function isPeerWorkerAddress(value: unknown): value is string {
     return typeof value === "string" && PEER_WORKER_ADDRESS_RE.test(value);
 }
 
-/** True iff `value` uses the `peer:` handle prefix (prevents misrouting stale/bad peer handles to local APIs). */
-export function looksLikePeerReadHandle(value: unknown): boolean {
-    return typeof value === "string" && value.trim().startsWith(PEER_READ_HANDLE_PREFIX);
-}
-
 /** True iff `value` uses either `peer:` or `peerw:` prefix (prevents local fallback for any peer address). */
 export function looksLikePeerAddress(value: unknown): boolean {
     if (typeof value !== "string") {

@@ -662,17 +662,6 @@ export function assertPeerOriginNoWorkspace(
     }
 }
 
-/** Refuse peer-to-peer chaining from any `peerOrigin` session or descendant (rule 39). */
-export function assertPeerOriginNoChaining(peerOrigin: PeerOrigin | undefined): void {
-    if (peerOrigin !== undefined) {
-        throw new PeerProtocolError(
-            "ROLE_FORBIDDEN",
-            403,
-            "Peer-origin sessions cannot use other peer links.",
-        );
-    }
-}
-
 /**
  * Snapshot and canonically normalize an owner's default model list (for example `subagentModels`)
  * at offer-creation time so later local setting changes never retroactively widen an existing link.

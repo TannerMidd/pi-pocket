@@ -635,11 +635,6 @@ function narrowerOrEqualValidated(current: PeerCeiling, next: PeerCeiling): bool
     );
 }
 
-/** True iff `next` is strictly narrower than or equal to `current` on every dimension (§D, rule 40). */
-export function isNarrowerOrEqualCeiling(current: PeerCeiling, next: PeerCeiling): boolean {
-    return narrowerOrEqualValidated(validatePeerCeiling(current), validatePeerCeiling(next));
-}
-
 /** Enforce that a ceiling update only narrows an existing link (rule 40). */
 export function assertNarrowedCeiling(current: PeerCeiling, next: unknown): PeerCeiling {
     const validCurrent = validatePeerCeiling(current);

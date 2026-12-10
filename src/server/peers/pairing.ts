@@ -875,8 +875,6 @@ export interface CreateOfferInput {
     readonly ttlMs?: number;
 }
 
-export type CreatePairingOfferInput = CreateOfferInput;
-
 export interface PairingOfferResult {
     readonly offerId: string;
     readonly pairingString: string;

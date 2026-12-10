@@ -89,14 +89,6 @@ const INCOMING_LIMIT_KEYS = new Set([
     "maxMessagesPerHour",
 ]);
 
-/** Receiver-owned numeric limit update (never widens scopes, reach, folders, models, or opt-in modes). */
-export interface PeerLinkLimitsUpdate {
-    readonly maxSpendUsd?: number | null;
-    readonly maxRunningSessions?: number | null;
-    readonly maxStartsPerHour?: number | null;
-    readonly maxMessagesPerHour?: number | null;
-}
-
 function isLimitTightened(current: number | null, next: number | null): boolean {
     if (next === null) {
         return false;

@@ -75,7 +75,6 @@ export const EXTERNAL_SERVE_DNS_TIMEOUT_MS = 600;
 export const EXTERNAL_SERVE_PROBE_TIMEOUT_MS = 1_000;
 export const EXTERNAL_SERVE_TOTAL_BUDGET_MS = 1_800;
 export const EXTERNAL_SERVE_POSITIVE_CACHE_TTL_MS = 30_000;
-export const EXTERNAL_SERVE_NEGATIVE_CACHE_TTL_MS = 10_000;
 export const PEER_SELF_PROBE_NONCE_HEADER = "x-peer-self-probe-nonce";
 export const PEER_SELF_PROBE_PROOF_HEADER = "x-peer-self-probe-proof";
 export const EXTERNAL_SERVE_MAX_PENDING_PROBES = 8;

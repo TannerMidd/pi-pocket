@@ -52,8 +52,6 @@ import {
 } from "./limits.ts";
 import type { PeerCallerRole } from "./wire.ts";
 
-export const PEER_MUTATION_OPS = ["start", "message", "stop", "archive"] as const;
-
 const MAX_OPERATION_KEY_ID_LENGTH = 96;
 const MAX_RECEIPT_ID_LENGTH = 128;
 

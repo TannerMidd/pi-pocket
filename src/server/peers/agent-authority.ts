@@ -26,12 +26,7 @@ import {
     type PeerSessionSubject,
 } from "./fence.ts";
 import { parsePeerId, type PeerId, peerIdsEqual } from "./identity.ts";
-import {
-    isLowerHex32,
-    type PeerHttpStatus,
-    PeerProtocolError,
-    type PeerProtocolErrorCode,
-} from "./limits.ts";
+import { isLowerHex32, type PeerHttpStatus, type PeerProtocolErrorCode } from "./limits.ts";
 import type { PeerCallerRole } from "./wire.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -766,20 +761,6 @@ export async function evaluateAgentPeerSourceAuthority(
     });
 }
 
-/** Enforce canonical A-side agent source authority and throw `PeerProtocolError` on denial. */
-export async function assertAgentPeerSourceAuthority(
-    app: PocketApp,
-    input: EvaluateAgentPeerSourceInput,
-): Promise<PeerAgentSourceAuthorityGrant> {
-    const decision = await evaluateAgentPeerSourceAuthority(app, input);
-
-    if (!decision.allowed) {
-        throw new PeerProtocolError(decision.code, decision.status, decision.message);
-    }
-
-    return decision;
-}
-
 export interface EvaluateIncomingPeerAuthorityInput {
     readonly linkId: string;
     readonly expectedCallerPeerId?: PeerId;
@@ -1002,18 +983,4 @@ export async function evaluateIncomingPeerAuthority(
         policyGeneration: service.policyGeneration,
         linkPolicyGeneration: service.linkPolicyGeneration(link.linkId),
     });
-}
-
-/** Enforce live B-side non-owner incoming peer authority and throw `PeerProtocolError` on denial. */
-export async function assertIncomingPeerAuthority(
-    app: PocketApp,
-    input: EvaluateIncomingPeerAuthorityInput,
-): Promise<Extract<IncomingPeerAuthorityDecision, { readonly allowed: true }>> {
-    const decision = await evaluateIncomingPeerAuthority(app, input);
-
-    if (!decision.allowed) {
-        throw new PeerProtocolError(decision.code, decision.status, decision.message);
-    }
-
-    return decision;
 }

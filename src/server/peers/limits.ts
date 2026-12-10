@@ -48,7 +48,6 @@ export const PAIRING_STRING_PREFIX = "pocket-pair-v1:";
 /** Cryptographic byte sizes. */
 export const ED25519_PUBLIC_KEY_BYTES = 32;
 export const ED25519_SIGNATURE_BYTES = 64;
-export const SHA256_BYTES = 32;
 export const HMAC_SHA256_BYTES = 32;
 export const PAIRING_SECRET_BYTES = 32;
 export const PAIRING_MIN_SECRET_BYTES = 16;
@@ -120,14 +119,7 @@ export const MAX_PEER_FOLDER_PATH_LENGTH = 4096;
 export const MAX_MODELS = 100;
 export const MAX_MODEL_ID_LENGTH = 120;
 export const MAX_RUNNING_SESSIONS_LIMIT = 50;
-export const MAX_STARTS_PER_HOUR_LIMIT = 1000;
-export const MAX_MESSAGES_PER_HOUR_LIMIT = 10_000;
 export const MAX_SPEND_USD_LIMIT = 1_000_000;
-
-/** Legacy P1 ceiling rate and concurrency defaults (preserved on existing stored links; new links default to `null`). */
-export const DEFAULT_MAX_RUNNING_SESSIONS = 4;
-export const DEFAULT_MAX_STARTS_PER_HOUR = 20;
-export const DEFAULT_MAX_MESSAGES_PER_HOUR = 120;
 
 /** Durable B-side peer mutation admission bounds (M3 slice 3b.1, rules 45 and 47). */
 export const MIN_OPERATION_KEY_LENGTH = 16;
