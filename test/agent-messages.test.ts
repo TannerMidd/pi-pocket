@@ -28,6 +28,8 @@ type Card = {
     address?: string;
     subagent?: string;
     command?: string;
+    agyRun?: string;
+    agyHasReport?: boolean;
     lead?: { text: string; tone: string };
     body?: { type: string; text: string };
     outcome?: { key: string; label: string };
@@ -244,6 +246,26 @@ test("tasks that ended together are a card each", () => {
         cards?.map((card) => card.name),
         ["Task aaaaaa", "Task bbbbbb"],
     );
+});
+
+test("an Antigravity task end card links its report or run viewer even without a result", () => {
+    const reported = only(
+        task(
+            "a1b2c3 exited with code 0 after 12s",
+            "status SUCCESS\nRead the whole report with the antigravity tool: action output, id a1b2c3.",
+        ),
+    );
+    const stopped = only(
+        task(
+            "d4e5f6 was stopped after 4s",
+            "It ended without a result: its turn did not finish.\nRead the rest with the antigravity tool: action output, id d4e5f6.",
+        ),
+    );
+
+    assert.equal(reported.agyRun, "a1b2c3");
+    assert.equal(reported.agyHasReport, true);
+    assert.equal(stopped.agyRun, "d4e5f6");
+    assert.equal(stopped.agyHasReport, false);
 });
 
 // ─── A goal's check (`extensions/goals.ts`) ──────────────────────────────────────────────────────────

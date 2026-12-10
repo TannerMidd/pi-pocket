@@ -835,6 +835,7 @@ export interface PocketHost {
     /** Commands Pi runs in the background: the background tool starts, reads, and stops them. */
     readonly background: Pick<
         BackgroundTasks,
+        | "running"
         | "start"
         | "read"
         | "head"
