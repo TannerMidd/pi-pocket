@@ -2415,3 +2415,33 @@ test("control ceilings return truthful terminal limitExceeded without looping or
     assert.equal(markerVerify.limitReason, "head_markers");
     assert.equal(markerVerify.valid.size, 0);
 });
+
+test("pi.system omit edits do not count toward the control edit ceiling", async () => {
+    const app = await openApp(makeSimpleProvider() as never, join(root, "system-edits"));
+
+    openApps.push(app);
+    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
+
+    const id = await newSession(app, work);
+
+    await say(app, id, "SYSTEM_EDITS_NEEDLE");
+    await app.harness.commit(async (tx) => {
+        await tx.appendEntry(id, {
+            kind: "pi.system",
+            data: {},
+            edits: Array.from({ length: 3_000 }, () => ({
+                target: 1 as unknown as EntryId,
+                action: "omit" as const,
+            })),
+        });
+    }, context);
+
+    const res = await app.transcriptRecall.search(
+        id,
+        { query: "SYSTEM_EDITS_NEEDLE" },
+        { turnKey: "system-edits" },
+    );
+
+    assert.equal(res.details.limitExceeded, undefined);
+    assert.equal(res.details.totalHits, 1);
+});

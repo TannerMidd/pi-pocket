@@ -464,7 +464,8 @@ function applyEntryToIndex(state: RecallIndexState, entry: EntryRecord): void {
         return;
     }
 
-    if (entry.edits !== undefined && entry.edits.length > 0) {
+    // Durable's `pi.system` entries only omit earlier `pi.system` entries, which recall never shows.
+    if (entry.kind !== "pi.system" && entry.edits !== undefined && entry.edits.length > 0) {
         for (let editIndex = 0; editIndex < entry.edits.length; editIndex++) {
             const edit = entry.edits[editIndex]!;
 
