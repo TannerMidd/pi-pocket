@@ -6,6 +6,7 @@ import { agyRunOfCall, agyViewer, openAgyRun } from "./agy-links.js";
 import { noteRevealed } from "./entry-presentation.js";
 import { browserAvailable, setBrowserOpen } from "./browser.js";
 import { describeCall, describersRevision } from "./calls.js";
+import { jumpToHistoricalEntry } from "./chat.js";
 import { DiffBlock } from "./diff.js";
 import { fromServer } from "./seen.js";
 import { Highlighted, InlineArtifact } from "./rich.js";
@@ -100,6 +101,10 @@ function stepWords(call) {
             };
         case "watch_pr":
             return { label: "watch PR", subject: [args.action, args.pr].filter(Boolean).join(" ") };
+        case "transcript_search":
+            return { label: "search history", subject: describeCall(call).subject };
+        case "transcript_read":
+            return { label: "read history", subject: describeCall(call).subject };
 
         default: {
             const described = describeCall(call);
@@ -231,6 +236,28 @@ function outcome({ call, result, details, status }) {
 
         case "team":
             return teamOutcome(args, details);
+
+        case "transcript_search":
+            return typeof details?.totalHits === "number"
+                ? {
+                      text: details.totalHits === 0 ? "no hits" : plural(details.totalHits, "hit"),
+                      tone: "",
+                  }
+                : null;
+
+        case "transcript_read": {
+            if (!Array.isArray(details?.entries) || details.entries.length === 0) {
+                return null;
+            }
+
+            const base =
+                details.entries.length === 1
+                    ? `e#${details.entries[0].entryId}`
+                    : `${details.entries.length} entries`;
+            const clipped = details.entries.some((each) => each?.clipped === true);
+
+            return { text: clipped ? `${base} · clipped` : base, tone: "" };
+        }
 
         case "subagent": {
             const agent = store.state.view.subagents?.find((each) => each.name === args.name);
@@ -415,7 +442,14 @@ function ToolStep({
     busy,
     conversationId,
 }) {
-    const [open, setOpen] = useState(false);
+    const [open, setOpen] = useState(
+        () =>
+            revealingCall.callId === call.id &&
+            Date.now() - revealingCall.at < 2000 &&
+            (revealingCall.entryId === null ||
+                entryId === undefined ||
+                revealingCall.entryId === entryId),
+    );
     const unrolled = useRef(-Infinity);
     const [full, setFull] = useState(null);
     const outputRef = useRef(null);
@@ -426,6 +460,27 @@ function ToolStep({
     // A call that finishes while on screen flashes once.
     const [settled, setSettled] = useState(false);
     const was = useRef(status);
+
+    useEffect(() => {
+        const revealCall = (event) => {
+            const detail = event.detail;
+
+            if (
+                detail?.callId === call.id &&
+                (detail.entryId === undefined ||
+                    detail.entryId === null ||
+                    entryId === undefined ||
+                    detail.entryId === entryId)
+            ) {
+                unrolled.current = performance.now();
+                setOpen(true);
+            }
+        };
+
+        document.addEventListener("pocket:reveal-call", revealCall);
+
+        return () => document.removeEventListener("pocket:reveal-call", revealCall);
+    }, [call.id, entryId]);
 
     useEffect(() => {
         const before = was.current;
@@ -651,6 +706,66 @@ function ToolStep({
             );
         }
 
+        const recallHits =
+            call.name === "transcript_search" &&
+            Array.isArray(details?.hits) &&
+            details.hits.length > 0
+                ? details.hits
+                : null;
+        const recallEntries =
+            call.name === "transcript_read" &&
+            Array.isArray(details?.entries) &&
+            details.entries.length > 0
+                ? details.entries
+                : null;
+
+        if (recallHits) {
+            parts.push(
+                html`<div class="recall-sources recall-hits" data-part="recall-sources">
+                    ${recallHits.map((hit) => {
+                        const roleLabel = hit.roleLabel ?? hit.role ?? "";
+                        const preview =
+                            typeof hit.snippet === "string" && hit.snippet.trim() !== ""
+                                ? short(hit.snippet, 110)
+                                : "";
+
+                        return html`<div class="recall-hit">
+                            <button
+                                type="button"
+                                class="evidence-chip"
+                                onClick=${() => void jumpToHistoricalEntry(hit.entryId)}
+                            >
+                                <span class="mono">e#${hit.entryId}</span>
+                                ${roleLabel && html`<span>· ${roleLabel}</span>`}
+                                ${hit.clipped && html`<span class="evidence-badge">clipped</span>`}
+                            </button>
+                            ${preview && html`<span class="recall-snippet">${preview}</span>`}
+                        </div>`;
+                    })}
+                </div>`,
+            );
+        }
+
+        if (recallEntries) {
+            parts.push(
+                html`<div class="recall-sources" data-part="recall-sources">
+                    ${recallEntries.map((item) => {
+                        const roleLabel = item.roleLabel ?? item.role ?? "";
+
+                        return html`<button
+                            type="button"
+                            class=${`evidence-chip ${item.isTarget ? "target" : ""}`}
+                            onClick=${() => void jumpToHistoricalEntry(item.entryId)}
+                        >
+                            <span class="mono">e#${item.entryId}</span>
+                            ${roleLabel && html`<span>· ${roleLabel}</span>`}
+                            ${item.clipped && html`<span class="evidence-badge">clipped</span>`}
+                        </button>`;
+                    })}
+                </div>`,
+            );
+        }
+
         if (
             ![
                 "read",
@@ -662,6 +777,8 @@ function ToolStep({
                 "artifact_inline",
                 "codemode",
                 "browser",
+                "transcript_search",
+                "transcript_read",
             ].includes(call.name)
         ) {
             parts.push(html`<pre class="output">${JSON.stringify(args, null, 2)}</pre>`);
@@ -738,6 +855,7 @@ function ToolStep({
         data-part="tool-call"
         data-state=${CALL_STATES[status]}
         data-status=${status}
+        data-call-id=${call.id}
     >
         <div class="step-line">
             <button
@@ -880,11 +998,39 @@ const wholeGroups = new Map();
  * that shows only after the jump moved the rows shown opens when it first draws. Groups already shown hear the event.
  */
 let revealing = { entryId: null, at: 0 };
+/** The specific tool call a historical jump asked to open (`pocket:reveal-call`), and when. */
+let revealingCall = { entryId: null, callId: null, at: 0 };
 
 document.addEventListener("pocket:reveal", (event) => {
     revealing = { entryId: event.detail, at: Date.now() };
     noteRevealed(event.detail);
 });
+document.addEventListener("pocket:reveal-call", (event) => {
+    const detail = event.detail ?? {};
+
+    revealingCall = {
+        entryId: detail.entryId ?? null,
+        callId: detail.callId ?? null,
+        at: Date.now(),
+    };
+
+    if (detail.entryId !== undefined && detail.entryId !== null) {
+        noteRevealed(detail.entryId);
+    }
+});
+
+/** Whether an activity group owns the answer or tool call named by a `pocket:reveal-call` event. */
+const matchesRevealCall = (item, detail) =>
+    Boolean(
+        detail &&
+        ((detail.entryId !== undefined &&
+            detail.entryId !== null &&
+            item.anchors.includes(detail.entryId)) ||
+            (detail.callId &&
+                item.steps.some(
+                    (step) => step.block.type === "toolCall" && step.block.id === detail.callId,
+                ))),
+    );
 /** When this page first saw a group that began before any of its entries was stored: the start of its clock. */
 const groupSeen = new Map();
 /** Where a group's clock stood when it last ticked: the end of a group whose stored times do not say. */
@@ -952,9 +1098,12 @@ export function ActivityGroup({
     const unrolled = useRef(-Infinity);
 
     if (
-        revealing.entryId !== null &&
-        Date.now() - revealing.at < 2000 &&
-        item.anchors.includes(revealing.entryId)
+        (revealing.entryId !== null &&
+            Date.now() - revealing.at < 2000 &&
+            item.anchors.includes(revealing.entryId)) ||
+        (revealingCall.callId !== null &&
+            Date.now() - revealingCall.at < 2000 &&
+            matchesRevealCall(item, revealingCall))
     ) {
         keep(openedGroups, id, true);
         keep(wholeGroups, id, true);
@@ -1042,13 +1191,17 @@ export function ActivityGroup({
     const earlier = item.before.findLast((step) => step.block.type === "toolCall");
     let lastCall = earlier ? `c:${earlier.block.id || "#"}` : "start";
     let thoughts = 0;
-    // A jump to one of its answers (Find, a pin, Changes) opens it: `jumpToEntry` says which.
+    // A jump to one of its answers (Find, a pin, Changes, citation) opens it: `jumpToEntry` says which.
     const anchors = item.anchors.join();
+    const callIds = item.steps
+        .filter((step) => step.block.type === "toolCall")
+        .map((step) => step.block.id)
+        .join();
     // The steps not drawn yet, the oldest: each still names the steps after it (below), so keys stay as they were.
     const hidden = wholeGroups.get(id) ? 0 : Math.max(0, item.steps.length - GROUP_STEPS);
 
     useEffect(() => {
-        if (anchors === "") {
+        if (anchors === "" && callIds === "") {
             return;
         }
 
@@ -1060,10 +1213,22 @@ export function ActivityGroup({
             }
         };
 
-        document.addEventListener("pocket:reveal", reveal);
+        const revealCall = (event) => {
+            if (matchesRevealCall(item, event.detail)) {
+                keep(openedGroups, id, true);
+                keep(wholeGroups, id, true);
+                redraw((n) => n + 1);
+            }
+        };
 
-        return () => document.removeEventListener("pocket:reveal", reveal);
-    }, [anchors, id]);
+        document.addEventListener("pocket:reveal", reveal);
+        document.addEventListener("pocket:reveal-call", revealCall);
+
+        return () => {
+            document.removeEventListener("pocket:reveal", reveal);
+            document.removeEventListener("pocket:reveal-call", revealCall);
+        };
+    }, [anchors, callIds, id]);
 
     return html`<div
         class=${`activity ${open ? "open" : ""} ${fresh ? "enter" : ""}`}

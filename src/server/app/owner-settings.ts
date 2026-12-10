@@ -18,6 +18,7 @@ import { PIP_COMPACT_CHOICES } from "../pip-compact.ts";
 import type { ExtensionInfo } from "../reload.ts";
 import { BASE_THEME, DEFAULT_COLORS } from "../themes.ts";
 import { THEME_ID } from "../themes/format.ts";
+import { TRANSCRIPT_RECALL_FILE } from "../transcript-recall.ts";
 
 /** The extension module that runs Lancet Guard on tool calls. */
 export const GUARD_FILE = "guard.ts";
@@ -112,6 +113,10 @@ export async function setExtensionEnabled(
     }
 
     app.config.setExtensionEnabled(file, enabled);
+
+    if (file === TRANSCRIPT_RECALL_FILE && !enabled) {
+        app.transcriptRecall.onDisabled();
+    }
 
     try {
         await app.loader.apply(file);

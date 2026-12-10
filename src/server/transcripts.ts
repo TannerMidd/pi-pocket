@@ -165,6 +165,96 @@ export class Transcripts {
         return out.slice(0, limit).reverse();
     }
 
+    /**
+     * A bounded archived window centered around one visible entry (`<= around` plus a few following entries so
+     * assistant tool calls and their results stay paired). Oldest first; empty when `around` is not visible here.
+     */
+    async historyAround(
+        id: ConversationId,
+        around: number,
+        beforeCount = 30,
+        afterCount = 15,
+    ): Promise<ClientEntry[]> {
+        if (!Number.isSafeInteger(around) || around < 1) {
+            return [];
+        }
+
+        const target = await this.visibleEntry(id, around);
+
+        if (target === undefined) {
+            return [];
+        }
+
+        const conversation = await this.#app.conversation(id);
+        const authors = await this.#authors(id);
+        const beforeOut: ClientEntry[] = [];
+        let cursor: Cursor | undefined;
+        let rawScanned = 0;
+
+        do {
+            const page = await conversation.entries(
+                { maxEntryId: around as unknown as EntryId, order: "descending" },
+                64,
+                cursor,
+                context,
+            );
+
+            for (const entry of page.items) {
+                rawScanned++;
+                const projected = this.#project(entry, false, authors);
+
+                if (projected !== undefined) {
+                    beforeOut.push(projected);
+
+                    if (beforeOut.length >= beforeCount) {
+                        break;
+                    }
+                }
+
+                if (rawScanned >= 400) {
+                    break;
+                }
+            }
+
+            cursor = beforeOut.length >= beforeCount || rawScanned >= 400 ? undefined : page.next;
+        } while (cursor !== undefined);
+
+        const afterOut: ClientEntry[] = [];
+        let afterCursor: Cursor | undefined;
+        let afterScanned = 0;
+
+        do {
+            const page = await conversation.entries(
+                { minEntryId: (around + 1) as unknown as EntryId, order: "ascending" },
+                32,
+                afterCursor,
+                context,
+            );
+
+            for (const entry of page.items) {
+                afterScanned++;
+                const projected = this.#project(entry, false, authors);
+
+                if (projected !== undefined) {
+                    afterOut.push(projected);
+
+                    if (afterOut.length >= afterCount) {
+                        break;
+                    }
+                }
+
+                if (afterScanned >= 200) {
+                    break;
+                }
+            }
+
+            afterCursor =
+                afterOut.length >= afterCount || afterScanned >= 200 ? undefined : page.next;
+        } while (afterCursor !== undefined);
+
+        return [...beforeOut.reverse(), ...afterOut];
+    }
+
     /** A conversation's whole history, oldest first, as browsers get it (`full`: nothing clipped). */
     async allEntries(id: ConversationId, full: boolean): Promise<ClientEntry[]> {
         return (await this.entriesAfter(id, 0, full)).entries;

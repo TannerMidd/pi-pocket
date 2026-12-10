@@ -24402,8 +24402,155 @@ button.live-why.open {
     color: var(--err);
 }
 
+/* Compaction citations and transcript recall source jumps */
+.divider-body a[href^="#pocket-entry-"],
+.evidence-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    max-width: 100%;
+    padding: 0.12rem 0.5rem;
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    background: var(--card-2);
+    color: var(--accent);
+    font-family: var(--mono);
+    font-size: 11.5px;
+    line-height: 1.4;
+    text-decoration: none;
+    vertical-align: baseline;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        border-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out);
+}
+
+.evidence-chip {
+    font-family: inherit;
+    font-size: 12px;
+    color: var(--text);
+}
+
+.evidence-chip .mono {
+    color: var(--accent);
+    font-size: 11.5px;
+}
+
+.evidence-chip.target {
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+    color: var(--accent);
+}
+
+.evidence-badge {
+    padding: 0 0.35rem;
+    border-radius: var(--r-pill);
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-size: 10.5px;
+    line-height: 1.35;
+}
+
+@media (hover: hover) {
+    .divider-body a[href^="#pocket-entry-"]:hover,
+    .evidence-chip:hover {
+        background: var(--accent-soft);
+        border-color: var(--accent-line);
+        color: var(--accent);
+        text-decoration: none;
+    }
+}
+
+.evidence-footer {
+    margin-top: 0.65rem;
+    padding-top: 0.5rem;
+    border-top: 1px solid var(--hair);
+    display: flex;
+    flex-direction: column;
+    gap: 0.4rem;
+}
+
+.evidence-hint {
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.4;
+}
+
+.recall-sources {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem;
+    max-width: 100%;
+    margin-bottom: 0.4rem;
+}
+
+.evidence-footer .recall-sources {
+    margin-bottom: 0;
+}
+
+.recall-sources.recall-hits {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.4rem;
+}
+
+.recall-hit {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.35rem 0.5rem;
+    min-width: 0;
+}
+
+.recall-snippet {
+    flex: 1 1 12rem;
+    min-width: 0;
+    font-size: 12px;
+    color: var(--muted);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+.history-controls,
+.history-gap {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.4rem 0.75rem;
+    margin: 0.65rem 0;
+}
+
+.history-gap {
+    padding: 0.55rem 0.75rem;
+    border: 1px dashed var(--line);
+    border-radius: var(--r-md);
+    background: var(--card-2);
+}
+
+.history-gap-label {
+    font-size: 12px;
+    color: var(--muted);
+    text-align: center;
+}
+
 /* Coarse-pointer touch targets */
 @media (pointer: coarse) {
+    .evidence-chip {
+        min-height: 36px;
+        padding: 0.3rem 0.65rem;
+    }
+
+    .divider-body a[href^="#pocket-entry-"] {
+        padding: 0.25rem 0.55rem;
+        margin: 0.1rem 0;
+    }
+
     .browser-type .key,
     .browser-type .icon-button.small,
     .browser-console header .icon-button.small,

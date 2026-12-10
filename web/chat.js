@@ -17,7 +17,9 @@ import {
     drafts,
     insertIntoComposer,
     isLoaded,
+    isRow,
     loadEarlier,
+    loadedFrom,
     markChatRead,
     notify,
     openSheet,
@@ -197,6 +199,377 @@ function show(entryId, jump, quiet) {
             resolve(true);
         }),
     );
+}
+
+/** How many entries a page of earlier history holds (`app.history`), and how many contiguous pages a jump tries before seeking directly. */
+const HISTORY_PAGE = 400;
+const NEARBY_HISTORY_PAGES = 2;
+
+/**
+ * Resolve a target entry id inside an ordered list of entries to a renderable transcript row id.
+ * Tool results render inside their calling assistant entry, so they resolve to `{ rowId, callId, found: true }`.
+ */
+function resolveTarget(entries, entryId) {
+    const entry = entries.find((each) => each && each.id === entryId);
+
+    if (!entry) {
+        return { found: false };
+    }
+
+    if (entry.kind === "toolResult" && entry.callId) {
+        const owner = entries.find(
+            (each) =>
+                each &&
+                each.kind === "assistant" &&
+                Array.isArray(each.blocks) &&
+                each.blocks.some((block) => block.type === "toolCall" && block.id === entry.callId),
+        );
+
+        if (owner) {
+            return { rowId: owner.id, callId: entry.callId, found: true };
+        }
+
+        return { found: false, needsOwner: true, callId: entry.callId };
+    }
+
+    if (isRow(entry)) {
+        return { rowId: entry.id, found: true };
+    }
+
+    return { found: false };
+}
+
+const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+
+const activeEntriesOf = (view) => view.order.map((id) => view.entries.get(id)).filter(Boolean);
+
+const firstRowOf = (view) => activeEntriesOf(view).find((each) => isRow(each));
+
+/**
+ * Jump to any authorized historical or active entry in the current session, including `toolResult` entries.
+ * Tries bounded nearby contiguous history paging first (up to 2 pages), then seeks directly via
+ * `GET /api/c/:id/history?around=<entryId>` for arbitrarily deep citations so far-back chips work in
+ * 1–2 requests without mounting thousands of intermediate DOM rows.
+ */
+export async function jumpToHistoricalEntry(entryId) {
+    if (!Number.isInteger(entryId) || entryId <= 0) {
+        return false;
+    }
+
+    closeSheet();
+    const jump = ++jumps;
+    const { conversationId } = store.state;
+    const current = () => jump === jumps && store.state.conversationId === conversationId;
+
+    const finish = async (rowId, callId) => {
+        if (!current()) {
+            return false;
+        }
+
+        if (callId !== undefined) {
+            // Wait one frame after mounting new history/items so Preact's post-paint `useEffect`
+            // listeners (`pocket:reveal-call`) are registered before dispatching.
+            await nextFrame();
+
+            if (!current()) {
+                return false;
+            }
+
+            document.dispatchEvent(
+                new CustomEvent("pocket:reveal-call", { detail: { entryId: rowId, callId } }),
+            );
+        }
+
+        const pending = jumpToEntry(rowId);
+        const afterJump = jumps;
+        const ok = await pending;
+
+        if (
+            ok &&
+            callId !== undefined &&
+            jumps === afterJump &&
+            store.state.conversationId === conversationId
+        ) {
+            const findOpenStep = () =>
+                [...document.querySelectorAll(".step.open[data-call-id]")].find(
+                    (node) => node.dataset.callId === callId,
+                );
+            let step = findOpenStep();
+
+            if (!step) {
+                document.dispatchEvent(
+                    new CustomEvent("pocket:reveal-call", { detail: { entryId: rowId, callId } }),
+                );
+                await nextFrame();
+                await nextFrame();
+
+                if (jumps !== afterJump || store.state.conversationId !== conversationId) {
+                    return ok;
+                }
+
+                step =
+                    findOpenStep() ??
+                    [...document.querySelectorAll(".step[data-call-id]")].find(
+                        (node) => node.dataset.callId === callId,
+                    );
+            }
+
+            if (step) {
+                const tall = step.getBoundingClientRect().height > innerHeight / 2;
+                const still = document.documentElement.dataset.motion === "reduced";
+
+                step.scrollIntoView({
+                    block: tall ? "start" : "center",
+                    behavior: still ? "auto" : "smooth",
+                });
+                step.classList.remove("flash");
+                void step.offsetWidth;
+                step.classList.add("flash");
+            }
+        }
+
+        return ok;
+    };
+
+    try {
+        // 1. Active context (`view.order` / `view.entries`).
+        const { view } = store.state;
+
+        if (view.order.includes(entryId)) {
+            if (!isLoaded(view, entryId)) {
+                await loadEarlier({ from: entryId });
+
+                if (!current()) {
+                    return false;
+                }
+            }
+
+            let active = activeEntriesOf(store.state.view);
+            let target = resolveTarget(active, entryId);
+
+            if (target.needsOwner && loadedFrom(store.state.view) > 0) {
+                await loadEarlier();
+
+                if (!current()) {
+                    return false;
+                }
+
+                active = activeEntriesOf(store.state.view);
+                target = resolveTarget(active, entryId);
+            }
+
+            if (target.found) {
+                return finish(target.rowId, target.callId);
+            }
+        }
+
+        // 2. Already-loaded earlier history (`store.state.history`).
+        const existingHistory = Array.isArray(store.state.history) ? store.state.history : [];
+
+        if (existingHistory.length > 0) {
+            const combined = [...existingHistory, ...activeEntriesOf(store.state.view)];
+            const target = resolveTarget(combined, entryId);
+
+            if (target.found) {
+                if (loadedFrom(store.state.view) > 0) {
+                    await loadEarlier();
+
+                    if (!current()) {
+                        return false;
+                    }
+                }
+
+                const firstRow = firstRowOf(store.state.view);
+
+                if (firstRow && store.state.transcriptFrom !== firstRow.id) {
+                    store.set({ transcriptFrom: firstRow.id });
+                    await nextFrame();
+                }
+
+                return finish(target.rowId, target.callId);
+            }
+        }
+
+        // 3. Page earlier history via `actions.history(before)`.
+        if (loadedFrom(store.state.view) > 0) {
+            await loadEarlier();
+
+            if (!current()) {
+                return false;
+            }
+        }
+
+        const now = store.state.view;
+        const activeAfterLoad = activeEntriesOf(now);
+        const activeTarget = resolveTarget(activeAfterLoad, entryId);
+
+        if (activeTarget.found) {
+            return finish(activeTarget.rowId, activeTarget.callId);
+        }
+
+        let entries =
+            Array.isArray(store.state.history) && store.state.historyMeta?.detached !== true
+                ? [...store.state.history]
+                : [];
+        const first = now.order.length > 0 ? now.entries.get(now.order[0]) : undefined;
+        let before =
+            entries.length > 0
+                ? entries[0].id
+                : first && (first.kind === "compaction" || first.kind === "reset")
+                  ? first.id
+                  : null;
+        let exhaustedContiguous = false;
+
+        if (before !== null) {
+            for (let page = 0; page <= NEARBY_HISTORY_PAGES; page++) {
+                const batch = await actions.history(before);
+
+                if (!current()) {
+                    return false;
+                }
+
+                if (!Array.isArray(batch) || batch.length === 0) {
+                    exhaustedContiguous = true;
+                    break;
+                }
+
+                entries = [...batch, ...entries];
+                const combined = [...entries, ...activeEntriesOf(store.state.view)];
+                const target = resolveTarget(combined, entryId);
+
+                if (target.found) {
+                    const targetIndex = entries.findIndex((each) => each.id === target.rowId);
+
+                    if (targetIndex !== -1) {
+                        const slice = entries.slice(Math.max(0, targetIndex - 10));
+                        const firstRow = firstRowOf(store.state.view);
+
+                        store.set({
+                            history: slice,
+                            historyMeta: {
+                                detached: false,
+                                hasOlder: batch.length >= HISTORY_PAGE || targetIndex > 10,
+                            },
+                            ...(firstRow ? { transcriptFrom: firstRow.id } : {}),
+                        });
+                        await nextFrame();
+                    }
+
+                    return finish(target.rowId, target.callId);
+                }
+
+                if (batch.length < HISTORY_PAGE || batch[0].id >= before) {
+                    exhaustedContiguous = true;
+                    break;
+                }
+
+                // Allow one extra nearby page only when a `toolResult` landed at the start of the last page without its owner.
+                if (page >= NEARBY_HISTORY_PAGES - 1 && !target.needsOwner) {
+                    break;
+                }
+
+                before = batch[0].id;
+            }
+        }
+
+        // 4. Deep citation direct-seek window (`GET /api/c/:id/history?around=<entryId>`):
+        // reaches arbitrarily far-back entries in 1–2 requests without mounting thousands of intermediate rows.
+        if (!exhaustedContiguous) {
+            const around = await actions.historyAround(entryId);
+
+            if (!current()) {
+                return false;
+            }
+
+            if (Array.isArray(around) && around.length > 0) {
+                let windowEntries = around;
+                let target = resolveTarget(
+                    [...windowEntries, ...activeEntriesOf(store.state.view)],
+                    entryId,
+                );
+
+                // If a toolResult's owning assistant call lies just before the 30-entry window, fetch one older page.
+                if (target.needsOwner && windowEntries[0]?.id > 1) {
+                    const older = await actions.history(windowEntries[0].id);
+
+                    if (!current()) {
+                        return false;
+                    }
+
+                    if (Array.isArray(older) && older.length > 0) {
+                        windowEntries = [...older, ...windowEntries];
+                        target = resolveTarget(
+                            [...windowEntries, ...activeEntriesOf(store.state.view)],
+                            entryId,
+                        );
+                    }
+                }
+
+                if (target.found) {
+                    const targetIndex = windowEntries.findIndex((each) => each.id === target.rowId);
+                    const citedIndex =
+                        entryId === target.rowId
+                            ? targetIndex
+                            : windowEntries.findIndex((each) => each.id === entryId);
+                    const boundedWindow =
+                        targetIndex !== -1
+                            ? windowEntries.slice(
+                                  Math.max(
+                                      0,
+                                      Math.min(
+                                          targetIndex,
+                                          citedIndex !== -1 ? citedIndex : targetIndex,
+                                      ) - 15,
+                                  ),
+                                  Math.min(
+                                      windowEntries.length,
+                                      Math.max(
+                                          targetIndex + 25,
+                                          citedIndex !== -1 ? citedIndex + 16 : targetIndex + 25,
+                                      ),
+                                  ),
+                              )
+                            : windowEntries;
+                    const firstActiveId = store.state.view.order[0];
+                    const lastWindowId = boundedWindow.at(-1)?.id;
+                    const detached =
+                        firstActiveId !== undefined &&
+                        lastWindowId !== undefined &&
+                        lastWindowId < firstActiveId;
+                    const firstRow = firstRowOf(store.state.view);
+
+                    store.set({
+                        history: boundedWindow,
+                        historyMeta: {
+                            detached,
+                            aroundEntryId: entryId,
+                            hasOlder: (boundedWindow[0]?.id ?? 0) > 1,
+                        },
+                        ...(firstRow ? { transcriptFrom: firstRow.id } : {}),
+                    });
+                    await nextFrame();
+
+                    return finish(target.rowId, target.callId);
+                }
+            }
+        }
+
+        if (!current()) {
+            return false;
+        }
+
+        notify("info", "That historical entry is not available in this session.");
+
+        return false;
+    } catch {
+        if (!current()) {
+            return false;
+        }
+
+        notify("info", "That historical entry is not available in this session.");
+
+        return false;
+    }
 }
 
 /** Chat text with `@Name` mentions of known people highlighted (and the reader's own name more so). */

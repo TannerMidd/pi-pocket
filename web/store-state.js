@@ -135,6 +135,8 @@ export const store = {
         chatReads: firstReads,
         ...peopleFor(routeConversation(), firstReads),
         history: null,
+        /** Metadata for the loaded archived history window (`{ detached, aroundEntryId, hasOlder } | null`). */
+        historyMeta: null,
         /** The id of the oldest transcript entry shown, or null for the newest `TRANSCRIPT_ROWS` rows. */
         transcriptFrom: null,
         /**

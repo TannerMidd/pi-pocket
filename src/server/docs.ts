@@ -1221,3 +1221,99 @@ export const SurfacesDoc = defineDoc<SurfacesState>({
     fork: "initial",
     initial: () => ({ seq: 0, items: {} }),
 });
+
+export type CompactionPointAnchor = {
+    section: string;
+    index: number;
+    sources: number[];
+    clipped?: number[];
+};
+
+export type CompactionEpochAnchor = {
+    taskId: number;
+    firstKept: number;
+    tail: number;
+    spanMin?: number;
+    spanMax?: number;
+    sourceCount: number;
+    points: CompactionPointAnchor[];
+    at: number;
+};
+
+/**
+ * Per-conversation structured compaction provenance anchors (entry IDs and bounded counts only; never transcript text
+ * or secrets). Pruned on fork past the fork point and ignored past a context reset.
+ */
+export const CompactionAnchorsDoc = defineDoc<{ epochs: CompactionEpochAnchor[] }>({
+    kind: "pocket.compaction-anchors",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "current",
+    initial: () => ({ epochs: [] }),
+});
+
+/** Reference to one `entry.edits[editIndex]` override without copying any user/replacement text. */
+export type RecallEditRef = {
+    target: number;
+    editEntryId: number;
+    editIndex: number;
+    action: "omit" | "replace";
+};
+
+/**
+ * Run-length compressed provider attribution span within `(latestResetId, watermark]`.
+ * `provider === ""` represents a `pi.compaction` epoch barrier (`startId === endId`).
+ */
+export type RecallProviderSpan = {
+    startId: number;
+    endId: number;
+    provider: string;
+};
+
+/** Bounded calling-assistant provider reference for tool calls in multi-provider conversations. */
+export type RecallCallProviderRef = {
+    entryId: number;
+    callId: string;
+    provider: string;
+};
+
+export type RecallIndexState = {
+    /** Conversation ID this index belongs to (`0` until first written; detects unpruned forks). */
+    conversationId: number;
+    /** Highest entry ID completely reflected in `latestResetId`, `edits`, and `providers` (`0` = unindexed). */
+    watermark: number;
+    /** Newest `pi.reset` entry ID at or below `watermark` (`0` if none). */
+    latestResetId: number;
+    /** Chronological `entry.edits` references in `(latestResetId, watermark]` (IDs/indices only, never text). */
+    edits: RecallEditRef[];
+    /** Run-length compressed provider spans and compaction barriers in `(latestResetId, watermark]`. */
+    providers: RecallProviderSpan[];
+    /** Bounded calling-assistant provider overrides for tool calls in multi-provider histories. */
+    switchCalls?: RecallCallProviderRef[];
+    /** Set when `providers.at(-1).endId` was clamped on fork and needs a 1-page tail exact check if multi-provider. */
+    tailClampedAt?: number;
+    /** Set if a hard metadata bound was exceeded, forcing bounded re-verification rather than trusting partial data. */
+    overflowed?: true;
+};
+
+/**
+ * Per-conversation compact, non-text recall control metadata (reset boundary, edit pointers, run-length provider spans).
+ * Never stores transcript prose, tool outputs, secrets, or images. Pruned on fork past the fork point.
+ */
+export const RecallIndexDoc = defineDoc<RecallIndexState>({
+    kind: "pocket.recall-index",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "current",
+    initial: () => ({
+        conversationId: 0,
+        watermark: 0,
+        latestResetId: 0,
+        edits: [],
+        providers: [],
+    }),
+});

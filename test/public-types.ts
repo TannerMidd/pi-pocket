@@ -93,7 +93,8 @@ type Internal =
     | "alertOwner"
     | "classifyRunOutcome"
     | "redactHidden"
-    | "runtimeFacts";
+    | "runtimeFacts"
+    | "transcriptRecall";
 
 type PublicHost = Pick<PocketHost, keyof Host>;
 
