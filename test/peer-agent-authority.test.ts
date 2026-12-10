@@ -2,7 +2,7 @@
 // Covers explicit B-owner ceiling & A-owner per-link switch, legacy P1 fail-closed links,
 // optional capability negotiation, canonical A source authority (linked-session & PiP),
 // B non-owner agent validation including Drive own-origin write fencing, and one-hop provenance.
-import { cleanUp, home, recordCost, root, scriptedModel, work } from "./helpers.ts";
+import { cleanUp, home, recordCost, root, scriptedModel, until, work } from "./helpers.ts";
 import {
     apiCall,
     createAttributedSession,
@@ -10,6 +10,13 @@ import {
     ownerOf,
     pairApps,
 } from "./peer-test-helpers.ts";
+import {
+    clickButtonIn,
+    createDisposableBrowsers,
+    inPage,
+    openAuthedPage,
+    openMachinesViaMenu,
+} from "./ui-browser-helpers.ts";
 import assert from "node:assert/strict";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
@@ -18,6 +25,8 @@ import { after, describe, test } from "node:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { AgentDoc, type ConversationId } from "@earendil-works/pi-durable";
 import { PocketApp, type OpenOptions } from "../src/server/app.ts";
+import { findBrowser } from "../src/server/browser/discovery.ts";
+import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { PlanDoc, SessionsDoc, SubagentsDoc, TurnsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 import { PEER_ADVERTISED_CAPABILITIES } from "../src/server/http/peer-routes.ts";
@@ -45,6 +54,7 @@ import {
     signPeerRequest,
     type OutgoingLinkView,
 } from "../src/server/peers/index.ts";
+import { describeAgentScopes } from "../web/peers-summary.js";
 
 const context = BACKGROUND_CONTEXT;
 const ALLOWED_MODEL = "faux/faux-1";
@@ -1325,6 +1335,55 @@ describe("M4/P2 slice 1: B non-owner agent validation & closed Slice 1 HTTP boun
     test("UI forms, Machines sheet, SECURITY.md, and peer docs truthfully describe agent defaults and scoped capabilities", () => {
         const repoRoot = join(import.meta.dirname, "..");
         const readRepo = (relPath: string) => readFileSync(join(repoRoot, relPath), "utf8");
+        const bannedReadOnlyRe =
+            /read-only list\/read within reach|Enabled read-only agent access|\(read-only; excludes PiP/i;
+        const defaultEmptyLabel = "list/read only as scoped (no worker mutations granted)";
+        const formEmptyLabel =
+            "no worker mutations granted by current scopes (list/read only as scoped)";
+        const workerVerbs = ["started", "messaged", "stopped", "archived"] as const;
+
+        const assertWorkerVerbs = (
+            text: string,
+            expected: readonly (typeof workerVerbs)[number][],
+            contextLabel: string,
+        ) => {
+            for (const verb of workerVerbs) {
+                if (expected.includes(verb)) {
+                    assert.equal(
+                        text.includes(verb),
+                        true,
+                        `${contextLabel}: expected ${JSON.stringify(verb)} in ${JSON.stringify(text)}`,
+                    );
+                } else {
+                    assert.equal(
+                        text.includes(verb),
+                        false,
+                        `${contextLabel}: unexpected disallowed verb ${JSON.stringify(verb)} in ${JSON.stringify(text)}`,
+                    );
+                }
+            }
+        };
+
+        const extractComponentSlice = (
+            source: string,
+            startMarker: string,
+            endMarker: string,
+            label: string,
+        ): string => {
+            const start = source.indexOf(startMarker);
+
+            assert.notEqual(
+                start,
+                -1,
+                `${label}: missing start marker ${JSON.stringify(startMarker)}`,
+            );
+
+            const end = source.indexOf(endMarker, start + startMarker.length);
+
+            assert.notEqual(end, -1, `${label}: missing end marker ${JSON.stringify(endMarker)}`);
+
+            return source.slice(start, end);
+        };
 
         const securityMd = readRepo("SECURITY.md");
         const peersMd = readRepo("docs/peers.md");
@@ -1332,6 +1391,7 @@ describe("M4/P2 slice 1: B non-owner agent validation & closed Slice 1 HTTP boun
         const linkedMd = readRepo("docs/extensions/linked-sessions.md");
         const peersFormsJs = readRepo("web/sheets/peers-forms.js");
         const machinesJs = readRepo("web/sheets/machines.js");
+        const peersSummaryJs = readRepo("web/peers-summary.js");
 
         // 1. Preset defaults match server code: Drive & Orchestrate enable allowAgents, Watch keeps it off,
         //    and approve/allowWorktree stay off by default in every preset.
@@ -1378,43 +1438,739 @@ describe("M4/P2 slice 1: B non-owner agent validation & closed Slice 1 HTTP boun
             /Remote Lancet Guard approvals \(`approve`, off in every preset by default\)/,
         );
 
-        // 3. UI files must NEVER describe agent access as blanket read-only, and must explain
-        //    scoped worker lifecycle, eligible owner-only ordinary reads, shared-lead limits, and no agent approvals.
+        // 3. Unit-test describeAgentScopes across full, single/partial, and non-mutating scopes
+        //    (both array and ceiling inputs, plus default vs form empty labels).
+        for (const [label, input] of [
+            ["full scope array", ["list", "read", "start", "message", "stop"]],
+            ["full ceiling object", { scopes: ["list", "read", "start", "message", "stop"] }],
+        ] as const) {
+            const desc = describeAgentScopes(input);
+
+            assert.equal(
+                desc,
+                "own workers can be started, messaged, stopped, archived as scoped",
+                `${label} should list all worker lifecycle verbs`,
+            );
+            assertWorkerVerbs(desc, ["started", "messaged", "stopped", "archived"], label);
+        }
+
+        for (const [label, input, expectedText, expectedVerbs] of [
+            ["start only", ["start"], "own workers can be started as scoped", ["started"]],
+            ["message only", ["message"], "own workers can be messaged as scoped", ["messaged"]],
+            [
+                "stop only",
+                ["stop"],
+                "own workers can be stopped, archived as scoped",
+                ["stopped", "archived"],
+            ],
+            [
+                "list/read/start/stop",
+                ["list", "read", "start", "stop"],
+                "own workers can be started, stopped, archived as scoped",
+                ["started", "stopped", "archived"],
+            ],
+            [
+                "ceiling list/read/start",
+                { scopes: ["list", "read", "start"] },
+                "own workers can be started as scoped",
+                ["started"],
+            ],
+        ] as const) {
+            const desc = describeAgentScopes(input);
+
+            assert.equal(desc, expectedText, `${label} must report exact scoped worker ops`);
+            assertWorkerVerbs(desc, expectedVerbs, label);
+        }
+
+        for (const [label, input] of [
+            ["list/read", ["list", "read"]],
+            ["list/read/approve", ["list", "read", "approve"]],
+            ["empty array", []],
+            ["ceiling list/read", { scopes: ["list", "read"] }],
+            ["null", null],
+            ["empty object", {}],
+        ] as const) {
+            const defaultDesc = describeAgentScopes(input);
+
+            assert.equal(
+                defaultDesc,
+                defaultEmptyLabel,
+                `${label} should use default Machines sheet empty label`,
+            );
+            assertWorkerVerbs(defaultDesc, [], `${label} (default empty label)`);
+
+            const formDesc = describeAgentScopes(input, { emptyLabel: formEmptyLabel });
+
+            assert.equal(
+                formDesc,
+                formEmptyLabel,
+                `${label} should respect custom form empty label`,
+            );
+            assertWorkerVerbs(formDesc, [], `${label} (form empty label)`);
+        }
+
+        // 4. UI files must NEVER describe agent access as blanket read-only (checked individually).
         for (const [label, source] of [
             ["web/sheets/peers-forms.js", peersFormsJs],
             ["web/sheets/machines.js", machinesJs],
+            ["web/peers-summary.js", peersSummaryJs],
         ] as const) {
             assert.doesNotMatch(
                 source,
-                /read-only list\/read within reach|Enabled read-only agent access|\(read-only; excludes PiP/i,
+                bannedReadOnlyRe,
                 `${label} must not describe agent access as read-only`,
-            );
-            assert.match(source, /started/, `${label} must mention starting workers`);
-            assert.match(source, /messaged/, `${label} must mention messaging workers`);
-            assert.match(source, /stopped/, `${label} must mention stopping workers`);
-            assert.match(source, /archived/, `${label} must mention archiving workers`);
-            assert.match(
-                source,
-                /ordinary in-reach reads[\s\S]*owner-only source/i,
-                `${label} must state ordinary in-reach reads require an eligible owner-only source`,
-            );
-            assert.match(
-                source,
-                /shared leads cannot read unrelated sessions/i,
-                `${label} must state shared leads cannot read unrelated sessions`,
-            );
-            assert.match(
-                source,
-                /agents never approve/i,
-                `${label} must state agents never approve Lancet Guard requests`,
             );
         }
 
-        // 4. Aligned A-side switch label across UI and all docs.
+        // 5. Verify each distinct UI call site passes the right argument and empty-label behavior,
+        //    and preserves truthful owner-only read, shared-lead, and no-approval explanations.
+        assert.match(
+            peersFormsJs,
+            /const FORM_AGENT_SCOPE_EMPTY_LABEL\s*=\s*"no worker mutations granted by current scopes \(list\/read only as scoped\)";/,
+            "web/sheets/peers-forms.js must define FORM_AGENT_SCOPE_EMPTY_LABEL",
+        );
+
+        const peerOfferViewSource = extractComponentSlice(
+            peersFormsJs,
+            "export function PeerOfferView(",
+            "export function PeerConnectView(",
+            "PeerOfferView",
+        );
+
+        assert.match(
+            peerOfferViewSource,
+            /describeAgentScopes\(\s*scopes,\s*\{\s*emptyLabel:\s*FORM_AGENT_SCOPE_EMPTY_LABEL\s*\}\s*\)/,
+            "PeerOfferView must call describeAgentScopes with FORM_AGENT_SCOPE_EMPTY_LABEL",
+        );
+        assert.match(
+            peerOfferViewSource,
+            /Selected by default in Drive and Orchestrate, off in Watch/,
+            "PeerOfferView must state Drive/Orchestrate default on and Watch default off",
+        );
+        assert.match(
+            peerOfferViewSource,
+            /ordinary in-reach reads[\s\S]*owner-only source/i,
+            "PeerOfferView must state ordinary in-reach reads require an eligible owner-only source",
+        );
+        assert.match(
+            peerOfferViewSource,
+            /shared leads cannot read unrelated sessions/i,
+            "PeerOfferView must state shared leads cannot read unrelated sessions",
+        );
+        assert.match(
+            peerOfferViewSource,
+            /agents never approve/i,
+            "PeerOfferView must state agents never approve Lancet Guard requests",
+        );
+
+        const peerNarrowViewSource = extractComponentSlice(
+            peersFormsJs,
+            "export function PeerNarrowView(",
+            "export function PeerLimitsView(",
+            "PeerNarrowView",
+        );
+
+        assert.match(
+            peerNarrowViewSource,
+            /describeAgentScopes\(\s*scopes,\s*\{\s*emptyLabel:\s*FORM_AGENT_SCOPE_EMPTY_LABEL\s*\}\s*\)/,
+            "PeerNarrowView must call describeAgentScopes with FORM_AGENT_SCOPE_EMPTY_LABEL",
+        );
+
+        const outgoingPeerCardSource = extractComponentSlice(
+            machinesJs,
+            "function OutgoingPeerCard(",
+            "function IncomingPeerCard(",
+            "OutgoingPeerCard",
+        );
+
+        assert.match(
+            outgoingPeerCardSource,
+            /describeAgentScopes\(\s*ceiling\s*\)/,
+            "OutgoingPeerCard must call single-arg describeAgentScopes(ceiling)",
+        );
+        assert.doesNotMatch(
+            outgoingPeerCardSource,
+            /describeAgentScopes\([^)]*emptyLabel/,
+            "OutgoingPeerCard must use default emptyLabel (no emptyLabel override)",
+        );
+        assert.match(
+            outgoingPeerCardSource,
+            /Agents may use \$\{link\.peerName\}/,
+            "OutgoingPeerCard must keep the aligned A-side agent switch label",
+        );
+        assert.match(
+            outgoingPeerCardSource,
+            /ordinary in-reach reads[\s\S]*owner-only source/i,
+            "OutgoingPeerCard must state ordinary in-reach reads require an eligible owner-only source",
+        );
+        assert.match(
+            outgoingPeerCardSource,
+            /shared leads cannot read unrelated sessions/i,
+            "OutgoingPeerCard must state shared leads cannot read unrelated sessions",
+        );
+        assert.match(
+            outgoingPeerCardSource,
+            /agents never approve/i,
+            "OutgoingPeerCard must state agents never approve Lancet Guard requests",
+        );
+
+        // 6. Aligned A-side switch label across UI and all docs.
         assert.match(machinesJs, /Agents may use \$\{link\.peerName\}/);
         assert.match(securityMd, /\*\*Agents may use `<machine>`\*\*/);
         assert.match(peersMd, /\*\*Agents may use `<machine>`\*\*/);
         assert.match(featuresMd, /\*\*Agents may use `<machine>`\*\*/);
         assert.match(linkedMd, /\*\*Agents may use `<machine>`\*\*/);
     });
+
+    const uiSkipReason =
+        findBrowser() === undefined ? "no Chromium-based browser on this machine" : false;
+
+    test(
+        "rendered PeerOfferView, PeerNarrowView, and OutgoingPeerCard truthfully show scoped agent capabilities and distinct empty copy",
+        { skip: uiSkipReason, timeout: 120_000 },
+        async () => {
+            const bannedReadOnlyRe =
+                /read-only list\/read within reach|Enabled read-only agent access|\(read-only; excludes PiP/i;
+            const defaultEmptyLabel = "list/read only as scoped (no worker mutations granted)";
+            const formEmptyLabel =
+                "no worker mutations granted by current scopes (list/read only as scoped)";
+            const workerVerbs = ["started", "messaged", "stopped", "archived"] as const;
+
+            const assertNoVerbs = (
+                text: string,
+                disallowed: readonly (typeof workerVerbs)[number][],
+                contextLabel: string,
+            ) => {
+                for (const verb of disallowed) {
+                    assert.equal(
+                        text.includes(verb),
+                        false,
+                        `${contextLabel}: unexpected disallowed verb ${JSON.stringify(verb)} in ${JSON.stringify(text)}`,
+                    );
+                }
+            };
+
+            const fixture = await createPairedFixture("m4-ui-agent-copy");
+
+            const pairWithCustomScopes = async (
+                scopes: readonly ("list" | "read" | "start" | "message" | "stop")[],
+            ) => {
+                const baseCeiling = ceilingFromPreset("drive", {
+                    folders: ["Workspace"],
+                    models: [ALLOWED_MODEL],
+                    allowAgents: true,
+                });
+                const offerRes = await apiCall(
+                    fixture.baseB,
+                    fixture.appB.config.ownerToken,
+                    "/api/peers/offers",
+                    {
+                        body: {
+                            endpoint: fixture.baseB,
+                            ceiling: { ...baseCeiling, scopes },
+                            folderBindings: { Workspace: work },
+                            allowLoopbackHttp: true,
+                        },
+                    },
+                );
+
+                assert.equal(
+                    offerRes.status,
+                    201,
+                    `custom-scope offer failed: ${JSON.stringify(offerRes.data)}`,
+                );
+
+                const { pairingString } = offerRes.data as { pairingString: string };
+                const pairRes = await apiCall(
+                    fixture.baseA,
+                    fixture.appA.config.ownerToken,
+                    "/api/peers/outgoing/pair",
+                    { body: { pairingString } },
+                );
+
+                assert.equal(
+                    pairRes.status,
+                    201,
+                    `custom-scope pair failed: ${JSON.stringify(pairRes.data)}`,
+                );
+
+                const { link } = pairRes.data as { link: OutgoingLinkView };
+                const confirmRes = await apiCall(
+                    fixture.baseB,
+                    fixture.appB.config.ownerToken,
+                    `/api/peers/pending/${link.linkId}/confirm`,
+                    {
+                        body: {
+                            fingerprint: fixture.appA.peerService()!.publicIdentity().fingerprint,
+                        },
+                    },
+                );
+
+                assert.equal(confirmRes.status, 200);
+
+                const probeRes = await apiCall(
+                    fixture.baseA,
+                    fixture.appA.config.ownerToken,
+                    `/api/peers/outgoing/${link.linkId}/probe`,
+                    { body: {} },
+                );
+
+                assert.equal(probeRes.status, 200);
+                assert.equal((probeRes.data as { outcome: string }).outcome, "verified");
+
+                return {
+                    linkId: link.linkId,
+                    link: fixture.appA.peerService()!.outgoingLinkView(link.linkId)!,
+                };
+            };
+
+            const fullLink = await pairApps(fixture, "drive");
+            const startOnlyLink = await pairWithCustomScopes(["list", "read", "start"]);
+            const stopOnlyLink = await pairWithCustomScopes(["list", "read", "stop"]);
+            const readOnlyAgentLink = await pairApps(fixture, "watch", {
+                overrides: { allowAgents: true },
+            });
+            const peopleOnlyLink = await pairApps(fixture, "watch");
+
+            assert.deepEqual(startOnlyLink.link.ceiling.scopes, ["list", "read", "start"]);
+            assert.deepEqual(stopOnlyLink.link.ceiling.scopes, ["list", "read", "stop"]);
+            assert.deepEqual(readOnlyAgentLink.link.ceiling.scopes, ["list", "read"]);
+            assert.equal(readOnlyAgentLink.link.ceiling.allowAgents, true);
+            assert.equal(peopleOnlyLink.link.ceiling.allowAgents, false);
+
+            const browsers = createDisposableBrowsers(join(root, "m4-ui-agent-copy-browsers"));
+
+            try {
+                // 1. Rendered PeerOfferView on B.
+                const pageB = await openAuthedPage(browsers, {
+                    id: 1,
+                    base: fixture.baseB,
+                    token: fixture.appB.config.ownerToken,
+                    viewport: VIEWPORTS.desktop,
+                    waitFor: "app",
+                });
+
+                const readAgentAccessFieldset = async () =>
+                    await inPage<{ checked: boolean | null; text: string } | null>(
+                        pageB,
+                        `const subview = document.querySelector(".peer-subview");
+                         if (!subview) return JSON.stringify(null);
+                         const fieldsets = [...subview.querySelectorAll("fieldset")];
+                         const fs = fieldsets.find(
+                             (el) => el.querySelector("legend")?.textContent?.trim() === "Agent access",
+                         );
+                         if (!fs) return JSON.stringify(null);
+                         const input = fs.querySelector('input[type="checkbox"]');
+                         return JSON.stringify({
+                             checked: input ? input.checked : null,
+                             text: fs.textContent.replace(/\\s+/g, " ").trim(),
+                         });`,
+                    );
+
+                const toggleOfferScope = async (label: string, expectedChecked: boolean) => {
+                    const toggled = await inPage<boolean>(
+                        pageB,
+                        `const subview = document.querySelector(".peer-subview");
+                         if (!subview) return JSON.stringify(false);
+                         const row = [...subview.querySelectorAll("label.peer-check-row")].find(
+                             (el) => el.querySelector("span")?.textContent?.trim() === ${JSON.stringify(label)},
+                         );
+                         const input = row?.querySelector('input[type="checkbox"]');
+                         if (!input) return JSON.stringify(false);
+                         input.click();
+                         return JSON.stringify(true);`,
+                    );
+
+                    assert.equal(toggled, true, `Expected offer scope checkbox ${label}`);
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageB,
+                                `const subview = document.querySelector(".peer-subview");
+                                 const row = [...(subview?.querySelectorAll("label.peer-check-row") ?? [])].find(
+                                     (el) => el.querySelector("span")?.textContent?.trim() === ${JSON.stringify(label)},
+                                 );
+                                 const input = row?.querySelector('input[type="checkbox"]');
+                                 return JSON.stringify(Boolean(input) && input.checked === ${JSON.stringify(expectedChecked)});`,
+                            ),
+                        `offer scope "${label}" checked=${String(expectedChecked)}`,
+                    );
+                };
+
+                const selectOfferPreset = async (presetName: string) => {
+                    const clicked = await inPage<boolean>(
+                        pageB,
+                        `const subview = document.querySelector(".peer-subview");
+                         const btn = [...(subview?.querySelectorAll("button.peer-preset-card") ?? [])].find(
+                             (el) => el.querySelector("strong")?.textContent?.trim() === ${JSON.stringify(presetName)},
+                         );
+                         if (!btn) return JSON.stringify(false);
+                         btn.click();
+                         return JSON.stringify(true);`,
+                    );
+
+                    assert.equal(clicked, true, `Expected preset button "${presetName}"`);
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageB,
+                                `const subview = document.querySelector(".peer-subview");
+                                 const btn = [...(subview?.querySelectorAll("button.peer-preset-card") ?? [])].find(
+                                     (el) => el.querySelector("strong")?.textContent?.trim() === ${JSON.stringify(presetName)},
+                                 );
+                                 return JSON.stringify(btn?.getAttribute("aria-pressed") === "true");`,
+                            ),
+                        `preset "${presetName}" selected`,
+                    );
+                };
+
+                await openMachinesViaMenu(pageB);
+                await clickButtonIn(
+                    pageB,
+                    '[data-part="peers-section"]',
+                    "Let another Pi Pocket connect",
+                );
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            pageB,
+                            `return JSON.stringify(document.querySelector('[data-peer-offer-advanced="true"]') !== null)`,
+                        ),
+                    "PeerOfferView advanced options toggle",
+                );
+                await pageB.evaluate(`
+                    const adv = document.querySelector('[data-peer-offer-advanced="true"]');
+                    if (adv && !adv.open) adv.open = true;
+                `);
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            pageB,
+                            `const details = document.querySelector('[data-peer-offer-advanced="true"]');
+                             return JSON.stringify(Boolean(details && details.open));`,
+                        ),
+                    "PeerOfferView advanced options expanded",
+                );
+
+                // Default Drive preset
+                const offerDrive = await readAgentAccessFieldset();
+
+                assert.ok(offerDrive, "PeerOfferView should render Agent access fieldset");
+                assert.equal(offerDrive.checked, true);
+                assert.equal(
+                    offerDrive.text.includes(
+                        "Selected by default in Drive and Orchestrate, off in Watch.",
+                    ),
+                    true,
+                );
+                assert.equal(
+                    offerDrive.text.includes(
+                        "own workers can be started, messaged, stopped, archived as scoped",
+                    ),
+                    true,
+                );
+                assert.equal(
+                    offerDrive.text.includes(
+                        "ordinary in-reach reads require an eligible owner-only source (shared leads cannot read unrelated sessions)",
+                    ),
+                    true,
+                );
+                assert.equal(
+                    offerDrive.text.includes("agents never approve Lancet Guard requests"),
+                    true,
+                );
+                assert.doesNotMatch(offerDrive.text, bannedReadOnlyRe);
+
+                // Uncheck "Send messages" -> started, stopped, archived (no messaged)
+                await toggleOfferScope("Send messages", false);
+                const offerNoMessage = await readAgentAccessFieldset();
+
+                assert.ok(offerNoMessage);
+                assert.equal(
+                    offerNoMessage.text.includes(
+                        "own workers can be started, stopped, archived as scoped",
+                    ),
+                    true,
+                );
+                assertNoVerbs(offerNoMessage.text, ["messaged"], "PeerOfferView without message");
+
+                // Uncheck "Stop & archive" -> started only (no messaged, stopped, archived)
+                await toggleOfferScope("Stop & archive", false);
+                const offerStartOnly = await readAgentAccessFieldset();
+
+                assert.ok(offerStartOnly);
+                assert.equal(
+                    offerStartOnly.text.includes("own workers can be started as scoped"),
+                    true,
+                );
+                assertNoVerbs(
+                    offerStartOnly.text,
+                    ["messaged", "stopped", "archived"],
+                    "PeerOfferView start only",
+                );
+
+                // Uncheck "Start sessions" -> form empty label (no worker verbs, no Machines empty label)
+                await toggleOfferScope("Start sessions", false);
+                const offerNoWorkerOps = await readAgentAccessFieldset();
+
+                assert.ok(offerNoWorkerOps);
+                assert.equal(offerNoWorkerOps.text.includes(formEmptyLabel), true);
+                assert.equal(offerNoWorkerOps.text.includes(defaultEmptyLabel), false);
+                assertNoVerbs(
+                    offerNoWorkerOps.text,
+                    workerVerbs,
+                    "PeerOfferView with no worker scopes",
+                );
+
+                // Click Watch preset -> allowAgents unchecked, form empty label, no worker verbs
+                await selectOfferPreset("Watch");
+                const offerWatch = await readAgentAccessFieldset();
+
+                assert.ok(offerWatch);
+                assert.equal(offerWatch.checked, false);
+                assert.equal(offerWatch.text.includes(formEmptyLabel), true);
+                assert.equal(offerWatch.text.includes(defaultEmptyLabel), false);
+                assertNoVerbs(offerWatch.text, workerVerbs, "PeerOfferView Watch preset");
+
+                // Click Orchestrate preset -> allowAgents checked, full worker verbs restored
+                await selectOfferPreset("Orchestrate");
+                const offerOrchestrate = await readAgentAccessFieldset();
+
+                assert.ok(offerOrchestrate);
+                assert.equal(offerOrchestrate.checked, true);
+                assert.equal(
+                    offerOrchestrate.text.includes(
+                        "own workers can be started, messaged, stopped, archived as scoped",
+                    ),
+                    true,
+                );
+
+                // 2. Rendered PeerNarrowView on B.
+                await clickButtonIn(pageB, ".peer-subview", "Cancel");
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            pageB,
+                            `return JSON.stringify(document.querySelector('[data-incoming-link="${fullLink.linkId}"]') !== null)`,
+                        ),
+                    "B Machines sheet incoming fullLink card",
+                );
+                await clickButtonIn(
+                    pageB,
+                    `[data-incoming-link="${fullLink.linkId}"]`,
+                    "Narrow permissions",
+                );
+                await until(
+                    async () =>
+                        await inPage<boolean>(
+                            pageB,
+                            `return JSON.stringify(document.querySelector('[data-narrow-scope="message"]') !== null)`,
+                        ),
+                    "PeerNarrowView scope checkboxes",
+                );
+
+                const toggleNarrowScope = async (scope: string, expectedChecked: boolean) => {
+                    const clicked = await inPage<boolean>(
+                        pageB,
+                        `const input = document.querySelector('[data-narrow-scope="${scope}"]');
+                         if (!input) return JSON.stringify(false);
+                         input.click();
+                         return JSON.stringify(true);`,
+                    );
+
+                    assert.equal(clicked, true, `Expected narrow scope checkbox "${scope}"`);
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageB,
+                                `const input = document.querySelector('[data-narrow-scope="${scope}"]');
+                                 return JSON.stringify(Boolean(input) && input.checked === ${JSON.stringify(expectedChecked)});`,
+                            ),
+                        `narrow scope "${scope}" checked=${String(expectedChecked)}`,
+                    );
+                };
+
+                const narrowInitial = await readAgentAccessFieldset();
+
+                assert.ok(narrowInitial, "PeerNarrowView should render Agent access fieldset");
+                assert.equal(
+                    narrowInitial.text.includes(
+                        "own workers can be started, messaged, stopped, archived as scoped",
+                    ),
+                    true,
+                );
+
+                await toggleNarrowScope("message", false);
+                const narrowNoMessage = await readAgentAccessFieldset();
+
+                assert.ok(narrowNoMessage);
+                assert.equal(
+                    narrowNoMessage.text.includes(
+                        "own workers can be started, stopped, archived as scoped",
+                    ),
+                    true,
+                );
+                assertNoVerbs(narrowNoMessage.text, ["messaged"], "PeerNarrowView without message");
+
+                await toggleNarrowScope("start", false);
+                const narrowStopOnly = await readAgentAccessFieldset();
+
+                assert.ok(narrowStopOnly);
+                assert.equal(
+                    narrowStopOnly.text.includes("own workers can be stopped, archived as scoped"),
+                    true,
+                );
+                assertNoVerbs(
+                    narrowStopOnly.text,
+                    ["started", "messaged"],
+                    "PeerNarrowView stop only",
+                );
+
+                await toggleNarrowScope("stop", false);
+                const narrowEmpty = await readAgentAccessFieldset();
+
+                assert.ok(narrowEmpty);
+                assert.equal(narrowEmpty.text.includes(formEmptyLabel), true);
+                assert.equal(narrowEmpty.text.includes(defaultEmptyLabel), false);
+                assertNoVerbs(narrowEmpty.text, workerVerbs, "PeerNarrowView no worker scopes");
+
+                // 3. Rendered OutgoingPeerCard in MachinesSheet on A.
+                const pageA = await openAuthedPage(browsers, {
+                    id: 2,
+                    base: fixture.baseA,
+                    token: fixture.appA.config.ownerToken,
+                    viewport: VIEWPORTS.desktop,
+                    waitFor: "app",
+                });
+
+                await openMachinesViaMenu(pageA);
+
+                const readOutgoingAgentSwitch = async (linkId: string) => {
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `return JSON.stringify(document.querySelector('[data-peer-details-toggle="${linkId}"]') !== null)`,
+                            ),
+                        `outgoing card details toggle for ${linkId}`,
+                    );
+                    const clicked = await inPage<boolean>(
+                        pageA,
+                        `const btn = document.querySelector('[data-peer-details-toggle="${linkId}"]');
+                         if (!btn) return JSON.stringify(false);
+                         btn.click();
+                         return JSON.stringify(true);`,
+                    );
+
+                    assert.equal(clicked, true, `Expected details toggle button for ${linkId}`);
+                    await until(
+                        async () =>
+                            await inPage<boolean>(
+                                pageA,
+                                `return JSON.stringify(document.querySelector('[data-peer-card-details="${linkId}"] .peer-agent-switch') !== null)`,
+                            ),
+                        `outgoing card details expanded for ${linkId}`,
+                    );
+
+                    const info = await inPage<{
+                        disabled: boolean;
+                        label: string;
+                        help: string;
+                    } | null>(
+                        pageA,
+                        `const block = document.querySelector('[data-peer-card-details="${linkId}"] .peer-agent-switch');
+                         if (!block) return JSON.stringify(null);
+                         const input = block.querySelector('input[type="checkbox"]');
+                         const label = block.querySelector("label");
+                         const help = block.querySelector(".muted.small");
+                         return JSON.stringify({
+                             disabled: Boolean(input?.disabled),
+                             label: label ? label.textContent.replace(/\\s+/g, " ").trim() : "",
+                             help: help ? help.textContent.replace(/\\s+/g, " ").trim() : "",
+                         });`,
+                    );
+
+                    assert.ok(info, `Expected .peer-agent-switch for ${linkId}`);
+
+                    return info;
+                };
+
+                const fullCard = await readOutgoingAgentSwitch(fullLink.linkId);
+
+                assert.equal(fullCard.disabled, false);
+                assert.equal(fullCard.label.includes("Agents may use"), true);
+                assert.equal(
+                    fullCard.help.includes(
+                        "own workers can be started, messaged, stopped, archived as scoped",
+                    ),
+                    true,
+                );
+                assert.equal(
+                    fullCard.help.includes(
+                        "ordinary in-reach reads require an eligible owner-only source (shared leads cannot read unrelated sessions)",
+                    ),
+                    true,
+                );
+                assert.equal(
+                    fullCard.help.includes("agents never approve Lancet Guard requests"),
+                    true,
+                );
+                assert.doesNotMatch(fullCard.help, bannedReadOnlyRe);
+
+                const startOnlyCard = await readOutgoingAgentSwitch(startOnlyLink.linkId);
+
+                assert.equal(startOnlyCard.disabled, false);
+                assert.equal(
+                    startOnlyCard.help.includes("own workers can be started as scoped"),
+                    true,
+                );
+                assertNoVerbs(
+                    startOnlyCard.help,
+                    ["messaged", "stopped", "archived"],
+                    "OutgoingPeerCard startOnlyLink",
+                );
+
+                const stopOnlyCard = await readOutgoingAgentSwitch(stopOnlyLink.linkId);
+
+                assert.equal(stopOnlyCard.disabled, false);
+                assert.equal(
+                    stopOnlyCard.help.includes("own workers can be stopped, archived as scoped"),
+                    true,
+                );
+                assertNoVerbs(
+                    stopOnlyCard.help,
+                    ["started", "messaged"],
+                    "OutgoingPeerCard stopOnlyLink",
+                );
+
+                const readOnlyAgentCard = await readOutgoingAgentSwitch(readOnlyAgentLink.linkId);
+
+                assert.equal(readOnlyAgentCard.disabled, false);
+                assert.equal(readOnlyAgentCard.help.includes(`(${defaultEmptyLabel})`), true);
+                assert.equal(
+                    readOnlyAgentCard.help.includes(
+                        "no worker mutations granted by current scopes",
+                    ),
+                    false,
+                );
+                assertNoVerbs(
+                    readOnlyAgentCard.help,
+                    workerVerbs,
+                    "OutgoingPeerCard readOnlyAgentLink",
+                );
+
+                const peopleOnlyCard = await readOutgoingAgentSwitch(peopleOnlyLink.linkId);
+
+                assert.equal(peopleOnlyCard.disabled, true);
+                assert.equal(peopleOnlyCard.label.includes("(disabled by peer)"), true);
+                assert.equal(
+                    peopleOnlyCard.help.includes("only permits people on this link."),
+                    true,
+                );
+                assertNoVerbs(peopleOnlyCard.help, workerVerbs, "OutgoingPeerCard peopleOnlyLink");
+            } finally {
+                await browsers.closeAll({ final: true });
+            }
+        },
+    );
 });
