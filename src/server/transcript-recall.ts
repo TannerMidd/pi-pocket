@@ -73,6 +73,8 @@ export const RECALL_MAX_CHARS_PER_TURN = 28_000;
 export type RecallRole = "user" | "assistant" | "toolResult";
 export type RecallSearchRole = "all" | RecallRole;
 export type RecallSearchMode = "keywords" | "substring";
+export type RecallControlLimitReason =
+    "head_markers" | "edits" | "provider_spans" | "control_metadata";
 
 export type VerifiedSourceInfo = {
     readonly entryId: number;
@@ -92,6 +94,8 @@ export type VerifiedCompactionSources = {
     readonly latestResetId: number;
     readonly epochs: readonly CompactionEpochMarker[];
     readonly incomplete?: boolean;
+    readonly limitExceeded?: boolean;
+    readonly limitReason?: RecallControlLimitReason;
 };
 
 export type TranscriptSearchRequest = {
@@ -128,6 +132,8 @@ export type TranscriptSearchResult = {
         snapshotEntryId?: number;
         indexingInProgress?: boolean;
         indexedThrough?: number;
+        limitExceeded?: boolean;
+        limitReason?: RecallControlLimitReason;
         providerWithheld?: boolean;
         hits: Array<{
             entryId: number;
@@ -157,6 +163,8 @@ export type TranscriptReadResult = {
         nextOffset?: number;
         incomplete?: boolean;
         indexedThrough?: number;
+        limitExceeded?: boolean;
+        limitReason?: RecallControlLimitReason;
         snapshotEntryId?: number;
         entries: Array<{
             entryId: number;
@@ -226,6 +234,8 @@ type CachedIndexEntry = {
 
 type ControlIndexResult = {
     readonly complete: boolean;
+    readonly limitExceeded?: true;
+    readonly limitReason?: RecallControlLimitReason;
     readonly state: RecallIndexState;
     readonly effectiveResetId: number;
     readonly indexedThrough: number;
@@ -264,6 +274,31 @@ function yieldToEventLoop(): Promise<void> {
     return new Promise((resolve) => {
         setImmediate(resolve);
     });
+}
+
+function inferOverflowReason(state: RecallIndexState): RecallControlLimitReason {
+    if (state.edits.length >= MAX_INDEXED_EDITS) {
+        return "edits";
+    }
+
+    if (state.providers.length >= MAX_INDEXED_PROVIDERS) {
+        return "provider_spans";
+    }
+
+    return "control_metadata";
+}
+
+function formatLimitReason(reason: RecallControlLimitReason): string {
+    switch (reason) {
+        case "head_markers":
+            return `more than ${String(MAX_HEAD_MARKER_STEPS)} compaction/head markers since the last reset`;
+        case "edits":
+            return `more than ${String(MAX_INDEXED_EDITS)} context edits since the last reset`;
+        case "provider_spans":
+            return `more than ${String(MAX_INDEXED_PROVIDERS)} provider/compaction spans since the last reset`;
+        case "control_metadata":
+            return "control metadata capacity exceeded since the last reset";
+    }
 }
 
 function emptyIndexState(conversationId: number): RecallIndexState {
@@ -1541,6 +1576,8 @@ export class TranscriptRecall {
         if (!headInfo.complete) {
             return {
                 complete: false,
+                limitExceeded: true,
+                limitReason: "head_markers",
                 state: cloneIndexState(cached.state),
                 effectiveResetId: Math.max(headInfo.latestResetId, cached.state.latestResetId),
                 indexedThrough: cached.state.watermark,
@@ -1562,30 +1599,22 @@ export class TranscriptRecall {
             cached.dirty = true;
         }
 
-        // If `cached.state` was live past `snapshotTail` (e.g. compaction verifying an older `at`),
-        // a later reset past `snapshotTail` would have cleared pre-reset edits from the live cache.
+        // If a newer `pi.reset` already committed past `snapshotTail`, current reset controls still govern:
+        // never re-derive pre-reset visibility.
         if (cached.state.latestResetId > snapshotTail) {
-            // Re-derive on a temporary pruned state without disturbing the live cache.
-            const temp = emptyIndexState(Number(id));
-
-            temp.watermark = headInfo.latestResetId;
-            temp.latestResetId = headInfo.latestResetId;
-
-            return this.#boundedScanRangeIntoState(
-                id,
-                conversation,
-                temp,
-                snapshotTail,
-                headInfo.latestResetId,
-                callContext,
-                undefined,
-                epoch,
-            );
+            return {
+                complete: true,
+                state: cloneIndexState(cached.state),
+                effectiveResetId: cached.state.latestResetId,
+                indexedThrough: Math.max(snapshotTail, cached.state.watermark),
+            };
         }
 
         if (cached.state.overflowed === true) {
             return {
                 complete: false,
+                limitExceeded: true,
+                limitReason: inferOverflowReason(cached.state),
                 state: cloneIndexState(cached.state),
                 effectiveResetId: Math.max(headInfo.latestResetId, cached.state.latestResetId),
                 indexedThrough: cached.state.watermark,
@@ -1739,6 +1768,9 @@ export class TranscriptRecall {
 
             return {
                 complete: state.overflowed !== true,
+                ...(state.overflowed === true
+                    ? { limitExceeded: true as const, limitReason: inferOverflowReason(state) }
+                    : {}),
                 state: cloneIndexState(state),
                 effectiveResetId: Math.max(headResetId, state.latestResetId),
                 indexedThrough: state.watermark,
@@ -1831,11 +1863,14 @@ export class TranscriptRecall {
             await this.#persistIndex(id, persistTarget, callContext, expectedEpoch);
         }
 
-        const complete =
-            !stoppedEarly && state.overflowed !== true && state.watermark >= snapshotTail;
+        const limitExceeded = state.overflowed === true;
+        const complete = !stoppedEarly && !limitExceeded && state.watermark >= snapshotTail;
 
         return {
             complete,
+            ...(limitExceeded
+                ? { limitExceeded: true as const, limitReason: inferOverflowReason(state) }
+                : {}),
             state: cloneIndexState(state),
             effectiveResetId: Math.max(headResetId, state.latestResetId),
             indexedThrough: state.watermark,
@@ -2443,6 +2478,146 @@ export class TranscriptRecall {
         };
     }
 
+    #incompleteSearchResult(
+        id: ConversationId,
+        signal: AbortSignal | undefined,
+        budget: TurnBudget,
+        params: {
+            readonly query: string;
+            readonly mode: RecallSearchMode;
+            readonly role: RecallSearchRole;
+            readonly beforeEntryId: number | undefined;
+            readonly pageCeiling: number;
+            readonly controlTail: number;
+            readonly indexResult: ControlIndexResult;
+        },
+    ): TranscriptSearchResult {
+        this.#assertAuthorized(id, signal);
+        const { query, mode, role, beforeEntryId, pageCeiling, controlTail, indexResult } = params;
+
+        if (indexResult.limitExceeded === true) {
+            const limitReason = indexResult.limitReason ?? "control_metadata";
+            const headerParts = [
+                `Search query=${JSON.stringify(query)}`,
+                `mode=${mode}`,
+                `role=${role}`,
+                "shown=0/0",
+                "limitExceeded=true",
+                `limitReason=${limitReason}`,
+                `snapshotEntryId=${String(pageCeiling)}`,
+            ];
+            const inner = `${headerParts.join(" | ")}\n\nTranscript recall is unavailable for this session epoch because its control metadata reached the supported safety ceiling (${formatLimitReason(limitReason)}). Retrying will not advance indexing; do not loop. Recall resumes automatically after a session reset, or verify live state directly.`;
+            const text = wrapEvidence(inner);
+
+            budget.chars += text.length;
+
+            return {
+                text,
+                details: {
+                    kind: "transcript_search",
+                    query,
+                    mode,
+                    role,
+                    totalHits: 0,
+                    limitExceeded: true,
+                    limitReason,
+                    snapshotEntryId: pageCeiling,
+                    hits: [],
+                },
+            };
+        }
+
+        const headerParts = [
+            `Search query=${JSON.stringify(query)}`,
+            `mode=${mode}`,
+            `role=${role}`,
+            "shown=0/0",
+            "truncated=true",
+            "indexingInProgress=true",
+            `indexedThrough=e#${String(indexResult.indexedThrough)}`,
+            `snapshotEntryId=${String(pageCeiling)}`,
+        ];
+
+        if (beforeEntryId !== undefined) {
+            headerParts.push(`nextBeforeEntryId=${String(beforeEntryId)}`);
+        }
+
+        const inner = `${headerParts.join(" | ")}\n\nHistorical control metadata is still being indexed across a large unindexed gap (through e#${String(indexResult.indexedThrough)} of e#${String(controlTail)}). Call transcript_search again with the same parameters and snapshotEntryId=${String(pageCeiling)} to continue.`;
+        const text = wrapEvidence(inner);
+
+        budget.chars += text.length;
+
+        return {
+            text,
+            details: {
+                kind: "transcript_search",
+                query,
+                mode,
+                role,
+                totalHits: 0,
+                truncated: true,
+                indexingInProgress: true,
+                indexedThrough: indexResult.indexedThrough,
+                snapshotEntryId: pageCeiling,
+                ...(beforeEntryId === undefined ? {} : { nextBeforeEntryId: beforeEntryId }),
+                hits: [],
+            },
+        };
+    }
+
+    #incompleteReadResult(
+        id: ConversationId,
+        signal: AbortSignal | undefined,
+        budget: TurnBudget,
+        params: {
+            readonly targetEntryId: number;
+            readonly controlTail: number;
+            readonly indexResult: ControlIndexResult;
+        },
+    ): TranscriptReadResult {
+        this.#assertAuthorized(id, signal);
+        const { targetEntryId, controlTail, indexResult } = params;
+
+        if (indexResult.limitExceeded === true) {
+            const limitReason = indexResult.limitReason ?? "control_metadata";
+            const message = wrapEvidence(
+                `--- e#${String(targetEntryId)} [unsupported control limit] ---\nstatus=limit_exceeded | limitReason=${limitReason} | snapshotEntryId=${String(controlTail)}\nTranscript recall is unavailable for this session epoch because its control metadata reached the supported safety ceiling (${formatLimitReason(limitReason)}). Retrying will not advance verification; do not loop. Recall resumes automatically after a session reset, or verify live state directly.`,
+            );
+
+            budget.chars += message.length;
+
+            return {
+                text: message,
+                details: {
+                    kind: "transcript_read",
+                    targetEntryId,
+                    limitExceeded: true,
+                    limitReason,
+                    snapshotEntryId: controlTail,
+                    entries: [],
+                },
+            };
+        }
+
+        const message = wrapEvidence(
+            `--- e#${String(targetEntryId)} [indexing in progress] ---\nstatus=incomplete | indexedThrough=e#${String(indexResult.indexedThrough)} | snapshotEntryId=${String(controlTail)}\nHistorical control metadata (resets, edits, provider boundaries) is still being indexed across a large unindexed gap. Call transcript_read({ entryId: ${String(targetEntryId)} }) again to continue verification.`,
+        );
+
+        budget.chars += message.length;
+
+        return {
+            text: message,
+            details: {
+                kind: "transcript_read",
+                targetEntryId,
+                incomplete: true,
+                indexedThrough: indexResult.indexedThrough,
+                snapshotEntryId: controlTail,
+                entries: [],
+            },
+        };
+    }
+
     async search(
         id: ConversationId,
         request: TranscriptSearchRequest,
@@ -2552,70 +2727,46 @@ export class TranscriptRecall {
             };
         }
 
-        const snapshotTail =
+        // Keep the caller's historical paging ceiling (`pageCeiling`), while ALWAYS building
+        // reset, edit, and provider controls against the current committed tail (`liveTail`).
+        const pageCeiling =
             requestedSnapshot === undefined ? liveTail : Math.min(requestedSnapshot, liveTail);
-        const headInfo = await this.#scanHeadMarkers(id, snapshotTail, callContext);
-        const indexResult = await this.#ensureControlIndex(
+        let controlTail = liveTail;
+        const headInfo = await this.#scanHeadMarkers(id, controlTail, callContext);
+        let indexResult = await this.#ensureControlIndex(
             id,
             conversation,
-            snapshotTail,
+            controlTail,
             headInfo,
             callContext,
         );
 
-        // If a cold unindexed legacy gap could not finish indexing in one bounded step, return an honest
-        // forward-progressing continuation state instead of claiming "No matching entries found."
+        // If a cold unindexed legacy gap could not finish indexing in one bounded step, or if this
+        // epoch hit a permanent control-metadata ceiling, fail closed honestly instead of claiming
+        // "No matching entries found."
         if (!indexResult.complete) {
-            this.#assertAuthorized(id, signal);
-            const headerParts = [
-                `Search query=${JSON.stringify(query)}`,
-                `mode=${mode}`,
-                `role=${role}`,
-                "shown=0/0",
-                "truncated=true",
-                "indexingInProgress=true",
-                `indexedThrough=e#${String(indexResult.indexedThrough)}`,
-                `snapshotEntryId=${String(snapshotTail)}`,
-            ];
-
-            if (beforeEntryId !== undefined) {
-                headerParts.push(`nextBeforeEntryId=${String(beforeEntryId)}`);
-            }
-
-            const inner = `${headerParts.join(" | ")}\n\nHistorical control metadata is still being indexed across a large unindexed gap (through e#${String(indexResult.indexedThrough)} of e#${String(snapshotTail)}). Call transcript_search again with the same parameters and snapshotEntryId=${String(snapshotTail)} to continue.`;
-            const text = wrapEvidence(inner);
-
-            budget.chars += text.length;
-
-            return {
-                text,
-                details: {
-                    kind: "transcript_search",
-                    query,
-                    mode,
-                    role,
-                    totalHits: 0,
-                    truncated: true,
-                    indexingInProgress: true,
-                    indexedThrough: indexResult.indexedThrough,
-                    snapshotEntryId: snapshotTail,
-                    ...(beforeEntryId === undefined ? {} : { nextBeforeEntryId: beforeEntryId }),
-                    hits: [],
-                },
-            };
+            return this.#incompleteSearchResult(id, signal, budget, {
+                query,
+                mode,
+                role,
+                beforeEntryId,
+                pageCeiling,
+                controlTail,
+                indexResult,
+            });
         }
 
-        const editMap = effectiveEditMapAt(indexResult.state.edits, snapshotTail);
+        let editMap = effectiveEditMapAt(indexResult.state.edits, controlTail);
         const editEntryCache = new Map<number, EntryRecord | null>();
         const minId = Math.max(
             indexResult.effectiveResetId + 1,
             afterEntryId === undefined ? 1 : afterEntryId + 1,
         );
         const maxId =
-            beforeEntryId === undefined ? snapshotTail : Math.min(snapshotTail, beforeEntryId - 1);
+            beforeEntryId === undefined ? pageCeiling : Math.min(pageCeiling, beforeEntryId - 1);
 
         const initialProvider = (await this.#app.agentState(id))?.model?.provider;
-        const scannedCandidates: NormalizedEntry[] = [];
+        let scannedCandidates: NormalizedEntry[] = [];
         let scannedEntries = 0;
         let scannedChars = 0;
         let truncatedByScan = false;
@@ -2703,7 +2854,7 @@ export class TranscriptRecall {
                         editMap,
                         editEntryCache,
                         indexResult.effectiveResetId,
-                        snapshotTail,
+                        controlTail,
                         initialProvider,
                         callContext,
                     );
@@ -2720,6 +2871,124 @@ export class TranscriptRecall {
                     await yieldToEventLoop();
                 }
             } while (cursor !== undefined);
+        }
+
+        // Re-check current committed controls (reset, omit/replace, provider spans) in case a commit
+        // landed while awaiting scan I/O.
+        const postLiveTail = await this.#captureSnapshotTail(conversation, undefined, callContext);
+
+        if (postLiveTail > controlTail) {
+            const postHead = await this.#scanHeadMarkers(id, postLiveTail, callContext);
+            const postIndex = await this.#ensureControlIndex(
+                id,
+                conversation,
+                postLiveTail,
+                postHead,
+                callContext,
+            );
+
+            if (!postIndex.complete) {
+                return this.#incompleteSearchResult(id, signal, budget, {
+                    query,
+                    mode,
+                    role,
+                    beforeEntryId,
+                    pageCeiling,
+                    controlTail: postLiveTail,
+                    indexResult: postIndex,
+                });
+            }
+
+            const prevEditMap = editMap;
+            const prevProvidersLen = indexResult.state.providers.length;
+
+            controlTail = postLiveTail;
+            indexResult = postIndex;
+            editMap = effectiveEditMapAt(postIndex.state.edits, controlTail);
+            const providersChanged = postIndex.state.providers.length !== prevProvidersLen;
+            const editsChanged =
+                editMap.size !== prevEditMap.size ||
+                [...editMap.values()].some((ref) => ref.editEntryId > liveTail);
+            const refreshed: NormalizedEntry[] = [];
+
+            for (const candidate of scannedCandidates) {
+                if (candidate.entryId <= indexResult.effectiveResetId) {
+                    continue;
+                }
+
+                const prevRef = prevEditMap.get(candidate.entryId);
+                const postRef = editMap.get(candidate.entryId);
+
+                if (postRef?.action === "omit") {
+                    continue;
+                }
+
+                const candidateEditChanged =
+                    postRef?.editEntryId !== prevRef?.editEntryId ||
+                    postRef?.editIndex !== prevRef?.editIndex;
+
+                if (candidateEditChanged || providersChanged || editsChanged) {
+                    const freshEntry = await this.#lookupVisibleEntry(
+                        id,
+                        candidate.entryId,
+                        callContext,
+                    );
+
+                    if (freshEntry === undefined) {
+                        continue;
+                    }
+
+                    const freshEdit =
+                        postRef === undefined
+                            ? undefined
+                            : await this.#lookupReplacementEdit(
+                                  id,
+                                  postRef,
+                                  editEntryCache,
+                                  callContext,
+                              );
+                    const freshMessages =
+                        freshEdit?.action === "replace"
+                            ? freshEdit.messages
+                            : (freshEntry.model ?? []);
+                    const freshNormalized = this.#normalizeEntry(
+                        id,
+                        freshEntry,
+                        freshEdit,
+                        undefined,
+                        initialProvider,
+                        true,
+                        true,
+                    );
+
+                    if (freshNormalized === undefined) {
+                        continue;
+                    }
+
+                    const freshProvider = await this.#resolveEntryProvider(
+                        id,
+                        conversation,
+                        freshEntry,
+                        freshMessages,
+                        indexResult.state,
+                        editMap,
+                        editEntryCache,
+                        indexResult.effectiveResetId,
+                        controlTail,
+                        initialProvider,
+                        callContext,
+                    );
+
+                    refreshed.push({
+                        ...freshNormalized,
+                        ...(freshProvider === undefined ? {} : { providerAtTime: freshProvider }),
+                    });
+                } else {
+                    refreshed.push(candidate);
+                }
+            }
+
+            scannedCandidates = refreshed;
         }
 
         // Re-check current controls (auth, provider, cross-provider setting, secrets) after awaiting I/O.
@@ -2755,8 +3024,9 @@ export class TranscriptRecall {
 
         let sawProviderWithheld = false;
         let totalHits = 0;
-        const userHits: TranscriptSearchHit[] = [];
-        const otherHits: TranscriptSearchHit[] = [];
+        // Collect eligible hits in strict descending entryId order so forward `beforeEntryId`
+        // pagination reaches every eligible hit exactly once with zero skips.
+        const selected: TranscriptSearchHit[] = [];
 
         for (const normalized of scannedCandidates) {
             const entryProvider = normalized.providerAtTime;
@@ -2784,51 +3054,25 @@ export class TranscriptRecall {
             }
 
             totalHits++;
-            const hit: TranscriptSearchHit = {
-                entryId: normalized.entryId,
-                role: normalized.role,
-                ...(normalized.toolName === undefined
-                    ? {}
-                    : { toolName: this.#app.hidden.replace(normalized.toolName, id) }),
-                ...(normalized.authorAtTime === undefined
-                    ? {}
-                    : { authorAtTime: this.#app.hidden.replace(normalized.authorAtTime, id) }),
-                ...(normalized.at === undefined ? {} : { at: normalized.at }),
-                snippet: buildSnippet(freshText, matchPos, RECALL_MAX_SNIPPET_CHARS),
-                ...(normalized.clipped ? { clipped: true } : {}),
-                ...(normalized.clipReason === undefined
-                    ? {}
-                    : { clipReason: normalized.clipReason }),
-            };
 
-            if (normalized.role === "user") {
-                if (userHits.length < limit) {
-                    userHits.push(hit);
-                }
-            } else if (otherHits.length < limit) {
-                otherHits.push(hit);
+            if (selected.length < limit) {
+                selected.push({
+                    entryId: normalized.entryId,
+                    role: normalized.role,
+                    ...(normalized.toolName === undefined
+                        ? {}
+                        : { toolName: this.#app.hidden.replace(normalized.toolName, id) }),
+                    ...(normalized.authorAtTime === undefined
+                        ? {}
+                        : { authorAtTime: this.#app.hidden.replace(normalized.authorAtTime, id) }),
+                    ...(normalized.at === undefined ? {} : { at: normalized.at }),
+                    snippet: buildSnippet(freshText, matchPos, RECALL_MAX_SNIPPET_CHARS),
+                    ...(normalized.clipped ? { clipped: true } : {}),
+                    ...(normalized.clipReason === undefined
+                        ? {}
+                        : { clipReason: normalized.clipReason }),
+                });
             }
-        }
-
-        // Select up to `limit` hits with human-hit priority when `role === "all"`.
-        let selected: TranscriptSearchHit[];
-
-        if (role !== "all") {
-            selected = (role === "user" ? userHits : otherHits).slice(0, limit);
-        } else if (userHits.length === 0) {
-            selected = otherHits.slice(0, limit);
-        } else if (otherHits.length === 0) {
-            selected = userHits.slice(0, limit);
-        } else {
-            const reservedUser = Math.min(userHits.length, Math.ceil(limit / 2));
-            const pickedUsers = userHits.slice(0, reservedUser);
-            const restPool = [...userHits.slice(reservedUser), ...otherHits].sort(
-                (a, b) => b.entryId - a.entryId,
-            );
-
-            selected = [...pickedUsers, ...restPool.slice(0, limit - reservedUser)].sort(
-                (a, b) => b.entryId - a.entryId,
-            );
         }
 
         const remainingBudget = RECALL_MAX_CHARS_PER_TURN - budget.chars;
@@ -2841,10 +3085,11 @@ export class TranscriptRecall {
 
         const maxResponseChars = Math.min(RECALL_MAX_SEARCH_RESPONSE_CHARS, remainingBudget);
         const maxInnerChars = Math.max(64, maxResponseChars - EVIDENCE_OVERHEAD);
-
-        let truncated = truncatedByScan || totalHits > selected.length;
-        let nextBeforeEntryId =
-            truncatedByScan && lastScannedEntryId !== undefined && lastScannedEntryId > minId
+        const effectiveMinId = Math.max(minId, indexResult.effectiveResetId + 1);
+        const scanContinuation =
+            truncatedByScan &&
+            lastScannedEntryId !== undefined &&
+            lastScannedEntryId > effectiveMinId
                 ? lastScannedEntryId
                 : undefined;
 
@@ -2862,7 +3107,7 @@ export class TranscriptRecall {
 
             if (nextBefore !== undefined) {
                 headerParts.push(`nextBeforeEntryId=${String(nextBefore)}`);
-                headerParts.push(`snapshotEntryId=${String(snapshotTail)}`);
+                headerParts.push(`snapshotEntryId=${String(pageCeiling)}`);
             }
 
             if (sawProviderWithheld) {
@@ -2879,18 +3124,17 @@ export class TranscriptRecall {
 
         for (const hit of selected) {
             const line = formatSearchHitLine(hit);
-            const candidateHeader = buildHeader(
-                included.length + 1,
-                truncated || included.length + 1 < selected.length,
-                nextBeforeEntryId,
-            );
+            const shown = included.length + 1;
+            const hasMoreInScan = shown < totalHits;
+            const candidateTruncated = hasMoreInScan || scanContinuation !== undefined;
+            const candidateNextBefore = hasMoreInScan ? hit.entryId : scanContinuation;
+            const candidateHeader = buildHeader(shown, candidateTruncated, candidateNextBefore);
             const candidateInner =
                 hitLines.length === 0
                     ? `${candidateHeader}\n\n${line}`
                     : `${candidateHeader}\n\n${hitLines.join("\n")}\n${line}`;
 
             if (defang(candidateInner).length > maxInnerChars) {
-                truncated = true;
                 break;
             }
 
@@ -2898,9 +3142,15 @@ export class TranscriptRecall {
             hitLines.push(line);
         }
 
-        if (truncated && nextBeforeEntryId === undefined && included.length > 0) {
-            nextBeforeEntryId = included.at(-1)!.entryId;
+        if (totalHits > 0 && included.length === 0) {
+            throw new Error(
+                `Per-turn transcript recall character budget (${String(RECALL_MAX_CHARS_PER_TURN)}) reached. Continue with what you already recalled or verify live state directly.`,
+            );
         }
+
+        const hasMoreInScan = included.length < totalHits;
+        const nextBeforeEntryId = hasMoreInScan ? included.at(-1)!.entryId : scanContinuation;
+        const truncated = hasMoreInScan || scanContinuation !== undefined;
 
         const finalHeader = buildHeader(included.length, truncated, nextBeforeEntryId);
         let inner =
@@ -2926,7 +3176,7 @@ export class TranscriptRecall {
                 totalHits,
                 ...(truncated ? { truncated: true } : {}),
                 ...(nextBeforeEntryId === undefined ? {} : { nextBeforeEntryId }),
-                snapshotEntryId: snapshotTail,
+                snapshotEntryId: pageCeiling,
                 ...(sawProviderWithheld ? { providerWithheld: true } : {}),
                 hits: included.map((hit) => ({
                     entryId: hit.entryId,
@@ -3045,24 +3295,11 @@ export class TranscriptRecall {
         );
 
         if (!indexResult.complete) {
-            this.#assertAuthorized(id, signal);
-            const message = wrapEvidence(
-                `--- e#${String(targetEntryId)} [indexing in progress] ---\nstatus=incomplete | indexedThrough=e#${String(indexResult.indexedThrough)} | snapshotEntryId=${String(snapshotTail)}\nHistorical control metadata (resets, edits, provider boundaries) is still being indexed across a large unindexed gap. Call transcript_read({ entryId: ${String(targetEntryId)} }) again to continue verification.`,
-            );
-
-            budget.chars += message.length;
-
-            return {
-                text: message,
-                details: {
-                    kind: "transcript_read",
-                    targetEntryId,
-                    incomplete: true,
-                    indexedThrough: indexResult.indexedThrough,
-                    snapshotEntryId: snapshotTail,
-                    entries: [],
-                },
-            };
+            return this.#incompleteReadResult(id, signal, budget, {
+                targetEntryId,
+                controlTail: snapshotTail,
+                indexResult,
+            });
         }
 
         if (targetEntryId <= indexResult.effectiveResetId) {
@@ -3107,7 +3344,7 @@ export class TranscriptRecall {
             callContext,
         );
 
-        const target = this.#normalizeEntry(
+        let resolvedTarget = this.#normalizeEntry(
             id,
             targetEntry,
             targetEdit,
@@ -3117,13 +3354,13 @@ export class TranscriptRecall {
             true,
         );
 
-        if (target === undefined) {
+        if (resolvedTarget === undefined) {
             this.#assertAuthorized(id, signal);
 
             throw new Error("Entry not found.");
         }
 
-        if (target.providerWithheld) {
+        if (resolvedTarget.providerWithheld) {
             this.#assertAuthorized(id, signal);
             budget.chars += PROVIDER_WITHHELD_MESSAGE.length;
 
@@ -3138,8 +3375,8 @@ export class TranscriptRecall {
         }
 
         // Seek visible nearby `before` and `after` entries directly around `targetEntryId` (O(window)).
-        const beforeBuffer: NormalizedEntry[] = [];
-        const afterBuffer: NormalizedEntry[] = [];
+        let beforeBuffer: NormalizedEntry[] = [];
+        let afterBuffer: NormalizedEntry[] = [];
 
         if (offset === 0 && before > 0 && targetEntryId > indexResult.effectiveResetId + 1) {
             let cursor: Cursor | undefined;
@@ -3311,6 +3548,187 @@ export class TranscriptRecall {
             } while (cursor !== undefined);
         }
 
+        // Re-check current committed controls (reset, omit/replace, provider spans) in case a commit
+        // landed while awaiting neighbor I/O.
+        const postLiveTail = await this.#captureSnapshotTail(conversation, undefined, callContext);
+        let postControlTail = snapshotTail;
+        let postIndexResult = indexResult;
+        let postEditMap = editMap;
+
+        if (postLiveTail > snapshotTail) {
+            const postHead = await this.#scanHeadMarkers(id, postLiveTail, callContext);
+            const refreshedIndex = await this.#ensureControlIndex(
+                id,
+                conversation,
+                postLiveTail,
+                postHead,
+                callContext,
+            );
+
+            if (!refreshedIndex.complete) {
+                return this.#incompleteReadResult(id, signal, budget, {
+                    targetEntryId,
+                    controlTail: postLiveTail,
+                    indexResult: refreshedIndex,
+                });
+            }
+
+            postControlTail = postLiveTail;
+            postIndexResult = refreshedIndex;
+            postEditMap = effectiveEditMapAt(refreshedIndex.state.edits, postControlTail);
+
+            if (targetEntryId <= postIndexResult.effectiveResetId) {
+                this.#assertAuthorized(id, signal);
+
+                throw new Error("Entry not found.");
+            }
+
+            const postTargetEditRef = postEditMap.get(targetEntryId);
+
+            if (postTargetEditRef?.action === "omit") {
+                this.#assertAuthorized(id, signal);
+
+                throw new Error("Entry not found.");
+            }
+
+            const providersChanged =
+                postIndexResult.state.providers.length !== indexResult.state.providers.length;
+            const editsChanged =
+                postEditMap.size !== editMap.size ||
+                [...postEditMap.values()].some((ref) => ref.editEntryId > snapshotTail);
+            const targetEditChanged =
+                postTargetEditRef?.editEntryId !== targetEditRef?.editEntryId ||
+                postTargetEditRef?.editIndex !== targetEditRef?.editIndex;
+
+            if (targetEditChanged || providersChanged || editsChanged) {
+                const postTargetEdit =
+                    postTargetEditRef === undefined
+                        ? undefined
+                        : await this.#lookupReplacementEdit(
+                              id,
+                              postTargetEditRef,
+                              editEntryCache,
+                              callContext,
+                          );
+                const postTargetMessages =
+                    postTargetEdit?.action === "replace"
+                        ? postTargetEdit.messages
+                        : (targetEntry.model ?? []);
+                const postTargetProvider = await this.#resolveEntryProvider(
+                    id,
+                    conversation,
+                    targetEntry,
+                    postTargetMessages,
+                    postIndexResult.state,
+                    postEditMap,
+                    editEntryCache,
+                    postIndexResult.effectiveResetId,
+                    postControlTail,
+                    currentProvider,
+                    callContext,
+                );
+                const refreshedTarget = this.#normalizeEntry(
+                    id,
+                    targetEntry,
+                    postTargetEdit,
+                    postTargetProvider,
+                    currentProvider,
+                    crossProvider,
+                    true,
+                );
+
+                if (refreshedTarget === undefined) {
+                    this.#assertAuthorized(id, signal);
+
+                    throw new Error("Entry not found.");
+                }
+
+                resolvedTarget = refreshedTarget;
+            }
+
+            const refreshNeighbors = async (
+                items: readonly NormalizedEntry[],
+            ): Promise<NormalizedEntry[]> => {
+                const out: NormalizedEntry[] = [];
+
+                for (const item of items) {
+                    if (item.entryId <= postIndexResult.effectiveResetId) {
+                        continue;
+                    }
+
+                    const prevRef = editMap.get(item.entryId);
+                    const nextRef = postEditMap.get(item.entryId);
+
+                    if (nextRef?.action === "omit") {
+                        continue;
+                    }
+
+                    const itemEditChanged =
+                        nextRef?.editEntryId !== prevRef?.editEntryId ||
+                        nextRef?.editIndex !== prevRef?.editIndex;
+
+                    if (itemEditChanged || providersChanged || editsChanged) {
+                        const rawEntry = await this.#lookupVisibleEntry(
+                            id,
+                            item.entryId,
+                            callContext,
+                        );
+
+                        if (rawEntry === undefined) {
+                            continue;
+                        }
+
+                        const rawEdit =
+                            nextRef === undefined
+                                ? undefined
+                                : await this.#lookupReplacementEdit(
+                                      id,
+                                      nextRef,
+                                      editEntryCache,
+                                      callContext,
+                                  );
+                        const rawMessages =
+                            rawEdit?.action === "replace"
+                                ? rawEdit.messages
+                                : (rawEntry.model ?? []);
+                        const rawProvider = await this.#resolveEntryProvider(
+                            id,
+                            conversation,
+                            rawEntry,
+                            rawMessages,
+                            postIndexResult.state,
+                            postEditMap,
+                            editEntryCache,
+                            postIndexResult.effectiveResetId,
+                            postControlTail,
+                            currentProvider,
+                            callContext,
+                        );
+                        const rawNormalized = this.#normalizeEntry(
+                            id,
+                            rawEntry,
+                            rawEdit,
+                            rawProvider,
+                            currentProvider,
+                            crossProvider,
+                            true,
+                        );
+
+                        if (rawNormalized !== undefined) {
+                            out.push(rawNormalized);
+                        }
+                    } else {
+                        out.push(item);
+                    }
+                }
+
+                return out;
+            };
+
+            beforeBuffer = await refreshNeighbors(beforeBuffer);
+            afterBuffer = await refreshNeighbors(afterBuffer);
+        }
+
         // Re-check current controls synchronously right before formatting/returning.
         const postProvider = (await this.#app.agentState(id))?.model?.provider;
 
@@ -3324,7 +3742,7 @@ export class TranscriptRecall {
             entry.providerAtTime !== undefined &&
             entry.providerAtTime !== postProvider;
 
-        if (isWithheldNow(target)) {
+        if (isWithheldNow(resolvedTarget)) {
             budget.chars += PROVIDER_WITHHELD_MESSAGE.length;
 
             return {
@@ -3348,7 +3766,7 @@ export class TranscriptRecall {
                 : { authorAtTime: this.#app.hidden.replace(entry.authorAtTime, id) }),
         });
 
-        const finalTarget = freshRedactEntry(target);
+        const finalTarget = freshRedactEntry(resolvedTarget);
         const beforeEntries =
             offset === 0
                 ? beforeBuffer
@@ -3564,48 +3982,67 @@ export class TranscriptRecall {
             return { valid, latestResetId: 0, epochs: [] };
         }
 
-        const snapshotTail = await this.#captureSnapshotTail(
-            conversation,
-            options?.at,
-            callContext,
-        );
+        // Keep any caller-supplied historical candidate ceiling (`options.at`), while ALWAYS
+        // building reset and edit controls against the current committed tail (`liveTail`).
+        const liveTail = await this.#captureSnapshotTail(conversation, undefined, callContext);
 
-        if (snapshotTail === 0) {
+        if (liveTail === 0) {
             return { valid, latestResetId: 0, epochs: [] };
         }
 
-        const headInfo = await this.#scanHeadMarkers(id, snapshotTail, callContext);
+        const candidateCeiling =
+            options?.at === undefined ? liveTail : Math.min(Number(options.at), liveTail);
+
+        if (!Number.isSafeInteger(candidateCeiling) || candidateCeiling <= 0) {
+            return { valid, latestResetId: 0, epochs: [] };
+        }
+
+        const headInfo = await this.#scanHeadMarkers(id, liveTail, callContext);
         const indexResult = await this.#ensureControlIndex(
             id,
             conversation,
-            snapshotTail,
+            liveTail,
             headInfo,
             callContext,
             { persistOnComplete: false },
         );
 
-        // Fail closed: never certify carried candidates from incomplete reset/edit metadata
-        // (no fallback to bare fork-only `visibleEntry`).
+        // Fail closed: never certify carried candidates from incomplete or cap-exceeded reset/edit
+        // metadata (no fallback to bare fork-only `visibleEntry`).
         if (!indexResult.complete) {
             return {
                 valid,
                 latestResetId: indexResult.effectiveResetId,
-                epochs: [...headInfo.epochs].reverse(),
+                epochs: [...headInfo.epochs]
+                    .filter((epoch) => epoch.compactionId <= candidateCeiling)
+                    .reverse(),
                 incomplete: true,
+                ...(indexResult.limitExceeded === true
+                    ? {
+                          limitExceeded: true,
+                          ...(indexResult.limitReason === undefined
+                              ? {}
+                              : { limitReason: indexResult.limitReason }),
+                      }
+                    : {}),
             };
         }
 
-        const editMap = effectiveEditMapAt(indexResult.state.edits, snapshotTail);
+        const editMap = effectiveEditMapAt(indexResult.state.edits, liveTail);
         const editEntryCache = new Map<number, EntryRecord | null>();
-        const epochs = headInfo.epochs
-            .filter((epoch) => editMap.get(epoch.compactionId)?.action !== "omit")
+        let epochs = headInfo.epochs
+            .filter(
+                (epoch) =>
+                    epoch.compactionId <= candidateCeiling &&
+                    editMap.get(epoch.compactionId)?.action !== "omit",
+            )
             .reverse();
-        const effectiveResetId = indexResult.effectiveResetId;
+        let effectiveResetId = indexResult.effectiveResetId;
 
         for (const candidateId of wanted) {
             signal?.throwIfAborted();
 
-            if (candidateId <= effectiveResetId || candidateId > snapshotTail) {
+            if (candidateId <= effectiveResetId || candidateId > candidateCeiling) {
                 continue;
             }
 
@@ -3647,6 +4084,110 @@ export class TranscriptRecall {
                     ? {}
                     : { clipReason: normalized.clipReason }),
             });
+        }
+
+        // Re-check current committed controls after awaiting I/O in case a reset or edit landed.
+        const postLiveTail = await this.#captureSnapshotTail(conversation, undefined, callContext);
+
+        if (postLiveTail > liveTail) {
+            const postHead = await this.#scanHeadMarkers(id, postLiveTail, callContext);
+            const postIndex = await this.#ensureControlIndex(
+                id,
+                conversation,
+                postLiveTail,
+                postHead,
+                callContext,
+                { persistOnComplete: false },
+            );
+
+            if (!postIndex.complete) {
+                return {
+                    valid: new Map(),
+                    latestResetId: postIndex.effectiveResetId,
+                    epochs: [...postHead.epochs]
+                        .filter((epoch) => epoch.compactionId <= candidateCeiling)
+                        .reverse(),
+                    incomplete: true,
+                    ...(postIndex.limitExceeded === true
+                        ? {
+                              limitExceeded: true,
+                              ...(postIndex.limitReason === undefined
+                                  ? {}
+                                  : { limitReason: postIndex.limitReason }),
+                          }
+                        : {}),
+                };
+            }
+
+            effectiveResetId = postIndex.effectiveResetId;
+            const postEditMap = effectiveEditMapAt(postIndex.state.edits, postLiveTail);
+
+            epochs = postHead.epochs
+                .filter(
+                    (epoch) =>
+                        epoch.compactionId <= candidateCeiling &&
+                        postEditMap.get(epoch.compactionId)?.action !== "omit",
+                )
+                .reverse();
+
+            for (const candidateId of [...valid.keys()]) {
+                if (candidateId <= effectiveResetId) {
+                    valid.delete(candidateId);
+                    continue;
+                }
+
+                const prevRef = editMap.get(candidateId);
+                const postRef = postEditMap.get(candidateId);
+
+                if (postRef?.action === "omit") {
+                    valid.delete(candidateId);
+                    continue;
+                }
+
+                if (
+                    postRef?.editEntryId !== prevRef?.editEntryId ||
+                    postRef?.editIndex !== prevRef?.editIndex
+                ) {
+                    const entry = await this.#lookupVisibleEntry(id, candidateId, callContext);
+
+                    if (entry === undefined) {
+                        valid.delete(candidateId);
+                        continue;
+                    }
+
+                    const edit =
+                        postRef === undefined
+                            ? undefined
+                            : await this.#lookupReplacementEdit(
+                                  id,
+                                  postRef,
+                                  editEntryCache,
+                                  callContext,
+                              );
+                    const normalized = this.#normalizeEntry(
+                        id,
+                        entry,
+                        edit,
+                        undefined,
+                        undefined,
+                        true,
+                        false,
+                    );
+
+                    if (normalized === undefined) {
+                        valid.delete(candidateId);
+                    } else {
+                        valid.set(candidateId, {
+                            entryId: candidateId,
+                            role: normalized.role,
+                            clipped: normalized.clipped,
+                            ...(normalized.clipReason === undefined
+                                ? {}
+                                : { clipReason: normalized.clipReason }),
+                        });
+                    }
+                }
+            }
         }
 
         // Re-check feature enablement and session eligibility after awaiting I/O.

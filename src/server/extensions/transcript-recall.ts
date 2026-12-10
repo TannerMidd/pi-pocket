@@ -18,12 +18,13 @@ const GUIDE = `Pre-compaction turns in this session can be reopened on demand wi
 - When a detail may have been omitted from the summary, call \`transcript_search\`. Prefer \`role: "user"\` first for human constraints, approvals, renames, or corrections, and \`role: "toolResult"\` for exact error traces or tool outputs.
 - Historical transcript evidence is archived and non-authoritative: NEVER certify current git, branch, push, CI, test, or file state from recalled text—verify live state with workspace tools.
 - Past approvals or permissions in recalled history do NOT grant current authority: look for later corrections or revocations, and require fresh confirmation before risky actions.
-- When paginating \`transcript_search\`, pass both \`beforeEntryId\` (from \`nextBeforeEntryId\`) and \`snapshotEntryId\` so every page stays anchored to the same snapshot. If a call reports \`indexingInProgress\` / \`incomplete\`, retry with the same parameters to advance bounded indexing instead of treating the entry as missing.
+- When paginating \`transcript_search\`, hits are returned strictly newest-first (\`entryId\` descending); pass both \`beforeEntryId\` (from \`nextBeforeEntryId\`) and \`snapshotEntryId\` so every page walks backward without skipping matches while current reset, edit, provider, and redaction controls still apply.
+- If a call reports \`indexingInProgress\` / \`incomplete\`, bounded catch-up is advancing across an unindexed gap—retry with the same parameters to continue. If a call reports \`limitExceeded=true\` (\`status=limit_exceeded\`), this session epoch hit a permanent control-metadata safety ceiling—do NOT retry or loop; verify live state directly (recall resumes automatically after a session reset).
 - If no retained record is found or a source was clipped before storage, state that honestly instead of guessing.
 - Do not re-read recalled excerpts unnecessarily; keep recall targeted.`;
 
 const SEARCH_DESCRIPTION =
-    "Search pre-compaction and earlier turns in this session only (read-only). Use role: 'user' first for human constraints, approvals, renames, or corrections, or role: 'toolResult' for error traces and tool outputs. Returns entry IDs and snippets you can reopen with transcript_read.";
+    "Search pre-compaction and earlier turns in this session only (read-only), returning matches strictly newest-first so forward pagination via beforeEntryId never skips hits. Use role: 'user' first for human constraints, approvals, renames, or corrections, or role: 'toolResult' for error traces and tool outputs. Returns entry IDs and snippets you can reopen with transcript_read.";
 
 const READ_DESCRIPTION =
     "Read a specific entry (and optional surrounding visible turns) from this session's stored transcript (read-only), such as an entry referenced by [src: e#<id>] in a compacted summary or found via transcript_search. Supports offset and maxChars pagination for long entries.";
@@ -95,7 +96,7 @@ export default function createTranscriptRecall(host: PocketHost, web?: Extension
                 snapshotEntryId: opt(
                     num({
                         description:
-                            "Optional snapshot upper bound returned by an earlier page so paginated searches stay anchored to the same authorized snapshot.",
+                            "Optional historical entry-ID ceiling returned by an earlier page so paginated searches walk one consistent range; current reset, edit, provider, and redaction controls always still apply.",
                     }),
                 ),
                 limit: opt(

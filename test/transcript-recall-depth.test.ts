@@ -1661,3 +1661,761 @@ test("fresh opt-in profile keeps O(1) deep recall across restart while doing zer
     assert.equal(reopened.transcriptRecall.stats().indexCatchupEntries, 0);
     assert.ok(reopened.transcriptRecall.stats().entriesScanned <= 2);
 });
+
+// ============================================================================
+// 8. PRIVACY: saved snapshotEntryId / verify at-bound never bypass later reset/edit/provider/redaction
+// ============================================================================
+
+test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later omit, replace, redaction, provider switch, and pi.reset", async () => {
+    const dataDir = join(root, "privacy-snapshot-controls");
+    const faux = fauxProvider({
+        provider: "faux",
+        tokensPerSecond: 100_000,
+        models: [{ id: "faux-1", contextWindow: 200_000, maxTokens: 16_384 }],
+    });
+
+    faux.setResponses(Array.from({ length: 20 }, () => fauxAssistantMessage([fauxText("ok")])));
+
+    const app = await openApp(faux as never, dataDir);
+
+    openApps.push(app);
+    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
+
+    const id = await newSession(app, work);
+
+    await say(app, id, "seed requester for snapshot privacy");
+
+    let omitId = 0;
+    let replaceId = 0;
+    let secretId = 0;
+    let keepId = 0;
+    let newestId = 0;
+
+    await app.harness.commit(async (tx) => {
+        const a = await tx.appendEntry(id, {
+            kind: "pi.user",
+            model: [
+                {
+                    role: "user",
+                    content: "SNAP_CTRL_NEEDLE alpha-to-omit-later",
+                    timestamp: Date.now(),
+                },
+            ],
+        });
+        const b = await tx.appendEntry(id, {
+            kind: "pi.user",
+            model: [
+                {
+                    role: "user",
+                    content: "SNAP_CTRL_NEEDLE beta-original-before-replace",
+                    timestamp: Date.now(),
+                },
+            ],
+        });
+        const c = await tx.appendEntry(id, {
+            kind: "pi.user",
+            model: [
+                {
+                    role: "user",
+                    content: "SNAP_CTRL_NEEDLE gamma-with-SYNTH_SECRET_MARKER_42",
+                    timestamp: Date.now(),
+                },
+            ],
+        });
+        const d = await tx.appendEntry(id, {
+            kind: "pi.user",
+            model: [
+                {
+                    role: "user",
+                    content: "SNAP_CTRL_NEEDLE delta-kept",
+                    timestamp: Date.now(),
+                },
+            ],
+        });
+        const e = await tx.appendEntry(id, {
+            kind: "pi.user",
+            model: [
+                {
+                    role: "user",
+                    content: "SNAP_CTRL_NEEDLE epsilon-page1-hit",
+                    timestamp: Date.now(),
+                },
+            ],
+        });
+
+        omitId = Number(a.id);
+        replaceId = Number(b.id);
+        secretId = Number(c.id);
+        keepId = Number(d.id);
+        newestId = Number(e.id);
+    }, context);
+
+    // Issue page 1 and save its snapshotEntryId + nextBeforeEntryId BEFORE later controls land.
+    const page1 = await app.transcriptRecall.search(
+        id,
+        { query: "SNAP_CTRL_NEEDLE", limit: 1 },
+        { turnKey: "snap-priv-1" },
+    );
+
+    assert.equal(page1.details.hits.length, 1);
+    assert.equal(page1.details.hits[0]!.entryId, newestId);
+    const savedSnapshot = page1.details.snapshotEntryId;
+    const savedBefore = page1.details.nextBeforeEntryId;
+
+    assert.ok(savedSnapshot !== undefined && savedBefore !== undefined);
+
+    // Commit LATER omit + replace edits AND register a hidden secret AFTER `savedSnapshot`.
+    await app.harness.commit(async (tx) => {
+        await tx.appendEntry(id, {
+            kind: "pi.user",
+            model: [{ role: "user", content: "later control edit entry", timestamp: Date.now() }],
+            edits: [
+                { target: omitId as unknown as EntryId, action: "omit" },
+                {
+                    target: replaceId as unknown as EntryId,
+                    action: "replace",
+                    messages: [
+                        {
+                            role: "user",
+                            content: "SNAP_CTRL_NEEDLE beta-replaced-text",
+                            timestamp: Date.now(),
+                        },
+                    ],
+                },
+            ],
+        });
+    }, context);
+
+    const removeHidden = app.hidden.add({
+        label: "synthetic-secret",
+        value: "SYNTH_SECRET_MARKER_42",
+    });
+
+    try {
+        // Resuming the saved page must honor the LATER omit, replace, and hidden redaction!
+        const page2 = await app.transcriptRecall.search(
+            id,
+            {
+                query: "SNAP_CTRL_NEEDLE",
+                beforeEntryId: savedBefore,
+                snapshotEntryId: savedSnapshot,
+                limit: 10,
+            },
+            { turnKey: "snap-priv-2" },
+        );
+        const page2Ids = page2.details.hits.map((hit) => hit.entryId);
+
+        assert.equal(page2.details.snapshotEntryId, savedSnapshot);
+        assert.equal(page2Ids.includes(omitId), false, "later-omitted entry must not surface");
+        assert.equal(page2Ids.includes(replaceId), true);
+        assert.equal(page2Ids.includes(secretId), true);
+        assert.equal(page2Ids.includes(keepId), true);
+        assert.ok(page2.text.includes("beta-replaced-text"), page2.text);
+        assert.ok(
+            !page2.text.includes("beta-original-before-replace"),
+            "pre-replace text must never surface via saved snapshotEntryId",
+        );
+        assert.ok(
+            !page2.text.includes("SYNTH_SECRET_MARKER_42"),
+            "later-registered secret must be redacted on saved snapshotEntryId",
+        );
+
+        // Searching for pre-replace text or redacted secret using savedSnapshot must find 0 hits.
+        const origProbe = await app.transcriptRecall.search(
+            id,
+            { query: "beta-original-before-replace", snapshotEntryId: savedSnapshot },
+            { turnKey: "snap-priv-2" },
+        );
+
+        assert.equal(origProbe.details.totalHits, 0);
+
+        const secretProbe = await app.transcriptRecall.search(
+            id,
+            { query: "SYNTH_SECRET_MARKER_42", snapshotEntryId: savedSnapshot },
+            { turnKey: "snap-priv-2" },
+        );
+
+        assert.equal(secretProbe.details.totalHits, 0);
+
+        // verifyCompactionSources({ at: savedSnapshot }) must also enforce the later omit!
+        const verifiedAtOld = await app.transcriptRecall.verifyCompactionSources(
+            id,
+            [omitId, replaceId, keepId],
+            { at: savedSnapshot as unknown as EntryId },
+        );
+
+        assert.equal(verifiedAtOld.incomplete, undefined);
+        assert.equal(
+            verifiedAtOld.valid.has(omitId),
+            false,
+            "verifyCompactionSources({ at }) must reject later-omitted entry",
+        );
+        assert.equal(verifiedAtOld.valid.has(replaceId), true);
+        assert.equal(verifiedAtOld.valid.has(keepId), true);
+
+        // Verify cross-provider withholding on the saved snapshotEntryId when provider changes AFTER savedSnapshot.
+        await app.harness.commit(async (tx) => {
+            await tx.appendEntry(id, {
+                kind: "pi.assistant",
+                model: [
+                    {
+                        role: "assistant",
+                        content: [{ type: "text", text: "faux answer for saved page" }],
+                        api: "faux",
+                        provider: "faux",
+                        model: "faux-1",
+                        usage: FAST_USAGE,
+                        stopReason: "stop",
+                        timestamp: Date.now(),
+                    },
+                ],
+            });
+        }, context);
+        const origAgentState = app.agentState.bind(app);
+        let mockedProvider: string | undefined = "other-provider";
+
+        app.agentState = (async (convId: ConversationId) => {
+            const state = await origAgentState(convId);
+
+            if (convId !== id || mockedProvider === undefined || state === undefined) {
+                return state;
+            }
+
+            return {
+                ...state,
+                model: { ...state.model, provider: mockedProvider },
+            };
+        }) as typeof app.agentState;
+
+        try {
+            const switchedPage = await app.transcriptRecall.search(
+                id,
+                {
+                    query: "SNAP_CTRL_NEEDLE",
+                    beforeEntryId: savedBefore,
+                    snapshotEntryId: savedSnapshot,
+                    limit: 10,
+                },
+                { turnKey: "snap-priv-prov" },
+            );
+
+            assert.equal(switchedPage.details.totalHits, 0);
+            assert.equal(switchedPage.details.hits.length, 0);
+            assert.equal(switchedPage.details.providerWithheld, true);
+            assert.ok(!switchedPage.text.includes("delta-kept"), switchedPage.text);
+        } finally {
+            mockedProvider = undefined;
+            app.agentState = origAgentState;
+        }
+
+        // Commit a LATER pi.reset AFTER `savedSnapshot`.
+        let resetId = 0;
+
+        await app.harness.commit(async (tx) => {
+            const reset = await tx.appendEntry(id, {
+                kind: "pi.reset",
+                head: 0 as unknown as EntryId,
+            });
+
+            resetId = Number(reset.id);
+        }, context);
+
+        // Saved page issued before the reset MUST return 0 hits (never pre-reset snippets)!
+        const afterResetPage = await app.transcriptRecall.search(
+            id,
+            {
+                query: "SNAP_CTRL_NEEDLE",
+                beforeEntryId: savedBefore,
+                snapshotEntryId: savedSnapshot,
+                limit: 10,
+            },
+            { turnKey: "snap-priv-3" },
+        );
+
+        assert.equal(afterResetPage.details.totalHits, 0);
+        assert.equal(afterResetPage.details.hits.length, 0);
+        assert.ok(!afterResetPage.text.includes("delta-kept"), afterResetPage.text);
+        assert.ok(!afterResetPage.text.includes("beta-replaced-text"), afterResetPage.text);
+
+        // verifyCompactionSources({ at: savedSnapshot }) MUST also reject all pre-reset entries!
+        const verifiedAfterReset = await app.transcriptRecall.verifyCompactionSources(
+            id,
+            [keepId, replaceId, newestId],
+            { at: savedSnapshot as unknown as EntryId },
+        );
+
+        assert.equal(verifiedAfterReset.valid.size, 0);
+        assert.equal(verifiedAfterReset.latestResetId, resetId);
+
+        // transcript_read MUST reject pre-reset entry as well.
+        await assert.rejects(
+            () =>
+                app.transcriptRecall.read(
+                    id,
+                    { entryId: keepId, before: 0, after: 0 },
+                    { turnKey: "snap-priv-3" },
+                ),
+            /Entry not found/,
+        );
+    } finally {
+        removeHidden();
+    }
+});
+
+// ============================================================================
+// 9. Dense-match forward pagination (>12 hits, mixed roles, and scan-boundary truncation)
+// ============================================================================
+
+test("dense-match transcript_search pagination visits every eligible hit once across >12 hits and scan-cap boundaries", async () => {
+    const dataDir = join(root, "dense-match-paging");
+    const app = await openApp(makeSimpleProvider() as never, dataDir);
+
+    openApps.push(app);
+    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
+
+    const id = await newSession(app, work);
+
+    await say(app, id, "seed dense-match paging");
+
+    const expectedHitIds: number[] = [];
+    const now = Date.now();
+
+    // Older dense cluster (15 mixed user/assistant/toolResult hits).
+    await app.harness.commit(async (tx) => {
+        for (let i = 1; i <= 15; i++) {
+            const roleKind = i % 3;
+
+            if (roleKind === 1) {
+                const entry = await tx.appendEntry(id, {
+                    kind: "pi.user",
+                    model: [
+                        {
+                            role: "user",
+                            content: `DENSE_PAGING_TOKEN old-user-${String(i)}`,
+                            timestamp: now + i,
+                        },
+                    ],
+                });
+
+                expectedHitIds.push(Number(entry.id));
+            } else if (roleKind === 2) {
+                const entry = await tx.appendEntry(id, {
+                    kind: "pi.assistant",
+                    model: [
+                        {
+                            role: "assistant",
+                            content: [
+                                {
+                                    type: "text",
+                                    text: `DENSE_PAGING_TOKEN old-assistant-${String(i)}`,
+                                },
+                            ],
+                            api: "faux",
+                            provider: "faux",
+                            model: "faux-1",
+                            usage: FAST_USAGE,
+                            stopReason: "stop",
+                            timestamp: now + i,
+                        },
+                    ],
+                });
+
+                expectedHitIds.push(Number(entry.id));
+            } else {
+                const entry = await tx.appendEntry(id, {
+                    kind: "pi.tool-result",
+                    model: [
+                        {
+                            role: "toolResult",
+                            toolCallId: `dense-old-${String(i)}`,
+                            toolName: "bash",
+                            content: [
+                                {
+                                    type: "text",
+                                    text: `DENSE_PAGING_TOKEN old-tool-${String(i)}`,
+                                },
+                            ],
+                            isError: false,
+                            timestamp: now + i,
+                        },
+                    ],
+                });
+
+                expectedHitIds.push(Number(entry.id));
+            }
+        }
+    }, context);
+
+    // > RECALL_MAX_SCAN_ENTRIES (2,000) filler entries between the two dense clusters.
+    await appendSyntheticFiller(app, id, RECALL_MAX_SCAN_ENTRIES + 300, { prefix: "dense-gap" });
+
+    // Newer dense cluster (20 mixed user/assistant/toolResult hits inside the first scan slice!).
+    // Before the cursor fix, >12 hits + truncatedByScan jumped to lastScannedEntryId and skipped hits.
+    await app.harness.commit(async (tx) => {
+        for (let i = 1; i <= 20; i++) {
+            const roleKind = i % 3;
+
+            if (roleKind === 1) {
+                const entry = await tx.appendEntry(id, {
+                    kind: "pi.user",
+                    model: [
+                        {
+                            role: "user",
+                            content: `DENSE_PAGING_TOKEN new-user-${String(i)}`,
+                            timestamp: now + 50_000 + i,
+                        },
+                    ],
+                });
+
+                expectedHitIds.push(Number(entry.id));
+            } else if (roleKind === 2) {
+                const entry = await tx.appendEntry(id, {
+                    kind: "pi.assistant",
+                    model: [
+                        {
+                            role: "assistant",
+                            content: [
+                                {
+                                    type: "text",
+                                    text: `DENSE_PAGING_TOKEN new-assistant-${String(i)}`,
+                                },
+                            ],
+                            api: "faux",
+                            provider: "faux",
+                            model: "faux-1",
+                            usage: FAST_USAGE,
+                            stopReason: "stop",
+                            timestamp: now + 50_000 + i,
+                        },
+                    ],
+                });
+
+                expectedHitIds.push(Number(entry.id));
+            } else {
+                const entry = await tx.appendEntry(id, {
+                    kind: "pi.tool-result",
+                    model: [
+                        {
+                            role: "toolResult",
+                            toolCallId: `dense-new-${String(i)}`,
+                            toolName: "bash",
+                            content: [
+                                {
+                                    type: "text",
+                                    text: `DENSE_PAGING_TOKEN new-tool-${String(i)}`,
+                                },
+                            ],
+                            isError: false,
+                            timestamp: now + 50_000 + i,
+                        },
+                    ],
+                });
+
+                expectedHitIds.push(Number(entry.id));
+            }
+        }
+    }, context);
+
+    const expectedDesc = [...expectedHitIds].sort((a, b) => b - a);
+    const collected: number[] = [];
+    let beforeEntryId: number | undefined;
+    let snapshotEntryId: number | undefined;
+    let pages = 0;
+
+    while (pages < 20) {
+        pages++;
+        const res = await app.transcriptRecall.search(
+            id,
+            {
+                query: "DENSE_PAGING_TOKEN",
+                role: "all",
+                limit: 8,
+                ...(beforeEntryId === undefined ? {} : { beforeEntryId }),
+                ...(snapshotEntryId === undefined ? {} : { snapshotEntryId }),
+            },
+            { turnKey: `dense-page-${String(pages)}` },
+        );
+
+        snapshotEntryId ??= res.details.snapshotEntryId;
+        assert.equal(res.details.snapshotEntryId, snapshotEntryId);
+
+        for (const hit of res.details.hits) {
+            collected.push(hit.entryId);
+        }
+
+        if (res.details.nextBeforeEntryId === undefined) {
+            assert.equal(res.details.truncated, undefined);
+            break;
+        }
+
+        if (beforeEntryId !== undefined) {
+            assert.ok(
+                res.details.nextBeforeEntryId < beforeEntryId,
+                `cursor must strictly decrease: ${String(res.details.nextBeforeEntryId)} < ${String(beforeEntryId)}`,
+            );
+        }
+
+        beforeEntryId = res.details.nextBeforeEntryId;
+    }
+
+    assert.deepEqual(
+        collected,
+        expectedDesc,
+        `every one of the ${String(expectedDesc.length)} dense hits must be visited exactly once in descending order`,
+    );
+});
+
+// ============================================================================
+// 10. Control ceilings (>2048 edits, >1024 provider spans, >512 compaction markers)
+// ============================================================================
+
+test("control ceilings return truthful terminal limitExceeded without looping or weakening privacy, and recover after reset", async () => {
+    const dataDir = join(root, "control-ceilings");
+    const app = await openApp(makeSimpleProvider() as never, dataDir);
+
+    openApps.push(app);
+    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
+
+    // 10a. > 2,048 edits ceiling.
+    const editsSession = await newSession(app, work);
+
+    await say(app, editsSession, "seed edits ceiling");
+    let editsTargetId = 0;
+
+    await app.harness.commit(async (tx) => {
+        const target = await tx.appendEntry(editsSession, {
+            kind: "pi.user",
+            model: [
+                {
+                    role: "user",
+                    content: "CEILING_EDITS_NEEDLE EDITS_BODY_MUST_NOT_LEAK",
+                    timestamp: Date.now(),
+                },
+            ],
+        });
+
+        editsTargetId = Number(target.id);
+        const edits = Array.from({ length: 2_050 }, (_, idx) => ({
+            target: (900_000 + idx) as unknown as EntryId,
+            action: "omit" as const,
+        }));
+
+        await tx.appendEntry(editsSession, {
+            kind: "pi.user",
+            model: [{ role: "user", content: "bulk edits", timestamp: Date.now() }],
+            edits,
+        });
+    }, context);
+
+    const editsSearch1 = await app.transcriptRecall.search(
+        editsSession,
+        { query: "CEILING_EDITS_NEEDLE" },
+        { turnKey: "ceil-edits-1" },
+    );
+
+    assert.equal(editsSearch1.details.limitExceeded, true);
+    assert.equal(editsSearch1.details.limitReason, "edits");
+    assert.equal(editsSearch1.details.indexingInProgress, undefined);
+    assert.equal(editsSearch1.details.nextBeforeEntryId, undefined);
+    assert.equal(editsSearch1.details.hits.length, 0);
+    assert.ok(!editsSearch1.text.includes("EDITS_BODY_MUST_NOT_LEAK"));
+    assert.match(editsSearch1.text, /limitExceeded=true|do not loop/i);
+
+    app.transcriptRecall.resetStats();
+    const editsSearch2 = await app.transcriptRecall.search(
+        editsSession,
+        { query: "CEILING_EDITS_NEEDLE" },
+        { turnKey: "ceil-edits-1" },
+    );
+
+    assert.equal(editsSearch2.details.limitExceeded, true);
+    assert.equal(editsSearch2.details.limitReason, "edits");
+    assert.equal(editsSearch2.details.nextBeforeEntryId, undefined);
+    assert.equal(app.transcriptRecall.stats().indexCatchupEntries, 0);
+
+    const editsRead = await app.transcriptRecall.read(
+        editsSession,
+        { entryId: editsTargetId, before: 0, after: 0 },
+        { turnKey: "ceil-edits-1" },
+    );
+
+    assert.equal(editsRead.details.limitExceeded, true);
+    assert.equal(editsRead.details.limitReason, "edits");
+    assert.equal(editsRead.details.incomplete, undefined);
+    assert.equal(editsRead.details.entries.length, 0);
+    assert.ok(!editsRead.text.includes("EDITS_BODY_MUST_NOT_LEAK"));
+
+    const editsVerify = await app.transcriptRecall.verifyCompactionSources(editsSession, [
+        editsTargetId,
+    ]);
+
+    assert.equal(editsVerify.incomplete, true);
+    assert.equal(editsVerify.limitExceeded, true);
+    assert.equal(editsVerify.limitReason, "edits");
+    assert.equal(editsVerify.valid.size, 0);
+
+    // After a pi.reset, recall recovers automatically for post-reset turns while pre-reset stays blocked.
+    let postResetId = 0;
+
+    await app.harness.commit(async (tx) => {
+        await tx.appendEntry(editsSession, { kind: "pi.reset", head: 0 as unknown as EntryId });
+        const fresh = await tx.appendEntry(editsSession, {
+            kind: "pi.user",
+            model: [{ role: "user", content: "AFTER_CEILING_RESET_TOKEN", timestamp: Date.now() }],
+        });
+
+        postResetId = Number(fresh.id);
+    }, context);
+
+    const afterResetSearch = await app.transcriptRecall.search(
+        editsSession,
+        { query: "AFTER_CEILING_RESET_TOKEN" },
+        { turnKey: "ceil-edits-2" },
+    );
+
+    assert.equal(afterResetSearch.details.limitExceeded, undefined);
+    assert.deepEqual(
+        afterResetSearch.details.hits.map((h) => h.entryId),
+        [postResetId],
+    );
+    await assert.rejects(
+        () =>
+            app.transcriptRecall.read(
+                editsSession,
+                { entryId: editsTargetId, before: 0, after: 0 },
+                { turnKey: "ceil-edits-2" },
+            ),
+        /Entry not found/,
+    );
+
+    // 10b. > 1,024 provider spans ceiling.
+    const providersSession = await newSession(app, work);
+
+    await say(app, providersSession, "seed providers ceiling");
+    let provTargetId = 0;
+
+    await app.harness.commit(async (tx) => {
+        const target = await tx.appendEntry(providersSession, {
+            kind: "pi.user",
+            model: [
+                {
+                    role: "user",
+                    content: "CEILING_PROVIDERS_SENSITIVE_TOKEN",
+                    timestamp: Date.now(),
+                },
+            ],
+        });
+
+        provTargetId = Number(target.id);
+
+        for (let i = 0; i < 1_026; i++) {
+            const prov = i % 2 === 0 ? "faux" : "other-provider";
+
+            await tx.appendEntry(providersSession, {
+                kind: "pi.assistant",
+                model: [
+                    {
+                        role: "assistant",
+                        content: [{ type: "text", text: `p${String(i)}` }],
+                        api: "faux",
+                        provider: prov,
+                        model: "faux-1",
+                        usage: FAST_USAGE,
+                        stopReason: "stop",
+                        timestamp: Date.now() + i,
+                    },
+                ],
+            });
+        }
+    }, context);
+
+    const provSearch = await app.transcriptRecall.search(
+        providersSession,
+        { query: "CEILING_PROVIDERS_SENSITIVE_TOKEN" },
+        { turnKey: "ceil-prov-1" },
+    );
+
+    assert.equal(provSearch.details.limitExceeded, true);
+    assert.equal(provSearch.details.limitReason, "provider_spans");
+    assert.equal(provSearch.details.indexingInProgress, undefined);
+    assert.equal(provSearch.details.nextBeforeEntryId, undefined);
+    assert.equal(provSearch.details.hits.length, 0);
+
+    const provRead = await app.transcriptRecall.read(
+        providersSession,
+        { entryId: provTargetId, before: 0, after: 0 },
+        { turnKey: "ceil-prov-1" },
+    );
+
+    assert.equal(provRead.details.limitExceeded, true);
+    assert.equal(provRead.details.limitReason, "provider_spans");
+    assert.equal(provRead.details.entries.length, 0);
+
+    // 10c. > 512 compaction head markers ceiling.
+    const markersSession = await newSession(app, work);
+
+    await say(app, markersSession, "seed head markers ceiling");
+    let markerTargetId = 0;
+
+    await app.harness.commit(async (tx) => {
+        const target = await tx.appendEntry(markersSession, {
+            kind: "pi.user",
+            model: [
+                {
+                    role: "user",
+                    content: "CEILING_MARKERS_NEEDLE MARKERS_BODY_MUST_NOT_LEAK",
+                    timestamp: Date.now(),
+                },
+            ],
+        });
+
+        markerTargetId = Number(target.id);
+
+        for (let i = 0; i < 514; i++) {
+            await tx.appendEntry(markersSession, {
+                kind: "pi.compaction",
+                head: target.id,
+                model: [
+                    {
+                        role: "user",
+                        content: `compaction summary #${String(i)}`,
+                        timestamp: Date.now() + i,
+                    },
+                ],
+            });
+        }
+    }, context);
+
+    const markerSearch = await app.transcriptRecall.search(
+        markersSession,
+        { query: "CEILING_MARKERS_NEEDLE" },
+        { turnKey: "ceil-mark-1" },
+    );
+
+    assert.equal(markerSearch.details.limitExceeded, true);
+    assert.equal(markerSearch.details.limitReason, "head_markers");
+    assert.equal(markerSearch.details.indexingInProgress, undefined);
+    assert.equal(markerSearch.details.nextBeforeEntryId, undefined);
+    assert.equal(markerSearch.details.hits.length, 0);
+    assert.ok(!markerSearch.text.includes("MARKERS_BODY_MUST_NOT_LEAK"));
+
+    const markerRead = await app.transcriptRecall.read(
+        markersSession,
+        { entryId: markerTargetId, before: 0, after: 0 },
+        { turnKey: "ceil-mark-1" },
+    );
+
+    assert.equal(markerRead.details.limitExceeded, true);
+    assert.equal(markerRead.details.limitReason, "head_markers");
+    assert.equal(markerRead.details.incomplete, undefined);
+    assert.equal(markerRead.details.entries.length, 0);
+
+    const markerVerify = await app.transcriptRecall.verifyCompactionSources(markersSession, [
+        markerTargetId,
+    ]);
+
+    assert.equal(markerVerify.incomplete, true);
+    assert.equal(markerVerify.limitExceeded, true);
+    assert.equal(markerVerify.limitReason, "head_markers");
+    assert.equal(markerVerify.valid.size, 0);
+});

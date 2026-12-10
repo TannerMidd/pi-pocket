@@ -473,6 +473,8 @@ function projectDetails(details: unknown, full: boolean): unknown {
                 ? { snapshotEntryId: record.snapshotEntryId }
                 : {}),
             ...(record.indexingInProgress === true ? { indexingInProgress: true } : {}),
+            ...(record.limitExceeded === true ? { limitExceeded: true } : {}),
+            ...(typeof record.limitReason === "string" ? { limitReason: record.limitReason } : {}),
             ...(record.providerWithheld === true ? { providerWithheld: true } : {}),
             hits: (record.hits as Record<string, unknown>[]).map((hit) => ({
                 entryId: hit.entryId,
@@ -492,6 +494,8 @@ function projectDetails(details: unknown, full: boolean): unknown {
             ...(record.hasMore === true ? { hasMore: true } : {}),
             ...(typeof record.nextOffset === "number" ? { nextOffset: record.nextOffset } : {}),
             ...(record.incomplete === true ? { incomplete: true } : {}),
+            ...(record.limitExceeded === true ? { limitExceeded: true } : {}),
+            ...(typeof record.limitReason === "string" ? { limitReason: record.limitReason } : {}),
             entries: (record.entries as Record<string, unknown>[]).map((entry) => ({
                 entryId: entry.entryId,
                 role: entry.role,

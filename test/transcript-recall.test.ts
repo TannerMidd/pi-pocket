@@ -1388,21 +1388,58 @@ test("20x 100KB inline base64 images strip cleanly and fast, human hits take pri
     assert.ok(!imgRead.text.includes("AAAAAAAAAA"));
     assert.ok(!imgSearch.text.includes("BASE64_PAYLOAD_MARKER_XYZ"));
 
-    // 10b. Human-hit priority: 15 newer toolResult hits do not bury the 2 earlier user hits.
-    const prio = await app.transcriptRecall.search(
+    // 10b. Deterministic newest-first pagination (`role: "all"`) reaches all 17 hits with zero skips,
+    // while `role: "user"` surfaces human hits directly without toolResult noise.
+    const userOnly = await app.transcriptRecall.search(
         id,
-        { query: "PRIORITY_NEEDLE", role: "all", limit: 6 },
-        { turnKey: "prio-1" },
+        { query: "PRIORITY_NEEDLE", role: "user", limit: 6 },
+        { turnKey: "prio-user" },
     );
 
-    assert.equal(prio.details.totalHits, 17);
-    assert.equal(prio.details.hits.length, 6);
-    const returnedIds = prio.details.hits.map((hit) => hit.entryId);
+    assert.equal(userOnly.details.totalHits, 2);
+    assert.deepEqual(
+        userOnly.details.hits.map((hit) => hit.entryId),
+        [...humanPriorityIds].reverse(),
+    );
+
+    const pagedAllIds: number[] = [];
+    let pagedBefore: number | undefined;
+    let pagedSnap: number | undefined;
+
+    for (let p = 0; p < 5; p++) {
+        const page = await app.transcriptRecall.search(
+            id,
+            {
+                query: "PRIORITY_NEEDLE",
+                role: "all",
+                limit: 6,
+                ...(pagedBefore === undefined ? {} : { beforeEntryId: pagedBefore }),
+                ...(pagedSnap === undefined ? {} : { snapshotEntryId: pagedSnap }),
+            },
+            { turnKey: `prio-page-${String(p)}` },
+        );
+
+        pagedSnap ??= page.details.snapshotEntryId;
+        pagedAllIds.push(...page.details.hits.map((hit) => hit.entryId));
+
+        if (page.details.nextBeforeEntryId === undefined) {
+            break;
+        }
+
+        pagedBefore = page.details.nextBeforeEntryId;
+    }
+
+    assert.equal(pagedAllIds.length, 17);
+    assert.equal(new Set(pagedAllIds).size, 17);
+
+    for (let i = 1; i < pagedAllIds.length; i++) {
+        assert.ok(pagedAllIds[i]! < pagedAllIds[i - 1]!);
+    }
 
     for (const userHitId of humanPriorityIds) {
         assert.ok(
-            returnedIds.includes(userHitId),
-            `expected human hit e#${String(userHitId)} in ${JSON.stringify(returnedIds)}`,
+            pagedAllIds.includes(userHitId),
+            `expected human hit e#${String(userHitId)} in ${JSON.stringify(pagedAllIds)}`,
         );
     }
 

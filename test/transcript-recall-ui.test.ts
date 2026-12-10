@@ -22,7 +22,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep, Message } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { type ConversationId, LiveDoc } from "@earendil-works/pi-durable";
+import { type ConversationId, type EntryId, LiveDoc } from "@earendil-works/pi-durable";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
@@ -1173,5 +1173,240 @@ test(
             demoServer.close();
             await demoApp.close();
         }
+    },
+);
+
+test(
+    "Deep archived-window jump to a toolResult from an assistant with >24 tool calls retains that result and opens its step with output",
+    real,
+    async () => {
+        const wideSession = await newSession(app, work);
+        const now = Date.now();
+        const TOTAL_CALLS = 30;
+
+        let wideAssistantId = 0;
+        let result27Id = 0;
+        let result30Id = 0;
+        let lastFillerId = 0;
+
+        await app.harness.commit(async (tx) => {
+            await tx.appendEntry(wideSession, {
+                kind: "pi.user",
+                model: [{ role: "user", content: "Run 30 diagnostic checks", timestamp: now }],
+            });
+
+            const assistantEntry = await tx.appendEntry(wideSession, {
+                kind: "pi.assistant",
+                model: [
+                    {
+                        role: "assistant",
+                        content: Array.from({ length: TOTAL_CALLS }, (_, i) => ({
+                            type: "toolCall" as const,
+                            id: `wide-call-${String(i + 1)}`,
+                            name: "bash",
+                            arguments: { command: `echo wide-check-${String(i + 1)}` },
+                        })),
+                        api: "faux",
+                        provider: "faux",
+                        model: "faux-1",
+                        usage: {
+                            input: 10,
+                            output: 10,
+                            cacheRead: 0,
+                            cacheWrite: 0,
+                            totalTokens: 20,
+                            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+                        },
+                        stopReason: "toolUse",
+                        timestamp: now + 10,
+                    },
+                ],
+            });
+
+            wideAssistantId = Number(assistantEntry.id);
+
+            for (let i = 1; i <= TOTAL_CALLS; i++) {
+                const res = await tx.appendEntry(wideSession, {
+                    kind: "pi.tool-result",
+                    model: [
+                        {
+                            role: "toolResult",
+                            toolCallId: `wide-call-${String(i)}`,
+                            toolName: "bash",
+                            content: [
+                                {
+                                    type: "text",
+                                    text: `WIDE_TOOL_OUTPUT_${String(i)}_VERIFIED_LINE`,
+                                },
+                            ],
+                            isError: false,
+                            timestamp: now + 100 + i,
+                        },
+                    ],
+                });
+
+                if (i === 27) {
+                    result27Id = Number(res.id);
+                } else if (i === 30) {
+                    result30Id = Number(res.id);
+                }
+            }
+
+            // Push past the 2 contiguous 400-entry history pages so deep historyAround runs.
+            for (let i = 1; i <= 1_000; i++) {
+                const filler = await tx.appendEntry(wideSession, {
+                    kind: i % 2 === 1 ? "pi.user" : "pi.assistant",
+                    model:
+                        i % 2 === 1
+                            ? [
+                                  {
+                                      role: "user",
+                                      content: `wide-filler-${String(i)}`,
+                                      timestamp: now + 10_000 + i,
+                                  },
+                              ]
+                            : [
+                                  {
+                                      role: "assistant",
+                                      content: [{ type: "text", text: `wide-reply-${String(i)}` }],
+                                      api: "faux",
+                                      provider: "faux",
+                                      model: "faux-1",
+                                      usage: {
+                                          input: 4,
+                                          output: 4,
+                                          cacheRead: 0,
+                                          cacheWrite: 0,
+                                          totalTokens: 8,
+                                          cost: {
+                                              input: 0,
+                                              output: 0,
+                                              cacheRead: 0,
+                                              cacheWrite: 0,
+                                              total: 0,
+                                          },
+                                      },
+                                      stopReason: "stop",
+                                      timestamp: now + 10_000 + i,
+                                  },
+                              ],
+                });
+
+                lastFillerId = Number(filler.id);
+            }
+
+            await tx.appendEntry(wideSession, {
+                kind: "pi.compaction",
+                head: lastFillerId as unknown as EntryId,
+                model: [
+                    {
+                        role: "user",
+                        content: [
+                            "## Goal",
+                            `- Check #27 output retained [src: e#${String(result27Id)}]`,
+                            `- Check #30 output retained [src: e#${String(result30Id)}]`,
+                        ].join("\n"),
+                        timestamp: now + 90_000,
+                    },
+                ],
+            });
+            await tx.appendEntry(wideSession, {
+                kind: "pi.user",
+                model: [
+                    {
+                        role: "user",
+                        content: "Current turn after compaction",
+                        timestamp: now + 91_000,
+                    },
+                ],
+            });
+        }, context);
+
+        assert.ok(wideAssistantId > 0 && result27Id > 0 && result30Id > 0);
+
+        await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
+        await page.setViewport(MOBILE_VIEWPORT);
+        await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+        await until(
+            async () =>
+                (await inPage<boolean>(`
+                    return JSON.stringify(document.querySelector(".composer, .session-list, .rail") !== null);
+                `)) === true,
+            "owner re-sign-in for wide tool-call test",
+            15_000,
+        );
+        page.clearLogs();
+        await page.navigate(`${base}/s/${String(wideSession)}`);
+        await until(
+            async () =>
+                (await inPage<boolean>(`
+                    const button = [...document.querySelectorAll(".divider button.link")]
+                        .find((el) => /Context compacted/.test(el.textContent ?? ""));
+
+                    return JSON.stringify(Boolean(button));
+                `)) === true,
+            "wide tool-call compaction divider",
+            20_000,
+        );
+
+        await expandCompactionDivider();
+
+        // 1. Click citation for the 30th toolResult (historyAround must fetch older page for owner + retain result30).
+        await clickCompactionChip(result30Id);
+        await waitForOpenToolStepInView(
+            "wide-call-30",
+            `deep jump to 30th toolResult e#${String(result30Id)}`,
+        );
+
+        const step30Text = await inPage<string>(`
+            const step = [...document.querySelectorAll(".step.open[data-call-id]")]
+                .find((el) => el.dataset.callId === "wide-call-30");
+
+            return JSON.stringify(step?.textContent ?? "");
+        `);
+
+        assert.ok(
+            step30Text.includes("WIDE_TOOL_OUTPUT_30_VERIFIED_LINE"),
+            `expected 30th tool result output in open step, got: ${step30Text}`,
+        );
+
+        // Clear archived window via "Back to current context".
+        await page.evaluate(`
+            const backBtn = [...document.querySelectorAll(".history-gap button")]
+                .find((el) => /Back to current context/i.test(el.textContent ?? ""));
+
+            backBtn?.click();
+        `);
+        await until(
+            async () =>
+                (await inPage<boolean>(`
+                    return JSON.stringify(document.querySelector(".history-gap") === null);
+                `)) === true,
+            "wide archived window cleared",
+            10_000,
+        );
+
+        // 2. Click citation for the 27th toolResult (owner is already inside historyAround's 30-entry before window,
+        //    but >24 entries before result27).
+        await clickCompactionChip(result27Id);
+        await waitForOpenToolStepInView(
+            "wide-call-27",
+            `deep jump to 27th toolResult e#${String(result27Id)}`,
+        );
+
+        const step27Text = await inPage<string>(`
+            const step = [...document.querySelectorAll(".step.open[data-call-id]")]
+                .find((el) => el.dataset.callId === "wide-call-27");
+
+            return JSON.stringify(step?.textContent ?? "");
+        `);
+
+        assert.ok(
+            step27Text.includes("WIDE_TOOL_OUTPUT_27_VERIFIED_LINE"),
+            `expected 27th tool result output in open step, got: ${step27Text}`,
+        );
+
+        await assertNoHorizontalOverflow("Mobile 390x844 wide >24 tool-call deep jump");
+        assertNoPageErrors("Mobile 390x844 wide >24 tool-call deep jump");
     },
 );

@@ -507,11 +507,27 @@ export async function jumpToHistoricalEntry(entryId) {
 
                 if (target.found) {
                     const targetIndex = windowEntries.findIndex((each) => each.id === target.rowId);
+                    const citedIndex =
+                        entryId === target.rowId
+                            ? targetIndex
+                            : windowEntries.findIndex((each) => each.id === entryId);
                     const boundedWindow =
                         targetIndex !== -1
                             ? windowEntries.slice(
-                                  Math.max(0, targetIndex - 15),
-                                  Math.min(windowEntries.length, targetIndex + 25),
+                                  Math.max(
+                                      0,
+                                      Math.min(
+                                          targetIndex,
+                                          citedIndex !== -1 ? citedIndex : targetIndex,
+                                      ) - 15,
+                                  ),
+                                  Math.min(
+                                      windowEntries.length,
+                                      Math.max(
+                                          targetIndex + 25,
+                                          citedIndex !== -1 ? citedIndex + 16 : targetIndex + 25,
+                                      ),
+                                  ),
                               )
                             : windowEntries;
                     const firstActiveId = store.state.view.order[0];
