@@ -58,6 +58,7 @@ const ORDER = [
     "guard.ts",
     "codemode.ts",
     "memory.ts",
+    "transcript-recall.ts",
     "pip.ts",
     "triggers.ts",
     "pocket-relay.ts",
@@ -98,6 +99,7 @@ const OFF_BY_DEFAULT = new Set([
     "hush.ts",
     "pippen-voice.ts",
     "antigravity.ts",
+    "transcript-recall.ts",
 ]);
 const TITLES: Record<string, string> = {
     "prompt.ts": "System prompt",
@@ -115,6 +117,7 @@ const TITLES: Record<string, string> = {
     "guard.ts": "Lancet Guard",
     "codemode.ts": "Codemode",
     "memory.ts": "Memory",
+    "transcript-recall.ts": "Transcript recall",
     "pip.ts": "PiP",
     "triggers.ts": "Triggers",
     "pocket-relay.ts": "Relay",
@@ -160,6 +163,8 @@ export const BUILT_IN_TOOLS: ReadonlySet<string> = new Set([
     "codemode",
     "tool_search",
     "memory",
+    "transcript_search",
+    "transcript_read",
     "sessions",
     "session_read",
     "session_start",

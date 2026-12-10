@@ -137,6 +137,7 @@ export function createPocketHost(
         watches: app.watches,
         repoWatches: app.repoWatches,
         memory: app.memory,
+        transcriptRecall: app.transcriptRecall,
         surfaces: Object.freeze({
             prepare: (id: ConversationId, surface: string, where: SurfaceWhere) =>
                 prepareRelay(app, id, surface, where),

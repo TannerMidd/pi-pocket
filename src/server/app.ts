@@ -185,6 +185,7 @@ import { Shell } from "./shell.ts";
 import type { ProjectTrust, TrustChoice } from "./skills.ts";
 import { Spend } from "./spend.ts";
 import { Transcripts } from "./transcripts.ts";
+import { TranscriptRecall } from "./transcript-recall.ts";
 import { Watches } from "./watches.ts";
 import { Workspace } from "./workspace.ts";
 import {
@@ -531,6 +532,8 @@ export class PocketApp {
     readonly workspace = new Workspace(this);
     /** The conversation's stored history, as people read it. */
     readonly transcripts = new Transcripts(this);
+    /** Authorized current-session pre-compaction recall and compaction source verification (`transcript-recall.ts`). */
+    readonly transcriptRecall = new TranscriptRecall(this);
     /** Pi's sessions from the terminal, which the owner can continue here. */
     readonly piSessions = new PiSessions(this);
     /** PiP, the owner's assistant: its conversation, what its tools do, and the follows that report to it. */

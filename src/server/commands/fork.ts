@@ -19,6 +19,7 @@ import type { User } from "../config.ts";
 import {
     AuthorsDoc,
     ChatDoc,
+    CompactionAnchorsDoc,
     DeletedDoc,
     IssuedUploadsDoc,
     NotesDoc,
@@ -536,6 +537,34 @@ export class Forks {
                     delete authors.entries[entryId];
                 }
             }
+
+            // Compaction provenance anchors past the fork point belong only to the parent's later history.
+            const compactionAnchors = await tx.doc(CompactionAnchorsDoc, forked);
+
+            compactionAnchors.epochs = compactionAnchors.epochs
+                .filter((epoch) => epoch.tail <= at && epoch.firstKept <= at)
+                .map((epoch) => {
+                    const points = epoch.points
+                        .map((point) => {
+                            const sources = point.sources.filter((sourceId) => sourceId <= at);
+
+                            if (sources.length === 0) {
+                                return undefined;
+                            }
+
+                            const clipped = point.clipped?.filter((sourceId) => sourceId <= at);
+
+                            return {
+                                section: point.section,
+                                index: point.index,
+                                sources,
+                                ...(clipped !== undefined && clipped.length > 0 ? { clipped } : {}),
+                            };
+                        })
+                        .filter((point) => point !== undefined);
+
+                    return { ...epoch, points };
+                });
         };
 
         const ownership = { kind: "ownerless" } as const;

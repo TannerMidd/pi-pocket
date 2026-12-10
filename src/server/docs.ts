@@ -1221,3 +1221,35 @@ export const SurfacesDoc = defineDoc<SurfacesState>({
     fork: "initial",
     initial: () => ({ seq: 0, items: {} }),
 });
+
+export type CompactionPointAnchor = {
+    section: string;
+    index: number;
+    sources: number[];
+    clipped?: number[];
+};
+
+export type CompactionEpochAnchor = {
+    taskId: number;
+    firstKept: number;
+    tail: number;
+    spanMin?: number;
+    spanMax?: number;
+    sourceCount: number;
+    points: CompactionPointAnchor[];
+    at: number;
+};
+
+/**
+ * Per-conversation structured compaction provenance anchors (entry IDs and bounded counts only; never transcript text
+ * or secrets). Pruned on fork past the fork point and ignored past a context reset.
+ */
+export const CompactionAnchorsDoc = defineDoc<{ epochs: CompactionEpochAnchor[] }>({
+    kind: "pocket.compaction-anchors",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "current",
+    initial: () => ({ epochs: [] }),
+});

@@ -91,6 +91,8 @@ const AgentTeams = defineExtension({ name: "pocket-agent-teams" });
 const Ask = defineExtension({ name: "pocket-ask" });
 // Nor does it show a card (`surfaces.ts`): nobody reads its chat to tap one.
 const Surfaces = defineExtension({ name: "pocket-surfaces" });
+// Nor does a subagent reopen its own or parent's transcript (`transcript-recall.ts`).
+const TranscriptRecallExt = defineExtension({ name: "pocket-transcript-recall" });
 
 /** Longest subagent answer placed directly into the parent transcript before head+tail clipping. */
 const MAX_SUBAGENT_REPORT = 6_000;
@@ -2226,7 +2228,7 @@ export default function createSubagents(host: PocketHost, web?: ExtensionWeb) {
                           ).values(),
                       ]
                     : [];
-            const removed = [SubagentTools, AgentTeams, Ask, Surfaces];
+            const removed = [SubagentTools, AgentTeams, Ask, Surfaces, TranscriptRecallExt];
             // Marked tools this session enables, of the extensions a subagent keeps: a tool it disabled stays out.
             const kept = new Set(
                 parent.extensions
