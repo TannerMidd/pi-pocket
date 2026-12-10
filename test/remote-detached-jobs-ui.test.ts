@@ -18,14 +18,21 @@ import { userInfo } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import htm from "htm";
-import { h, type VNode } from "preact";
+import type { VNode } from "preact";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
 import { type SshdFixture, sshdSkipReason, startSshdOrSkip } from "./ssh-fixture.ts";
+import {
+    assertInertTree as assertInert,
+    findAll,
+    findButton as btn,
+    findByTestId as byTid,
+    mountView as mountPreactView,
+    treeText as textOf,
+} from "./ui-preact-harness.ts";
 
 delete process.env.SSH_AUTH_SOCK;
 
@@ -33,11 +40,6 @@ const MOBILE = { width: 390, height: 844, scale: 1, mobile: true };
 const DESKTOP = VIEWPORTS.desktop;
 const XSS =
     '<script>window.__jobXss=1;</script><a href="https://evil.example">x</a><iframe src="https://evil.example"></iframe>';
-const html = (
-    htm as unknown as {
-        bind: (fn: typeof h) => (s: TemplateStringsArray, ...v: unknown[]) => VNode | VNode[];
-    }
-).bind(h);
 const viewModuleUrl = new URL(
     "../src/server/extensions/remote-machines/detached-jobs-view.js",
     import.meta.url,
@@ -50,213 +52,9 @@ interface ViewMod {
     readonly formatDetachedJobCount: (j: unknown) => string;
     readonly DetachedJobsView: (props: Record<string, unknown>) => VNode;
 }
-interface TreeNode {
-    readonly type: string;
-    readonly props: Record<string, unknown>;
-    readonly children: (TreeNode | string)[];
-}
 
-function norm(node: unknown): (TreeNode | string)[] {
-    if (node === null || node === undefined || typeof node === "boolean") {
-        return [];
-    }
-
-    if (Array.isArray(node)) {
-        return node.flatMap((c) => norm(c));
-    }
-
-    if (typeof node === "string" || typeof node === "number") {
-        return [String(node)];
-    }
-
-    const v = node as { type?: unknown; props?: Record<string, unknown> };
-
-    if (typeof v.type !== "string") {
-        return [];
-    }
-
-    const props = { ...(v.props ?? {}) };
-    const kids = props.children;
-
-    delete props.children;
-
-    return [{ type: v.type, props, children: norm(kids) }];
-}
-
-const textOf = (nodes: readonly (TreeNode | string)[]): string =>
-    nodes.map((n) => (typeof n === "string" ? n : textOf(n.children))).join("");
-
-function findAll(
-    nodes: readonly (TreeNode | string)[],
-    pred: (n: TreeNode) => boolean,
-): TreeNode[] {
-    const out: TreeNode[] = [];
-
-    for (const n of nodes) {
-        if (typeof n !== "string") {
-            if (pred(n)) {
-                out.push(n);
-            }
-
-            out.push(...findAll(n.children, pred));
-        }
-    }
-
-    return out;
-}
-
-function btn(nodes: readonly (TreeNode | string)[], label: string): TreeNode {
-    const m = findAll(nodes, (n) => n.type === "button" && textOf(n.children).trim() === label)[0];
-
-    assert.ok(m !== undefined, `missing button "${label}"`);
-
-    return m;
-}
-
-function byTid(nodes: readonly (TreeNode | string)[], id: string): TreeNode {
-    const m = findAll(nodes, (n) => n.props["data-testid"] === id)[0];
-
-    assert.ok(m !== undefined, `missing [data-testid="${id}"]`);
-
-    return m;
-}
-
-function assertInert(nodes: readonly (TreeNode | string)[], ctx: string): void {
-    assert.equal(
-        findAll(nodes, (n) => n.type === "a" || n.type === "iframe" || n.type === "script").length,
-        0,
-        `${ctx}: tag`,
-    );
-    assert.equal(
-        findAll(nodes, (n) => "href" in n.props || "dangerouslySetInnerHTML" in n.props).length,
-        0,
-        `${ctx}: prop`,
-    );
-}
-
-function mountView(Component: ViewMod["DetachedJobsView"], initProps: Record<string, unknown>) {
-    const states: unknown[] = [];
-    const refs: { current: unknown }[] = [];
-    const slots: { deps?: unknown[]; cleanup?: () => void }[][] = [[], []];
-    let mounted = true;
-    let busy = false;
-    let dirty = false;
-    let props = { ...initProps };
-    let tree: (TreeNode | string)[] = [];
-    let si = 0;
-    let ri = 0;
-    let ei = [0, 0];
-    let queued: { idx: number; fn: () => void | (() => void); deps?: unknown[] }[][] = [[], []];
-
-    const pocket = {
-        html,
-        user: { id: "owner-1", role: "owner" },
-        formatAgo: () => "just now",
-        useState(init: unknown) {
-            const idx = si++;
-
-            if (idx >= states.length) {
-                states.push(typeof init === "function" ? (init as () => unknown)() : init);
-            }
-
-            const set = (next: unknown) => {
-                if (!mounted) {
-                    return;
-                }
-
-                const val =
-                    typeof next === "function"
-                        ? (next as (v: unknown) => unknown)(states[idx])
-                        : next;
-
-                if (Object.is(states[idx], val)) {
-                    return;
-                }
-
-                states[idx] = val;
-
-                if (busy) {
-                    dirty = true;
-                } else {
-                    render();
-                }
-            };
-
-            return [states[idx], set];
-        },
-        useRef(init: unknown) {
-            const idx = ri++;
-
-            if (idx >= refs.length) {
-                refs.push({ current: init });
-            }
-
-            return refs[idx];
-        },
-        useLayoutEffect: (fn: () => void | (() => void), deps?: unknown[]) =>
-            queued[0]!.push({ idx: ei[0]!++, fn, deps }),
-        useEffect: (fn: () => void | (() => void), deps?: unknown[]) =>
-            queued[1]!.push({ idx: ei[1]!++, fn, deps }),
-    };
-
-    function render(): void {
-        for (let pass = 0; mounted && pass < 12; pass += 1) {
-            dirty = false;
-            busy = true;
-            si = ri = 0;
-            ei = [0, 0];
-            queued = [[], []];
-            tree = norm(Component({ pocket, ...props }));
-
-            for (const kind of [0, 1] as const) {
-                for (const item of queued[kind]!) {
-                    const prev = slots[kind]![item.idx];
-                    const changed =
-                        !prev ||
-                        !prev.deps ||
-                        !item.deps ||
-                        prev.deps.length !== item.deps.length ||
-                        prev.deps.some((v, i) => !Object.is(v, item.deps![i]));
-
-                    if (changed) {
-                        prev?.cleanup?.();
-                        slots[kind]![item.idx] = { deps: item.deps };
-                        const clean = item.fn();
-
-                        slots[kind]![item.idx] = {
-                            deps: item.deps,
-                            cleanup: typeof clean === "function" ? clean : undefined,
-                        };
-                    }
-                }
-            }
-
-            busy = false;
-
-            if (!dirty) {
-                break;
-            }
-        }
-    }
-
-    render();
-
-    return {
-        tree: () => tree,
-        text: () => textOf(tree),
-        rerender(next: Record<string, unknown>) {
-            props = { ...props, ...next };
-            render();
-        },
-        unmount() {
-            mounted = false;
-
-            for (const s of [...slots[0]!, ...slots[1]!]) {
-                s?.cleanup?.();
-            }
-        },
-    };
-}
+const mountView = (Component: ViewMod["DetachedJobsView"], initProps: Record<string, unknown>) =>
+    mountPreactView(Component, initProps, { pocketExtras: { formatAgo: () => "just now" } });
 
 const flush = async () => {
     for (let i = 0; i < 8; i += 1) {

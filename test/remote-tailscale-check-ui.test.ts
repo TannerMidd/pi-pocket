@@ -22,8 +22,7 @@ import {
 import { createServer, type Server } from "node:http";
 import { delimiter, join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import htm from "htm";
-import { h, type VNode } from "preact";
+import type { VNode } from "preact";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
@@ -31,6 +30,12 @@ import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { hostKeyAlias } from "../src/server/extensions/remote-machines/connections.ts";
 import { createHandler } from "../src/server/http.ts";
 import { posixShellSkipReason } from "./ssh-fixture.ts";
+import {
+    renderOnce as renderCardOnce,
+    type TreeNode,
+    treeText,
+    walkTree,
+} from "./ui-preact-harness.ts";
 
 delete process.env.SSH_AUTH_SOCK;
 
@@ -40,14 +45,6 @@ const DUMMY_ED25519_KEY = "AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C
 const MOBILE = { width: 390, height: 844, scale: 1, mobile: true };
 const DESKTOP = VIEWPORTS.desktop;
 
-const html = (
-    htm as unknown as {
-        bind: (
-            fn: typeof h,
-        ) => (strings: TemplateStringsArray, ...values: unknown[]) => VNode | VNode[];
-    }
-).bind(h);
-
 const tailscaleCardModuleUrl = new URL(
     "../src/server/extensions/remote-machines/tailscale-card.js",
     import.meta.url,
@@ -56,99 +53,6 @@ const tailscaleCardModuleUrl = new URL(
 interface TailscaleCardModule {
     readonly isSafeTailscaleCheckUrl: (raw: unknown) => boolean;
     readonly TailscaleCheckCard: (props: Record<string, unknown>) => VNode;
-}
-
-interface TreeNode {
-    readonly type: string;
-    readonly props: Record<string, unknown>;
-    readonly children: (TreeNode | string)[];
-}
-
-function normalizeNode(node: unknown): (TreeNode | string)[] {
-    if (node === null || node === undefined || typeof node === "boolean") {
-        return [];
-    }
-
-    if (Array.isArray(node)) {
-        return node.flatMap((child) => normalizeNode(child));
-    }
-
-    if (typeof node === "string" || typeof node === "number") {
-        return [String(node)];
-    }
-
-    const vnode = node as { type?: unknown; props?: Record<string, unknown> };
-
-    if (typeof vnode.type !== "string") {
-        return [];
-    }
-
-    const props = { ...(vnode.props ?? {}) };
-    const rawChildren = props.children;
-
-    delete props.children;
-
-    return [
-        {
-            type: vnode.type,
-            props,
-            children: normalizeNode(rawChildren),
-        },
-    ];
-}
-
-function walkTree(nodes: readonly (TreeNode | string)[], visitor: (node: TreeNode) => void): void {
-    for (const item of nodes) {
-        if (typeof item === "string") {
-            continue;
-        }
-
-        visitor(item);
-        walkTree(item.children, visitor);
-    }
-}
-
-function treeText(nodes: readonly (TreeNode | string)[]): string {
-    let out = "";
-
-    for (const item of nodes) {
-        if (typeof item === "string") {
-            out += item;
-        } else {
-            out += treeText(item.children);
-        }
-    }
-
-    return out;
-}
-
-function renderCardOnce(
-    TailscaleCheckCard: TailscaleCardModule["TailscaleCheckCard"],
-    props: Record<string, unknown>,
-) {
-    const cleanups: (() => void)[] = [];
-    const pocket = {
-        html,
-        useState: (initial: unknown) => [initial, () => {}],
-        useRef: (initial: unknown) => ({ current: initial }),
-        useEffect: (fn: () => void | (() => void)) => {
-            const cleanup = fn();
-
-            if (typeof cleanup === "function") {
-                cleanups.push(cleanup);
-            }
-        },
-    };
-    const tree = normalizeNode(TailscaleCheckCard({ ...props, pocket }));
-
-    return {
-        tree,
-        dispose: () => {
-            for (const cleanup of cleanups) {
-                cleanup();
-            }
-        },
-    };
 }
 
 test(

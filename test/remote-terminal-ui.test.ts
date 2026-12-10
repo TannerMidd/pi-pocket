@@ -16,14 +16,23 @@ import { createServer, type Server } from "node:http";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
-import htm from "htm";
-import { h, type VNode } from "preact";
+import type { VNode } from "preact";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
 import { type SshdFixture, sshdSkipReason, startSshdOrSkip } from "./ssh-fixture.ts";
+import {
+    assertInertTree,
+    assertNoCapabilityLeaked,
+    findAll as findNodes,
+    findButton,
+    findById,
+    findByTestId,
+    mountView,
+    treeText,
+} from "./ui-preact-harness.ts";
 
 delete process.env.SSH_AUTH_SOCK;
 
@@ -31,14 +40,6 @@ const MOBILE = { width: 390, height: 844, scale: 1, mobile: true };
 const DESKTOP = VIEWPORTS.desktop;
 const XSS_PAYLOAD = '<script>window.__termXss = true;</script><a href="https://evil.example">x</a>';
 const E2E_XSS_PAYLOAD = '<script>window.__termXss=1</script><a href="https://e.test">x</a>';
-
-const html = (
-    htm as unknown as {
-        bind: (
-            fn: typeof h,
-        ) => (strings: TemplateStringsArray, ...values: unknown[]) => VNode | VNode[];
-    }
-).bind(h);
 
 const terminalViewModuleUrl = new URL(
     "../src/server/extensions/remote-machines/terminal-view.js",
@@ -52,328 +53,6 @@ interface TerminalViewModule {
         rowsRaw: unknown,
     ) => { ok: true; cols: number; rows: number } | { ok: false; error: string };
     readonly TerminalView: (props: Record<string, unknown>) => VNode;
-}
-
-interface TreeNode {
-    readonly type: string;
-    readonly props: Record<string, unknown>;
-    readonly children: (TreeNode | string)[];
-}
-
-function normalizeNode(node: unknown): (TreeNode | string)[] {
-    if (node === null || node === undefined || typeof node === "boolean") {
-        return [];
-    }
-
-    if (Array.isArray(node)) {
-        return node.flatMap((child) => normalizeNode(child));
-    }
-
-    if (typeof node === "string" || typeof node === "number") {
-        return [String(node)];
-    }
-
-    const vnode = node as { type?: unknown; props?: Record<string, unknown> };
-
-    if (typeof vnode.type !== "string") {
-        return [];
-    }
-
-    const props = { ...(vnode.props ?? {}) };
-    const rawChildren = props.children;
-
-    delete props.children;
-
-    return [{ type: vnode.type, props, children: normalizeNode(rawChildren) }];
-}
-
-function treeText(nodes: readonly (TreeNode | string)[]): string {
-    return nodes
-        .map((item) => (typeof item === "string" ? item : treeText(item.children)))
-        .join("");
-}
-
-function findNodes(
-    nodes: readonly (TreeNode | string)[],
-    predicate: (node: TreeNode) => boolean,
-): TreeNode[] {
-    const matches: TreeNode[] = [];
-
-    for (const item of nodes) {
-        if (typeof item === "string") {
-            continue;
-        }
-
-        if (predicate(item)) {
-            matches.push(item);
-        }
-
-        matches.push(...findNodes(item.children, predicate));
-    }
-
-    return matches;
-}
-
-function assertInertTree(nodes: readonly (TreeNode | string)[], context: string): void {
-    const forbiddenTags = findNodes(
-        nodes,
-        (node) => node.type === "a" || node.type === "iframe" || node.type === "script",
-    );
-    const forbiddenProps = findNodes(
-        nodes,
-        (node) => "href" in node.props || "dangerouslySetInnerHTML" in node.props,
-    );
-
-    assert.equal(forbiddenTags.length, 0, `${context}: unexpected <a>/<iframe>/<script>`);
-    assert.equal(forbiddenProps.length, 0, `${context}: unexpected href/dangerouslySetInnerHTML`);
-}
-
-function assertNoCapabilityLeaked(
-    nodes: readonly (TreeNode | string)[],
-    capability: string,
-    context: string,
-): void {
-    const text = treeText(nodes);
-
-    assert.equal(
-        text.includes(capability),
-        false,
-        `${context}: capability leaked in rendered text`,
-    );
-
-    for (const node of findNodes(nodes, () => true)) {
-        for (const [key, value] of Object.entries(node.props)) {
-            if (typeof value === "function") {
-                continue;
-            }
-
-            const serialized = typeof value === "string" ? value : JSON.stringify(value ?? "");
-
-            assert.equal(
-                key.includes(capability) || serialized.includes(capability),
-                false,
-                `${context}: capability leaked in prop "${key}" of <${node.type}>`,
-            );
-        }
-    }
-}
-
-function findButton(nodes: readonly (TreeNode | string)[], label: string): TreeNode {
-    const match = findNodes(
-        nodes,
-        (n) => n.type === "button" && treeText(n.children).trim() === label,
-    )[0];
-
-    assert.ok(match !== undefined, `expected button "${label}"`);
-
-    return match;
-}
-
-function findById(nodes: readonly (TreeNode | string)[], id: string): TreeNode {
-    const match = findNodes(nodes, (n) => n.props.id === id)[0];
-
-    assert.ok(match !== undefined, `expected element #${id}`);
-
-    return match;
-}
-
-function findByTestId(nodes: readonly (TreeNode | string)[], testId: string): TreeNode {
-    const match = findNodes(nodes, (n) => n.props["data-testid"] === testId)[0];
-
-    assert.ok(match !== undefined, `expected element [data-testid="${testId}"]`);
-
-    return match;
-}
-
-function depsChanged(prev: unknown[] | undefined, next: unknown[] | undefined): boolean {
-    if (prev === undefined || next === undefined || prev.length !== next.length) {
-        return true;
-    }
-
-    for (let i = 0; i < prev.length; i += 1) {
-        if (!Object.is(prev[i], next[i])) {
-            return true;
-        }
-    }
-
-    return false;
-}
-
-function mountView(
-    Component: TerminalViewModule["TerminalView"],
-    initialProps: Record<string, unknown>,
-) {
-    const states: unknown[] = [];
-    const refs: { current: unknown }[] = [];
-    const layoutEffects: { deps: unknown[] | undefined; cleanup?: () => void }[] = [];
-    const effects: { deps: unknown[] | undefined; cleanup?: () => void }[] = [];
-
-    let mounted = true;
-    let rendering = false;
-    let dirty = false;
-    let updatesAfterUnmount = 0;
-    let currentProps = { ...initialProps };
-    let currentTree: (TreeNode | string)[] = [];
-
-    let stateIdx = 0;
-    let refIdx = 0;
-    let layoutIdx = 0;
-    let effectIdx = 0;
-    let pendingLayout: {
-        idx: number;
-        fn: () => void | (() => void);
-        deps: unknown[] | undefined;
-    }[] = [];
-    let pendingEffects: {
-        idx: number;
-        fn: () => void | (() => void);
-        deps: unknown[] | undefined;
-    }[] = [];
-
-    const pocket = {
-        html,
-        user: { id: "owner-1", role: "owner" },
-        useState(initial: unknown) {
-            const idx = stateIdx;
-
-            stateIdx += 1;
-
-            if (idx >= states.length) {
-                states.push(typeof initial === "function" ? (initial as () => unknown)() : initial);
-            }
-
-            const setState = (next: unknown) => {
-                if (!mounted) {
-                    updatesAfterUnmount += 1;
-
-                    return;
-                }
-
-                const prev = states[idx];
-                const resolved =
-                    typeof next === "function" ? (next as (value: unknown) => unknown)(prev) : next;
-
-                if (Object.is(prev, resolved)) {
-                    return;
-                }
-
-                states[idx] = resolved;
-
-                if (rendering) {
-                    dirty = true;
-                } else {
-                    renderNow();
-                }
-            };
-
-            return [states[idx], setState];
-        },
-        useRef(initial: unknown) {
-            const idx = refIdx;
-
-            refIdx += 1;
-
-            if (idx >= refs.length) {
-                refs.push({ current: initial });
-            }
-
-            return refs[idx];
-        },
-        useLayoutEffect(fn: () => void | (() => void), deps?: unknown[]) {
-            const idx = layoutIdx;
-
-            layoutIdx += 1;
-
-            if (idx >= layoutEffects.length || depsChanged(layoutEffects[idx]?.deps, deps)) {
-                pendingLayout.push({ idx, fn, deps });
-            }
-        },
-        useEffect(fn: () => void | (() => void), deps?: unknown[]) {
-            const idx = effectIdx;
-
-            effectIdx += 1;
-
-            if (idx >= effects.length || depsChanged(effects[idx]?.deps, deps)) {
-                pendingEffects.push({ idx, fn, deps });
-            }
-        },
-    };
-
-    function flush(
-        slots: { deps: unknown[] | undefined; cleanup?: () => void }[],
-        pending: { idx: number; fn: () => void | (() => void); deps: unknown[] | undefined }[],
-    ) {
-        for (const item of pending) {
-            slots[item.idx]?.cleanup?.();
-            const cleanup = item.fn();
-
-            slots[item.idx] = {
-                deps: item.deps,
-                cleanup: typeof cleanup === "function" ? cleanup : undefined,
-            };
-        }
-    }
-
-    function renderNow() {
-        if (!mounted) {
-            return;
-        }
-
-        let passes = 0;
-
-        do {
-            passes += 1;
-
-            if (passes > 15) {
-                throw new Error("Exceeded maximum synchronous render passes");
-            }
-
-            dirty = false;
-            rendering = true;
-            stateIdx = 0;
-            refIdx = 0;
-            layoutIdx = 0;
-            effectIdx = 0;
-            pendingLayout = [];
-            pendingEffects = [];
-
-            currentTree = normalizeNode(Component({ ...currentProps, pocket }));
-            flush(layoutEffects, pendingLayout);
-            flush(effects, pendingEffects);
-            rendering = false;
-        } while (dirty && mounted);
-    }
-
-    renderNow();
-
-    return {
-        tree: () => currentTree,
-        text: () => treeText(currentTree),
-        rerender(nextProps: Record<string, unknown>) {
-            currentProps = { ...currentProps, ...nextProps };
-            renderNow();
-        },
-        setUser(nextUser: { id: string; role: string }) {
-            pocket.user = nextUser;
-            renderNow();
-        },
-        unmount() {
-            if (!mounted) {
-                return;
-            }
-
-            mounted = false;
-
-            for (const slot of layoutEffects) {
-                slot.cleanup?.();
-            }
-
-            for (const slot of effects) {
-                slot.cleanup?.();
-            }
-        },
-        updatesAfterUnmount: () => updatesAfterUnmount,
-    };
 }
 
 interface Deferred<T> {
