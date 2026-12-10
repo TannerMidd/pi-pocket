@@ -442,7 +442,7 @@ export function formatPeerAgentMessage(
     return `[from: ${displayName}] ${preface}\n<peer-agent-message from="${safeMachine}">\n${safeText}\n</peer-agent-message>`;
 }
 
-function resolveAvailablePeerModel(app: PocketApp, modelSpec: string): Model<Api> {
+export function resolveAvailablePeerModel(app: PocketApp, modelSpec: string): Model<Api> {
     const slash = modelSpec.indexOf("/");
 
     if (slash <= 0 || slash === modelSpec.length - 1) {
@@ -462,6 +462,106 @@ function resolveAvailablePeerModel(app: PocketApp, modelSpec: string): Model<Api
     }
 
     return model;
+}
+
+export async function discardUnattachedPeerWorktree(
+    app: PocketApp,
+    admission: Pick<PeerMutationAdmission, "clearStagedWorktree">,
+    worktree: Worktree,
+    stagedName: string,
+): Promise<boolean> {
+    try {
+        const [sessionsSnap, deletedSnap] = await Promise.all([
+            app.harness.snapshot(SessionsDoc, context),
+            app.harness.snapshot(DeletedDoc, context),
+        ]);
+        const ownedBySession = Object.values(sessionsSnap?.items ?? {}).some(
+            (meta) =>
+                meta.worktree?.path === worktree.path ||
+                meta.worktree?.branch === worktree.branch ||
+                meta.cwd === worktree.path ||
+                inWorktree(worktree, meta.cwd),
+        );
+        const ownedByDeleted = Object.values(deletedSnap?.items ?? {}).some(
+            (meta) =>
+                meta.worktree?.path === worktree.path || meta.worktree?.branch === worktree.branch,
+        );
+        const liveBusy = app
+            .busyConversations()
+            .some((cid) => inWorktree(worktree, app.cwdOf(cid)));
+
+        if (ownedBySession || ownedByDeleted || liveBusy) {
+            await admission.clearStagedWorktree(stagedName).catch(() => undefined);
+
+            return false;
+        }
+
+        const check = () => {
+            const safety = app.peerWorktreeDestinationSafety();
+
+            if (!safety.safe) {
+                throw new PeerProtocolError(
+                    "STORAGE_DAMAGED",
+                    503,
+                    "Worktree destination safety cannot be guaranteed.",
+                );
+            }
+
+            if (
+                !isSafePeerWorktreeBranch(worktree.branch) ||
+                !stagedName.startsWith("peer-") ||
+                basename(worktree.path) !== stagedName ||
+                worktree.path !== join(safety.root, stagedName)
+            ) {
+                throw new PeerProtocolError(
+                    "FOLDER_FORBIDDEN",
+                    403,
+                    "Worktree path or branch is outside the managed peer worktree namespace.",
+                );
+            }
+
+            const existingStat = lstatSync(worktree.path, { throwIfNoEntry: false });
+
+            if (existingStat !== undefined) {
+                if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
+                    throw new PeerProtocolError(
+                        "STORAGE_DAMAGED",
+                        503,
+                        "Managed worktree destination is not a real directory.",
+                    );
+                }
+
+                const verified = app.managedStorage.folder("worktrees", stagedName);
+
+                if (verified !== worktree.path) {
+                    throw new PeerProtocolError(
+                        "STORAGE_DAMAGED",
+                        503,
+                        "Managed worktree directory could not be verified.",
+                    );
+                }
+            }
+        };
+
+        try {
+            await discardWorktree(worktree, check, { hardened: true });
+        } catch (error) {
+            const stillPresent = lstatSync(worktree.path, { throwIfNoEntry: false }) !== undefined;
+            const missingBranchOnly =
+                !stillPresent && error instanceof GitError && /not found/i.test(error.message);
+
+            if (!missingBranchOnly) {
+                throw error;
+            }
+        }
+
+        await admission.clearStagedWorktree(stagedName).catch(() => undefined);
+
+        return true;
+    } catch {
+        // Leave staged record intact and never delete unverified/foreign destinations.
+        return false;
+    }
 }
 
 function resolvePeerStartLocalDir(app: PocketApp, rawPath: string | undefined): string {
@@ -954,100 +1054,7 @@ export class PeerMutationDelivery {
     }
 
     async #discardUnattachedWorktree(worktree: Worktree, stagedName: string): Promise<boolean> {
-        try {
-            const [sessionsSnap, deletedSnap] = await Promise.all([
-                this.#app.harness.snapshot(SessionsDoc, context),
-                this.#app.harness.snapshot(DeletedDoc, context),
-            ]);
-            const ownedBySession = Object.values(sessionsSnap?.items ?? {}).some(
-                (meta) =>
-                    meta.worktree?.path === worktree.path ||
-                    meta.worktree?.branch === worktree.branch ||
-                    meta.cwd === worktree.path ||
-                    inWorktree(worktree, meta.cwd),
-            );
-            const ownedByDeleted = Object.values(deletedSnap?.items ?? {}).some(
-                (meta) =>
-                    meta.worktree?.path === worktree.path ||
-                    meta.worktree?.branch === worktree.branch,
-            );
-            const liveBusy = this.#app
-                .busyConversations()
-                .some((cid) => inWorktree(worktree, this.#app.cwdOf(cid)));
-
-            if (ownedBySession || ownedByDeleted || liveBusy) {
-                await this.#admission.clearStagedWorktree(stagedName).catch(() => undefined);
-
-                return false;
-            }
-
-            const check = () => {
-                const safety = this.#app.peerWorktreeDestinationSafety();
-
-                if (!safety.safe) {
-                    throw new PeerProtocolError(
-                        "STORAGE_DAMAGED",
-                        503,
-                        "Worktree destination safety cannot be guaranteed.",
-                    );
-                }
-
-                if (
-                    !isSafePeerWorktreeBranch(worktree.branch) ||
-                    !stagedName.startsWith("peer-") ||
-                    basename(worktree.path) !== stagedName ||
-                    worktree.path !== join(safety.root, stagedName)
-                ) {
-                    throw new PeerProtocolError(
-                        "FOLDER_FORBIDDEN",
-                        403,
-                        "Worktree path or branch is outside the managed peer worktree namespace.",
-                    );
-                }
-
-                const existingStat = lstatSync(worktree.path, { throwIfNoEntry: false });
-
-                if (existingStat !== undefined) {
-                    if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
-                        throw new PeerProtocolError(
-                            "STORAGE_DAMAGED",
-                            503,
-                            "Managed worktree destination is not a real directory.",
-                        );
-                    }
-
-                    const verified = this.#app.managedStorage.folder("worktrees", stagedName);
-
-                    if (verified !== worktree.path) {
-                        throw new PeerProtocolError(
-                            "STORAGE_DAMAGED",
-                            503,
-                            "Managed worktree directory could not be verified.",
-                        );
-                    }
-                }
-            };
-
-            try {
-                await discardWorktree(worktree, check, { hardened: true });
-            } catch (error) {
-                const stillPresent =
-                    lstatSync(worktree.path, { throwIfNoEntry: false }) !== undefined;
-                const missingBranchOnly =
-                    !stillPresent && error instanceof GitError && /not found/i.test(error.message);
-
-                if (!missingBranchOnly) {
-                    throw error;
-                }
-            }
-
-            await this.#admission.clearStagedWorktree(stagedName).catch(() => undefined);
-
-            return true;
-        } catch {
-            // Leave staged record intact and never delete unverified/foreign destinations.
-            return false;
-        }
+        return discardUnattachedPeerWorktree(this.#app, this.#admission, worktree, stagedName);
     }
 
     async #runAdmitStart(

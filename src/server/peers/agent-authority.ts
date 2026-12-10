@@ -243,7 +243,10 @@ export function inspectAncestryPeerOrigin(
     return "none";
 }
 
-function hasWorkspaceOrIsolatedCwd(app: PocketApp, cwds: readonly (string | undefined)[]): boolean {
+export function hasWorkspaceOrIsolatedCwd(
+    app: PocketApp,
+    cwds: readonly (string | undefined)[],
+): boolean {
     for (const raw of cwds) {
         const trimmed = typeof raw === "string" ? raw.trim() : "";
 

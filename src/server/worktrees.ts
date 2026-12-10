@@ -1015,8 +1015,9 @@ const MAX_DRIVER_CONFIG_KEYS = 512;
 const MAX_DRIVER_COUNT = 128;
 /** Max length of a single filter/diff driver subsection name. */
 const MAX_DRIVER_NAME_LENGTH = 256;
+
 /** Bounded timeout for inspecting effective Git driver configuration. */
-const DRIVER_CONFIG_TIMEOUT_MS = 10_000;
+export const DRIVER_CONFIG_TIMEOUT_MS = 10_000;
 /** POSIX ERE matching only effective filter and diff driver configuration key names. */
 const DRIVER_CONFIG_KEY_REGEX =
     "^(filter\\..*\\.(clean|smudge|process|required)|diff\\..*\\.(textconv|command))$";
@@ -1122,18 +1123,27 @@ export function parseDriverConfigKeys(out: string): {
     };
 }
 
+export interface ReadGitDriverDisableFlagsOptions {
+    readonly wrapGit?: <T>(promise: Promise<T>) => Promise<T>;
+    readonly onInspectError: (error: unknown) => never;
+    readonly onParseError?: (error: unknown) => never;
+}
+
 /**
  * Discover every effective `filter.<name>.*` and `diff.<name>.*` driver key name in Git config
  * (names only, NUL-delimited, never reading config values) and return `-c` overrides that
- * neutralize them so hardened worktree commands cannot invoke external drivers.
+ * neutralize them so hardened Git commands cannot invoke external drivers.
  * Distinguishes a genuine empty config (exit 1 with empty stdout and stderr) from any error,
- * warning, timeout, oversize, or unparseable result and fails closed before checkout.
+ * warning, timeout, oversize, or unparseable result and fails closed.
  */
-async function disableFilterFlags(repoPath: string): Promise<string[]> {
+export async function readGitDriverDisableFlags(
+    repoPath: string,
+    options: ReadGitDriverDisableFlagsOptions,
+): Promise<string[]> {
     let out: string;
 
     try {
-        out = await git(
+        const run = git(
             repoPath,
             [
                 "config",
@@ -1150,6 +1160,8 @@ async function disableFilterFlags(repoPath: string): Promise<string[]> {
                 rejectStderr: true,
             },
         );
+
+        out = await (options.wrapGit ? options.wrapGit(run) : run);
     } catch (error) {
         // Git exits 1 with completely empty stdout and stderr when effective config parsed
         // cleanly and matched zero driver keys. Every other failure fails closed.
@@ -1157,16 +1169,24 @@ async function disableFilterFlags(repoPath: string): Promise<string[]> {
             return [];
         }
 
-        throw new HttpError(
-            500,
-            "Worktree creation refused: effective Git driver configuration could not be verified.",
-        );
+        options.onInspectError(error);
     }
 
-    const { filters, diffs } = parseDriverConfigKeys(out);
+    let parsed: { readonly filters: readonly string[]; readonly diffs: readonly string[] };
+
+    try {
+        parsed = parseDriverConfigKeys(out);
+    } catch (error) {
+        if (options.onParseError) {
+            options.onParseError(error);
+        }
+
+        throw error;
+    }
+
     const flags: string[] = [];
 
-    for (const name of filters) {
+    for (const name of parsed.filters) {
         flags.push(
             "-c",
             `filter.${name}.clean=`,
@@ -1179,11 +1199,22 @@ async function disableFilterFlags(repoPath: string): Promise<string[]> {
         );
     }
 
-    for (const name of diffs) {
+    for (const name of parsed.diffs) {
         flags.push("-c", `diff.${name}.textconv=`, "-c", `diff.${name}.command=`);
     }
 
     return flags;
+}
+
+async function disableFilterFlags(repoPath: string): Promise<string[]> {
+    return readGitDriverDisableFlags(repoPath, {
+        onInspectError: () => {
+            throw new HttpError(
+                500,
+                "Worktree creation refused: effective Git driver configuration could not be verified.",
+            );
+        },
+    });
 }
 
 export type WorktreeDestProbe =

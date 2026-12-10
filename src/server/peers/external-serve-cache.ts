@@ -13,11 +13,11 @@ import type { DefaultPeerEndpoint } from "./pairing-defaults.ts";
 
 export const EXTERNAL_SERVE_FORCE_REFRESH_MIN_INTERVAL_MS = 2_000;
 export const EXTERNAL_SERVE_MAX_PENDING_OS_LOOKUPS = 2;
+export const EXTERNAL_SERVE_POSITIVE_CACHE_TTL_MS = 30_000;
 
-const DEFAULT_POSITIVE_CACHE_TTL_MS = 30_000;
 const DEFAULT_NEGATIVE_CACHE_TTL_MS = 10_000;
 
-function normalizeNonNegativeInt(value: number | undefined, fallback: number): number {
+export function normalizeNonNegativeInt(value: number | undefined, fallback: number = 0): number {
     if (value === undefined || !Number.isFinite(value)) {
         return fallback;
     }
@@ -140,7 +140,7 @@ export class ExternalServeDiscoveryCacheCore {
         this.#clock = options.clock ?? SYSTEM_CLOCK;
         this.#positiveCacheTtlMs = normalizeNonNegativeInt(
             options.positiveCacheTtlMs,
-            DEFAULT_POSITIVE_CACHE_TTL_MS,
+            EXTERNAL_SERVE_POSITIVE_CACHE_TTL_MS,
         );
         this.#negativeCacheTtlMs = normalizeNonNegativeInt(
             options.negativeCacheTtlMs,

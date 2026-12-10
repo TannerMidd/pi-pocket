@@ -29,7 +29,11 @@ import {
     validatePeerDelegationPayload,
 } from "./delegation-codec.ts";
 import { isSafePeerWorktreeBranch } from "./fence.ts";
-import { hashPeerStartIntent, validatePeerStartSandboxedFlag } from "./sandbox-policy.ts";
+import {
+    hashPeerStartIntent,
+    validatePeerStartSandboxedFlag,
+    validateStartTitle,
+} from "./sandbox-policy.ts";
 import {
     DOMAIN_OPERATION_INTENT,
     DOMAIN_OPERATION_KEY,
@@ -44,7 +48,6 @@ import {
     isPlainRecord,
     MAX_OPERATION_KEY_LENGTH,
     MAX_PEER_MUTATION_MESSAGE_BYTES,
-    MAX_PEER_START_TITLE_LENGTH,
     MIN_OPERATION_KEY_LENGTH,
     PeerProtocolError,
     validatePeerDisplayName,
@@ -219,33 +222,6 @@ function validateMutationMessage(value: unknown, label: string): string {
     }
 
     return value;
-}
-
-function validateStartTitle(value: unknown): string {
-    if (typeof value !== "string") {
-        throw new PeerProtocolError("INVALID_INPUT", 400, "Start title must be text.");
-    }
-
-    if (FORBIDDEN_PEER_TEXT.test(value)) {
-        throw new PeerProtocolError(
-            "INVALID_INPUT",
-            400,
-            "Start title must be on one line without control, invisible, or direction characters.",
-        );
-    }
-
-    const trimmed = value.trim();
-    const length = [...trimmed].length;
-
-    if (length === 0 || length > MAX_PEER_START_TITLE_LENGTH) {
-        throw new PeerProtocolError(
-            "INVALID_INPUT",
-            400,
-            `Start title must be 1 to ${MAX_PEER_START_TITLE_LENGTH} characters.`,
-        );
-    }
-
-    return trimmed;
 }
 
 function validateBoundedReceiptId(value: unknown, label: string): string {

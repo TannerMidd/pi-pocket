@@ -70,7 +70,7 @@ import { git, GitError } from "../git.ts";
 import { isThinkingLevel } from "../models.ts";
 import { workspaceScheme } from "../paths.ts";
 import { findLikelySecret } from "../secret-scan.ts";
-import { inspectEligibleLocalGitRepoRootSync, parseDriverConfigKeys } from "../worktrees.ts";
+import { inspectEligibleLocalGitRepoRootSync, readGitDriverDisableFlags } from "../worktrees.ts";
 import { isPeerPrincipalId } from "./fence.ts";
 import type { PeerId } from "./identity.ts";
 import {
@@ -134,8 +134,6 @@ export {
     type PeerTransferTranscriptEntry,
 };
 
-const MAX_DRIVER_CONFIG_BYTES = 64 * 1024;
-const DRIVER_CONFIG_TIMEOUT_MS = 10_000;
 const GIT_INSPECT_TIMEOUT_MS = 15_000;
 const MAX_GIT_STATUS_BYTES = 2 * 1024 * 1024;
 const MAX_GIT_RAW_DIFF_BYTES = 2 * 1024 * 1024;
@@ -144,8 +142,6 @@ const MAX_FS_WALK_DEPTH = 64;
 const ENTRY_SCAN_PAGE_SIZE = 100;
 const MAX_RAW_ESTIMATE_DEPTH = 16;
 
-const DRIVER_CONFIG_KEY_REGEX =
-    "^(filter\\..*\\.(clean|smudge|process|required)|diff\\..*\\.(textconv|command))$";
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 const RAW_DIFF_HEADER_RE = /^:([0-7]{6}) ([0-7]{6}) [0-9a-f]+ [0-9a-f]+ ([A-Z])\d*$/;
 const DESTINATION_CHOICE_KEYS = new Set(["folder", "model", "includeGit", "thinking"]);
@@ -1715,73 +1711,27 @@ async function disableGitDriverFlags(
 ): Promise<string[]> {
     signal?.throwIfAborted();
 
-    let out: string;
+    const flags = await readGitDriverDisableFlags(repoRoot, {
+        wrapGit: (promise) => awaitWithSignal(promise, signal),
+        onInspectError: () => {
+            signal?.throwIfAborted();
 
-    try {
-        out = await awaitWithSignal(
-            git(
-                repoRoot,
-                [
-                    "config",
-                    "--includes",
-                    "--name-only",
-                    "--null",
-                    "--get-regexp",
-                    DRIVER_CONFIG_KEY_REGEX,
-                ],
-                {
-                    hardened: true,
-                    maxBuffer: MAX_DRIVER_CONFIG_BYTES,
-                    timeoutMs: DRIVER_CONFIG_TIMEOUT_MS,
-                    rejectStderr: true,
-                },
-            ),
-            signal,
-        );
-    } catch (error) {
-        signal?.throwIfAborted();
+            throw new PeerTransferSourceError(
+                "GIT_UNSUPPORTED",
+                400,
+                "Git transfer refused: effective Git driver configuration could not be verified.",
+            );
+        },
+        onParseError: () => {
+            throw new PeerTransferSourceError(
+                "GIT_UNSUPPORTED",
+                400,
+                "Git transfer refused: effective Git driver configuration exceeds safety limits.",
+            );
+        },
+    });
 
-        if (error instanceof GitError && error.exitCode === 1 && error.quiet) {
-            return [];
-        }
-
-        throw new PeerTransferSourceError(
-            "GIT_UNSUPPORTED",
-            400,
-            "Git transfer refused: effective Git driver configuration could not be verified.",
-        );
-    }
-
-    let parsed: { readonly filters: readonly string[]; readonly diffs: readonly string[] };
-
-    try {
-        parsed = parseDriverConfigKeys(out);
-    } catch {
-        throw new PeerTransferSourceError(
-            "GIT_UNSUPPORTED",
-            400,
-            "Git transfer refused: effective Git driver configuration exceeds safety limits.",
-        );
-    }
-
-    const flags: string[] = [];
-
-    for (const name of parsed.filters) {
-        flags.push(
-            "-c",
-            `filter.${name}.clean=`,
-            "-c",
-            `filter.${name}.smudge=`,
-            "-c",
-            `filter.${name}.process=`,
-            "-c",
-            `filter.${name}.required=false`,
-        );
-    }
-
-    for (const name of parsed.diffs) {
-        flags.push("-c", `diff.${name}.textconv=`, "-c", `diff.${name}.command=`);
-    }
+    signal?.throwIfAborted();
 
     return flags;
 }

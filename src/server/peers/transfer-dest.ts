@@ -49,14 +49,13 @@ import {
 import { NOTE_ENTRY } from "../entry-format.ts";
 import { HttpError } from "../errors.ts";
 import { attribute } from "../fence.ts";
-import { git, GitError } from "../git.ts";
+import { git } from "../git.ts";
 import { findLikelySecret } from "../secret-scan.ts";
 import {
     createWorktree,
-    discardWorktree,
+    DRIVER_CONFIG_TIMEOUT_MS,
     inspectEligibleLocalGitRepoRootSync,
-    inWorktree,
-    parseDriverConfigKeys,
+    readGitDriverDisableFlags,
     type Worktree,
 } from "../worktrees.ts";
 import {
@@ -91,7 +90,12 @@ import {
     type PeerHttpStatus,
     type PeerProtocolErrorCode,
 } from "./limits.ts";
-import { defangPeerMessageText, peerDisplayName } from "./mutations.ts";
+import {
+    defangPeerMessageText,
+    discardUnattachedPeerWorktree,
+    peerDisplayName,
+    resolveAvailablePeerModel,
+} from "./mutations.ts";
 import type { PeerService } from "./service.ts";
 import {
     classifyUnsafeTransferGitPath,
@@ -104,10 +108,6 @@ import {
 
 const context = BACKGROUND_CONTEXT;
 
-const DRIVER_CONFIG_KEY_REGEX =
-    "^(filter\\..*\\.(clean|smudge|process|required)|diff\\..*\\.(textconv|command))$";
-const MAX_DRIVER_CONFIG_BYTES = 64 * 1024;
-const DRIVER_CONFIG_TIMEOUT_MS = 10_000;
 const GIT_APPLY_TIMEOUT_MS = 15_000;
 const GIT_INSPECT_TIMEOUT_MS = 15_000;
 const MAX_GIT_STATUS_BYTES = 2 * 1024 * 1024;
@@ -253,89 +253,23 @@ function isDeletedInRecord(
     return Object.values(deletedItems).some((record) => record.conversations.includes(sessionId));
 }
 
-function resolveAvailablePeerModel(app: PocketApp, modelSpec: string): Model<Api> {
-    const slash = modelSpec.indexOf("/");
-
-    if (slash <= 0 || slash === modelSpec.length - 1) {
-        fail("MODEL_FORBIDDEN", 403, "Model identifier is invalid.");
-    }
-
-    const provider = modelSpec.slice(0, slash);
-    const modelId = modelSpec.slice(slash + 1);
-    const model = app.models.getModel(provider, modelId);
-
-    if (model === undefined) {
-        fail("MODEL_FORBIDDEN", 403, "Model is not currently available on this server.");
-    }
-
-    return model;
-}
-
 async function disableGitDriverFlags(repoRoot: string): Promise<string[]> {
-    let out: string;
-
-    try {
-        out = await git(
-            repoRoot,
-            [
-                "config",
-                "--includes",
-                "--name-only",
-                "--null",
-                "--get-regexp",
-                DRIVER_CONFIG_KEY_REGEX,
-            ],
-            {
-                hardened: true,
-                maxBuffer: MAX_DRIVER_CONFIG_BYTES,
-                timeoutMs: DRIVER_CONFIG_TIMEOUT_MS,
-                rejectStderr: true,
-            },
-        );
-    } catch (error) {
-        if (error instanceof GitError && error.exitCode === 1 && error.quiet) {
-            return [];
-        }
-
-        fail(
-            "STORAGE_DAMAGED",
-            503,
-            "Git transfer refused: effective Git driver configuration could not be verified.",
-        );
-    }
-
-    let parsed: { readonly filters: readonly string[]; readonly diffs: readonly string[] };
-
-    try {
-        parsed = parseDriverConfigKeys(out);
-    } catch {
-        fail(
-            "STORAGE_DAMAGED",
-            503,
-            "Git transfer refused: effective Git driver configuration exceeds safety limits.",
-        );
-    }
-
-    const flags: string[] = [];
-
-    for (const name of parsed.filters) {
-        flags.push(
-            "-c",
-            `filter.${name}.clean=`,
-            "-c",
-            `filter.${name}.smudge=`,
-            "-c",
-            `filter.${name}.process=`,
-            "-c",
-            `filter.${name}.required=false`,
-        );
-    }
-
-    for (const name of parsed.diffs) {
-        flags.push("-c", `diff.${name}.textconv=`, "-c", `diff.${name}.command=`);
-    }
-
-    return flags;
+    return readGitDriverDisableFlags(repoRoot, {
+        onInspectError: () => {
+            fail(
+                "STORAGE_DAMAGED",
+                503,
+                "Git transfer refused: effective Git driver configuration could not be verified.",
+            );
+        },
+        onParseError: () => {
+            fail(
+                "STORAGE_DAMAGED",
+                503,
+                "Git transfer refused: effective Git driver configuration exceeds safety limits.",
+            );
+        },
+    });
 }
 
 function withinDir(root: string, candidate: string): boolean {
@@ -1332,104 +1266,12 @@ export class PeerTransferDestination {
     }
 
     async #discardUnattachedWorktree(worktree: Worktree, stagedName: string): Promise<boolean> {
-        try {
-            const [sessionsSnap, deletedSnap] = await Promise.all([
-                this.#app.harness.snapshot(SessionsDoc, context),
-                this.#app.harness.snapshot(DeletedDoc, context),
-            ]);
-            const ownedBySession = Object.values(sessionsSnap?.items ?? {}).some(
-                (meta) =>
-                    meta.worktree?.path === worktree.path ||
-                    meta.worktree?.branch === worktree.branch ||
-                    meta.cwd === worktree.path ||
-                    inWorktree(worktree, meta.cwd),
-            );
-            const ownedByDeleted = Object.values(deletedSnap?.items ?? {}).some(
-                (meta) =>
-                    meta.worktree?.path === worktree.path ||
-                    meta.worktree?.branch === worktree.branch,
-            );
-            const liveBusy = this.#app
-                .busyConversations()
-                .some((cid) => inWorktree(worktree, this.#app.cwdOf(cid)));
-
-            if (ownedBySession || ownedByDeleted || liveBusy) {
-                await this.#app.peerMutations.admission
-                    .clearStagedWorktree(stagedName)
-                    .catch(() => undefined);
-
-                return false;
-            }
-
-            const check = () => {
-                const safety = this.#app.peerWorktreeDestinationSafety();
-
-                if (!safety.safe) {
-                    fail(
-                        "STORAGE_DAMAGED",
-                        503,
-                        "Worktree destination safety cannot be guaranteed.",
-                    );
-                }
-
-                if (
-                    !isSafePeerWorktreeBranch(worktree.branch) ||
-                    !stagedName.startsWith("peer-") ||
-                    basename(worktree.path) !== stagedName ||
-                    worktree.path !== join(safety.root, stagedName)
-                ) {
-                    fail(
-                        "FOLDER_FORBIDDEN",
-                        403,
-                        "Worktree path or branch is outside the managed peer worktree namespace.",
-                    );
-                }
-
-                const existingStat = lstatSync(worktree.path, { throwIfNoEntry: false });
-
-                if (existingStat !== undefined) {
-                    if (existingStat.isSymbolicLink() || !existingStat.isDirectory()) {
-                        fail(
-                            "STORAGE_DAMAGED",
-                            503,
-                            "Managed worktree destination is not a real directory.",
-                        );
-                    }
-
-                    const verified = this.#app.managedStorage.folder("worktrees", stagedName);
-
-                    if (verified !== worktree.path) {
-                        fail(
-                            "STORAGE_DAMAGED",
-                            503,
-                            "Managed worktree directory could not be verified.",
-                        );
-                    }
-                }
-            };
-
-            try {
-                await discardWorktree(worktree, check, { hardened: true });
-            } catch (error) {
-                const stillPresent =
-                    lstatSync(worktree.path, { throwIfNoEntry: false }) !== undefined;
-                const missingBranchOnly =
-                    !stillPresent && error instanceof GitError && /not found/i.test(error.message);
-
-                if (!missingBranchOnly) {
-                    throw error;
-                }
-            }
-
-            await this.#app.peerMutations.admission
-                .clearStagedWorktree(stagedName)
-                .catch(() => undefined);
-
-            return true;
-        } catch {
-            // Leave staged record intact and never delete unverified/foreign destinations.
-            return false;
-        }
+        return discardUnattachedPeerWorktree(
+            this.#app,
+            this.#app.peerMutations.admission,
+            worktree,
+            stagedName,
+        );
     }
 
     async #admitTransferInternal(

@@ -258,7 +258,7 @@ function validateStartMessage(value: unknown): string {
     return value;
 }
 
-function validateStartTitle(value: unknown): string {
+export function validateStartTitle(value: unknown): string {
     if (typeof value !== "string") {
         throw new PeerProtocolError("INVALID_INPUT", 400, "Start title must be text.");
     }

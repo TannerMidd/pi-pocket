@@ -29,6 +29,7 @@ import type { PocketApp } from "../app.ts";
 import { attribute, clip, defang, quoted } from "../fence.ts";
 import {
     evaluateAgentPeerSourceAuthority,
+    hasWorkspaceOrIsolatedCwd,
     inspectAncestryPeerOrigin,
     type PeerAgentSourceAuthorityGrant,
     type PeerAgentSourceClass,
@@ -202,22 +203,6 @@ export function clampInt(
     }
 
     return Math.max(min, Math.min(max, Math.floor(value)));
-}
-
-function hasWorkspaceOrIsolatedCwd(app: PocketApp, cwds: readonly (string | undefined)[]): boolean {
-    for (const raw of cwds) {
-        const trimmed = typeof raw === "string" ? raw.trim() : "";
-
-        if (trimmed === "") {
-            continue;
-        }
-
-        if (app.workspaceScheme(trimmed) !== undefined || app.isIsolatedWorkspace(trimmed)) {
-            return true;
-        }
-    }
-
-    return false;
 }
 
 function pipStateOf(

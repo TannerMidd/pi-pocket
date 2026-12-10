@@ -5,22 +5,16 @@
  * or falling back to host workspaces.
  */
 import { randomBytes } from "node:crypto";
-import {
-    closeSync,
-    constants as fsConstants,
-    fchmodSync,
-    fstatSync,
-    fsyncSync,
-    lstatSync,
-    mkdirSync,
-    openSync,
-    readSync,
-    renameSync,
-    rmSync,
-    writeSync,
-} from "node:fs";
+import { closeSync, fstatSync, lstatSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { openNoFollowSync } from "../../no-follow.ts";
+import {
+    errnoCode,
+    fsyncDirBestEffort,
+    POSIX,
+    readBoundedFd,
+    writeExclusivePrivateFd,
+} from "../../private-fs.ts";
 import { DEFAULT_IMAGE } from "./driver.ts";
 import type { HostCheck } from "./guest.ts";
 import {
@@ -36,7 +30,6 @@ export const PEER_CALL_KEY_PREFIX = "peer:";
 
 const LEDGER_VERSION = 1;
 const MAX_LEDGER_BYTES = 1 * 1024 * 1024;
-const POSIX = process.platform !== "win32";
 
 const LINK_ID_PATTERN = /^[0-9a-f]{32}$/;
 const OPERATION_KEY_PATTERN = /^[a-zA-Z0-9._:-]{1,128}$/;
@@ -159,10 +152,6 @@ function isValidSessionId(value: unknown): value is number {
     return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
 }
 
-function errnoCode(error: unknown): string | undefined {
-    return (error as NodeJS.ErrnoException | undefined)?.code;
-}
-
 function errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
 }
@@ -246,91 +235,6 @@ function cloneBinding(binding: PeerSandboxBindingRecord): PeerSandboxBindingReco
         createdAt: binding.createdAt,
         state: binding.state,
     };
-}
-
-function readBoundedFd(fd: number, maxBytes: number): Buffer {
-    const chunks: Buffer[] = [];
-    const scratch = Buffer.allocUnsafe(Math.min(4096, maxBytes + 1));
-    let total = 0;
-
-    for (;;) {
-        const bytesRead = readSync(fd, scratch, 0, scratch.length, null);
-
-        if (bytesRead === 0) {
-            break;
-        }
-
-        total += bytesRead;
-
-        if (total > maxBytes) {
-            throw new Error("Peer sandbox ledger exceeds maximum allowed size.");
-        }
-
-        chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
-    }
-
-    return Buffer.concat(chunks, total);
-}
-
-function fsyncDirBestEffort(dir: string): void {
-    if (!POSIX) {
-        return;
-    }
-
-    const dirFd = openNoFollowSync(dir, fsConstants.O_RDONLY | (fsConstants.O_DIRECTORY ?? 0));
-
-    try {
-        fsyncSync(dirFd);
-    } catch (error) {
-        const code = errnoCode(error);
-
-        if (code !== "EINVAL" && code !== "ENOTSUP" && code !== "ENOSYS") {
-            throw error;
-        }
-    } finally {
-        closeSync(dirFd);
-    }
-}
-
-function writeExclusivePrivateFd(filePath: string, payload: Buffer): void {
-    const flags =
-        fsConstants.O_WRONLY |
-        fsConstants.O_CREAT |
-        fsConstants.O_EXCL |
-        (fsConstants.O_NOFOLLOW ?? 0);
-    const fd = openSync(filePath, flags, 0o600);
-
-    try {
-        const stat = fstatSync(fd);
-
-        if (!stat.isFile()) {
-            throw new Error("Peer sandbox ledger temp path is not a regular file.");
-        }
-
-        if (POSIX) {
-            fchmodSync(fd, 0o600);
-        }
-
-        let offset = 0;
-
-        while (offset < payload.length) {
-            offset += writeSync(fd, payload, offset, payload.length - offset);
-        }
-
-        fsyncSync(fd);
-    } catch (error) {
-        try {
-            closeSync(fd);
-        } catch {
-            // Ignore close failure while unwinding.
-        }
-
-        rmSync(filePath, { force: true });
-
-        throw error;
-    }
-
-    closeSync(fd);
 }
 
 function parseBindingRecord(raw: unknown): PeerSandboxBindingRecord {
@@ -477,7 +381,9 @@ export class PeerGondolinSandboxAdapter implements PeerSandboxProvisioner {
                 throw new Error("Peer sandbox ledger exceeds maximum allowed size.");
             }
 
-            rawText = readBoundedFd(fd, MAX_LEDGER_BYTES).toString("utf8");
+            rawText = readBoundedFd(fd, MAX_LEDGER_BYTES, () => {
+                throw new Error("Peer sandbox ledger exceeds maximum allowed size.");
+            }).toString("utf8");
         } finally {
             closeSync(fd);
         }
@@ -555,7 +461,9 @@ export class PeerGondolinSandboxAdapter implements PeerSandboxProvisioner {
         );
 
         try {
-            writeExclusivePrivateFd(tmpPath, payload);
+            writeExclusivePrivateFd(tmpPath, payload, () => {
+                throw new Error("Peer sandbox ledger temp path is not a regular file.");
+            });
             renameSync(tmpPath, filePath);
             fsyncDirBestEffort(this.#dir);
         } catch (error) {

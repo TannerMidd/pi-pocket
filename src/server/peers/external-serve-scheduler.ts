@@ -6,6 +6,7 @@
  * candidate immediately without paying DNS timeouts for later PTR names, fallback tiers, or
  * secondary overlay addresses once discovery succeeds or hits a cap/budget/abort.
  */
+import { normalizeNonNegativeInt } from "./external-serve-cache.ts";
 import type { LocalOverlayAddress, VerifiedServeCandidate } from "./external-serve-discovery.ts";
 import type { Clock } from "./limits.ts";
 import type { DefaultPeerEndpoint } from "./pairing-defaults.ts";
@@ -62,14 +63,6 @@ export interface ScheduleExternalServeDiscoveryParams {
         timeoutMs: number,
         signal?: AbortSignal,
     ) => Promise<DefaultPeerEndpoint | null>;
-}
-
-function normalizeNonNegativeInt(value: number): number {
-    if (!Number.isFinite(value)) {
-        return 0;
-    }
-
-    return Math.max(0, Math.floor(value));
 }
 
 /**

@@ -42,7 +42,9 @@ import {
     BoundedOsLookupGate,
     EXTERNAL_SERVE_FORCE_REFRESH_MIN_INTERVAL_MS,
     EXTERNAL_SERVE_MAX_PENDING_OS_LOOKUPS,
+    EXTERNAL_SERVE_POSITIVE_CACHE_TTL_MS,
     ExternalServeDiscoveryCacheCore,
+    normalizeNonNegativeInt,
 } from "./external-serve-cache.ts";
 import {
     type OsLookupGateLike,
@@ -62,6 +64,7 @@ export {
     canonicalizeIpAddress,
     EXTERNAL_SERVE_FORCE_REFRESH_MIN_INTERVAL_MS,
     EXTERNAL_SERVE_MAX_PENDING_OS_LOOKUPS,
+    EXTERNAL_SERVE_POSITIVE_CACHE_TTL_MS,
     isTailscaleOverlayIpv4,
     isTailscaleOverlayIpv6,
     TAILSCALE_DNS_IPV4,
@@ -74,7 +77,6 @@ export const EXTERNAL_SERVE_MAX_PROBES = 4;
 export const EXTERNAL_SERVE_DNS_TIMEOUT_MS = 600;
 export const EXTERNAL_SERVE_PROBE_TIMEOUT_MS = 1_000;
 export const EXTERNAL_SERVE_TOTAL_BUDGET_MS = 1_800;
-export const EXTERNAL_SERVE_POSITIVE_CACHE_TTL_MS = 30_000;
 export const PEER_SELF_PROBE_NONCE_HEADER = "x-peer-self-probe-nonce";
 export const PEER_SELF_PROBE_PROOF_HEADER = "x-peer-self-probe-proof";
 export const EXTERNAL_SERVE_MAX_PENDING_PROBES = 8;
@@ -405,14 +407,6 @@ export class SelfProbeCoordinator {
             }
         }
     }
-}
-
-function normalizeNonNegativeInt(value: number | undefined, fallback: number): number {
-    if (value === undefined || !Number.isFinite(value)) {
-        return fallback;
-    }
-
-    return Math.max(0, Math.floor(value));
 }
 
 /**
