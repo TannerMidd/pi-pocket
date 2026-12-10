@@ -49,9 +49,8 @@ import {
     type VerifiedSourceInfo,
 } from "./compaction-evidence.ts";
 import { normalCompactionReserve } from "./compaction.ts";
-import { CompactionAnchorsDoc, type CompactionEpochAnchor, RecallIndexDoc } from "./docs.ts";
+import { CompactionAnchorsDoc, type CompactionEpochAnchor } from "./docs.ts";
 import { FILE_BLOCK } from "./entry-format.ts";
-import { writeRecallIndexState } from "./transcript-recall.ts";
 
 const background = BACKGROUND_CONTEXT;
 
@@ -1579,12 +1578,7 @@ export class SessionCompaction {
 
         signal?.throwIfAborted();
 
-        const indexSnapshot = transcriptRecall.cachedIndexSnapshot(
-            task.conversationId,
-            Number(checkpoint.tail),
-        );
         let persistedAnchors = false;
-        let persistedIndex = false;
         let disabledDuringCommit = false;
 
         try {
@@ -1611,37 +1605,9 @@ export class SessionCompaction {
 
                 doc.epochs = upsertCompactionAnchor(doc.epochs, anchor, postVerified.latestResetId);
                 persistedAnchors = true;
-
-                if (indexSnapshot !== undefined) {
-                    const idxDoc = await tx.doc(RecallIndexDoc, task.conversationId);
-
-                    if (!citationsActiveNow()) {
-                        disabledDuringCommit = true;
-                        persistedAnchors = false;
-
-                        throw new Error("compaction metadata aborted: disabled");
-                    }
-
-                    if (
-                        idxDoc.conversationId !== Number(task.conversationId) ||
-                        idxDoc.watermark < indexSnapshot.watermark
-                    ) {
-                        writeRecallIndexState(idxDoc, {
-                            ...indexSnapshot,
-                            conversationId: Number(task.conversationId),
-                        });
-                        delete idxDoc.overflowed;
-                        persistedIndex = true;
-                    }
-                }
             }, callContext);
-
-            if (persistedIndex && indexSnapshot !== undefined) {
-                transcriptRecall.markIndexPersisted(task.conversationId, indexSnapshot.watermark);
-            }
         } catch {
             persistedAnchors = false;
-            persistedIndex = false;
             signal?.throwIfAborted();
             // Metadata persistence failure must never break normal compaction.
         }

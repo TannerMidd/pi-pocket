@@ -221,14 +221,14 @@ type HeadMarkerScanResult = {
     readonly complete: boolean;
 };
 
-type CachedIndexEntry = {
+type Control = {
     state: RecallIndexState;
+    /** `state` covers every committed entry, and `observeCommit` keeps it current. */
     live: boolean;
-    catchingUp: boolean;
-    buffered: EntryRecord[];
-    persistedWatermark: number;
-    dirty: boolean;
-    ownCommitPending: boolean;
+    /** Entries committed while an index scan runs. */
+    buffered: EntryRecord[] | undefined;
+    persisted: number;
+    writing: number | undefined;
 };
 
 type ControlIndexResult = {
@@ -896,8 +896,8 @@ function formatSearchHitLine(hit: TranscriptSearchHit): string {
 export class TranscriptRecall {
     readonly #app: PocketApp;
     readonly #budgets = new Map<string, TurnBudget>();
-    readonly #indexCache = new Map<ConversationId, CachedIndexEntry>();
-    readonly #pendingCatchup = new Map<ConversationId, Promise<void>>();
+    readonly #controls = new Map<ConversationId, Control>();
+    readonly #busy = new Map<ConversationId, Promise<void>>();
     #epoch = 0;
     readonly #stats: RecallQueryStats = {
         headMarkerQueries: 0,
@@ -937,8 +937,8 @@ export class TranscriptRecall {
     /** Discard volatile in-memory index state and fence any in-flight catch-up or flush commits. */
     onDisabled(): void {
         this.#epoch++;
-        this.#indexCache.clear();
-        this.#pendingCatchup.clear();
+        this.#controls.clear();
+        this.#busy.clear();
     }
 
     #isEligibleConversation(id: ConversationId): boolean {
@@ -979,14 +979,14 @@ export class TranscriptRecall {
         return storage;
     }
 
-    #touchCache(id: ConversationId, entry: CachedIndexEntry): void {
-        this.#indexCache.delete(id);
-        this.#indexCache.set(id, entry);
+    #track(id: ConversationId, control: Control): void {
+        this.#controls.delete(id);
+        this.#controls.set(id, control);
 
-        if (this.#indexCache.size > MAX_INDEX_CACHE_CONVERSATIONS) {
-            for (const [oldestId, oldest] of this.#indexCache) {
-                if (!oldest.catchingUp && oldestId !== id) {
-                    this.#indexCache.delete(oldestId);
+        if (this.#controls.size > MAX_INDEX_CACHE_CONVERSATIONS) {
+            for (const oldestId of this.#controls.keys()) {
+                if (!this.#busy.has(oldestId) && oldestId !== id) {
+                    this.#controls.delete(oldestId);
                     break;
                 }
             }
@@ -994,13 +994,12 @@ export class TranscriptRecall {
     }
 
     /**
-     * Synchronously update in-memory recall control metadata from Durable's commit stream.
-     * Costs O(1) per committed entry with zero extra SQLite reads or writes and zero base64 decoding.
-     * Does nothing while transcript recall is off or for excluded worker contexts (PiP, subagents, non-sessions).
+     * Keep the control metadata of each tracked session current from Durable's commit stream: O(1) per entry, with no
+     * reads. New sessions, and forks of tracked sessions, are tracked from their start. Does nothing while recall is off.
      */
     observeCommit(publication: CommitPublication): void {
         if (!this.enabled()) {
-            if (this.#indexCache.size > 0 || this.#pendingCatchup.size > 0) {
+            if (this.#controls.size > 0) {
                 this.onDisabled();
             }
 
@@ -1012,234 +1011,130 @@ export class TranscriptRecall {
 
         for (const change of publication.changes) {
             if (change.type === "conversation") {
+                const { id, parent } = change.value;
+                const source =
+                    parent === undefined ? undefined : this.#controls.get(parent.conversationId);
+                const state =
+                    parent === undefined
+                        ? emptyIndexState(Number(id))
+                        : source?.live === true
+                          ? pruneRecallIndexAt(source.state, Number(parent.at), Number(id))
+                          : undefined;
+
+                // A fork is tracked from its start only when its parent's index covers the fork point.
                 if (
-                    change.value.parent === undefined &&
-                    this.#isEligibleConversation(change.value.id) &&
-                    !this.#indexCache.has(change.value.id)
+                    state !== undefined &&
+                    state.watermark === (parent === undefined ? 0 : Number(parent.at)) &&
+                    this.#isEligibleConversation(id) &&
+                    !this.#controls.has(id)
                 ) {
-                    this.#touchCache(change.value.id, {
-                        state: emptyIndexState(Number(change.value.id)),
+                    this.#track(id, {
+                        state,
                         live: true,
-                        catchingUp: false,
-                        buffered: [],
-                        persistedWatermark: 0,
-                        dirty: false,
-                        ownCommitPending: false,
+                        buffered: undefined,
+                        persisted: 0,
+                        writing: undefined,
                     });
                 }
             } else if (change.type === "entry") {
                 entries.push(change.value);
-            } else if (
-                change.type === "document" &&
-                change.record.kind === SessionsDoc.definition.kind
-            ) {
-                sessionsUpdated = true;
-            } else if (
-                change.type === "document" &&
-                change.record.kind === RecallIndexDoc.definition.kind &&
-                change.conversationId !== undefined
-            ) {
-                const cached = this.#indexCache.get(change.conversationId);
+            } else if (change.type === "document") {
+                if (change.record.kind === SessionsDoc.definition.kind) {
+                    sessionsUpdated = true;
+                } else if (
+                    change.record.kind === RecallIndexDoc.definition.kind &&
+                    change.conversationId !== undefined
+                ) {
+                    const control = this.#controls.get(change.conversationId);
 
-                if (cached !== undefined) {
-                    if (cached.ownCommitPending) {
-                        cached.ownCommitPending = false;
-                    } else if (change.kind === "retire") {
-                        this.#indexCache.delete(change.conversationId);
-                    } else if (change.kind === "change") {
-                        const docVal = change.value as unknown as RecallIndexState;
-
-                        // External update or reset (e.g., fork pruning or test resetting index to cold).
-                        if (docVal.watermark < cached.state.watermark || docVal.watermark === 0) {
-                            this.#indexCache.delete(change.conversationId);
-                        }
+                    // Another writer changed the stored index: load it again.
+                    if (
+                        control !== undefined &&
+                        change.kind === "change" &&
+                        (change.value as unknown as RecallIndexState).watermark !== control.writing
+                    ) {
+                        this.#controls.delete(change.conversationId);
                     }
                 }
             }
         }
 
-        if (sessionsUpdated && this.#indexCache.size > 0) {
-            for (const id of [...this.#indexCache.keys()]) {
+        if (sessionsUpdated) {
+            for (const id of [...this.#controls.keys()]) {
                 if (!this.#isEligibleConversation(id)) {
-                    this.#indexCache.delete(id);
+                    this.#controls.delete(id);
                 }
             }
-        }
-
-        if (entries.length === 0) {
-            return;
         }
 
         entries.sort((a, b) => Number(a.id) - Number(b.id));
 
         for (const entry of entries) {
-            const cached = this.#indexCache.get(entry.conversationId);
+            const control = this.#controls.get(entry.conversationId);
 
-            if (cached === undefined) {
-                continue;
-            }
-
-            if (!this.#isEligibleConversation(entry.conversationId)) {
-                this.#indexCache.delete(entry.conversationId);
-                continue;
-            }
-
-            if (cached.live) {
-                applyEntryToIndex(cached.state, entry);
-                cached.dirty = true;
-            } else if (cached.catchingUp) {
-                cached.buffered.push(entry);
+            if (control?.live === true) {
+                applyEntryToIndex(control.state, entry);
+            } else {
+                control?.buffered?.push(entry);
             }
         }
     }
 
-    /** Return a clean snapshot of the in-memory recall control index for `id` if completely up to `tail`. */
-    cachedIndexSnapshot(id: ConversationId, minWatermark: number): RecallIndexState | undefined {
-        if (!this.enabled() || !this.#isEligibleConversation(id)) {
-            return undefined;
-        }
-
-        const cached = this.#indexCache.get(id);
-
-        if (
-            cached === undefined ||
-            !cached.live ||
-            cached.catchingUp ||
-            cached.state.overflowed === true ||
-            cached.state.watermark < minWatermark
-        ) {
-            return undefined;
-        }
-
-        return cloneIndexState(cached.state);
-    }
-
-    /** Mark that `RecallIndexDoc` for `id` was persisted externally (e.g., inside compaction's commit). */
-    markIndexPersisted(id: ConversationId, watermark: number): void {
-        if (!this.enabled()) {
-            return;
-        }
-
-        const cached = this.#indexCache.get(id);
-
-        if (cached !== undefined && watermark >= cached.persistedWatermark) {
-            cached.persistedWatermark = watermark;
-            cached.dirty = cached.state.watermark > cached.persistedWatermark;
-        }
-    }
-
-    /** Persist dirty recall control checkpoints before graceful shutdown so restarts never re-scan. */
+    /** Persist the control metadata that changed since its last write, before a graceful shutdown. */
     async flushDirty(): Promise<void> {
         if (!this.enabled()) {
-            if (this.#indexCache.size > 0 || this.#pendingCatchup.size > 0) {
-                this.onDisabled();
-            }
+            this.onDisabled();
 
-            return;
-        }
-
-        if (this.#app.harness === undefined) {
             return;
         }
 
         const epoch = this.#epoch;
-        const targets: Array<{ id: ConversationId; entry: CachedIndexEntry }> = [];
 
-        for (const [id, entry] of this.#indexCache) {
-            if (
-                !entry.dirty ||
-                !entry.live ||
-                entry.catchingUp ||
-                entry.state.watermark <= entry.persistedWatermark
-            ) {
-                continue;
+        for (const [id, control] of [...this.#controls]) {
+            if (control.live && control.state.watermark > control.persisted) {
+                await this.#persist(id, control, background, epoch);
             }
-
-            // Only flush ordinary sessions (never PiP, subagents, or deleted sessions).
-            if (!this.#isEligibleConversation(id)) {
-                continue;
-            }
-
-            targets.push({ id, entry });
-        }
-
-        for (const { id, entry } of targets) {
-            if (!this.enabled() || this.#epoch !== epoch) {
-                break;
-            }
-
-            await this.#persistIndex(id, entry, background, epoch);
         }
     }
 
-    async #persistIndex(
+    async #persist(
         id: ConversationId,
-        cached: CachedIndexEntry,
+        control: Control,
         callContext: typeof background,
-        expectedEpoch: number,
+        epoch: number,
     ): Promise<void> {
-        if (
-            !this.enabled() ||
-            this.#epoch !== expectedEpoch ||
-            !this.#isEligibleConversation(id) ||
-            cached.state.watermark <= 0
-        ) {
+        const active = () =>
+            this.enabled() && this.#epoch === epoch && this.#isEligibleConversation(id);
+
+        if (!active() || control.state.watermark <= control.persisted) {
             return;
         }
 
-        const snapshot = cloneIndexState(cached.state);
+        const snapshot = cloneIndexState(control.state);
 
-        snapshot.conversationId = Number(id);
-        let committed = false;
+        control.writing = snapshot.watermark;
 
         try {
             await this.#app.harness.commit(async (tx) => {
-                // Re-check on Durable's mutation line so a flush scheduled before opt-out never writes.
-                if (
-                    !this.enabled() ||
-                    this.#epoch !== expectedEpoch ||
-                    !this.#isEligibleConversation(id)
-                ) {
+                // Checked again on Durable's mutation line: a write must never land after an opt-out.
+                if (!active()) {
                     return;
                 }
 
                 const doc = await tx.doc(RecallIndexDoc, id);
 
-                // Abort the transaction if disabled while awaiting `tx.doc` so no empty doc is created.
-                if (
-                    !this.enabled() ||
-                    this.#epoch !== expectedEpoch ||
-                    !this.#isEligibleConversation(id)
-                ) {
+                if (!active()) {
                     throw new Error("recall index persist aborted: disabled");
                 }
 
-                // Never regress a newer persisted watermark.
-                if (doc.conversationId === Number(id) && doc.watermark >= snapshot.watermark) {
-                    return;
+                if (doc.conversationId !== Number(id) || doc.watermark < snapshot.watermark) {
+                    writeRecallIndexState(doc, snapshot);
                 }
-
-                cached.ownCommitPending = true;
-                writeRecallIndexState(doc, snapshot);
-                committed = true;
             }, callContext);
-
-            if (committed) {
-                this.#stats.indexCommits++;
-
-                if (this.#epoch === expectedEpoch) {
-                    cached.persistedWatermark = Math.max(
-                        cached.persistedWatermark,
-                        snapshot.watermark,
-                    );
-                    cached.dirty = cached.state.watermark > cached.persistedWatermark;
-                }
-            } else {
-                cached.ownCommitPending = false;
-            }
+            this.#stats.indexCommits++;
+            control.persisted = Math.max(control.persisted, snapshot.watermark);
         } catch {
-            cached.ownCommitPending = false;
-            // Control metadata persistence is an optimization; never break recall or shutdown.
+            // The stored index only saves work after a restart; recall works without it.
         }
     }
 
@@ -1358,12 +1253,46 @@ export class TranscriptRecall {
         return raw;
     }
 
+    /** The stored index of `id`; a fork without its own starts from its parent's, cut at the fork point. */
+    async #loadControlState(
+        id: ConversationId,
+        callContext: typeof background,
+    ): Promise<RecallIndexState> {
+        const own = await this.#app.harness.snapshot(RecallIndexDoc, id, callContext);
+
+        if (own !== undefined && own.conversationId === Number(id)) {
+            return cloneIndexState(own);
+        }
+
+        const parent = (await this.#storage().conversation(id, callContext))?.parent;
+
+        if (parent === undefined) {
+            return emptyIndexState(Number(id));
+        }
+
+        const live = this.#controls.get(parent.conversationId);
+        const stored = await this.#app.harness.snapshot(
+            RecallIndexDoc,
+            parent.conversationId,
+            callContext,
+        );
+        const base =
+            live?.live === true &&
+            (stored === undefined || live.state.watermark >= stored.watermark)
+                ? live.state
+                : stored?.conversationId === Number(parent.conversationId)
+                  ? stored
+                  : undefined;
+
+        return base === undefined
+            ? emptyIndexState(Number(id))
+            : pruneRecallIndexAt(base, Number(parent.at), Number(id));
+    }
+
     /**
-     * Ensure `RecallIndexState` covers `(effectiveResetId, snapshotTail]`.
-     * - Live / checkpointed sessions return immediately in O(1) with zero entry scans.
-     * - Cold pre-upgrade gaps advance strictly forward by at most `RECALL_INDEX_STEP_ENTRIES` /
-     *   `RECALL_INDEX_STEP_CHARS` per call, persisting progress in `RecallIndexDoc` so subsequent calls
-     *   converge cleanly to `complete: true`.
+     * Make the control metadata of `id` cover `(reset, snapshotTail]`. A tracked session returns at once. Otherwise
+     * one call indexes at most `RECALL_INDEX_STEP_ENTRIES` / `RECALL_INDEX_STEP_CHARS` and stores its progress, so
+     * the next call continues; commits during the scan are buffered and applied after it.
      */
     async #ensureControlIndex(
         id: ConversationId,
@@ -1373,318 +1302,156 @@ export class TranscriptRecall {
         callContext: typeof background,
         options?: { readonly persistOnComplete?: boolean },
     ): Promise<ControlIndexResult> {
-        if (!this.enabled() || !this.#isEligibleConversation(id)) {
-            return {
-                complete: false,
-                state: emptyIndexState(Number(id)),
-                effectiveResetId: headInfo.latestResetId,
-                indexedThrough: 0,
-            };
-        }
-
         const epoch = this.#epoch;
-        const pending = this.#pendingCatchup.get(id);
+        const active = () =>
+            this.enabled() && this.#epoch === epoch && this.#isEligibleConversation(id);
+        const unavailable: ControlIndexResult = {
+            complete: false,
+            state: emptyIndexState(Number(id)),
+            effectiveResetId: headInfo.latestResetId,
+            indexedThrough: 0,
+        };
 
-        if (pending !== undefined) {
-            await pending;
+        while (this.#busy.has(id)) {
+            await this.#busy.get(id);
         }
 
-        if (!this.enabled() || this.#epoch !== epoch || !this.#isEligibleConversation(id)) {
-            return {
-                complete: false,
-                state: emptyIndexState(Number(id)),
-                effectiveResetId: headInfo.latestResetId,
-                indexedThrough: 0,
-            };
+        if (!active()) {
+            return unavailable;
         }
 
-        let cached = this.#indexCache.get(id);
+        let control = this.#controls.get(id);
+        const persist = options?.persistOnComplete !== false;
+        let scanned = 0;
 
-        if (cached === undefined) {
-            const placeholder: CachedIndexEntry = {
+        if (control === undefined || !control.live) {
+            const current: Control = control ?? {
                 state: emptyIndexState(Number(id)),
                 live: false,
-                catchingUp: true,
                 buffered: [],
-                persistedWatermark: 0,
-                dirty: false,
-                ownCommitPending: false,
+                persisted: 0,
+                writing: undefined,
             };
 
-            this.#touchCache(id, placeholder);
-            cached = placeholder;
+            current.buffered = [];
+            this.#track(id, current);
+            control = current;
 
-            const loadAndCatchUp = (async () => {
-                const stored = await this.#app.harness.snapshot(RecallIndexDoc, id, callContext);
-
-                if (!this.enabled() || this.#epoch !== epoch || !this.#isEligibleConversation(id)) {
-                    return;
+            const work = (async () => {
+                if (current.state.watermark === 0) {
+                    current.state = await this.#loadControlState(id, callContext);
+                    current.persisted = current.state.watermark;
                 }
 
-                let state =
-                    stored === undefined ? emptyIndexState(Number(id)) : cloneIndexState(stored);
-
-                if (state.conversationId !== Number(id)) {
-                    const conv = await this.#storage().conversation(id, callContext);
-
-                    if (
-                        !this.enabled() ||
-                        this.#epoch !== epoch ||
-                        !this.#isEligibleConversation(id)
-                    ) {
-                        return;
-                    }
-
-                    if (conv?.parent !== undefined && state.watermark > 0) {
-                        state = pruneRecallIndexAt(state, Number(conv.parent.at), Number(id));
-                    } else if (state.conversationId !== 0) {
-                        state = emptyIndexState(Number(id));
-                    } else {
-                        state.conversationId = Number(id);
-                    }
-                }
-
-                placeholder.state = state;
-                placeholder.persistedWatermark =
-                    stored !== undefined && stored.conversationId === Number(id)
-                        ? stored.watermark
-                        : 0;
-            })();
-
-            this.#pendingCatchup.set(id, loadAndCatchUp);
-
-            try {
-                await loadAndCatchUp;
-            } finally {
-                if (this.#pendingCatchup.get(id) === loadAndCatchUp) {
-                    this.#pendingCatchup.delete(id);
-                }
-
-                placeholder.catchingUp = false;
-            }
-
-            if (
-                !this.enabled() ||
-                this.#epoch !== epoch ||
-                !this.#isEligibleConversation(id) ||
-                this.#indexCache.get(id) !== cached
-            ) {
-                if (this.#indexCache.get(id) === cached) {
-                    this.#indexCache.delete(id);
-                }
-
-                return {
-                    complete: false,
-                    state: emptyIndexState(Number(id)),
-                    effectiveResetId: headInfo.latestResetId,
-                    indexedThrough: 0,
-                };
-            }
-        }
-
-        if (!headInfo.complete) {
-            return {
-                complete: false,
-                limitExceeded: true,
-                limitReason: "head_markers",
-                state: cloneIndexState(cached.state),
-                effectiveResetId: Math.max(headInfo.latestResetId, cached.state.latestResetId),
-                indexedThrough: cached.state.watermark,
-            };
-        }
-
-        // If a newer `pi.reset` exists in `headInfo` beyond what `cached.state` knew, jump straight past it.
-        if (
-            headInfo.latestResetId > cached.state.latestResetId &&
-            headInfo.latestResetId <= snapshotTail
-        ) {
-            cached.state = {
-                conversationId: Number(id),
-                watermark: headInfo.latestResetId,
-                latestResetId: headInfo.latestResetId,
-                edits: [],
-                providers: [],
-            };
-            cached.dirty = true;
-        }
-
-        // If a newer `pi.reset` already committed past `snapshotTail`, current reset controls still govern:
-        // never re-derive pre-reset visibility.
-        if (cached.state.latestResetId > snapshotTail) {
-            return {
-                complete: true,
-                state: cloneIndexState(cached.state),
-                effectiveResetId: cached.state.latestResetId,
-                indexedThrough: Math.max(snapshotTail, cached.state.watermark),
-            };
-        }
-
-        if (cached.state.overflowed === true) {
-            return {
-                complete: false,
-                limitExceeded: true,
-                limitReason: inferOverflowReason(cached.state),
-                state: cloneIndexState(cached.state),
-                effectiveResetId: Math.max(headInfo.latestResetId, cached.state.latestResetId),
-                indexedThrough: cached.state.watermark,
-            };
-        }
-
-        // Fast path: index already covers `snapshotTail`!
-        if (cached.state.watermark >= snapshotTail) {
-            if (
-                options?.persistOnComplete !== false &&
-                cached.dirty &&
-                cached.state.watermark - cached.persistedWatermark >= PERSIST_WATERMARK_DELTA
-            ) {
-                await this.#persistIndex(id, cached, callContext, epoch);
-
-                if (!this.enabled() || this.#epoch !== epoch || !this.#isEligibleConversation(id)) {
-                    return {
-                        complete: false,
-                        state: emptyIndexState(Number(id)),
-                        effectiveResetId: headInfo.latestResetId,
-                        indexedThrough: 0,
+                if (headInfo.latestResetId > current.state.latestResetId) {
+                    current.state = {
+                        ...emptyIndexState(Number(id)),
+                        watermark: headInfo.latestResetId,
+                        latestResetId: headInfo.latestResetId,
                     };
                 }
+
+                // Commits from now on are buffered; every earlier one is at or below `tail`, so none is missed.
+                const tail = Math.max(
+                    snapshotTail,
+                    await this.#captureSnapshotTail(conversation, undefined, callContext),
+                );
+
+                if (headInfo.complete && current.state.overflowed !== true) {
+                    scanned = await this.#scanIntoState(
+                        conversation,
+                        current.state,
+                        tail,
+                        callContext,
+                        active,
+                    );
+                }
+
+                if (current.state.watermark >= tail && current.state.overflowed !== true) {
+                    for (const entry of current.buffered ?? []) {
+                        applyEntryToIndex(current.state, entry);
+                    }
+
+                    current.live = true;
+                }
+
+                current.buffered = undefined;
+
+                if (scanned > 0) {
+                    await this.#persist(id, current, callContext, epoch);
+                }
+            })();
+
+            this.#busy.set(id, work);
+
+            try {
+                await work;
+            } finally {
+                this.#busy.delete(id);
+                current.buffered = undefined;
             }
 
-            const effectiveResetId = Math.max(
-                headInfo.latestResetId,
-                cached.state.latestResetId <= snapshotTail ? cached.state.latestResetId : 0,
-            );
+            if (!active() || this.#controls.get(id) !== current) {
+                return unavailable;
+            }
+        }
 
+        const { state } = control;
+        const effectiveResetId = Math.max(headInfo.latestResetId, state.latestResetId);
+
+        if (!headInfo.complete || state.overflowed === true) {
             return {
-                complete: true,
-                state: cloneIndexState(cached.state),
+                complete: false,
+                limitExceeded: true,
+                limitReason: headInfo.complete ? inferOverflowReason(state) : "head_markers",
+                state: cloneIndexState(state),
                 effectiveResetId,
-                indexedThrough: snapshotTail,
+                indexedThrough: state.watermark,
             };
         }
 
-        // Bounded incremental catch-up across `(max(watermark, latestResetId), snapshotTail]`.
-        cached.catchingUp = true;
-        cached.buffered = [];
-        let result!: ControlIndexResult;
-
-        const catchUpPromise = (async () => {
-            result = await this.#boundedScanRangeIntoState(
-                id,
-                conversation,
-                cached.state,
-                snapshotTail,
-                headInfo.latestResetId,
-                callContext,
-                cached,
-                epoch,
-            );
-
-            if (
-                !this.enabled() ||
-                this.#epoch !== epoch ||
-                !this.#isEligibleConversation(id) ||
-                this.#indexCache.get(id) !== cached
-            ) {
-                result = {
-                    complete: false,
-                    state: emptyIndexState(Number(id)),
-                    effectiveResetId: headInfo.latestResetId,
-                    indexedThrough: 0,
-                };
-                cached.live = false;
-                cached.buffered = [];
-                cached.catchingUp = false;
-
-                return;
-            }
-
-            if (result.complete) {
-                if (cached.buffered.length > 0) {
-                    cached.buffered.sort((a, b) => Number(a.id) - Number(b.id));
-
-                    for (const bufferedEntry of cached.buffered) {
-                        applyEntryToIndex(cached.state, bufferedEntry);
-                    }
-
-                    cached.dirty = true;
-                }
-
-                cached.live = true;
-            } else {
-                cached.live = false;
-            }
-
-            cached.buffered = [];
-            cached.catchingUp = false;
-        })();
-
-        this.#pendingCatchup.set(id, catchUpPromise);
-
-        try {
-            await catchUpPromise;
-        } finally {
-            if (this.#pendingCatchup.get(id) === catchUpPromise) {
-                this.#pendingCatchup.delete(id);
-            }
-
-            cached.catchingUp = false;
+        if (state.watermark < snapshotTail) {
+            return {
+                complete: false,
+                state: cloneIndexState(state),
+                effectiveResetId,
+                indexedThrough: state.watermark,
+            };
         }
 
-        return result;
+        if (persist && state.watermark - control.persisted >= PERSIST_WATERMARK_DELTA) {
+            await this.#persist(id, control, callContext, epoch);
+        }
+
+        return active()
+            ? {
+                  complete: true,
+                  state: cloneIndexState(state),
+                  effectiveResetId,
+                  indexedThrough: Math.max(snapshotTail, state.watermark),
+              }
+            : unavailable;
     }
 
-    async #boundedScanRangeIntoState(
-        id: ConversationId,
+    /** Apply `(watermark, snapshotTail]` to `state` in one bounded step; returns the number of entries read. */
+    async #scanIntoState(
         conversation: Conversation,
         state: RecallIndexState,
         snapshotTail: number,
-        headResetId: number,
         callContext: typeof background,
-        persistTarget: CachedIndexEntry | undefined,
-        expectedEpoch: number,
-    ): Promise<ControlIndexResult> {
-        if (!this.enabled() || this.#epoch !== expectedEpoch || !this.#isEligibleConversation(id)) {
-            return {
-                complete: false,
-                state: cloneIndexState(state),
-                effectiveResetId: Math.max(headResetId, state.latestResetId),
-                indexedThrough: state.watermark,
-            };
-        }
-
-        const startId = Math.max(state.watermark, headResetId) + 1;
+        active: () => boolean,
+    ): Promise<number> {
+        const startId = state.watermark + 1;
+        let cursor: Cursor | undefined;
+        let entries = 0;
+        let chars = 0;
 
         if (startId > snapshotTail) {
-            state.watermark = Math.max(state.watermark, snapshotTail);
-
-            return {
-                complete: state.overflowed !== true,
-                ...(state.overflowed === true
-                    ? { limitExceeded: true as const, limitReason: inferOverflowReason(state) }
-                    : {}),
-                state: cloneIndexState(state),
-                effectiveResetId: Math.max(headResetId, state.latestResetId),
-                indexedThrough: state.watermark,
-            };
+            return 0;
         }
-
-        let cursor: Cursor | undefined;
-        let stepEntries = 0;
-        let stepChars = 0;
-        let stoppedEarly = false;
 
         do {
             callContext.abortSignal?.throwIfAborted();
-
-            if (
-                !this.enabled() ||
-                this.#epoch !== expectedEpoch ||
-                !this.#isEligibleConversation(id)
-            ) {
-                stoppedEarly = true;
-                break;
-            }
-
             this.#stats.entryPageScans++;
 
             const page = await conversation.entries(
@@ -1698,74 +1465,40 @@ export class TranscriptRecall {
                 callContext,
             );
 
-            if (
-                !this.enabled() ||
-                this.#epoch !== expectedEpoch ||
-                !this.#isEligibleConversation(id)
-            ) {
-                stoppedEarly = true;
-                break;
+            if (!active()) {
+                return entries;
             }
 
             for (const entry of page.items) {
-                const chars = entry.model === undefined ? 0 : rawEntryChars(entry.model);
+                const size = entry.model === undefined ? 0 : rawEntryChars(entry.model);
 
                 if (
-                    stepEntries >= RECALL_INDEX_STEP_ENTRIES ||
-                    (stepEntries > 0 && stepChars + chars > RECALL_INDEX_STEP_CHARS)
+                    entries >= RECALL_INDEX_STEP_ENTRIES ||
+                    (entries > 0 && chars + size > RECALL_INDEX_STEP_CHARS)
                 ) {
-                    stoppedEarly = true;
-                    break;
+                    return entries;
                 }
 
-                stepEntries++;
-                stepChars += chars;
+                entries++;
+                chars += size;
                 this.#stats.indexCatchupEntries++;
                 applyEntryToIndex(state, entry);
 
                 if (state.overflowed === true) {
-                    stoppedEarly = true;
-                    break;
+                    return entries;
                 }
             }
 
-            cursor = stoppedEarly ? undefined : page.next;
+            cursor = page.next;
 
             if (cursor !== undefined) {
                 await yieldToEventLoop();
             }
         } while (cursor !== undefined);
 
-        if (!this.enabled() || this.#epoch !== expectedEpoch || !this.#isEligibleConversation(id)) {
-            return {
-                complete: false,
-                state: cloneIndexState(state),
-                effectiveResetId: Math.max(headResetId, state.latestResetId),
-                indexedThrough: state.watermark,
-            };
-        }
+        state.watermark = Math.max(state.watermark, snapshotTail);
 
-        if (!stoppedEarly && state.overflowed !== true) {
-            state.watermark = Math.max(state.watermark, snapshotTail);
-        }
-
-        if (persistTarget !== undefined && stepEntries > 0) {
-            persistTarget.dirty = true;
-            await this.#persistIndex(id, persistTarget, callContext, expectedEpoch);
-        }
-
-        const limitExceeded = state.overflowed === true;
-        const complete = !stoppedEarly && !limitExceeded && state.watermark >= snapshotTail;
-
-        return {
-            complete,
-            ...(limitExceeded
-                ? { limitExceeded: true as const, limitReason: inferOverflowReason(state) }
-                : {}),
-            state: cloneIndexState(state),
-            effectiveResetId: Math.max(headResetId, state.latestResetId),
-            indexedThrough: state.watermark,
-        };
+        return entries;
     }
 
     #assertAuthorized(id: ConversationId, signal?: AbortSignal): void {

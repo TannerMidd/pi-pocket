@@ -314,6 +314,23 @@ test("transcript_read reopens target + neighbors >5,500 entries back in O(1) wor
     const reopened = await openApp(makeSimpleProvider() as never, dataDir);
 
     openApps.push(reopened);
+
+    // A fork made before the parent is read again starts from the parent's stored index.
+    const { id: forkedId } = await reopened.commands.fork(id, owner(reopened), {
+        entryId: afterNeighborId + 100,
+    });
+
+    await say(reopened, forkedId, "FORK_AFTER_RESTART");
+    reopened.transcriptRecall.resetStats();
+    const forkRead = await reopened.transcriptRecall.read(
+        forkedId,
+        { entryId: targetId, before: 0, after: 0 },
+        { turnKey: "deep-read-fork" },
+    );
+
+    assert.ok(forkRead.text.includes("DEEP_TARGET_5500"), forkRead.text);
+    assert.ok(reopened.transcriptRecall.stats().indexCatchupEntries < 100);
+
     reopened.transcriptRecall.resetStats();
     const t1 = performance.now();
     const afterRestart = await reopened.transcriptRecall.read(
@@ -1140,12 +1157,6 @@ test("never-enabled fresh and legacy profiles do zero recall indexing and write 
         });
     }, context);
 
-    // Zero in-memory indexing and zero recall metadata reads/writes.
-    assert.equal(app.transcriptRecall.cachedIndexSnapshot(id, 1), undefined);
-    assert.equal(app.transcriptRecall.cachedIndexSnapshot(forkedId, 1), undefined);
-    assert.equal(app.transcriptRecall.cachedIndexSnapshot(pipId, 1), undefined);
-    assert.equal(app.transcriptRecall.cachedIndexSnapshot(worker.id, 1), undefined);
-
     const verifiedWhileOff = await app.transcriptRecall.verifyCompactionSources(id, [
         Number(firstUser.id),
     ]);
@@ -1277,7 +1288,6 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
         entryText(entry).includes("RESET_SESSION_BEFORE_OFF"),
     )!;
 
-    assert.ok(app.transcriptRecall.cachedIndexSnapshot(idReset, 1) !== undefined);
     assert.equal(await app.harness.snapshot(RecallIndexDoc, idReset, context), undefined);
 
     // Queue an asynchronous flush right as the owner toggles Recall OFF -> must NOT write!
@@ -1609,11 +1619,6 @@ test("fresh opt-in profile keeps O(1) deep recall across restart while doing zer
             model: [{ role: "user", content: "RAW_WORKER_ENTRY", timestamp: Date.now() }],
         });
     }, context);
-
-    // Excluded contexts must NOT be indexed in memory.
-    assert.equal(app.transcriptRecall.cachedIndexSnapshot(pipId, 1), undefined);
-    assert.equal(app.transcriptRecall.cachedIndexSnapshot(subId!, 1), undefined);
-    assert.equal(app.transcriptRecall.cachedIndexSnapshot(workerConv.id, 1), undefined);
 
     // Ordinary opt-in session keeps O(1) deep recall with zero catch-up scan.
     app.transcriptRecall.resetStats();

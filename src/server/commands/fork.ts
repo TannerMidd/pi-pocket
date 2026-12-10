@@ -36,7 +36,6 @@ import {
 } from "../entry-format.ts";
 import { HttpError, optionalText } from "../errors.ts";
 import { type Resend, resendDraft, type resendTask, userContent } from "../resend.ts";
-import { pruneRecallIndexAt, writeRecallIndexState } from "../transcript-recall.ts";
 import { sameContent, uploadContent, type UploadContent } from "../upload-content.ts";
 import { uploadRefs } from "../upload-references.ts";
 import type { MessagePrep } from "./message-prep.ts";
@@ -478,9 +477,6 @@ export class Forks {
         const hasSourceCompactionAnchors =
             recallEnabledAtFork &&
             (await app.harness.snapshot(CompactionAnchorsDoc, id, context)) !== undefined;
-        const hasSourceRecallIndex =
-            recallEnabledAtFork &&
-            (await app.harness.snapshot(RecallIndexDoc, id, context)) !== undefined;
 
         const init: ConversationCreateOptions["init"] = async (tx, forked) => {
             // Removed while the fork was made: its uploads may be on their way out (`session-cleanup.ts`).
@@ -588,38 +584,18 @@ export class Forks {
                     await tx.retireDoc(CompactionAnchorsDoc, forked);
                 }
 
-                // Recall control metadata past the fork point belongs only to the parent's later history.
-                if (app.transcriptRecall.enabled()) {
-                    const liveSourceIndex = app.transcriptRecall.cachedIndexSnapshot(id, at);
-
-                    if (liveSourceIndex !== undefined || hasSourceRecallIndex) {
-                        const recallIndex = await tx.doc(RecallIndexDoc, forked);
-                        const baseIndex =
-                            liveSourceIndex !== undefined &&
-                            liveSourceIndex.watermark > recallIndex.watermark
-                                ? liveSourceIndex
-                                : recallIndex;
-
-                        writeRecallIndexState(
-                            recallIndex,
-                            pruneRecallIndexAt(baseIndex, at, Number(forked)),
-                        );
-                    } else {
-                        await tx.retireDoc(RecallIndexDoc, forked);
-                    }
-                }
-
                 // Re-check after awaiting storage I/O so an opt-out mid-fork never leaves live recall docs.
                 if (!app.transcriptRecall.enabled()) {
                     await tx.retireDoc(CompactionAnchorsDoc, forked);
-                    await tx.retireDoc(RecallIndexDoc, forked);
                 }
             } else {
                 // While transcript recall is off, never create recall docs on forks and retire any
                 // fork-copied docs inherited from an earlier opt-in so stale metadata is never resurrected.
                 await tx.retireDoc(CompactionAnchorsDoc, forked);
-                await tx.retireDoc(RecallIndexDoc, forked);
             }
+
+            // A fork's recall index starts from its parent's, cut at the fork point, when recall first needs it.
+            await tx.retireDoc(RecallIndexDoc, forked);
         };
 
         const ownership = { kind: "ownerless" } as const;
