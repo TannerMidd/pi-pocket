@@ -4,7 +4,22 @@ import assert from "node:assert/strict";
 import { Browsers } from "../src/server/browser.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import type { Viewport } from "../src/server/browser/viewport.ts";
-import { until } from "./helpers.ts";
+
+async function until(
+    check: () => Promise<boolean> | boolean,
+    what: string,
+    timeoutMs = 10_000,
+): Promise<void> {
+    const started = Date.now();
+
+    while (!(await check())) {
+        if (Date.now() - started > timeoutMs) {
+            throw new Error(`Timed out waiting for ${what}`);
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+}
 
 export interface OpenAuthedPageOptions {
     readonly id?: number;
