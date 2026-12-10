@@ -165,7 +165,6 @@ function buildDemoCitedSummary(promptText: string): string {
     ].join("\n");
 }
 
-/** Deterministic scripted model supporting cited compaction, tool calls, and recall tools. */
 function recallDemoModel() {
     let deepTargetForRead = 0;
 
@@ -291,7 +290,6 @@ async function compactDemoAndWait(app: App, id: ConversationId): Promise<void> {
     );
 }
 
-/** Seed two disposable demo sessions (standard + 4,500+ entry deep citation) for manual or Chromium verification. */
 async function seedRecallDemo(
     app: App,
     setDeepTarget: (entryId: number) => void,
@@ -312,7 +310,6 @@ async function seedRecallDemo(
     await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
     app.settings.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 40 } });
 
-    // Session 1: Standard cited compaction + clipped tool output + recall tool cards.
     const standardSession = await newSession(app, work);
 
     await app.commands.updateSession(standardSession, owner(app), {
@@ -331,7 +328,6 @@ async function seedRecallDemo(
     await compactDemoAndWait(app, standardSession);
     await say(app, standardSession, "DEMO_RUN_RECALL");
 
-    // Session 2: Deep citation (4,400+ entries behind head) exercising direct archived-window UI jump & O(1) read.
     const deepSession = await newSession(app, work);
 
     await app.commands.updateSession(deepSession, owner(app), {
@@ -355,7 +351,6 @@ async function seedRecallDemo(
     await say(app, deepSession, `Early deep batch ${"detail ".repeat(40)}`);
     await compactDemoAndWait(app, deepSession);
 
-    // Insert batched synthetic Durable turns so the original citations sit >4,000 entries behind the tail.
     const batchSize = 500;
     const now = Date.now();
 
@@ -428,12 +423,10 @@ let base = "";
 let seedSession: ConversationId;
 let trackedUserId = 0;
 
-/** Run a script in the browser page and parse its JSON return value. */
 async function inPage<T>(script: string): Promise<T> {
     return JSON.parse(await page.evaluate(script)) as T;
 }
 
-/** Assert that the page logged zero console errors or uncaught page exceptions since the last clear. */
 function assertNoPageErrors(contextLabel: string): void {
     const errors = page.logs().filter((entry) => entry.level === "error");
 
@@ -444,7 +437,6 @@ function assertNoPageErrors(contextLabel: string): void {
     );
 }
 
-/** Assert that the document does not overflow the viewport horizontally. */
 async function assertNoHorizontalOverflow(contextLabel: string): Promise<void> {
     const metrics = await inPage<{ scrollWidth: number; innerWidth: number }>(`
         return JSON.stringify({
@@ -459,7 +451,6 @@ async function assertNoHorizontalOverflow(contextLabel: string): Promise<void> {
     );
 }
 
-/** Wait for an element matching `selector` to exist and click it. */
 async function tap(selector: string, label = selector): Promise<void> {
     await until(
         async () =>
@@ -477,7 +468,6 @@ async function tap(selector: string, label = selector): Promise<void> {
     `);
 }
 
-/** Build a 6-section cited compaction summary from the serialized source prompt. */
 function buildCitedSummary(promptText: string): string {
     const userMatch =
         new RegExp(`\\[User e#(\\d+)\\][^\\n]*${REQUIREMENT_TOKEN}`).exec(promptText) ??
@@ -517,7 +507,6 @@ function buildCitedSummary(promptText: string): string {
     ].join("\n");
 }
 
-/** Build a legacy 6-section compaction summary with zero inline citations. */
 function buildLegacySummary(): string {
     return [
         "## Goal",
@@ -607,7 +596,6 @@ const route: FauxResponseStep = (request) => {
     return fauxAssistantMessage([fauxText(`Acknowledged: ${text.slice(0, 120)}`)]);
 };
 
-/** Trigger manual compaction on `id` and wait until the compaction task settles. */
 async function compactAndWait(id: ConversationId): Promise<void> {
     await app.commands.compact(id, owner(app), undefined);
     await until(
@@ -625,7 +613,6 @@ async function compactAndWait(id: ConversationId): Promise<void> {
     );
 }
 
-/** Navigate to a session and wait for its compaction divider to render. */
 async function openCompactedSession(id: ConversationId, viewport: Viewport): Promise<void> {
     await page.setViewport(viewport);
     page.clearLogs();
@@ -643,7 +630,6 @@ async function openCompactedSession(id: ConversationId, viewport: Viewport): Pro
     );
 }
 
-/** Expand the compaction divider and wait for `.divider-body` to appear. */
 async function expandCompactionDivider(): Promise<void> {
     await page.evaluate(`
         const button = [...document.querySelectorAll(".divider button.link")]
@@ -666,7 +652,6 @@ async function expandCompactionDivider(): Promise<void> {
     );
 }
 
-/** Click a specific `e#<id>` chip inside `.divider-body .evidence-footer`. */
 async function clickCompactionChip(entryId: number): Promise<void> {
     const clicked = await inPage<boolean>(`
         const chip = [...document.querySelectorAll(".divider-body .evidence-footer .evidence-chip")]
@@ -685,7 +670,6 @@ async function clickCompactionChip(entryId: number): Promise<void> {
     assert.equal(clicked, true, `expected compaction citation chip for e#${entryId}`);
 }
 
-/** Wait until `#entry-<entryId>` is in the DOM and visible inside the viewport. */
 async function waitForEntryInView(entryId: number, what: string): Promise<void> {
     await until(
         async () =>
@@ -707,7 +691,6 @@ async function waitForEntryInView(entryId: number, what: string): Promise<void> 
     );
 }
 
-/** Wait until a tool call step `[data-call-id]` is open and scrolled into view. */
 async function waitForOpenToolStepInView(callId: string, what: string): Promise<void> {
     await until(
         async () =>
@@ -736,7 +719,6 @@ async function waitForOpenToolStepInView(callId: string, what: string): Promise<
     );
 }
 
-/** Ensure a tool call step is rendered (opening its parent activity group if folded), expand it, and inspect it. */
 async function expandAndInspectRecallToolCard(callId: string): Promise<{
     label: string;
     outcome: string;
@@ -1098,7 +1080,6 @@ test(
         const searchCallId = searchResult.callId;
         const readCallId = readRecallResult.callId;
 
-        // ─── Mobile viewport (390 × 844) ───────────────────────────────────────
         await openCompactedSession(id, MOBILE_VIEWPORT);
         await assertNoHorizontalOverflow("Mobile 390x844 initial compacted session");
         assertNoPageErrors("Mobile 390x844 initial compacted session");
@@ -1158,7 +1139,6 @@ test(
         );
         await assertNoHorizontalOverflow("Mobile 390x844 expanded compaction divider");
 
-        // Tap e#<userId> chip -> loads earlier history automatically and scrolls #entry-<userId> into view.
         await clickCompactionChip(userId);
         await waitForEntryInView(userId, `mobile jump to #entry-${userId}`);
 
@@ -1173,7 +1153,6 @@ test(
             "loaded historical user entry contains the original requirement text",
         );
 
-        // Tap e#<toolResultId> chip -> resolves to owning assistant toolCall entry and opens [data-call-id].
         await clickCompactionChip(toolResultId);
         await waitForOpenToolStepInView(
             earlierCallId,
@@ -1195,7 +1174,6 @@ test(
             `toolResult citation e#${toolResultId} resolved to owning assistant entry #entry-${earlierAssistantId} and opened step ${earlierCallId}`,
         );
 
-        // Expand post-compaction transcript_search and transcript_read tool cards at mobile 390x844.
         const mobileSearchCard = await expandAndInspectRecallToolCard(searchCallId);
 
         assert.match(
@@ -1222,7 +1200,6 @@ test(
             `transcript_read card renders tappable e#${userId} pill`,
         );
 
-        // Tap the .recall-sources .evidence-chip pill inside the transcript_read card to verify it jumps cleanly.
         const tappedRecallChip = await inPage<boolean>(`
             const step = [...document.querySelectorAll(".step.open[data-call-id]")]
                 .find((el) => el.dataset.callId === ${JSON.stringify(readCallId)});
@@ -1252,7 +1229,6 @@ test(
         await assertNoHorizontalOverflow("Mobile 390x844 expanded recall tool cards");
         assertNoPageErrors("Mobile 390x844 citations and recall tool cards");
 
-        // ─── Desktop viewport (1280 × 800) ─────────────────────────────────────
         await openCompactedSession(id, DESKTOP_VIEWPORT);
         await assertNoHorizontalOverflow("Desktop 1280x800 initial compacted session");
         assertNoPageErrors("Desktop 1280x800 initial compacted session");
@@ -1390,7 +1366,6 @@ test(
                 deepFillerCount: 4_400,
             });
 
-            // Sign into the disposable demo instance.
             await page.setViewport(MOBILE_VIEWPORT);
             await page.navigate(
                 `${demoBase}/login?token=${encodeURIComponent(demoApp.config.ownerToken)}`,
@@ -1404,7 +1379,6 @@ test(
                 15_000,
             );
 
-            // 1. Open the 4,400+ entry deep session at Mobile 390x844.
             page.clearLogs();
             await page.navigate(`${demoBase}/s/${String(seeded.deepSession)}`);
             await until(
@@ -1462,7 +1436,6 @@ test(
             );
             await assertNoHorizontalOverflow("Mobile 390x844 deep archived citation jump");
 
-            // Click "Back to current context" and verify detached window clears cleanly.
             await page.evaluate(`
                 const backBtn = [...document.querySelectorAll(".history-gap button")]
                     .find((el) => /Back to current context/i.test(el.textContent ?? ""));
@@ -1478,7 +1451,6 @@ test(
                 10_000,
             );
 
-            // Jump to the deep toolResult citation (>4,400 entries back) and verify owning tool step opens.
             const deepEntries = await demoApp.transcripts.allEntries(seeded.deepSession, true);
             const deepToolEntry = deepEntries.find(
                 (entry) => entry.id === seeded.deepToolResultEntryId,
@@ -1496,7 +1468,6 @@ test(
             );
             assertNoPageErrors("Mobile 390x844 deep archived jump");
 
-            // 2. Open the standard seeded demo session at Desktop 1280x800 and verify clipped badge + inline link click.
             await page.setViewport(DESKTOP_VIEWPORT);
             page.clearLogs();
             await page.navigate(`${demoBase}/s/${String(seeded.standardSession)}`);
@@ -1631,7 +1602,6 @@ test(
                 }
             }
 
-            // Push past the 2 contiguous 400-entry history pages so deep historyAround runs.
             for (let i = 1; i <= 1_000; i++) {
                 const filler = await tx.appendEntry(wideSession, {
                     kind: i % 2 === 1 ? "pi.user" : "pi.assistant",
@@ -1730,7 +1700,6 @@ test(
 
         await expandCompactionDivider();
 
-        // 1. Click citation for the 30th toolResult (historyAround must fetch older page for owner + retain result30).
         await clickCompactionChip(result30Id);
         await waitForOpenToolStepInView(
             "wide-call-30",
@@ -1749,7 +1718,6 @@ test(
             `expected 30th tool result output in open step, got: ${step30Text}`,
         );
 
-        // Clear archived window via "Back to current context".
         await page.evaluate(`
             const backBtn = [...document.querySelectorAll(".history-gap button")]
                 .find((el) => /Back to current context/i.test(el.textContent ?? ""));
@@ -1765,8 +1733,6 @@ test(
             10_000,
         );
 
-        // 2. Click citation for the 27th toolResult (owner is already inside historyAround's 30-entry before window,
-        //    but >24 entries before result27).
         await clickCompactionChip(result27Id);
         await waitForOpenToolStepInView(
             "wide-call-27",

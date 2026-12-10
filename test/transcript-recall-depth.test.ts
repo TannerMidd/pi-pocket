@@ -1,4 +1,3 @@
-// Depth, control-metadata, restart, legacy-continuation, compaction-carry, and post-I/O control tests for recall.
 import {
     type App,
     cleanUp,
@@ -68,7 +67,6 @@ function makeSimpleProvider(providerName = "faux", modelId = "faux-1") {
     return faux;
 }
 
-/** Cheaply append `count` real Durable user/assistant entries in batched SQLite transactions. */
 async function appendSyntheticFiller(
     app: App,
     id: ConversationId,
@@ -236,10 +234,6 @@ async function compactAndWait(app: App, id: ConversationId): Promise<EntryRecord
     return (await allRawEntries(app, id)).filter((entry) => entry.kind === "pi.compaction").at(-1)!;
 }
 
-// ============================================================================
-// 1. Deep transcript_read beyond original 4k cap + neighbors + base64 blobs + restart
-// ============================================================================
-
 test("transcript_read reopens target + neighbors >5,500 entries back in O(1) work (with base64 blobs) and survives restart", async () => {
     const dataDir = join(root, "depth-read-5500");
     const app = await openApp(makeSimpleProvider() as never, dataDir);
@@ -280,7 +274,6 @@ test("transcript_read reopens target + neighbors >5,500 entries back in O(1) wor
         afterNeighborId = Number(a.id);
     }, context);
 
-    // Append 5,500+ newer turns (well beyond the old MAX_READ_SCAN_ENTRIES=4000) including 10x 100KB base64 images.
     const fillerTail = await appendSyntheticFiller(app, id, 5_600, {
         withImagesEvery: 500,
         imageCount: 10,
@@ -301,10 +294,8 @@ test("transcript_read reopens target + neighbors >5,500 entries back in O(1) wor
         res.details.entries.map((entry) => entry.entryId),
         [beforeNeighborId, targetId, afterNeighborId],
     );
-    // Bounded O(1) work: never walks the 5,600 newer entry bodies or base64 blobs!
     assert.ok(liveMs < 1_000, `Expected fast live deep read, got ${String(liveMs)}ms`);
 
-    // Close and reopen PocketApp (graceful restart flushes RecallIndexDoc).
     await app.close();
     openApps.pop();
 
@@ -312,7 +303,6 @@ test("transcript_read reopens target + neighbors >5,500 entries back in O(1) wor
 
     openApps.push(reopened);
 
-    // A fork made before the parent is read again starts from the parent's stored index.
     const { id: forkedId } = await reopened.commands.fork(id, owner(reopened), {
         entryId: fillerTail,
     });
@@ -343,10 +333,6 @@ test("transcript_read reopens target + neighbors >5,500 entries back in O(1) wor
         `Expected fast post-restart deep read, got ${String(restartMs)}ms`,
     );
 });
-
-// ============================================================================
-// 2. Later edit/reset and fork isolation across >10k gap (read + verifyCompactionSources)
-// ============================================================================
 
 test("later omit/replace edit, pi.reset, and fork isolation hold across >11,000-entry gaps for read and verifyCompactionSources", async () => {
     const dataDir = join(root, "depth-gap-11k");
@@ -384,10 +370,8 @@ test("later omit/replace edit, pi.reset, and fork isolation hold across >11,000-
         replaceId = Number(r.id);
     }, context);
 
-    // Push 11,000+ entries beyond old MAX_VERIFY_SCAN_ENTRIES (10,000).
     const fillerTail = await appendSyntheticFiller(app, id, 11_000, { prefix: "gap11k" });
 
-    // Late edit >11,000 entries after the targets.
     await app.harness.commit(async (tx) => {
         await tx.appendEntry(id, {
             kind: FROM_PI_ENTRY,
@@ -409,7 +393,6 @@ test("later omit/replace edit, pi.reset, and fork isolation hold across >11,000-
         });
     }, context);
 
-    // 2a. verifyCompactionSources across the 11k gap honors omit/replace with O(candidates) work.
     const verified = await app.transcriptRecall.verifyCompactionSources(id, [
         keepId,
         omitId,
@@ -421,7 +404,6 @@ test("later omit/replace edit, pi.reset, and fork isolation hold across >11,000-
     assert.equal(verified.valid.has(omitId), false, "omitted entry >11k back must NEVER verify");
     assert.equal(verified.valid.has(replaceId), true);
 
-    // 2b. transcript_read across the 11k gap matches verifyCompactionSources exactly.
     await assert.rejects(
         () =>
             app.transcriptRecall.read(
@@ -440,17 +422,14 @@ test("later omit/replace edit, pi.reset, and fork isolation hold across >11,000-
     assert.ok(replacedRead.text.includes("REPLACED_AFTER_11K_GAP"), replacedRead.text);
     assert.ok(!replacedRead.text.includes("ORIGINAL_BEFORE_REPLACE_11K"), replacedRead.text);
 
-    // 2c. Fork at the assistant entry BEFORE a later parent pi.reset; parent resets, fork stays isolated!
     const forkAtAssistant = fillerTail; // even count -> last filler is pi.assistant
     const { id: forkedId } = await app.commands.fork(id, owner(app), { entryId: forkAtAssistant });
 
     await say(app, forkedId, "FORK_OWN_TURN");
 
-    // Now reset the parent AFTER 11,000+ entries!
     await app.commands.reset(id, owner(app), "PARENT_RESET_AFTER_11K");
     await say(app, id, "PARENT_POST_RESET_TURN");
 
-    // Parent must reject ALL pre-reset entries across the 11k gap in BOTH verifyCompactionSources and read.
     const verifiedAfterReset = await app.transcriptRecall.verifyCompactionSources(id, [
         keepId,
         omitId,
@@ -469,8 +448,6 @@ test("later omit/replace edit, pi.reset, and fork isolation hold across >11,000-
         /Entry not found/,
     );
 
-    // Fork forked BEFORE the late edit and BEFORE the parent's reset:
-    // it still sees keepId AND omitId (which wasn't omitted at forkAtAssistant!), and NEVER sees parent's post-fork turns.
     const forkVerified = await app.transcriptRecall.verifyCompactionSources(forkedId, [
         keepId,
         omitId,
@@ -486,7 +463,6 @@ test("later omit/replace edit, pi.reset, and fork isolation hold across >11,000-
 
     assert.ok(forkRead.text.includes("KEEP_11K_ORIGIN"), forkRead.text);
 
-    // Parent's post-reset entry must not be readable from the fork.
     const parentEntries = await allRawEntries(app, id);
     const parentPostResetId = Number(
         parentEntries.find((entry) => entryText(entry).includes("PARENT_POST_RESET_TURN"))!.id,
@@ -503,10 +479,6 @@ test("later omit/replace edit, pi.reset, and fork isolation hold across >11,000-
     );
 });
 
-// ============================================================================
-// 3. Forward-progressing transcript_search pagination beyond old 20k header cap
-// ============================================================================
-
 test("transcript_search paginates strictly forward past 22,500 entries anchored to the same snapshot without head-restart", async () => {
     const dataDir = join(root, "depth-search-22k");
     const app = await openApp(makeSimpleProvider() as never, dataDir);
@@ -518,7 +490,6 @@ test("transcript_search paginates strictly forward past 22,500 entries anchored 
 
     await say(app, id, "DEEP_SEARCH_NEEDLE_22K: Must remain reachable via bounded pagination.");
 
-    // Append 22,500+ newer entries (well beyond the old MAX_HEADER_WALK_ENTRIES=20,000 wall!).
     await appendSyntheticFiller(app, id, 22_500, { prefix: "s22k" });
 
     let beforeEntryId: number | undefined;
@@ -574,14 +545,8 @@ test("transcript_search paginates strictly forward past 22,500 entries anchored 
         `expected ~12 bounded pages of 2,000, got ${String(pages)}`,
     );
 
-    // Total entries scanned must be linear O(N) (~22.5k), NEVER O(N^2) head-restarting (~140k)!
-
     assert.ok(RECALL_MAX_SCAN_ENTRIES === 2_000);
 });
-
-// ============================================================================
-// 4. Cold pre-upgrade unindexed gap: honest bounded continuation & fail-closed verify
-// ============================================================================
 
 test("cold unindexed legacy gap returns explicit bounded continuation (never false Entry not found) and fails closed on verify until indexed", async () => {
     const dataDir = join(root, "depth-legacy-cold");
@@ -620,7 +585,6 @@ test("cold unindexed legacy gap returns explicit bounded continuation (never fal
         });
     }, context);
 
-    // Wipe RecallIndexDoc to simulate upgrading a pre-existing DB with 4,400+ unindexed entries.
     await app.harness.commit(async (tx) => {
         const doc = await tx.doc(RecallIndexDoc, id);
 
@@ -632,7 +596,6 @@ test("cold unindexed legacy gap returns explicit bounded continuation (never fal
         delete doc.overflowed;
     }, context);
 
-    // verifyCompactionSources must FAIL CLOSED while unindexed (never certifying LEGACY_LATE_OMITTED!).
     const partialVerify = await app.transcriptRecall.verifyCompactionSources(id, [
         targetId,
         omittedId,
@@ -641,7 +604,6 @@ test("cold unindexed legacy gap returns explicit bounded continuation (never fal
     assert.equal(partialVerify.incomplete, true);
     assert.equal(partialVerify.valid.size, 0);
 
-    // transcript_read advances bounded indexing forward with explicit `incomplete: true`, never "Entry not found."
     let prevThrough = 0;
     let finalRead: Awaited<ReturnType<typeof app.transcriptRecall.read>> | undefined;
     let sawIncomplete = false;
@@ -674,7 +636,6 @@ test("cold unindexed legacy gap returns explicit bounded continuation (never fal
     );
     assert.ok(finalRead !== undefined && finalRead.text.includes("LEGACY_KEPT_ENTRY"));
 
-    // Once indexed, omitted entry is rejected and verifyCompactionSources certifies ONLY targetId!
     await assert.rejects(
         () =>
             app.transcriptRecall.read(
@@ -693,10 +654,6 @@ test("cold unindexed legacy gap returns explicit bounded continuation (never fal
     assert.equal(completeVerify.valid.has(targetId), true);
     assert.equal(completeVerify.valid.has(omittedId), false);
 });
-
-// ============================================================================
-// 5. Deep provider-switch & secret redaction guards at 5,000+ depth
-// ============================================================================
 
 test("provider-switch withholding and pre-match secret redaction hold across 5,000+ entry depth", async () => {
     const providerA = makeSimpleProvider("faux", "faux-1");
@@ -781,7 +738,6 @@ test("provider-switch withholding and pre-match secret redaction hold across 5,0
         prefix: "pa",
     });
 
-    // Switch session to Provider B and add turns.
     await app.commands.configure(id, owner(app), {
         model: { provider: "faux-b", modelId: "faux-b-1" },
         thinkingLevel: "off",
@@ -793,10 +749,8 @@ test("provider-switch withholding and pre-match secret redaction hold across 5,0
         prefix: "pb",
     });
 
-    // Register secret AFTER the deep turn was committed.
     app.hidden.add({ label: "deep-secret", value: "DEEP_SECRET_TOKEN_987654" });
 
-    // Cross-provider recall OFF by default -> both deep Provider A user turn and toolResult withheld!
     const withheldUser = await app.transcriptRecall.read(
         id,
         { entryId: provAUserId, before: 0, after: 0 },
@@ -813,7 +767,6 @@ test("provider-switch withholding and pre-match secret redaction hold across 5,0
     assert.match(withheldTool.text, /different model provider/i);
     assert.ok(!withheldTool.text.includes("PROV_A_DEEP_TOOL_OUTPUT"));
 
-    // Enable cross-provider recall -> deep Provider A turn opens, WITH late-registered secret redacted!
     app.setExtensionSettings(owner(app), "transcript-recall", { crossProviderRecall: true });
     const allowedUser = await app.transcriptRecall.read(
         id,
@@ -827,12 +780,7 @@ test("provider-switch withholding and pre-match secret redaction hold across 5,0
     assert.ok(allowedUser.text.includes("provider_at_time=faux"), allowedUser.text);
 });
 
-// ============================================================================
-// 6. Compaction carry: legacy non-resurrection, existed-then vs sent-now, post-I/O controls
-// ============================================================================
-
 test("compaction carry blocks legacy ID-syntax resurrection, enforces sent-and-visible-now, and honors control toggles after awaiting I/O", async () => {
-    // 6a. Unit check: serializeSessionEntriesWithSources tracks `carriedSent` vs `priorValidSources` under clipping.
     const priorEntry = {
         id: 50,
         conversationId: 1,
@@ -864,7 +812,6 @@ test("compaction carry blocks legacy ID-syntax resurrection, enforces sent-and-v
         "middle ref clipped out of prompt must NOT be in carriedSent",
     );
 
-    // 6b/6c/6d. Integration: legacy non-resurrection, omitted-since-last-compaction, and mid-I/O control toggle.
     let compactStep = 0;
     let legacyTargetId = 0;
     let omitBetweenId = 0;
@@ -883,8 +830,6 @@ test("compaction carry blocks legacy ID-syntax resurrection, enforces sent-and-v
                 const prompt = compactionUserPrompt(req);
 
                 if (compactStep === 1) {
-                    // Compaction 1 runs while compactionCitations is OFF (legacy summary!),
-                    // yet its prose happens to contain `[src: e#<legacyTargetId>]` syntax.
                     return fauxAssistantMessage([
                         fauxText(
                             `## Goal\n- Legacy uncited summary mentioning [src: e#${String(legacyTargetId)}]`,
@@ -893,7 +838,6 @@ test("compaction carry blocks legacy ID-syntax resurrection, enforces sent-and-v
                 }
 
                 if (compactStep === 2) {
-                    // Compaction 2 (citations ON): tries to resurrect legacyTargetId AND cites omitBetweenId & keepBetweenId.
                     const om = /\[User e#(\d+)\]:[^\n]*OMIT_BETWEEN_COMPACTIONS/.exec(prompt);
                     const kp = /\[User e#(\d+)\]:[^\n]*KEEP_BETWEEN_COMPACTIONS/.exec(prompt);
 
@@ -913,7 +857,6 @@ test("compaction carry blocks legacy ID-syntax resurrection, enforces sent-and-v
                 }
 
                 if (compactStep === 3) {
-                    // Compaction 3 (after omitBetweenId was omitted by entry.edits): tries to carry both!
                     return fauxAssistantMessage([
                         fauxText(
                             [
@@ -925,7 +868,6 @@ test("compaction carry blocks legacy ID-syntax resurrection, enforces sent-and-v
                     ]);
                 }
 
-                // Compaction 4: simulate owner toggling compactionCitations OFF while awaiting the model!
                 if (appRef !== undefined) {
                     appRef.setExtensionSettings(owner(appRef), "transcript-recall", {
                         compactionCitations: false,
@@ -959,18 +901,15 @@ test("compaction carry blocks legacy ID-syntax resurrection, enforces sent-and-v
     );
     await say(app, id, `Legacy filler ${"x ".repeat(40)}`);
 
-    // Compaction 1: transcript-recall is OFF (legacy summary containing `[src: e#id]` prose, no anchor).
     const c1 = await compactAndWait(app, id);
 
     assert.ok(entryText(c1).includes(`[src: e#${String(legacyTargetId)}]`), entryText(c1));
 
-    // Turn Transcript recall + citations ON.
     await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
     await say(app, id, "OMIT_BETWEEN_COMPACTIONS: temporary note.");
     await say(app, id, "KEEP_BETWEEN_COMPACTIONS: permanent rule.");
     await say(app, id, `New filler ${"y ".repeat(40)}`);
 
-    // Compaction 2: legacyTargetId MUST NOT be resurrected from mere syntax in c1!
     const c2 = await compactAndWait(app, id);
     const c2Text = entryText(c2);
 
@@ -981,7 +920,6 @@ test("compaction carry blocks legacy ID-syntax resurrection, enforces sent-and-v
     assert.ok(c2Text.includes(`[src: e#${String(omitBetweenId)}]`), c2Text);
     assert.ok(c2Text.includes(`[src: e#${String(keepBetweenId)}]`), c2Text);
 
-    // Omit `omitBetweenId` via entry.edits before Compaction 3.
     await app.harness.commit(async (tx) => {
         await tx.appendEntry(id, {
             kind: FROM_PI_ENTRY,
@@ -991,7 +929,6 @@ test("compaction carry blocks legacy ID-syntax resurrection, enforces sent-and-v
     }, context);
     await say(app, id, `Round 3 filler ${"z ".repeat(40)}`);
 
-    // Compaction 3: omitted entry MUST drop while visible entry carries forward!
     const c3 = await compactAndWait(app, id);
     const c3Text = entryText(c3);
 
@@ -1001,7 +938,6 @@ test("compaction carry blocks legacy ID-syntax resurrection, enforces sent-and-v
     const anchorsBeforeC4 = (await app.harness.snapshot(CompactionAnchorsDoc, id, context))?.epochs
         .length;
 
-    // Compaction 4: compactionCitations toggled OFF during model I/O -> citations & footer stripped, no anchor added!
     await say(app, id, `Round 4 filler ${"w ".repeat(40)}`);
     const c4 = await compactAndWait(app, id);
     const c4Text = entryText(c4);
@@ -1066,10 +1002,6 @@ function countRecallDocRows(dataDir: string): {
     }
 }
 
-// ============================================================================
-// 7. Genuine opt-in: never-enabled & legacy profiles produce zero recall docs/indexing
-// ============================================================================
-
 test("never-enabled fresh and legacy profiles do zero recall indexing and write zero recall docs across messages, compaction, fork, PiP, and restart", async () => {
     const dataDir = join(root, "optin-never-enabled");
     const app = await openApp(makeSimpleProvider() as never, dataDir);
@@ -1084,7 +1016,6 @@ test("never-enabled fresh and legacy profiles do zero recall indexing and write 
     await say(app, id, "OFF_PROFILE_FACT_ONE");
     await say(app, id, `OFF_PROFILE_FILLER ${"a ".repeat(40)}`);
 
-    // Append an edit and run manual compaction while disabled.
     const rawEntries = await allRawEntries(app, id);
     const firstUser = rawEntries.find((entry) => entryText(entry).includes("OFF_PROFILE_FACT_ONE"));
     const lastAssistant = [...rawEntries].reverse().find((entry) => entry.kind === "pi.assistant");
@@ -1109,14 +1040,12 @@ test("never-enabled fresh and legacy profiles do zero recall indexing and write 
     }, context);
     await compactAndWait(app, id);
 
-    // Fork and continue chatting while disabled.
     const { id: forkedId } = await app.commands.fork(id, owner(app), {
         entryId: Number(lastAssistant.id),
     });
 
     await say(app, forkedId, "OFF_FORK_TURN");
 
-    // Excluded worker contexts while disabled: PiP + raw non-session conversation.
     const pipId = await app.pip.ensure(owner(app));
 
     await say(app, pipId, "OFF_PIP_TURN");
@@ -1139,7 +1068,6 @@ test("never-enabled fresh and legacy profiles do zero recall indexing and write 
     assert.equal(verifiedWhileOff.valid.size, 0);
     await app.transcriptRecall.flushDirty();
 
-    // Graceful shutdown + reopen (exercises shutdown flush path and loader startup).
     await app.close();
     openApps.pop();
 
@@ -1166,7 +1094,6 @@ test("never-enabled fresh and legacy profiles do zero recall indexing and write 
         liveCompactionAnchors: 0,
     });
 
-    // Legacy profile (config.json without enabledExtensions/disabledExtensions) stays off safely.
     const configPath = join(dataDir, "config.json");
     const legacyConfig = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, unknown>;
 
@@ -1191,10 +1118,6 @@ test("never-enabled fresh and legacy profiles do zero recall indexing and write 
         liveCompactionAnchors: 0,
     });
 });
-
-// ============================================================================
-// 8. ON -> OFF -> edits/reset/fork/scheduled flush -> ON convergence & zero writes while off
-// ============================================================================
 
 test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing while off and converges accurately via bounded catch-up", async () => {
     const dataDir = join(root, "optin-toggle-cycle");
@@ -1235,7 +1158,6 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
 
     const preToggleAssistant = await appendSyntheticFiller(app, id, 80, { prefix: "pre" });
 
-    // Compact while ON so parent `id` has BOTH a real CompactionAnchorsDoc and a persisted RecallIndexDoc.
     await compactAndWait(app, id);
     await app.transcriptRecall.flushDirty();
     const persistedBeforeOff = await app.harness.snapshot(RecallIndexDoc, id, context);
@@ -1248,7 +1170,6 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
     const watermarkBeforeOff = persistedBeforeOff.watermark;
     const anchorCountBeforeOff = anchorsBeforeOff.epochs.length;
 
-    // Second session S2 has ONLY unpersisted in-memory live cache before opt-out.
     const idReset = await newSession(app, work);
 
     await say(app, idReset, "RESET_SESSION_BEFORE_OFF");
@@ -1258,7 +1179,6 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
 
     assert.equal(await app.harness.snapshot(RecallIndexDoc, idReset, context), undefined);
 
-    // Queue an asynchronous flush right as the owner toggles Recall OFF -> must NOT write!
     const racingFlush = app.transcriptRecall.flushDirty();
 
     await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, false);
@@ -1275,7 +1195,6 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
         /turned off/,
     );
 
-    // Old persisted metadata on S is preserved untouched (not deleted), and S2 received NO write.
     const afterOffS = await app.harness.snapshot(RecallIndexDoc, id, context);
     const afterOffAnchors = await app.harness.snapshot(CompactionAnchorsDoc, id, context);
 
@@ -1283,8 +1202,6 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
     assert.equal(afterOffAnchors?.epochs.length, anchorCountBeforeOff);
     assert.equal(await app.harness.snapshot(RecallIndexDoc, idReset, context), undefined);
 
-    // While OFF: fork S before the edits, then add >RECALL_INDEX_STEP_ENTRIES filler + omit/replace edits,
-    // then fork S after the edits; also reset S2 while OFF.
     const { id: forkEarlyId } = await app.commands.fork(id, owner(app), {
         entryId: preToggleAssistant,
     });
@@ -1331,7 +1248,6 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
     await app.commands.reset(idReset, owner(app), "RESET_WHILE_OFF");
     await say(app, idReset, "RESET_SESSION_AFTER_OFF");
 
-    // Flush while STILL OFF -> zero new metadata writes, and old metadata on S stays intact!
     await app.transcriptRecall.flushDirty();
     assert.equal(
         (await app.harness.snapshot(RecallIndexDoc, id, context))?.watermark,
@@ -1341,12 +1257,9 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
     assert.equal(await app.harness.snapshot(RecallIndexDoc, forkEarlyId, context), undefined);
     assert.equal(await app.harness.snapshot(RecallIndexDoc, forkLateId, context), undefined);
 
-    // Re-enable Recall IN THE SAME PROCESS! Add a post-re-enable entry BEFORE first recall
-    // to prove no stale in-memory `live` watermark is trusted across the disabled gap.
     await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
     await say(app, id, "POST_REENABLE_TURN");
 
-    // Bounded catch-up advances across the disabled gap on demand and converges to exact post-edit truth.
     let sawIncomplete = false;
     let prevThrough = watermarkBeforeOff;
     let finalKeepRead: Awaited<ReturnType<typeof app.transcriptRecall.read>> | undefined;
@@ -1375,7 +1288,6 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
     assert.equal(sawIncomplete, true, "expected bounded catch-up step across disabled gap");
     assert.ok(finalKeepRead !== undefined && finalKeepRead.text.includes("TOGGLE_KEEP_FACT"));
 
-    // Edits made while OFF take precedence!
     await assert.rejects(
         () =>
             app.transcriptRecall.read(
@@ -1394,7 +1306,6 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
     assert.ok(replacedRead.text.includes("TOGGLE_REPLACED_WHILE_OFF"), replacedRead.text);
     assert.ok(!replacedRead.text.includes("TOGGLE_ORIGINAL_TEXT"), replacedRead.text);
 
-    // Reset made while OFF takes precedence in S2 (even though S2 had a live in-memory cache before opt-out)!
     await assert.rejects(
         () =>
             app.transcriptRecall.read(
@@ -1412,7 +1323,6 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
 
     assert.equal(resetSearch.details.totalHits, 1);
 
-    // Forks made while OFF do not resurrect stale metadata and reflect exact fork-point visibility!
     await say(app, forkEarlyId, "EARLY_FORK_OWN_TURN");
     await say(app, forkLateId, "LATE_FORK_OWN_TURN");
 
@@ -1444,7 +1354,6 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
 
     assert.equal(lateForkRejected, true, "late fork must honor omit made before its fork point");
 
-    // Forking while ON from a parent whose RecallIndexDoc overflowed must not leave the fork wedged.
     await app.harness.commit(async (tx) => {
         const doc = await tx.doc(RecallIndexDoc, forkEarlyId);
 
@@ -1469,8 +1378,6 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
 
     assert.ok(overflowForkRead.text.includes("TOGGLE_KEEP_FACT"), overflowForkRead.text);
 
-    // Toggle OFF again, add a new message, and close/reopen -> shutdown writes nothing while OFF
-    // and preserves the previously stored watermark untouched.
     const watermarkBeforeSecondOff = (await app.harness.snapshot(RecallIndexDoc, id, context))!
         .watermark;
 
@@ -1488,10 +1395,6 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
         watermarkBeforeSecondOff,
     );
 });
-
-// ============================================================================
-// 9. Fresh opt-in profile keeps O(1) deep recall while excluding PiP & subagents
-// ============================================================================
 
 test("fresh opt-in profile keeps O(1) deep recall across restart while doing zero recall indexing for PiP and subagents", async () => {
     const dataDir = join(root, "optin-fresh-and-workers");
@@ -1553,7 +1456,6 @@ test("fresh opt-in profile keeps O(1) deep recall across restart while doing zer
     }, context);
     await appendSyntheticFiller(app, id, 4_500, { prefix: "optin" });
 
-    // Exercise excluded worker contexts while Recall IS enabled: PiP, subagent, and raw non-session conversation.
     const pipId = await app.pip.ensure(owner(app));
 
     await say(app, pipId, "OPTIN_PIP_TURN");
@@ -1586,7 +1488,6 @@ test("fresh opt-in profile keeps O(1) deep recall across restart while doing zer
         });
     }, context);
 
-    // Ordinary opt-in session keeps O(1) deep recall with zero catch-up scan.
     const liveRead = await app.transcriptRecall.read(
         id,
         { entryId: targetId, before: 0, after: 0 },
@@ -1596,7 +1497,6 @@ test("fresh opt-in profile keeps O(1) deep recall across restart while doing zer
     assert.ok(liveRead.text.includes("OPTIN_DEEP_TARGET_4500"), liveRead.text);
     assert.notEqual(liveRead.details.incomplete, true);
 
-    // Close & reopen -> ordinary session flushes cleanly and stays O(1); excluded contexts have ZERO RecallIndexDoc rows!
     await app.close();
     openApps.pop();
 
@@ -1619,10 +1519,6 @@ test("fresh opt-in profile keeps O(1) deep recall across restart while doing zer
     assert.ok(afterRestart.text.includes("OPTIN_DEEP_TARGET_4500"), afterRestart.text);
     assert.notEqual(afterRestart.details.incomplete, true);
 });
-
-// ============================================================================
-// 8. PRIVACY: saved snapshotEntryId / verify at-bound never bypass later reset/edit/provider/redaction
-// ============================================================================
 
 test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later omit, replace, redaction, provider switch, and pi.reset", async () => {
     const dataDir = join(root, "privacy-snapshot-controls");
@@ -1708,7 +1604,6 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
         newestId = Number(e.id);
     }, context);
 
-    // Issue page 1 and save its snapshotEntryId + nextBeforeEntryId BEFORE later controls land.
     const page1 = await app.transcriptRecall.search(
         id,
         { query: "SNAP_CTRL_NEEDLE", limit: 1 },
@@ -1722,7 +1617,6 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
 
     assert.ok(savedSnapshot !== undefined && savedBefore !== undefined);
 
-    // Commit LATER omit + replace edits AND register a hidden secret AFTER `savedSnapshot`.
     await app.harness.commit(async (tx) => {
         await tx.appendEntry(id, {
             kind: "pi.user",
@@ -1750,7 +1644,6 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
     });
 
     try {
-        // Resuming the saved page must honor the LATER omit, replace, and hidden redaction!
         const page2 = await app.transcriptRecall.search(
             id,
             {
@@ -1778,7 +1671,6 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
             "later-registered secret must be redacted on saved snapshotEntryId",
         );
 
-        // Searching for pre-replace text or redacted secret using savedSnapshot must find 0 hits.
         const origProbe = await app.transcriptRecall.search(
             id,
             { query: "beta-original-before-replace", snapshotEntryId: savedSnapshot },
@@ -1795,7 +1687,6 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
 
         assert.equal(secretProbe.details.totalHits, 0);
 
-        // verifyCompactionSources({ at: savedSnapshot }) must also enforce the later omit!
         const verifiedAtOld = await app.transcriptRecall.verifyCompactionSources(
             id,
             [omitId, replaceId, keepId],
@@ -1811,7 +1702,6 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
         assert.equal(verifiedAtOld.valid.has(replaceId), true);
         assert.equal(verifiedAtOld.valid.has(keepId), true);
 
-        // Verify cross-provider withholding on the saved snapshotEntryId when provider changes AFTER savedSnapshot.
         await app.harness.commit(async (tx) => {
             await tx.appendEntry(id, {
                 kind: "pi.assistant",
@@ -1866,7 +1756,6 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
             app.agentState = origAgentState;
         }
 
-        // Commit a LATER pi.reset AFTER `savedSnapshot`.
         let resetId = 0;
 
         await app.harness.commit(async (tx) => {
@@ -1878,7 +1767,6 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
             resetId = Number(reset.id);
         }, context);
 
-        // Saved page issued before the reset MUST return 0 hits (never pre-reset snippets)!
         const afterResetPage = await app.transcriptRecall.search(
             id,
             {
@@ -1895,7 +1783,6 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
         assert.ok(!afterResetPage.text.includes("delta-kept"), afterResetPage.text);
         assert.ok(!afterResetPage.text.includes("beta-replaced-text"), afterResetPage.text);
 
-        // verifyCompactionSources({ at: savedSnapshot }) MUST also reject all pre-reset entries!
         const verifiedAfterReset = await app.transcriptRecall.verifyCompactionSources(
             id,
             [keepId, replaceId, newestId],
@@ -1905,7 +1792,6 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
         assert.equal(verifiedAfterReset.valid.size, 0);
         assert.equal(verifiedAfterReset.latestResetId, resetId);
 
-        // transcript_read MUST reject pre-reset entry as well.
         await assert.rejects(
             () =>
                 app.transcriptRecall.read(
@@ -1919,10 +1805,6 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
         removeHidden();
     }
 });
-
-// ============================================================================
-// 9. Dense-match forward pagination (>12 hits, mixed roles, and scan-boundary truncation)
-// ============================================================================
 
 test("dense-match transcript_search pagination visits every eligible hit once across >12 hits and scan-cap boundaries", async () => {
     const dataDir = join(root, "dense-match-paging");
@@ -1938,7 +1820,6 @@ test("dense-match transcript_search pagination visits every eligible hit once ac
     const expectedHitIds: number[] = [];
     const now = Date.now();
 
-    // Older dense cluster (15 mixed user/assistant/toolResult hits).
     await app.harness.commit(async (tx) => {
         for (let i = 1; i <= 15; i++) {
             const roleKind = i % 3;
@@ -2004,11 +1885,8 @@ test("dense-match transcript_search pagination visits every eligible hit once ac
         }
     }, context);
 
-    // > RECALL_MAX_SCAN_ENTRIES (2,000) filler entries between the two dense clusters.
     await appendSyntheticFiller(app, id, RECALL_MAX_SCAN_ENTRIES + 300, { prefix: "dense-gap" });
 
-    // Newer dense cluster (20 mixed user/assistant/toolResult hits inside the first scan slice!).
-    // Before the cursor fix, >12 hits + truncatedByScan jumped to lastScannedEntryId and skipped hits.
     await app.harness.commit(async (tx) => {
         for (let i = 1; i <= 20; i++) {
             const roleKind = i % 3;
@@ -2123,10 +2001,6 @@ test("dense-match transcript_search pagination visits every eligible hit once ac
     );
 });
 
-// ============================================================================
-// 10. Control ceilings (>2048 edits, >1024 provider spans, >512 compaction markers)
-// ============================================================================
-
 test("control ceilings return truthful terminal limitExceeded without looping or weakening privacy, and recover after reset", async () => {
     const dataDir = join(root, "control-ceilings");
     const app = await openApp(makeSimpleProvider() as never, dataDir);
@@ -2134,7 +2008,6 @@ test("control ceilings return truthful terminal limitExceeded without looping or
     openApps.push(app);
     await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
 
-    // 10a. > 2,048 edits ceiling.
     const editsSession = await newSession(app, work);
 
     await say(app, editsSession, "seed edits ceiling");
@@ -2210,7 +2083,6 @@ test("control ceilings return truthful terminal limitExceeded without looping or
     assert.equal(editsVerify.limitReason, "edits");
     assert.equal(editsVerify.valid.size, 0);
 
-    // After a pi.reset, recall recovers automatically for post-reset turns while pre-reset stays blocked.
     let postResetId = 0;
 
     await app.harness.commit(async (tx) => {
@@ -2244,7 +2116,6 @@ test("control ceilings return truthful terminal limitExceeded without looping or
         /Entry not found/,
     );
 
-    // 10b. > 1,024 provider spans ceiling.
     const providersSession = await newSession(app, work);
 
     await say(app, providersSession, "seed providers ceiling");
@@ -2307,7 +2178,6 @@ test("control ceilings return truthful terminal limitExceeded without looping or
     assert.equal(provRead.details.limitReason, "provider_spans");
     assert.equal(provRead.details.entries.length, 0);
 
-    // 10c. > 512 compaction head markers ceiling.
     const markersSession = await newSession(app, work);
 
     await say(app, markersSession, "seed head markers ceiling");
