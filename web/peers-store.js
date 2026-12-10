@@ -6,6 +6,7 @@ import { onPageVisibility, pageVisible } from "./host.js";
 export {
     classifyAutoProbeError,
     classifyAutoProbeResult,
+    describeAgentScopes,
     formatPeerGrantCardLine,
     formatPeerGrantSummary,
     formatUsd,

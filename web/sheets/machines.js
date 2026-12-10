@@ -10,6 +10,7 @@ import { onPageVisibility, pageVisible } from "../host.js";
 import {
     classifyAutoProbeError,
     classifyAutoProbeResult,
+    describeAgentScopes,
     detectTunnelLabel,
     formatPeerGrantCardLine,
     formatPeerGrantSummary,
@@ -57,29 +58,6 @@ function scopeSummary(ceiling) {
             : "";
 
     return `${scopes.join(", ") || "none"} · ${reach} · ${agents}${mode}${transfer}`;
-}
-
-function describeAgentScopes(ceiling) {
-    const scopes = Array.isArray(ceiling?.scopes) ? ceiling.scopes : [];
-    const workerOps = [];
-
-    if (scopes.includes("start")) {
-        workerOps.push("started");
-    }
-
-    if (scopes.includes("message")) {
-        workerOps.push("messaged");
-    }
-
-    if (scopes.includes("stop")) {
-        workerOps.push("stopped", "archived");
-    }
-
-    if (workerOps.length > 0) {
-        return `own workers can be ${workerOps.join(", ")} as scoped`;
-    }
-
-    return "list/read only as scoped (no worker mutations granted)";
 }
 
 function capSummary(ceiling) {

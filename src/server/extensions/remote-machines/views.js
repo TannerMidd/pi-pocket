@@ -31,7 +31,7 @@ const NO_PUBKEY_NOTE =
 const REVOKE_PUBKEY_NOTE =
     "Remove this line from ~/.ssh/authorized_keys on the remote machine to revoke access for this key:";
 
-function LoaderOrText({ pocket, label }) {
+export function LoaderOrText({ pocket, label }) {
     const { html } = pocket;
 
     return typeof pocket.Loader === "function"
@@ -39,7 +39,7 @@ function LoaderOrText({ pocket, label }) {
         : html`<p class="muted small">${label}…</p>`;
 }
 
-function SubviewHeader({ pocket, title, onBack }) {
+export function SubviewHeader({ pocket, title, onBack }) {
     const { html } = pocket;
 
     return html`<div class="rm-sub-head">

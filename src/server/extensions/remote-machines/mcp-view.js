@@ -2,6 +2,7 @@
 // Never spawns SSH or remote processes when listing or editing; renders all values as plain text
 // (security rule 24) and stores nothing in browser storage, history, URL, or document.title.
 import { errorMessage, isAbortError } from "./api.js";
+import { LoaderOrText, SubviewHeader } from "./views.js";
 
 /** Default owner warning displayed whenever remote MCP servers are listed or configured. */
 export const DEFAULT_MCP_OWNER_WARNING =
@@ -60,23 +61,6 @@ export function formatMcpServerCount(servers) {
     }
 
     return `${base} (${enabledCount} on)`;
-}
-
-function LoaderOrText({ pocket, label }) {
-    const { html } = pocket;
-
-    return typeof pocket.Loader === "function"
-        ? html`<${pocket.Loader} label=${label} />`
-        : html`<p class="muted small">${label}…</p>`;
-}
-
-function SubviewHeader({ pocket, title, onBack }) {
-    const { html } = pocket;
-
-    return html`<div class="rm-sub-head">
-        <button type="button" class="button" onClick=${onBack}>Back</button>
-        <h4 class="rm-subheading">${title}</h4>
-    </div>`;
 }
 
 /** Owner-only subview to list, add, edit, toggle, and remove machine-local MCP servers. */

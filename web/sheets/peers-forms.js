@@ -7,6 +7,7 @@ import { onPageVisibility, pageVisible } from "../host.js";
 import {
     classifyAutoProbeError,
     classifyAutoProbeResult,
+    describeAgentScopes,
     detectBrowserHttpsOrigin,
     detectTunnelLabel,
     formatPeerGrantSummary,
@@ -26,6 +27,13 @@ import { notify, store } from "../store.js";
 import { copyText, formatWhen, html, Icon, Loader, timeAgo } from "../ui.js";
 
 const MAX_OPTIONAL_LIMIT = 1_000_000;
+const DEFAULT_SANDBOX_UNAVAILABLE_REASON = "Gondolin sandboxes are unavailable on this server.";
+const FORM_AGENT_SCOPE_EMPTY_LABEL =
+    "no worker mutations granted by current scopes (list/read only as scoped)";
+
+function toggleListItem(list, item) {
+    return list.includes(item) ? list.filter((entry) => entry !== item) : [...list, item];
+}
 
 function parseOptionalSpendInput(raw) {
     const trimmed = String(raw ?? "").trim();
@@ -63,6 +71,82 @@ function parseOptionalIntLimitInput(raw, label) {
     }
 
     return { ok: true, value: num };
+}
+
+function parsePeerLimitInputs(
+    { maxSpendUsd, maxRunning, maxStarts, maxMessages },
+    { runningLabel, startsLabel, messagesLabel },
+) {
+    const spend = parseOptionalSpendInput(maxSpendUsd);
+
+    if (!spend.ok) {
+        return spend;
+    }
+
+    const running = parseOptionalIntLimitInput(maxRunning, runningLabel);
+
+    if (!running.ok) {
+        return running;
+    }
+
+    const starts = parseOptionalIntLimitInput(maxStarts, startsLabel);
+
+    if (!starts.ok) {
+        return starts;
+    }
+
+    const messages = parseOptionalIntLimitInput(maxMessages, messagesLabel);
+
+    if (!messages.ok) {
+        return messages;
+    }
+
+    return {
+        ok: true,
+        value: {
+            maxSpendUsd: spend.value,
+            maxRunningSessions: running.value,
+            maxStartsPerHour: starts.value,
+            maxMessagesPerHour: messages.value,
+        },
+    };
+}
+
+function buildPeerCeiling({
+    scopes,
+    reach,
+    folders,
+    models,
+    limits,
+    allowAgents,
+    allowWorktree,
+    allowTransfer,
+    sandboxOnly,
+}) {
+    if (sandboxOnly) {
+        return {
+            scopes,
+            reach: "own",
+            folders: [],
+            models,
+            ...limits,
+            allowAgents,
+            allowWorktree: false,
+            allowTransfer: false,
+            sandboxOnly: true,
+        };
+    }
+
+    return {
+        scopes,
+        reach,
+        folders,
+        models,
+        ...limits,
+        allowAgents,
+        ...(allowWorktree ? { allowWorktree: true } : {}),
+        ...(allowTransfer ? { allowTransfer: true } : {}),
+    };
 }
 
 const PRESETS = [
@@ -105,35 +189,139 @@ const ALL_SCOPES = [
     ["stop", "Stop & archive"],
 ];
 
-function describeAgentScopes(scopes) {
-    const list = Array.isArray(scopes) ? scopes : [];
-    const workerOps = [];
-
-    if (list.includes("start")) {
-        workerOps.push("started");
-    }
-
-    if (list.includes("message")) {
-        workerOps.push("messaged");
-    }
-
-    if (list.includes("stop")) {
-        workerOps.push("stopped", "archived");
-    }
-
-    if (workerOps.length > 0) {
-        return `own workers can be ${workerOps.join(", ")} as scoped`;
-    }
-
-    return "no worker mutations granted by current scopes (list/read only as scoped)";
-}
-
 function SubviewHeader({ title, onBack }) {
     return html`<div class="peer-subhead">
         <button type="button" class="button small ghost" onClick=${onBack}>
             <${Icon} name="back" size=${15} /> Back
         </button>
         <h3 class="peer-subhead-title">${title}</h3>
+    </div>`;
+}
+
+function PeerTunnelWarningBox({ warning, checked, onChange, confirmLabel }) {
+    return html`<div class="peer-tunnel-box" role="alert">
+        <p class="small">${warning}</p>
+        <label class="peer-check-row">
+            <input
+                type="checkbox"
+                checked=${checked}
+                onChange=${(event) => onChange(event.currentTarget.checked)}
+            />
+            <span class="small">${confirmLabel}</span>
+        </label>
+    </div>`;
+}
+
+function PeerModelCheckboxList({ legend, modelIds, selectedIds, onToggle, emptyText = "" }) {
+    return html`<fieldset class="peer-fieldset">
+        <legend class="small">${legend}</legend>
+        ${
+            modelIds.length === 0
+                ? html`<p class="muted small">${emptyText}</p>`
+                : html`<div class="peer-model-list">
+                      ${modelIds.map(
+                          (id) => html`<label key=${id} class="peer-check-row">
+                              <input
+                                  type="checkbox"
+                                  checked=${selectedIds.includes(id)}
+                                  onChange=${() => onToggle(id)}
+                              />
+                              <span class="small mono">${id}</span>
+                          </label>`,
+                      )}
+                  </div>`
+        }
+    </fieldset>`;
+}
+
+function PeerLimitsFields({
+    maxSpendUsd,
+    onMaxSpendUsd,
+    maxRunning,
+    onMaxRunning,
+    maxStarts,
+    onMaxStarts,
+    maxMessages,
+    onMaxMessages,
+    ceiling = null,
+    withDataAttrs = false,
+    children = null,
+}) {
+    const narrow = ceiling !== null;
+    const spendMax = narrow ? ceiling.maxSpendUsd : null;
+    const runningMax = narrow ? ceiling.maxRunningSessions : null;
+    const startsMax = narrow ? ceiling.maxStartsPerHour : null;
+    const messagesMax = narrow ? ceiling.maxMessagesPerHour : null;
+    const spendLabel = narrow
+        ? `Spend cap USD (${spendMax === null ? "currently no limit" : `max ${formatUsd(spendMax)}`})`
+        : "Spend limit (USD, optional)";
+    const intFields = [
+        {
+            key: "running",
+            label: narrow
+                ? `Max running (${runningMax === null ? "currently no limit" : `≤ ${runningMax}`})`
+                : "Max running sessions (optional)",
+            max: runningMax === null ? MAX_OPTIONAL_LIMIT : runningMax,
+            placeholder: runningMax === null ? "No limit" : String(runningMax),
+            value: maxRunning,
+            onInput: onMaxRunning,
+            dataRunning: withDataAttrs ? "true" : undefined,
+        },
+        {
+            key: "starts",
+            label: narrow
+                ? `Starts / hr (${startsMax === null ? "currently no limit" : `≤ ${startsMax}`})`
+                : "Starts / hour (optional)",
+            max: startsMax === null ? MAX_OPTIONAL_LIMIT : startsMax,
+            placeholder: startsMax === null ? "No limit" : String(startsMax),
+            value: maxStarts,
+            onInput: onMaxStarts,
+            dataStarts: withDataAttrs ? "true" : undefined,
+        },
+        {
+            key: "messages",
+            label: narrow
+                ? `Messages / hr (${messagesMax === null ? "currently no limit" : `≤ ${messagesMax}`})`
+                : "Messages / hour (optional)",
+            max: messagesMax === null ? MAX_OPTIONAL_LIMIT : messagesMax,
+            placeholder: messagesMax === null ? "No limit" : String(messagesMax),
+            value: maxMessages,
+            onInput: onMaxMessages,
+            dataMessages: withDataAttrs ? "true" : undefined,
+        },
+    ];
+
+    return html`<div class="peer-limits-grid">
+        <label class="peer-field">
+            <span class="small">${spendLabel}</span>
+            <input
+                class="peer-input mono"
+                type="text"
+                inputmode="decimal"
+                data-peer-limit-spend=${withDataAttrs ? "true" : undefined}
+                placeholder=${spendMax === null ? "No limit" : String(spendMax)}
+                value=${maxSpendUsd}
+                onInput=${(event) => onMaxSpendUsd(event.currentTarget.value)}
+            />
+        </label>
+        ${intFields.map(
+            (field) => html`<label key=${field.key} class="peer-field">
+                <span class="small">${field.label}</span>
+                <input
+                    class="peer-input mono"
+                    type="number"
+                    min="0"
+                    max=${field.max}
+                    data-peer-limit-running=${field.dataRunning}
+                    data-peer-limit-starts=${field.dataStarts}
+                    data-peer-limit-messages=${field.dataMessages}
+                    placeholder=${field.placeholder}
+                    value=${field.value}
+                    onInput=${(event) => field.onInput(event.currentTarget.value)}
+                />
+            </label>`,
+        )}
+        ${children}
     </div>`;
 }
 
@@ -231,11 +419,11 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
 
     const sandboxAvailability = overview?.sandboxAvailability ?? {
         available: false,
-        reason: "Gondolin sandboxes are unavailable on this server.",
+        reason: DEFAULT_SANDBOX_UNAVAILABLE_REASON,
     };
     const sandboxAvailable = sandboxAvailability.available === true;
     const sandboxUnavailableReason =
-        sandboxAvailability.reason || "Gondolin sandboxes are unavailable on this server.";
+        sandboxAvailability.reason || DEFAULT_SANDBOX_UNAVAILABLE_REASON;
 
     const [endpoint, setEndpoint] = useState(autoEndpointUrl);
     const [endpointEdited, setEndpointEdited] = useState(false);
@@ -414,16 +602,12 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
             setAllowTransfer(false);
         }
 
-        setScopes((prev) =>
-            prev.includes(scope) ? prev.filter((item) => item !== scope) : [...prev, scope],
-        );
+        setScopes((prev) => toggleListItem(prev, scope));
     }
 
     function toggleModel(id) {
         setModelsCustomized(true);
-        setSelectedModels((prev) =>
-            prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id],
-        );
+        setSelectedModels((prev) => toggleListItem(prev, id));
     }
 
     function addInlineFolder() {
@@ -482,45 +666,21 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
             return;
         }
 
-        const parsedSpendResult = parseOptionalSpendInput(maxSpendUsd);
-
-        if (!parsedSpendResult.ok) {
-            setError(parsedSpendResult.error);
-
-            return;
-        }
-
-        const parsedRunningResult = parseOptionalIntLimitInput(maxRunning, "Max running sessions");
-
-        if (!parsedRunningResult.ok) {
-            setError(parsedRunningResult.error);
-
-            return;
-        }
-
-        const parsedStartsResult = parseOptionalIntLimitInput(maxStarts, "Max starts per hour");
-
-        if (!parsedStartsResult.ok) {
-            setError(parsedStartsResult.error);
-
-            return;
-        }
-
-        const parsedMessagesResult = parseOptionalIntLimitInput(
-            maxMessages,
-            "Max messages per hour",
+        const parsedLimits = parsePeerLimitInputs(
+            { maxSpendUsd, maxRunning, maxStarts, maxMessages },
+            {
+                runningLabel: "Max running sessions",
+                startsLabel: "Max starts per hour",
+                messagesLabel: "Max messages per hour",
+            },
         );
 
-        if (!parsedMessagesResult.ok) {
-            setError(parsedMessagesResult.error);
+        if (!parsedLimits.ok) {
+            setError(parsedLimits.error);
 
             return;
         }
 
-        const parsedSpend = parsedSpendResult.value;
-        const parsedRunning = parsedRunningResult.value;
-        const parsedStarts = parsedStartsResult.value;
-        const parsedMessages = parsedMessagesResult.value;
         const parsedTtl = Number(ttlMinutes);
 
         if (!Number.isFinite(parsedTtl) || parsedTtl <= 0 || parsedTtl > 15) {
@@ -552,36 +712,17 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                 ...(isDirectTailnetOffer ? { transportMode: "tailnet-pin" } : {}),
                 allowTlsTerminatingTunnel:
                     !isDirectTailnetOffer && tunnelLabel !== null && allowTunnel,
-                ceiling: effectiveSandboxOnly
-                    ? {
-                          scopes: effectiveScopes,
-                          reach: "own",
-                          folders: [],
-                          models: selectedModels,
-                          maxSpendUsd: parsedSpend,
-                          maxRunningSessions: parsedRunning,
-                          maxStartsPerHour: parsedStarts,
-                          maxMessagesPerHour: parsedMessages,
-                          allowAgents,
-                          allowWorktree: false,
-                          allowTransfer: false,
-                          sandboxOnly: true,
-                      }
-                    : {
-                          scopes: effectiveScopes,
-                          reach,
-                          folders: selectedFolderLabels,
-                          models: selectedModels,
-                          maxSpendUsd: parsedSpend,
-                          maxRunningSessions: parsedRunning,
-                          maxStartsPerHour: parsedStarts,
-                          maxMessagesPerHour: parsedMessages,
-                          allowAgents,
-                          ...(allowWorktree && effectiveScopes.includes("start")
-                              ? { allowWorktree: true }
-                              : {}),
-                          ...(effectiveAllowTransfer ? { allowTransfer: true } : {}),
-                      },
+                ceiling: buildPeerCeiling({
+                    scopes: effectiveScopes,
+                    reach,
+                    folders: selectedFolderLabels,
+                    models: selectedModels,
+                    limits: parsedLimits.value,
+                    allowAgents,
+                    allowWorktree: allowWorktree && effectiveScopes.includes("start"),
+                    allowTransfer: effectiveAllowTransfer,
+                    sandboxOnly: effectiveSandboxOnly,
+                }),
                 ...(!effectiveSandboxOnly && selectedFolderLabels.length > 0
                     ? { folderBindings }
                     : {}),
@@ -925,19 +1066,12 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
             }
             ${
                 tunnelLabel !== null &&
-                html`<div class="peer-tunnel-box" role="alert">
-                    <p class="small">${formatTunnelWarning(tunnelLabel)}</p>
-                    <label class="peer-check-row">
-                        <input
-                            type="checkbox"
-                            checked=${allowTunnel}
-                            onChange=${(event) => setAllowTunnel(event.currentTarget.checked)}
-                        />
-                        <span class="small">
-                            I understand ${tunnelLabel} terminates TLS and want to allow this link
-                        </span>
-                    </label>
-                </div>`
+                html`<${PeerTunnelWarningBox}
+                    warning=${formatTunnelWarning(tunnelLabel)}
+                    checked=${allowTunnel}
+                    onChange=${setAllowTunnel}
+                    confirmLabel=${`I understand ${tunnelLabel} terminates TLS and want to allow this link`}
+                />`
             }
             ${
                 showCleanModelPicker &&
@@ -1115,7 +1249,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                             </span>
                         </label>
                         <p class="muted small">
-                            ${`Selected by default in Drive and Orchestrate, off in Watch. Agents can only steer their own workers (${describeAgentScopes(scopes)}); ordinary in-reach reads require an eligible owner-only source (shared leads cannot read unrelated sessions), and agents never approve Lancet Guard requests.`}
+                            ${`Selected by default in Drive and Orchestrate, off in Watch. Agents can only steer their own workers (${describeAgentScopes(scopes, { emptyLabel: FORM_AGENT_SCOPE_EMPTY_LABEL })}); ordinary in-reach reads require an eligible owner-only source (shared leads cannot read unrelated sessions), and agents never approve Lancet Guard requests.`}
                         </p>
                     </fieldset>
                     <fieldset class="peer-fieldset">
@@ -1337,79 +1471,23 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                                   </div>
                               </fieldset>`)
                     }
-                    <fieldset class="peer-fieldset">
-                        <legend class="small">
-                            Allowed models (${selectedModels.length} selected)
-                        </legend>
-                        ${
-                            allModels.length === 0
-                                ? html`<p class="muted small">
-                                      No models signed in on this server yet.
-                                  </p>`
-                                : html`<div class="peer-model-list">
-                                      ${allModels.map(
-                                          (
-                                              model,
-                                          ) => html`<label key=${model.id} class="peer-check-row">
-                                              <input
-                                                  type="checkbox"
-                                                  checked=${selectedModels.includes(model.id)}
-                                                  onChange=${() => toggleModel(model.id)}
-                                              />
-                                              <span class="small mono">${model.id}</span>
-                                          </label>`,
-                                      )}
-                                  </div>`
-                        }
-                    </fieldset>
-                    <div class="peer-limits-grid">
-                        <label class="peer-field">
-                            <span class="small">Spend limit (USD, optional)</span>
-                            <input
-                                class="peer-input mono"
-                                type="text"
-                                inputmode="decimal"
-                                placeholder="No limit"
-                                value=${maxSpendUsd}
-                                onInput=${(event) => setMaxSpendUsd(event.currentTarget.value)}
-                            />
-                        </label>
-                        <label class="peer-field">
-                            <span class="small">Max running sessions (optional)</span>
-                            <input
-                                class="peer-input mono"
-                                type="number"
-                                min="0"
-                                max=${MAX_OPTIONAL_LIMIT}
-                                placeholder="No limit"
-                                value=${maxRunning}
-                                onInput=${(event) => setMaxRunning(event.currentTarget.value)}
-                            />
-                        </label>
-                        <label class="peer-field">
-                            <span class="small">Starts / hour (optional)</span>
-                            <input
-                                class="peer-input mono"
-                                type="number"
-                                min="0"
-                                max=${MAX_OPTIONAL_LIMIT}
-                                placeholder="No limit"
-                                value=${maxStarts}
-                                onInput=${(event) => setMaxStarts(event.currentTarget.value)}
-                            />
-                        </label>
-                        <label class="peer-field">
-                            <span class="small">Messages / hour (optional)</span>
-                            <input
-                                class="peer-input mono"
-                                type="number"
-                                min="0"
-                                max=${MAX_OPTIONAL_LIMIT}
-                                placeholder="No limit"
-                                value=${maxMessages}
-                                onInput=${(event) => setMaxMessages(event.currentTarget.value)}
-                            />
-                        </label>
+                    <${PeerModelCheckboxList}
+                        legend=${`Allowed models (${selectedModels.length} selected)`}
+                        modelIds=${allModels.map((model) => model.id)}
+                        selectedIds=${selectedModels}
+                        onToggle=${toggleModel}
+                        emptyText="No models signed in on this server yet."
+                    />
+                    <${PeerLimitsFields}
+                        maxSpendUsd=${maxSpendUsd}
+                        onMaxSpendUsd=${setMaxSpendUsd}
+                        maxRunning=${maxRunning}
+                        onMaxRunning=${setMaxRunning}
+                        maxStarts=${maxStarts}
+                        onMaxStarts=${setMaxStarts}
+                        maxMessages=${maxMessages}
+                        onMaxMessages=${setMaxMessages}
+                    >
                         <label class="peer-field">
                             <span class="small">Code expires (1–15 min)</span>
                             <input
@@ -1421,7 +1499,7 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
                                 onInput=${(event) => setTtlMinutes(event.currentTarget.value)}
                             />
                         </label>
-                    </div>
+                    <//>
                 </div>
             </details>
         </form>
@@ -1480,6 +1558,14 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
             }
         }
 
+        function pauseWaiting() {
+            setTransientNote("");
+            setWaitState("paused");
+            setWaitMessage(
+                `Still waiting for confirmation on ${peerName}. If you declined or the request expired there, remove this link and pair again, or click Check now once confirmed.`,
+            );
+        }
+
         function scheduleNext(delayMs) {
             clearTimer();
 
@@ -1490,11 +1576,7 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
             const remaining = deadlineAt - Date.now();
 
             if (remaining <= 0) {
-                setTransientNote("");
-                setWaitState("paused");
-                setWaitMessage(
-                    `Still waiting for confirmation on ${peerName}. If you declined or the request expired there, remove this link and pair again, or click Check now once confirmed.`,
-                );
+                pauseWaiting();
 
                 return;
             }
@@ -1514,11 +1596,7 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
             }
 
             if (Date.now() >= deadlineAt) {
-                setTransientNote("");
-                setWaitState("paused");
-                setWaitMessage(
-                    `Still waiting for confirmation on ${peerName}. If you declined or the request expired there, remove this link and pair again, or click Check now once confirmed.`,
-                );
+                pauseWaiting();
 
                 return;
             }
@@ -1576,10 +1654,7 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
                 attempt += 1;
 
                 if (attempt >= PEER_AUTO_PROBE_MAX_ATTEMPTS || Date.now() >= deadlineAt) {
-                    setWaitState("paused");
-                    setWaitMessage(
-                        `Still waiting for confirmation on ${peerName}. If you declined or the request expired there, remove this link and pair again, or click Check now once confirmed.`,
-                    );
+                    pauseWaiting();
 
                     return;
                 }
@@ -1967,19 +2042,12 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
             ${
                 preview?.transportMode !== "tailnet-pin" &&
                 preview?.tunnelLabel &&
-                html`<div class="peer-tunnel-box" role="alert">
-                    <p class="small">${formatTunnelWarning(preview.tunnelLabel)}</p>
-                    <label class="peer-check-row">
-                        <input
-                            type="checkbox"
-                            checked=${allowTunnel}
-                            onChange=${(event) => setAllowTunnel(event.currentTarget.checked)}
-                        />
-                        <span class="small">
-                            I understand ${preview.tunnelLabel} terminates TLS and want to connect
-                        </span>
-                    </label>
-                </div>`
+                html`<${PeerTunnelWarningBox}
+                    warning=${formatTunnelWarning(preview.tunnelLabel)}
+                    checked=${allowTunnel}
+                    onChange=${setAllowTunnel}
+                    confirmLabel=${`I understand ${preview.tunnelLabel} terminates TLS and want to connect`}
+                />`
             }
             ${error !== "" && html`<div class="error-box">${error}</div>`}
             <div class="peer-actions-row">
@@ -2134,11 +2202,11 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
     const alreadySandboxOnly = c.sandboxOnly === true;
     const resolvedSandboxAvailability = sandboxAvailability ?? {
         available: false,
-        reason: "Gondolin sandboxes are unavailable on this server.",
+        reason: DEFAULT_SANDBOX_UNAVAILABLE_REASON,
     };
     const sandboxAvailable = resolvedSandboxAvailability.available === true;
     const sandboxUnavailableReason =
-        resolvedSandboxAvailability.reason || "Gondolin sandboxes are unavailable on this server.";
+        resolvedSandboxAvailability.reason || DEFAULT_SANDBOX_UNAVAILABLE_REASON;
 
     const [scopes, setScopes] = useState([...c.scopes]);
     const [reach, setReach] = useState(c.reach);
@@ -2183,74 +2251,35 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
             return;
         }
 
-        const parsedSpendResult = parseOptionalSpendInput(maxSpendUsd);
+        const parsedLimits = parsePeerLimitInputs(
+            { maxSpendUsd, maxRunning, maxStarts, maxMessages },
+            {
+                runningLabel: "Max running sessions",
+                startsLabel: "Starts / hr",
+                messagesLabel: "Messages / hr",
+            },
+        );
 
-        if (!parsedSpendResult.ok) {
-            setError(parsedSpendResult.error);
-
-            return;
-        }
-
-        const parsedRunningResult = parseOptionalIntLimitInput(maxRunning, "Max running sessions");
-
-        if (!parsedRunningResult.ok) {
-            setError(parsedRunningResult.error);
-
-            return;
-        }
-
-        const parsedStartsResult = parseOptionalIntLimitInput(maxStarts, "Starts / hr");
-
-        if (!parsedStartsResult.ok) {
-            setError(parsedStartsResult.error);
+        if (!parsedLimits.ok) {
+            setError(parsedLimits.error);
 
             return;
         }
-
-        const parsedMessagesResult = parseOptionalIntLimitInput(maxMessages, "Messages / hr");
-
-        if (!parsedMessagesResult.ok) {
-            setError(parsedMessagesResult.error);
-
-            return;
-        }
-
-        const nextSpend = parsedSpendResult.value;
-        const nextRunning = parsedRunningResult.value;
-        const nextStarts = parsedStartsResult.value;
-        const nextMessages = parsedMessagesResult.value;
 
         setSaving(true);
         setError("");
 
-        const nextCeiling = effectiveSandboxOnly
-            ? {
-                  scopes,
-                  reach: "own",
-                  folders: [],
-                  models,
-                  maxSpendUsd: nextSpend,
-                  maxRunningSessions: nextRunning,
-                  maxStartsPerHour: nextStarts,
-                  maxMessagesPerHour: nextMessages,
-                  allowAgents: c.allowAgents === true && allowAgents,
-                  allowWorktree: false,
-                  allowTransfer: false,
-                  sandboxOnly: true,
-              }
-            : {
-                  scopes,
-                  reach: effectiveReach,
-                  folders: effectiveFolders,
-                  models,
-                  maxSpendUsd: nextSpend,
-                  maxRunningSessions: nextRunning,
-                  maxStartsPerHour: nextStarts,
-                  maxMessagesPerHour: nextMessages,
-                  allowAgents: c.allowAgents === true && allowAgents,
-                  ...(effectiveAllowWorktree ? { allowWorktree: true } : {}),
-                  ...(effectiveAllowTransfer ? { allowTransfer: true } : {}),
-              };
+        const nextCeiling = buildPeerCeiling({
+            scopes,
+            reach: effectiveReach,
+            folders: effectiveFolders,
+            models,
+            limits: parsedLimits.value,
+            allowAgents: c.allowAgents === true && allowAgents,
+            allowWorktree: effectiveAllowWorktree,
+            allowTransfer: effectiveAllowTransfer,
+            sandboxOnly: effectiveSandboxOnly,
+        });
 
         try {
             const res = await peersApi.narrowIncoming(link.linkId, nextCeiling);
@@ -2295,11 +2324,7 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
                                         setSandboxOnly(false);
                                     }
 
-                                    setScopes((prev) =>
-                                        prev.includes(scope)
-                                            ? prev.filter((item) => item !== scope)
-                                            : [...prev, scope],
-                                    );
+                                    setScopes((prev) => toggleListItem(prev, scope));
                                 }}
                             />
                             <span class="small">
@@ -2482,7 +2507,7 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
                                   />
                                   <span class="small">
                                       Allow agents on ${link.peerName} to use this link
-                                      (${describeAgentScopes(scopes)})
+                                      (${describeAgentScopes(scopes, { emptyLabel: FORM_AGENT_SCOPE_EMPTY_LABEL })})
                                   </span>
                               </label>
                               <p class="muted small">
@@ -2507,11 +2532,7 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
                                     checked=${!effectiveSandboxOnly && folders.includes(label)}
                                     disabled=${effectiveSandboxOnly}
                                     onChange=${() =>
-                                        setFolders((prev) =>
-                                            prev.includes(label)
-                                                ? prev.filter((item) => item !== label)
-                                                : [...prev, label],
-                                        )}
+                                        setFolders((prev) => toggleListItem(prev, label))}
                                 />
                                 <span class="small">${label}</span>
                             </label>`,
@@ -2527,118 +2548,24 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
             }
             ${
                 c.models.length > 0 &&
-                html`<fieldset class="peer-fieldset">
-                    <legend class="small">Allowed models</legend>
-                    <div class="peer-model-list">
-                        ${c.models.map(
-                            (id) => html`<label key=${id} class="peer-check-row">
-                                <input
-                                    type="checkbox"
-                                    checked=${models.includes(id)}
-                                    onChange=${() =>
-                                        setModels((prev) =>
-                                            prev.includes(id)
-                                                ? prev.filter((item) => item !== id)
-                                                : [...prev, id],
-                                        )}
-                                />
-                                <span class="small mono">${id}</span>
-                            </label>`,
-                        )}
-                    </div>
-                </fieldset>`
+                html`<${PeerModelCheckboxList}
+                    legend="Allowed models"
+                    modelIds=${c.models}
+                    selectedIds=${models}
+                    onToggle=${(id) => setModels((prev) => toggleListItem(prev, id))}
+                />`
             }
-            <div class="peer-limits-grid">
-                <label class="peer-field">
-                    <span class="small">
-                        Spend cap USD (${
-                            c.maxSpendUsd === null
-                                ? "currently no limit"
-                                : `max ${formatUsd(c.maxSpendUsd)}`
-                        })
-                    </span>
-                    <input
-                        class="peer-input mono"
-                        type="text"
-                        inputmode="decimal"
-                        placeholder=${c.maxSpendUsd === null ? "No limit" : String(c.maxSpendUsd)}
-                        value=${maxSpendUsd}
-                        onInput=${(event) => setMaxSpendUsd(event.currentTarget.value)}
-                    />
-                </label>
-                <label class="peer-field">
-                    <span class="small">
-                        Max running (${
-                            c.maxRunningSessions === null
-                                ? "currently no limit"
-                                : `≤ ${c.maxRunningSessions}`
-                        })
-                    </span>
-                    <input
-                        class="peer-input mono"
-                        type="number"
-                        min="0"
-                        max=${
-                            c.maxRunningSessions === null
-                                ? MAX_OPTIONAL_LIMIT
-                                : c.maxRunningSessions
-                        }
-                        placeholder=${
-                            c.maxRunningSessions === null
-                                ? "No limit"
-                                : String(c.maxRunningSessions)
-                        }
-                        value=${maxRunning}
-                        onInput=${(event) => setMaxRunning(event.currentTarget.value)}
-                    />
-                </label>
-                <label class="peer-field">
-                    <span class="small">
-                        Starts / hr (${
-                            c.maxStartsPerHour === null
-                                ? "currently no limit"
-                                : `≤ ${c.maxStartsPerHour}`
-                        })
-                    </span>
-                    <input
-                        class="peer-input mono"
-                        type="number"
-                        min="0"
-                        max=${c.maxStartsPerHour === null ? MAX_OPTIONAL_LIMIT : c.maxStartsPerHour}
-                        placeholder=${
-                            c.maxStartsPerHour === null ? "No limit" : String(c.maxStartsPerHour)
-                        }
-                        value=${maxStarts}
-                        onInput=${(event) => setMaxStarts(event.currentTarget.value)}
-                    />
-                </label>
-                <label class="peer-field">
-                    <span class="small">
-                        Messages / hr (${
-                            c.maxMessagesPerHour === null
-                                ? "currently no limit"
-                                : `≤ ${c.maxMessagesPerHour}`
-                        })
-                    </span>
-                    <input
-                        class="peer-input mono"
-                        type="number"
-                        min="0"
-                        max=${
-                            c.maxMessagesPerHour === null
-                                ? MAX_OPTIONAL_LIMIT
-                                : c.maxMessagesPerHour
-                        }
-                        placeholder=${
-                            c.maxMessagesPerHour === null
-                                ? "No limit"
-                                : String(c.maxMessagesPerHour)
-                        }
-                        value=${maxMessages}
-                        onInput=${(event) => setMaxMessages(event.currentTarget.value)}
-                    />
-                </label>
-            </div>
+            <${PeerLimitsFields}
+                maxSpendUsd=${maxSpendUsd}
+                onMaxSpendUsd=${setMaxSpendUsd}
+                maxRunning=${maxRunning}
+                onMaxRunning=${setMaxRunning}
+                maxStarts=${maxStarts}
+                onMaxStarts=${setMaxStarts}
+                maxMessages=${maxMessages}
+                onMaxMessages=${setMaxMessages}
+                ceiling=${c}
+            />
             ${error !== "" && html`<div class="error-box">${error}</div>`}
             <div class="peer-actions-row">
                 <button type="submit" class="button primary" disabled=${saving}>
@@ -2692,34 +2619,17 @@ export function PeerLimitsView({ link, onBack, onChanged }) {
             return;
         }
 
-        const spendRes = parseOptionalSpendInput(maxSpendUsd);
+        const parsedLimits = parsePeerLimitInputs(
+            { maxSpendUsd, maxRunning, maxStarts, maxMessages },
+            {
+                runningLabel: "Max running sessions",
+                startsLabel: "Starts / hour",
+                messagesLabel: "Messages / hour",
+            },
+        );
 
-        if (!spendRes.ok) {
-            setError(spendRes.error);
-
-            return;
-        }
-
-        const runningRes = parseOptionalIntLimitInput(maxRunning, "Max running sessions");
-
-        if (!runningRes.ok) {
-            setError(runningRes.error);
-
-            return;
-        }
-
-        const startsRes = parseOptionalIntLimitInput(maxStarts, "Starts / hour");
-
-        if (!startsRes.ok) {
-            setError(startsRes.error);
-
-            return;
-        }
-
-        const messagesRes = parseOptionalIntLimitInput(maxMessages, "Messages / hour");
-
-        if (!messagesRes.ok) {
-            setError(messagesRes.error);
+        if (!parsedLimits.ok) {
+            setError(parsedLimits.error);
 
             return;
         }
@@ -2728,12 +2638,7 @@ export function PeerLimitsView({ link, onBack, onChanged }) {
         setError("");
 
         try {
-            const res = await peersApi.updateIncomingLimits(link.linkId, {
-                maxSpendUsd: spendRes.value,
-                maxRunningSessions: runningRes.value,
-                maxStartsPerHour: startsRes.value,
-                maxMessagesPerHour: messagesRes.value,
-            });
+            const res = await peersApi.updateIncomingLimits(link.linkId, parsedLimits.value);
 
             notify(
                 res?.cleanupComplete === false ? "warning" : "info",
@@ -2762,59 +2667,17 @@ export function PeerLimitsView({ link, onBack, onChanged }) {
             </div>`
         }
         <form class="peer-form" onSubmit=${handleSave} novalidate>
-            <div class="peer-limits-grid">
-                <label class="peer-field">
-                    <span class="small">Spend limit (USD, optional)</span>
-                    <input
-                        class="peer-input mono"
-                        type="text"
-                        inputmode="decimal"
-                        data-peer-limit-spend="true"
-                        placeholder="No limit"
-                        value=${maxSpendUsd}
-                        onInput=${(event) => setMaxSpendUsd(event.currentTarget.value)}
-                    />
-                </label>
-                <label class="peer-field">
-                    <span class="small">Max running sessions (optional)</span>
-                    <input
-                        class="peer-input mono"
-                        type="number"
-                        min="0"
-                        max=${MAX_OPTIONAL_LIMIT}
-                        data-peer-limit-running="true"
-                        placeholder="No limit"
-                        value=${maxRunning}
-                        onInput=${(event) => setMaxRunning(event.currentTarget.value)}
-                    />
-                </label>
-                <label class="peer-field">
-                    <span class="small">Starts / hour (optional)</span>
-                    <input
-                        class="peer-input mono"
-                        type="number"
-                        min="0"
-                        max=${MAX_OPTIONAL_LIMIT}
-                        data-peer-limit-starts="true"
-                        placeholder="No limit"
-                        value=${maxStarts}
-                        onInput=${(event) => setMaxStarts(event.currentTarget.value)}
-                    />
-                </label>
-                <label class="peer-field">
-                    <span class="small">Messages / hour (optional)</span>
-                    <input
-                        class="peer-input mono"
-                        type="number"
-                        min="0"
-                        max=${MAX_OPTIONAL_LIMIT}
-                        data-peer-limit-messages="true"
-                        placeholder="No limit"
-                        value=${maxMessages}
-                        onInput=${(event) => setMaxMessages(event.currentTarget.value)}
-                    />
-                </label>
-            </div>
+            <${PeerLimitsFields}
+                maxSpendUsd=${maxSpendUsd}
+                onMaxSpendUsd=${setMaxSpendUsd}
+                maxRunning=${maxRunning}
+                onMaxRunning=${setMaxRunning}
+                maxStarts=${maxStarts}
+                onMaxStarts=${setMaxStarts}
+                maxMessages=${maxMessages}
+                onMaxMessages=${setMaxMessages}
+                withDataAttrs=${true}
+            />
             ${error !== "" && html`<div class="error-box">${error}</div>`}
             <div class="peer-actions-row">
                 <button type="submit" class="button primary" disabled=${saving}>
@@ -3049,22 +2912,14 @@ export function PeerEndpointView({ link, onBack, onChanged }) {
                       </label>
                       ${
                           detectedTunnel !== null &&
-                          html`<div class="peer-tunnel-box" role="alert">
-                              <p class="small">
-                                  ${review?.tunnelWarning ?? formatTunnelWarning(detectedTunnel)}
-                              </p>
-                              <label class="peer-check-row">
-                                  <input
-                                      type="checkbox"
-                                      checked=${allowTunnel}
-                                      onChange=${(event) =>
-                                          setAllowTunnel(event.currentTarget.checked)}
-                                  />
-                                  <span class="small">
-                                      Allow ${detectedTunnel} (TLS terminates at third party)
-                                  </span>
-                              </label>
-                          </div>`
+                          html`<${PeerTunnelWarningBox}
+                              warning=${
+                                  review?.tunnelWarning ?? formatTunnelWarning(detectedTunnel)
+                              }
+                              checked=${allowTunnel}
+                              onChange=${setAllowTunnel}
+                              confirmLabel=${`Allow ${detectedTunnel} (TLS terminates at third party)`}
+                          />`
                       }
                       ${
                           review?.downgrade &&

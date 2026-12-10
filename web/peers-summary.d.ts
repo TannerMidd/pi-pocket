@@ -12,6 +12,11 @@ export interface PeerCeilingSummaryInput {
 
 export declare function formatUsd(amount: number | null | undefined): string;
 
+export declare function describeAgentScopes(
+    scopesOrCeiling: readonly string[] | PeerCeilingSummaryInput | null | undefined,
+    options?: { readonly emptyLabel?: string },
+): string;
+
 export declare function formatPeerGrantCardLine(
     ceiling: PeerCeilingSummaryInput | null | undefined,
     options?: { readonly agentsEnabled?: boolean },

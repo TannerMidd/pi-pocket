@@ -10,6 +10,36 @@ export function formatUsd(amount) {
     return `$${amount.toFixed(2)}`;
 }
 
+export function describeAgentScopes(
+    scopesOrCeiling,
+    { emptyLabel = "list/read only as scoped (no worker mutations granted)" } = {},
+) {
+    const scopes = Array.isArray(scopesOrCeiling)
+        ? scopesOrCeiling
+        : Array.isArray(scopesOrCeiling?.scopes)
+          ? scopesOrCeiling.scopes
+          : [];
+    const workerOps = [];
+
+    if (scopes.includes("start")) {
+        workerOps.push("started");
+    }
+
+    if (scopes.includes("message")) {
+        workerOps.push("messaged");
+    }
+
+    if (scopes.includes("stop")) {
+        workerOps.push("stopped", "archived");
+    }
+
+    if (workerOps.length > 0) {
+        return `own workers can be ${workerOps.join(", ")} as scoped`;
+    }
+
+    return emptyLabel;
+}
+
 function analyzePeerCeiling(ceiling) {
     const scopes = Array.isArray(ceiling?.scopes) ? ceiling.scopes : [];
     const hasList = scopes.includes("list");
