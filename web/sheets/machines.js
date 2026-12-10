@@ -1,8 +1,3 @@
-// Unified owner-only Machines sheet:
-// - Paired Pi Pockets (P1 Peers, core — always accessible independently of the SSH module)
-// - SSH machines and Other Pi Pockets bookmarks (when the optional Remote machines extension is on)
-// Keeps the normal pairing and daily-use view minimal and plain-spoken, with optional policy and
-// diagnostic controls tucked cleanly under Details / Tools & advanced.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "../back.js";
 import { ExtensionSheetBody, hasExtensionSheet } from "../extension-ui.js";
@@ -914,7 +909,6 @@ function PendingConfirmationCard({ item, machineName, onConfirm, onReject, busyK
     </li>`;
 }
 
-/** Core Peers management section rendered inside the unified Machines sheet. */
 export function PeersSection({ onSubviewChange }) {
     const [loading, setLoading] = useState(true);
     const [overview, setOverview] = useState(null);
@@ -992,7 +986,6 @@ export function PeersSection({ onSubviewChange }) {
         void loadOverview();
     }, [localModelConfigKey]);
 
-    // While B has open offers on the main Machines sheet, poll calmly so Pending confirmations appear automatically.
     const openOffersCount = overview?.offers?.length ?? 0;
 
     useEffect(() => {
@@ -1028,8 +1021,7 @@ export function PeersSection({ onSubviewChange }) {
         };
     }, [overview?.enabled, subview === null, openOffersCount > 0]);
 
-    // If any outgoing link on Machines is waiting for B's owner confirmation, auto-check calmly
-    // with bounded backoff (NEVER running while a subview such as PeerConnectView is active).
+    // Never auto-probe while a subview (such as PeerConnectView) is active to avoid competing poll loops.
     const awaitingLinkIdsKey = (overview?.outgoingStatuses ?? [])
         .filter((status) => status.state === "awaiting_peer_owner")
         .map((status) => status.linkId)
@@ -1157,7 +1149,6 @@ export function PeersSection({ onSubviewChange }) {
                         anyStateChanged = true;
                     }
                 } else {
-                    // Terminal: declined, trust error, or non-transient rejection/error -> stop probing this link.
                     activeLinkIds.delete(linkId);
                     anyStateChanged = true;
                 }
@@ -1222,7 +1213,6 @@ export function PeersSection({ onSubviewChange }) {
         };
     }, [overview?.enabled, subview === null, awaitingLinkIdsKey]);
 
-    // Refresh actual B-observed per-link spend whenever an outgoing link becomes ready.
     const readyLinkKey = (overview?.outgoingStatuses ?? [])
         .filter((status) => status.state === "ready")
         .map((status) => status.linkId)
@@ -1983,11 +1973,6 @@ export function PeersSection({ onSubviewChange }) {
     </section>`;
 }
 
-/**
- * Unified owner-only Machines sheet.
- * Always shows core P1 Peers independently of whether the Remote machines (SSH) module is on;
- * when Remote machines is on, composes its SSH machines and Other Pi Pockets bookmarks beside Peers.
- */
 export function MachinesSheet({ extSheet = null } = {}) {
     const [peersSubview, setPeersSubview] = useState(false);
 

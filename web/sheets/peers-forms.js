@@ -1,7 +1,4 @@
-// Owner-only P1 Peers management subviews inside the Machines sheet:
-// B offer creation (minimal default flow + collapsible Advanced), A connect + auto-ready
-// verification, B folder bindings, B ceiling narrowing, A endpoint update, and peer audit activity.
-// Never persists or logs pairing strings, proofs, or secrets client-side.
+// Never persist or log pairing strings, proofs, or secrets client-side.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { onPageVisibility, pageVisible } from "../host.js";
 import {
@@ -395,8 +392,6 @@ function resolveAutoOfferEndpoint(serverEndpoint, browserHttpsOrigin) {
     return null;
 }
 
-// ─── 1. Server B: Create one-time pairing code & confirm in place ───────────────
-
 export function PeerOfferView({ overview, onBack, onChanged }) {
     const initialPreset = PRESETS[0];
     const pairingDefaults = overview?.pairingDefaults ?? null;
@@ -500,7 +495,6 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
         }
     }, [autoEndpointUrl, endpointEdited]);
 
-    // While an offer is active on screen, watch for redemption so B's owner can confirm in place.
     useEffect(() => {
         if (createdOffer === null || pendingMatch !== null) {
             return undefined;
@@ -1506,8 +1500,6 @@ export function PeerOfferView({ overview, onBack, onChanged }) {
     </div>`;
 }
 
-// ─── 2. Home A: Connect using a one-time pairing code + auto-ready check ────────
-
 export function PeerConnectView({ overview, onBack, onChanged }) {
     const [pairingInput, setPairingInput] = useState("");
     const [allowTunnel, setAllowTunnel] = useState(false);
@@ -1533,9 +1525,6 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
 
     const pairedLink = pairedResult?.link ?? null;
 
-    // Automatically verify whether B's owner has confirmed (never confirms on B; only checks status).
-    // Retries bounded transient network/transport errors with backoff; stops immediately on terminal
-    // outcomes (ready, signed owner decline, trust/identity mismatch, auth failure) or overall deadline.
     useEffect(() => {
         if (pairedLink === null || waitState !== "waiting") {
             return undefined;
@@ -2074,8 +2063,6 @@ export function PeerConnectView({ overview, onBack, onChanged }) {
     </div>`;
 }
 
-// ─── 3. Server B: Configured canonical folder labels ────────────────────────────
-
 export function PeerFoldersView({ overview, onBack, onChanged }) {
     const [rows, setRows] = useState(() =>
         Object.entries(overview?.configuredFolders ?? {}).map(([label, path]) => ({
@@ -2194,8 +2181,6 @@ export function PeerFoldersView({ overview, onBack, onChanged }) {
         </form>
     </div>`;
 }
-
-// ─── 4. Server B: Narrow an incoming link's ceiling ─────────────────────────────
 
 export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged }) {
     const c = link.ceiling;
@@ -2579,8 +2564,6 @@ export function PeerNarrowView({ link, sandboxAvailability, onBack, onChanged })
     </div>`;
 }
 
-// ─── 4b. Server B: Receiver-owned numeric limits editor ─────────────────────────
-
 export function PeerLimitsView({ link, onBack, onChanged }) {
     const c = link.ceiling;
     const hasSavedCaps =
@@ -2699,8 +2682,6 @@ export function PeerLimitsView({ link, onBack, onChanged }) {
         </form>
     </div>`;
 }
-
-// ─── 5. Home A: Update outgoing address + review + probe recovery ───────────────
 
 export function PeerEndpointView({ link, onBack, onChanged }) {
     const currentTransportMode = link.transportMode === "tailnet-pin" ? "tailnet-pin" : "https";
@@ -2951,8 +2932,6 @@ export function PeerEndpointView({ link, onBack, onChanged }) {
         }
     </div>`;
 }
-
-// ─── 6. Peer audit / activity view ──────────────────────────────────────────────
 
 export function PeerAuditView({ onBack }) {
     const [loading, setLoading] = useState(true);

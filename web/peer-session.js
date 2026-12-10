@@ -1,15 +1,6 @@
-// Dedicated relayed peer session read & drive view (owner-only, single-origin A relay).
-// Security invariants:
-// - Renders ALL peer content strictly as escaped plain text (never HTML, Markdown, scripts,
-//   iframes, artifacts, files, changes, uploads, browser, approvals, or agent tooling).
-// - All requests stay strictly on A's single origin (`/api/peers/outgoing/:linkId/...`).
-// - Safe "Open on <machine>" link uses `target="_blank" rel="noopener noreferrer"` with zero credentials.
-// - Approvals: when B explicitly granted `approve` (off in all presets by default) and the session
-//   is this link's own peer-started session, displays ONLY exact safe-to-display pending Lancet
-//   Guard requests as inert plain text with explicit one-shot Allow / Deny and safe Open-on-peer
-//   escape hatch (no always-allow, no auto-retry, no command in logs). Otherwise notice-only.
-// - Keyed mutations (message/steer, stop, archive) preserve the exact `{ operationKey, payload }`
-//   on ambiguous failures for explicit owner retry/reconciliation (never auto-retried).
+// Security invariants: render all peer content strictly as escaped plain text (never HTML/Markdown);
+// keep all requests on A's single origin; never auto-retry approvals or keyed mutations (preserve
+// exact `{ operationKey, payload }` for explicit owner reconciliation).
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
 import {
@@ -270,18 +261,15 @@ export function PeerSessionView({ linkId, sessionId }) {
     const [liveState, setLiveState] = useState("connecting");
     const [removedNotice, setRemovedNotice] = useState(false);
 
-    // Explicit human-only remote approval state (cleared on switch, stale, revoke, or narrow)
     const [approvals, setApprovals] = useState([]);
     const [approvalsError, setApprovalsError] = useState("");
     const [approvalNotice, setApprovalNotice] = useState("");
     const [decidingChallenge, setDecidingChallenge] = useState(null);
 
-    // Composer & keyed mutation state
     const [draft, setDraft] = useState("");
     const [sendMode, setSendMode] = useState("followUp");
     const [mutating, setMutating] = useState(null);
     const [mutationError, setMutationError] = useState("");
-    // Explicit same-operationKey reconciliation state: `{ op, label, payload, errorMessage }`.
     const [pendingReconcile, setPendingReconcile] = useState(null);
 
     const nextAfterRef = useRef(0);
@@ -466,8 +454,7 @@ export function PeerSessionView({ linkId, sessionId }) {
         }
     }
 
-    // Coordinated initial transcript load followed by bounded single-origin event long-poll
-    // so opening a session paces reads instead of bursting entries + events simultaneously.
+    // Pace initial load before starting the event long-poll instead of bursting entries + events together.
     useEffect(() => {
         setEntries([]);
         setNextAfter(0);

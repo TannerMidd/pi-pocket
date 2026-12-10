@@ -1,7 +1,3 @@
-// Pure, zero-DOM peer grant summary wording and bounded auto-probe outcome classification.
-// Shared across Machines cards, Offer preview, Confirmation cards, Connect flow, and tests.
-
-/** Format a USD spend value cleanly without ever confusing null/unavailable with `$0.00`. */
 export function formatUsd(amount) {
     if (typeof amount !== "number" || !Number.isFinite(amount)) {
         return "—";
@@ -73,11 +69,7 @@ function analyzePeerCeiling(ceiling) {
     };
 }
 
-/**
- * Compact, grant-truthful access line for machine cards. Derived strictly from actual ceiling
- * fields (never preset titles) so stop/archive, owner approvals, or other mutating grants are
- * never mislabeled as read-only and agents are never implied to approve Lancet Guard requests.
- */
+// Derive strictly from actual ceiling fields (never preset titles) so mutating grants are never mislabeled read-only.
 export function formatPeerGrantCardLine(ceiling, { agentsEnabled } = {}) {
     if (!ceiling) {
         return "";
@@ -193,12 +185,7 @@ export function formatPeerGrantCardLine(ceiling, { agentsEnabled } = {}) {
     return parts.join(" · ");
 }
 
-/**
- * Shared plain-spoken trust summary for offer preview, B-side fingerprint confirmation, and A-side
- * pairing verification. Derived strictly from actual ceiling fields so every mutating capability
- * (start, message, stop/archive, owner-only approvals, worktrees, transfer, sandbox) is stated
- * accurately without implying agents can approve guards or that a folder confines shell tools.
- */
+// Derive strictly from ceiling fields so every mutating capability is stated accurately without implying agent approvals or folder sandboxing.
 export function formatPeerGrantSummary(ceiling, machineName, { includeExtras = true } = {}) {
     if (!ceiling) {
         return "";
@@ -323,8 +310,6 @@ export function formatPeerGrantSummary(ceiling, machineName, { includeExtras = t
     return sentences.join(" ");
 }
 
-// ─── Bounded auto-probe classification & backoff constants ──────────────────────
-
 export const PEER_AUTO_PROBE_DEADLINE_MS = 15 * 60_000;
 export const PEER_AUTO_PROBE_PENDING_DELAYS_MS = [1000, 1500, 2000, 2500, 3000, 4000, 5000];
 export const PEER_AUTO_PROBE_TRANSIENT_DELAYS_MS = [1500, 2500, 4000, 6000, 8000, 10000];
@@ -363,7 +348,6 @@ const TRANSIENT_ERROR_CODES = new Set([
     "RATE_LIMITED",
 ]);
 
-/** Classify a JSON probe response into ready, pending, transient retry, or terminal stop. */
 export function classifyAutoProbeResult(res, peerName = "Peer") {
     if (res?.ok === true) {
         return { kind: "ready" };
@@ -420,7 +404,6 @@ export function classifyAutoProbeResult(res, peerName = "Peer") {
     };
 }
 
-/** Classify a thrown probe fetch/API error into aborted, transient retry, or terminal stop. */
 export function classifyAutoProbeError(err, peerName = "Peer") {
     if (err?.name === "AbortError") {
         return { kind: "aborted" };

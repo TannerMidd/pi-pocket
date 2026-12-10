@@ -1,6 +1,4 @@
-// Owner-only single-origin client state and API helpers for P1 Peers.
-// Never persists or logs pairing strings, proofs, or secrets client-side, and never fetches any
-// remote peer origin directly from the browser (all traffic goes through A's `/api/peers/*` routes).
+// Never persist/log pairing secrets client-side or fetch remote peer origins directly; all peer traffic goes through local /api/peers/* routes.
 import { api } from "./api-client.js";
 import { onPageVisibility, pageVisible } from "./host.js";
 export {
@@ -19,14 +17,12 @@ export {
 import { clearWorkspaceReadCaches, store, uid } from "./store-state.js";
 import { serverClockOffset } from "./store.js";
 
-/** Shell-equivalent trust warning required on both B offer and A connect pairing forms (§A, §G). */
 export const PEER_SHELL_WARNING =
     "Sessions on a paired machine can run shell commands and tools as that machine's user account (not a filesystem sandbox) and use its model sign-ins.";
 
 const IPV4_LOOPBACK_RE =
     /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/;
 
-/** True when a URL points at a loopback host (`localhost`, `127.0.0.0/8`, `[::1]`). */
 export function isLoopbackUrl(rawUrl) {
     if (typeof rawUrl !== "string" || rawUrl.trim() === "") {
         return false;
@@ -47,10 +43,7 @@ export function isLoopbackUrl(rawUrl) {
     }
 }
 
-/**
- * Return the browser's current `https://` origin ONLY when it is non-loopback (so a local
- * `http://127.0.0.1` or `https://localhost` tab is never offered as a remote machine's address).
- */
+// Exclude loopback origins so a local tab URL is never offered as a remote peer address.
 export function detectBrowserHttpsOrigin() {
     if (typeof location !== "object" || location === null || typeof location.origin !== "string") {
         return "";
@@ -65,7 +58,6 @@ export function detectBrowserHttpsOrigin() {
     return origin;
 }
 
-/** Warning shown when opting into a TLS-terminating third-party tunnel (§H, rule 37). */
 export function formatTunnelWarning(label) {
     return `${label} terminates TLS at a third party: signatures stop forgery and replay, but the tunnel provider can read traffic.`;
 }
@@ -76,7 +68,6 @@ const TLS_TUNNELS = [
     { pattern: /^[a-z0-9-]+\.loca\.lt$/, label: "localtunnel" },
 ];
 
-/** Detect whether a URL string targets a known third-party TLS-terminating tunnel host. */
 export function detectTunnelLabel(rawUrl) {
     if (typeof rawUrl !== "string" || rawUrl.trim() === "") {
         return null;
@@ -98,11 +89,7 @@ export function detectTunnelLabel(rawUrl) {
     return null;
 }
 
-/**
- * Extract ONLY non-secret display fields (`endpoint`, `fingerprint`, `tunnelLabel`, `transportMode`)
- * from a pasted one-time pairing string for owner comparison BEFORE submitting. Never retains or
- * returns the secret (`s`) field.
- */
+// Never retain or return the pairing secret (`s`); decode only display fields for pre-submit comparison.
 export function previewPairingString(raw) {
     if (typeof raw !== "string") {
         return null;
@@ -150,7 +137,6 @@ export function previewPairingString(raw) {
     }
 }
 
-/** Validate a safe external `http(s)` Open-on-machine URL (zero credentials, query, or fragment). */
 export function safePeerHref(url) {
     if (typeof url !== "string") {
         return null;
@@ -178,12 +164,10 @@ export function safePeerHref(url) {
     }
 }
 
-/** Generate one canonical `<issuedAtMs>.<id>` operation key per user submit intent. */
 export function makeOperationKey() {
     return `${Date.now()}.${uid()}`;
 }
 
-/** True when a mutation error means the remote outcome is uncertain and needs explicit same-key retry. */
 export function isAmbiguousPeerMutationError(error) {
     if (!error) {
         return false;
@@ -204,7 +188,6 @@ export function isAmbiguousPeerMutationError(error) {
     );
 }
 
-/** Human-readable badge text for a peer link relay state. */
 export function peerStateLabel(state) {
     switch (state) {
         case "ready":
@@ -224,7 +207,6 @@ export function peerStateLabel(state) {
     }
 }
 
-/** Human-readable plain label for a bounded enum-only peer status report. */
 export function formatReportStatusLabel(status, outcome = null, stopBy = null) {
     if (
         (status === null || status === undefined || status === "") &&
@@ -253,17 +235,13 @@ export function formatReportStatusLabel(status, outcome = null, stopBy = null) {
     }
 }
 
-/** True when the current signed-in person is the owner (can open Machines / Peers management). */
 export function isOwner(state = store.state) {
     return state.me?.role === "owner";
 }
 
-/** True when the current owner has Peers turned on on this server. */
 export function peersRelayActive(state = store.state) {
     return state.me?.role === "owner" && state.server?.peersEnabled === true;
 }
-
-// ─── Single-origin `/api/peers/*` management & relay calls ───────────────────────
 
 export const peersApi = {
     overview: (options) => {
@@ -425,7 +403,6 @@ export const peersApi = {
 
 export const PENDING_TRANSFER_STORAGE_PREFIX = "pocket.peerTransfer.pending.v1.";
 
-/** Remove all saved nonsecret pending-transfer reconciliation handles for this browser tab. */
 export function clearPendingPeerTransfers() {
     try {
         if (typeof sessionStorage === "undefined") {
@@ -450,8 +427,6 @@ export function clearPendingPeerTransfers() {
     }
 }
 
-// ─── Non-blocking background peer list state (owner-only, memory-only) ──────────
-
 const REFRESH_INTERVAL_MS = 20_000;
 
 const emptyPeersData = () => ({
@@ -473,7 +448,6 @@ let refreshSeq = 0;
 let activeOwnerId = null;
 let activeEnabled = false;
 
-/** Clear every piece of in-memory peer state and cancel in-flight requests (on sign-out / role drop / disable). */
 export function clearPeersState({ closeSheets = true } = {}) {
     refreshSeq += 1;
 
@@ -534,11 +508,7 @@ function scheduleNextRefresh() {
     }, REFRESH_INTERVAL_MS);
 }
 
-/**
- * Refresh peer link statuses and relayed sessions asynchronously without blocking local sessions.
- * First checks non-blocking `/api/peers/outgoing/status` (zero wire I/O); only fans out to
- * `/api/peers/outgoing/sessions` when at least one outgoing link exists.
- */
+// Check local /status first (zero wire I/O) before fanning out to remote /sessions.
 export async function refreshPeerSessions({ force = false } = {}) {
     if (!peersRelayActive()) {
         clearPeersState({ closeSheets: !isOwner() });
@@ -676,7 +646,6 @@ export async function refreshPeerSessions({ force = false } = {}) {
     }
 }
 
-/** Update one link's local reported-status view in memory without dialing the peer. */
 export function setPeerGroupReportReceive(linkId, reportReceive) {
     const groups = store.state.peersData?.groups;
 
@@ -708,7 +677,6 @@ export function setPeerGroupReportReceive(linkId, reportReceive) {
     }
 }
 
-/** Open a relayed peer session in the dedicated plain-text read/drive view. */
 export function openPeerSession(linkId, sessionId) {
     if (!peersRelayActive()) {
         return;
@@ -727,7 +695,6 @@ export function openPeerSession(linkId, sessionId) {
     });
 }
 
-/** Leave the relayed peer session view back to the underlying local session or home screen. */
 export function closePeerSession() {
     if (store.state.peerSession !== null) {
         clearWorkspaceReadCaches();
@@ -735,7 +702,6 @@ export function closePeerSession() {
     }
 }
 
-/** Find a relayed session summary by `(linkId, sessionId)` from current in-memory peer groups. */
 export function findRelayedSession(linkId, sessionId, state = store.state) {
     const group = (state.peersData?.groups ?? []).find((item) => item.linkId === linkId);
 
@@ -748,7 +714,6 @@ export function findRelayedSession(linkId, sessionId, state = store.state) {
     return { group, session };
 }
 
-/** Flat list of all non-archived relayed peer sessions for Priority / Peek / badges. */
 export function allRelayedSessions(state = store.state) {
     if (!peersRelayActive(state)) {
         return [];
@@ -769,7 +734,6 @@ export function allRelayedSessions(state = store.state) {
     return out;
 }
 
-// React immediately to sign-in, sign-out, role changes, and Peers enable/disable.
 store.subscribe((state) => {
     const ownerId = state.me?.role === "owner" ? state.me.id : null;
     const enabled = peersRelayActive(state);

@@ -1,5 +1,4 @@
-// Relayed peer session sections for the session list, Priority tab, and Peek tiles (owner-only).
-// Strictly plain-text escaped rendering; never stalls local sessions when a peer is offline or slow.
+// Render all relayed peer fields strictly as escaped plain text (never HTML or Markdown).
 import { useState } from "preact/hooks";
 import {
     allRelayedSessions,
@@ -45,7 +44,6 @@ function peerMarkShape(session) {
     return { shape: "seen", label: "Idle" };
 }
 
-/** Count of relayed peer sessions currently in `needs_you` (owner + Peers enabled only). */
 export function peerNeedsYouCount(state = store.state) {
     if (!peersRelayActive(state)) {
         return 0;
@@ -62,7 +60,6 @@ export function peerNeedsYouCount(state = store.state) {
     return count;
 }
 
-/** Relayed peer sessions eligible for Peek tiles (needs_you, working, ready_to_read). */
 export function peerPeekSessions(state = store.state) {
     if (!peersRelayActive(state)) {
         return [];
@@ -172,7 +169,6 @@ function ReportedStatusStrip({ linkId, reportReceive }) {
     </div>`;
 }
 
-/** Per-peer sections shown in Recent / Folders / Archived / Search views of SessionList. */
 export function PeerSessionSections({ tab, needle = "", archived = false }) {
     const [probingId, setProbingId] = useState(null);
     const [collapsed, setCollapsed] = useState({});
@@ -255,7 +251,6 @@ export function PeerSessionSections({ tab, needle = "", archived = false }) {
             })
             .filter(Boolean);
 
-        // Also surface offline / probe-needed peers calmly in Priority without blocking local items.
         const troubledPeers = groups.filter(
             (group) => !group.ok && group.status?.state !== "ready",
         );
@@ -434,7 +429,6 @@ export function PeerSessionSections({ tab, needle = "", archived = false }) {
     })}`;
 }
 
-/** Relayed peer peek tiles rendered beside local peek tiles in PeekColumn and PeekStrip. */
 export function PeerPeekTiles({ compact = false }) {
     const items = peerPeekSessions(store.state);
 

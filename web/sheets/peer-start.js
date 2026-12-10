@@ -1,6 +1,3 @@
-// Start a new session on a paired peer machine (owner-only, single-origin relay).
-// Uses B's canonical folder labels only (never remote paths) and allowed models only, with
-// explicit same-operationKey reconciliation after ambiguous transport failures.
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
     isAmbiguousPeerMutationError,

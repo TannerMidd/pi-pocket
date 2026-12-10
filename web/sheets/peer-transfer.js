@@ -1,6 +1,3 @@
-// Move an idle local session to a paired peer machine (owner-only, single-origin relay).
-// Enforces explicit preview -> human confirmation with immutable confirmationHash,
-// same-operationKey reconciliation on ambiguous transport failures, and zero auto-deletion.
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
     isAmbiguousPeerMutationError,
@@ -344,7 +341,6 @@ export function PeerTransferSheet({ id }) {
         setDriftError("");
     }
 
-    // Re-sync persisted nonsecret handle if sheet switches session or owner.
     useEffect(() => {
         const restored = ownerId ? loadPendingTransfer(ownerId, id) : null;
 
@@ -356,7 +352,6 @@ export function PeerTransferSheet({ id }) {
         }
     }, [ownerId, id]);
 
-    // Keep selected target aligned if eligible peers change before confirmation.
     useEffect(() => {
         if (pendingTransfer !== null || successResult !== null) {
             return;
