@@ -12,7 +12,7 @@ import { after, test } from "node:test";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import { AgentDoc, type ConversationId } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
-import { Browsers } from "../src/server/browser.ts";
+import type { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
@@ -30,6 +30,12 @@ import {
 } from "./helpers.ts";
 import { startSshdOrSkip } from "./ssh-fixture.ts";
 import { clickNavigation } from "./navigation-click.ts";
+import {
+    createDisposableBrowsers,
+    inPage,
+    installPageErrorWatch,
+    settleMobileLayer as settle,
+} from "./ui-browser-helpers.ts";
 
 delete process.env.SSH_AUTH_SOCK;
 
@@ -66,15 +72,6 @@ function gitInit(dir: string, branch = "main"): void {
 function gitCommitAll(dir: string, message: string): void {
     execFileSync("git", ["add", "-A"], { cwd: dir });
     execFileSync("git", ["commit", "-q", "-m", message], { cwd: dir });
-}
-
-async function inPage<T>(page: BrowserPage, script: string): Promise<T> {
-    return JSON.parse(await page.evaluate(script)) as T;
-}
-
-/** Wait past `web/back.js`'s 280 ms mobile layer-settling window before a real click. */
-async function settle(page: BrowserPage): Promise<void> {
-    await page.evaluate(`await new Promise((done) => setTimeout(done, 330));`);
 }
 
 after(async () => {
@@ -220,28 +217,15 @@ test(
             const guest = app.config.addUser("MobileGuest", "guest");
 
             // Two isolated disposable Chromium profiles in mobile viewport.
-            ownerBrowsers = new Browsers({
-                dataDir: makeTempDir("owner-browser"),
-                load: async () => undefined,
-                save: () => {},
-            });
-            guestBrowsers = new Browsers({
-                dataDir: makeTempDir("guest-browser"),
-                load: async () => undefined,
-                save: () => {},
-            });
+            ownerBrowsers = createDisposableBrowsers(makeTempDir("owner-browser"));
+            guestBrowsers = createDisposableBrowsers(makeTempDir("guest-browser"));
             const ownerPage = await ownerBrowsers.open(1);
             const guestPage = await guestBrowsers.open(2);
 
             await ownerPage.setViewport(VIEWPORTS.mobile);
             await guestPage.setViewport(VIEWPORTS.mobile);
 
-            const attachErrorWatch = (page: BrowserPage) =>
-                page.evaluate(`
-                    window.__uiErrors = [];
-                    window.addEventListener("error", (e) => window.__uiErrors.push(String(e.message || e.error)));
-                    window.addEventListener("unhandledrejection", (e) => window.__uiErrors.push(String(e.reason)));
-                `);
+            const attachErrorWatch = (page: BrowserPage) => installPageErrorWatch(page);
 
             // ── 1. Non-owner mobile context: open local room (has branch/Files/Changes), then switch
             //       to shared remote SSH room -> ZERO remote controls, ZERO stale branch, ZERO remote reads.

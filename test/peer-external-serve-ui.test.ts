@@ -27,7 +27,7 @@ import { createServer as createHttpsServer, type Server as HttpsServer } from "n
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { PocketApp } from "../src/server/app.ts";
-import { Browsers } from "../src/server/browser.ts";
+import type { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { createHandler } from "../src/server/http.ts";
@@ -45,6 +45,15 @@ import {
     type PeerTransportResponse,
 } from "../src/server/peers/index.ts";
 import { cleanUp, home, owner, root, scriptedModel, until } from "./helpers.ts";
+import {
+    assertNoOverflow,
+    clickButtonIn,
+    createDisposableBrowsers,
+    inPage,
+    installSingleOriginGuard,
+    openAuthedPage,
+    openMachinesViaMenu,
+} from "./ui-browser-helpers.ts";
 
 const chromium = findBrowser();
 const skipReason = chromium === undefined ? "no Chromium-based browser on this machine" : false;
@@ -533,92 +542,8 @@ async function startNode(
     return node;
 }
 
-async function inPage<T>(page: BrowserPage, script: string): Promise<T> {
-    return JSON.parse(await page.evaluate(script)) as T;
-}
-
-async function assertNoMobileOverflow(page: BrowserPage, stepLabel: string): Promise<void> {
-    const width = await inPage<number>(
-        page,
-        `return JSON.stringify(document.documentElement.scrollWidth)`,
-    );
-
-    assert.ok(width <= MOBILE.width, `${stepLabel} overflowed ${MOBILE.width}px: ${width}px`);
-}
-
-async function waitForAppLoaded(page: BrowserPage, label: string): Promise<void> {
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `return JSON.stringify(
-                    document.querySelector('[aria-label="Menu"]') !== null ||
-                    document.querySelector('[data-nav="account"]') !== null
-                )`,
-            ),
-        label,
-        15_000,
-    );
-}
-
-async function openMachinesViaMenu(page: BrowserPage): Promise<void> {
-    const hasMenuBtn = await inPage<boolean>(
-        page,
-        `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
-    );
-
-    if (hasMenuBtn) {
-        await page.click({ selector: '[aria-label="Menu"]' });
-    } else {
-        await page.click({ selector: '[data-nav="account"]' });
-    }
-
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `return JSON.stringify([...document.querySelectorAll("button")].some((b) => b.textContent.includes("Machines")))`,
-            ),
-        "Machines menu row",
-        10_000,
-    );
-    await page.evaluate(`
-        const btn = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Machines"));
-        btn.click();
-    `);
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `return JSON.stringify(document.querySelector('[data-part="peers-section"]') !== null)`,
-            ),
-        "Machines sheet Peers section",
-        10_000,
-    );
-}
-
-async function clickButtonIn(
-    page: BrowserPage,
-    rootSelector: string,
-    exactLabel: string,
-): Promise<void> {
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `const host = document.querySelector(${JSON.stringify(rootSelector)});
-                 if (!host) return JSON.stringify(false);
-                 return JSON.stringify([...host.querySelectorAll("button")].some((b) => b.textContent.trim() === ${JSON.stringify(exactLabel)} && !b.disabled));`,
-            ),
-        `button "${exactLabel}" in ${rootSelector}`,
-        15_000,
-    );
-    await page.evaluate(`
-        const host = document.querySelector(${JSON.stringify(rootSelector)});
-        const btn = [...host.querySelectorAll("button")].find((b) => b.textContent.trim() === ${JSON.stringify(exactLabel)} && !b.disabled);
-        btn.click();
-    `);
-}
+const assertNoMobileOverflow = (page: BrowserPage, stepLabel: string) =>
+    assertNoOverflow(page, MOBILE.width, stepLabel);
 
 after(async () => {
     for (const browser of openBrowsers) {
@@ -677,54 +602,33 @@ test(
             title: "Local Linux Session",
         });
 
-        const browserB = new Browsers({
-            dataDir: mkdtempSync(join(root, "peer-ext-happy-browser-b-")),
-            load: async () => undefined,
-            save: () => {},
-        });
-        const browserA = new Browsers({
-            dataDir: mkdtempSync(join(root, "peer-ext-happy-browser-a-")),
-            load: async () => undefined,
-            save: () => {},
-        });
+        const browserB = createDisposableBrowsers(
+            mkdtempSync(join(root, "peer-ext-happy-browser-b-")),
+        );
+        const browserA = createDisposableBrowsers(
+            mkdtempSync(join(root, "peer-ext-happy-browser-a-")),
+        );
 
         openBrowsers.push(browserB, browserA);
 
-        const pageB = await browserB.open(1);
-        const pageA = await browserA.open(1);
-
-        await pageB.setViewport(MOBILE);
-        await pageA.setViewport(MOBILE);
-
         // Plain HTTP browser origins on both Pocket B and Pocket A.
-        await pageB.navigate(
-            `${nodeB.base}/login?token=${encodeURIComponent(nodeB.app.config.ownerToken)}&next=${encodeURIComponent("/")}`,
-        );
-        await pageA.navigate(
-            `${nodeA.base}/login?token=${encodeURIComponent(nodeA.app.config.ownerToken)}&next=${encodeURIComponent("/")}`,
-        );
-
-        await waitForAppLoaded(pageB, "pageB loaded");
-        await waitForAppLoaded(pageA, "pageA loaded");
+        const pageB = await openAuthedPage(browserB, {
+            base: nodeB.base,
+            token: nodeB.app.config.ownerToken,
+            viewport: MOBILE,
+            waitFor: "app",
+            waitLabel: "pageB loaded",
+        });
+        const pageA = await openAuthedPage(browserA, {
+            base: nodeA.base,
+            token: nodeA.app.config.ownerToken,
+            viewport: MOBILE,
+            waitFor: "app",
+            waitLabel: "pageA loaded",
+        });
 
         for (const page of [pageA, pageB]) {
-            await page.evaluate(`
-                window.__extErrors = [];
-                window.__extForeign = [];
-                window.addEventListener("error", (e) => window.__extErrors.push(String(e.message || e.error)));
-                window.addEventListener("unhandledrejection", (e) => window.__extErrors.push(String(e.reason)));
-                const origFetch = window.fetch.bind(window);
-                window.fetch = (input, init) => {
-                    const url = typeof input === "string" ? input : input?.url ?? "";
-                    try {
-                        const resolved = new URL(url, location.origin);
-                        if (resolved.origin !== location.origin) {
-                            window.__extForeign.push(resolved.href);
-                        }
-                    } catch {}
-                    return origFetch(input, init);
-                };
-            `);
+            await installSingleOriginGuard(page, "__extErrors", "__extForeign");
         }
 
         // 1. On Pocket B (390x844, plain HTTP origin, local reach): Machines -> Turn Peers on ->
@@ -1048,21 +952,19 @@ test(
 
         httpsProxyPort = httpsProxy.port;
 
-        const browserB = new Browsers({
-            dataDir: mkdtempSync(join(root, "peer-ext-neg-browser-b-")),
-            load: async () => undefined,
-            save: () => {},
-        });
+        const browserB = createDisposableBrowsers(
+            mkdtempSync(join(root, "peer-ext-neg-browser-b-")),
+        );
 
         openBrowsers.push(browserB);
 
-        const pageB = await browserB.open(1);
-
-        await pageB.setViewport(MOBILE);
-        await pageB.navigate(
-            `${nodeB.base}/login?token=${encodeURIComponent(nodeB.app.config.ownerToken)}&next=${encodeURIComponent("/")}`,
-        );
-        await waitForAppLoaded(pageB, "pageB loaded");
+        const pageB = await openAuthedPage(browserB, {
+            base: nodeB.base,
+            token: nodeB.app.config.ownerToken,
+            viewport: MOBILE,
+            waitFor: "app",
+            waitLabel: "pageB loaded",
+        });
 
         // Instrument fetch on Pocket B to observe `/api/peers` calls and completion counts.
         await pageB.evaluate(`

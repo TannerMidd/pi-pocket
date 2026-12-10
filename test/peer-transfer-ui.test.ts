@@ -27,7 +27,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import { type ConversationId, UserEntry } from "@earendil-works/pi-durable";
 import { PocketApp } from "../src/server/app.ts";
-import { Browsers } from "../src/server/browser.ts";
+import type { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
@@ -35,6 +35,14 @@ import { SessionsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 import { ceilingFromPreset, PeerProtocolError } from "../src/server/peers/index.ts";
 import { cleanUp, home, lastText, owner, root, say, scriptedModel, until } from "./helpers.ts";
+import {
+    clickButtonIn as clickButtonInBase,
+    createDisposableBrowsers,
+    inPage,
+    installSingleOriginGuard as installSingleOriginGuardBase,
+    openAuthedPage,
+    openMachinesViaMenu as openMachinesViaMenuBase,
+} from "./ui-browser-helpers.ts";
 
 const ALLOWED_MODEL = "faux/faux-1";
 const DESKTOP = VIEWPORTS.desktop;
@@ -177,90 +185,17 @@ async function openNode(
     return { app, server, base: `http://127.0.0.1:${port}` };
 }
 
-async function inPage<T>(page: BrowserPage, script: string): Promise<T> {
-    return JSON.parse(await page.evaluate(script)) as T;
-}
+const openMachinesViaMenu = (page: BrowserPage) =>
+    openMachinesViaMenuBase(page, {
+        waitForSelector: ".machines-sheet",
+        allowAccountNavFallback: false,
+    });
 
-async function openMachinesViaMenu(page: BrowserPage): Promise<void> {
-    await page.click({ selector: '[aria-label="Menu"]' });
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `return JSON.stringify([...document.querySelectorAll("button")].some((b) => b.textContent.includes("Machines")))`,
-            ),
-        "Machines menu row",
-        10_000,
-    );
-    await page.evaluate(`
-        const btn = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Machines"));
-        btn.click();
-    `);
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `return JSON.stringify(document.querySelector(".machines-sheet") !== null)`,
-            ),
-        "Machines sheet visible",
-        10_000,
-    );
-}
+const clickButtonIn = (page: BrowserPage, containerSelector: string, textIncludes: string) =>
+    clickButtonInBase(page, containerSelector, textIncludes, { exact: false });
 
-async function clickButtonIn(
-    page: BrowserPage,
-    containerSelector: string,
-    textIncludes: string,
-): Promise<void> {
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `const rootEl = document.querySelector(${JSON.stringify(containerSelector)});
-                 if (!rootEl) return JSON.stringify(false);
-                 const btn = [...rootEl.querySelectorAll("button")].find((b) => b.textContent.includes(${JSON.stringify(textIncludes)}) && !b.disabled);
-                 return JSON.stringify(Boolean(btn));`,
-            ),
-        `enabled button "${textIncludes}" inside ${containerSelector}`,
-        10_000,
-    );
-
-    const clicked = await inPage<boolean>(
-        page,
-        `const rootEl = document.querySelector(${JSON.stringify(containerSelector)});
-         if (!rootEl) return JSON.stringify(false);
-         const btn = [...rootEl.querySelectorAll("button")].find((b) => b.textContent.includes(${JSON.stringify(textIncludes)}) && !b.disabled);
-         if (!btn) return JSON.stringify(false);
-         btn.click();
-         return JSON.stringify(true);`,
-    );
-
-    assert.equal(
-        clicked,
-        true,
-        `Expected enabled button "${textIncludes}" inside ${containerSelector}`,
-    );
-}
-
-async function installSingleOriginGuard(page: BrowserPage): Promise<void> {
-    await page.evaluate(`
-        window.__transferUiErrors = [];
-        window.__transferForeignFetches = [];
-        window.addEventListener("error", (e) => window.__transferUiErrors.push(String(e.message || e.error)));
-        window.addEventListener("unhandledrejection", (e) => window.__transferUiErrors.push(String(e.reason)));
-        const origFetch = window.fetch.bind(window);
-        window.fetch = (input, init) => {
-            const url = typeof input === "string" ? input : input?.url ?? "";
-            try {
-                const resolved = new URL(url, location.origin);
-                if (resolved.origin !== location.origin) {
-                    window.__transferForeignFetches.push(resolved.href);
-                }
-            } catch {}
-            return origFetch(input, init);
-        };
-    `);
-}
+const installSingleOriginGuard = (page: BrowserPage) =>
+    installSingleOriginGuardBase(page, "__transferUiErrors", "__transferForeignFetches");
 
 async function pairTransferNodesViaApi(
     nodeA: { app: PocketApp; base: string },
@@ -448,45 +383,27 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
 
                 bag.tempDirs.push(browserDir);
 
-                const browsers = new Browsers({
-                    dataDir: browserDir,
-                    load: async () => undefined,
-                    save: () => {},
-                });
+                const browsers = createDisposableBrowsers(browserDir);
 
                 bag.browsers.push(browsers);
 
-                const pageA = await browsers.open(1);
-                const pageB = await browsers.open(2);
-
-                await pageA.setViewport(DESKTOP);
-                await pageB.setViewport(DESKTOP);
-
-                await pageA.navigate(
-                    `${nodeA.base}/login?token=${encodeURIComponent(nodeA.app.config.ownerToken)}&next=${encodeURIComponent(`/s/${localSessionA.id}`)}`,
-                );
-                await pageB.navigate(
-                    `${nodeB.base}/login?token=${encodeURIComponent(nodeB.app.config.ownerToken)}&next=${encodeURIComponent("/")}`,
-                );
-
-                await until(
-                    async () =>
-                        await inPage<boolean>(
-                            pageA,
-                            `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
-                        ),
-                    "pageA loaded",
-                    15_000,
-                );
-                await until(
-                    async () =>
-                        await inPage<boolean>(
-                            pageB,
-                            `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
-                        ),
-                    "pageB loaded",
-                    15_000,
-                );
+                const pageA = await openAuthedPage(browsers, {
+                    id: 1,
+                    base: nodeA.base,
+                    token: nodeA.app.config.ownerToken,
+                    next: `/s/${localSessionA.id}`,
+                    viewport: DESKTOP,
+                    waitLabel: "pageA loaded",
+                    timeoutMs: 15_000,
+                });
+                const pageB = await openAuthedPage(browsers, {
+                    id: 2,
+                    base: nodeB.base,
+                    token: nodeB.app.config.ownerToken,
+                    viewport: DESKTOP,
+                    waitLabel: "pageB loaded",
+                    timeoutMs: 15_000,
+                });
 
                 await installSingleOriginGuard(pageA);
 
@@ -694,21 +611,15 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
 
                 // 3. Guest browser on A CANNOT see "Move to paired Pocket…" or access /api/peers.
                 const guest = nodeA.app.config.addUser("Guest Transfer Checker", "guest");
-                const pageGuest = await browsers.open(3);
-
-                await pageGuest.setViewport(DESKTOP);
-                await pageGuest.navigate(
-                    `${nodeA.base}/login?token=${encodeURIComponent(guest.token)}&next=${encodeURIComponent(`/s/${localSessionA.id}`)}`,
-                );
-                await until(
-                    async () =>
-                        await inPage<boolean>(
-                            pageGuest,
-                            `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
-                        ),
-                    "guest browser page loaded",
-                    15_000,
-                );
+                const pageGuest = await openAuthedPage(browsers, {
+                    id: 3,
+                    base: nodeA.base,
+                    token: guest.token,
+                    next: `/s/${localSessionA.id}`,
+                    viewport: DESKTOP,
+                    waitLabel: "guest browser page loaded",
+                    timeoutMs: 15_000,
+                });
 
                 const guestCheck = await inPage<{
                     peersApiStatus: number;
@@ -1164,29 +1075,20 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
 
                 bag.tempDirs.push(browserDir);
 
-                const browsers = new Browsers({
-                    dataDir: browserDir,
-                    load: async () => undefined,
-                    save: () => {},
-                });
+                const browsers = createDisposableBrowsers(browserDir);
 
                 bag.browsers.push(browsers);
 
-                const pageA = await browsers.open(1);
+                const pageA = await openAuthedPage(browsers, {
+                    id: 1,
+                    base: nodeA.base,
+                    token: nodeA.app.config.ownerToken,
+                    next: `/s/${localSessionA.id}`,
+                    viewport: DESKTOP,
+                    waitLabel: "pageA loaded",
+                    timeoutMs: 15_000,
+                });
 
-                await pageA.setViewport(DESKTOP);
-                await pageA.navigate(
-                    `${nodeA.base}/login?token=${encodeURIComponent(nodeA.app.config.ownerToken)}&next=${encodeURIComponent(`/s/${localSessionA.id}`)}`,
-                );
-                await until(
-                    async () =>
-                        await inPage<boolean>(
-                            pageA,
-                            `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
-                        ),
-                    "pageA loaded",
-                    15_000,
-                );
                 await installSingleOriginGuard(pageA);
 
                 try {
@@ -1720,29 +1622,20 @@ describe("M5 P3 slice 4c — Private headless Chromium E2E UI tests (session mov
 
                     bag.tempDirs.push(browserDir);
 
-                    const browsers = new Browsers({
-                        dataDir: browserDir,
-                        load: async () => undefined,
-                        save: () => {},
-                    });
+                    const browsers = createDisposableBrowsers(browserDir);
 
                     bag.browsers.push(browsers);
 
-                    const pageA = await browsers.open(1);
+                    const pageA = await openAuthedPage(browsers, {
+                        id: 1,
+                        base: nodeA.base,
+                        token: nodeA.app.config.ownerToken,
+                        next: `/s/${localSessionA.id}`,
+                        viewport: DESKTOP,
+                        waitLabel: "pageA loaded",
+                        timeoutMs: 15_000,
+                    });
 
-                    await pageA.setViewport(DESKTOP);
-                    await pageA.navigate(
-                        `${nodeA.base}/login?token=${encodeURIComponent(nodeA.app.config.ownerToken)}&next=${encodeURIComponent(`/s/${localSessionA.id}`)}`,
-                    );
-                    await until(
-                        async () =>
-                            await inPage<boolean>(
-                                pageA,
-                                `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
-                            ),
-                        "pageA loaded",
-                        15_000,
-                    );
                     await installSingleOriginGuard(pageA);
 
                     // 1. Preview with Include Git and confirm -> hits simulated 504 before B receives it.

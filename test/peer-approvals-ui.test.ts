@@ -10,13 +10,21 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { PocketApp } from "../src/server/app.ts";
-import { Browsers } from "../src/server/browser.ts";
+import type { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { DecisionsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 import { peerPrincipalId } from "../src/server/peers/index.ts";
+import {
+    clickButtonIn,
+    createDisposableBrowsers,
+    inPage,
+    installSingleOriginGuard,
+    openAuthedPage,
+    openMachinesViaMenu,
+} from "./ui-browser-helpers.ts";
 
 function isSessionBusy(app: PocketApp, id: ConversationId): boolean {
     return app.sessions().find((each) => each.id === Number(id))?.busy === true;
@@ -120,10 +128,6 @@ async function closeNode(node: DisposableNode | undefined): Promise<void> {
     await node.app.close();
 }
 
-async function inPage<T>(page: BrowserPage, script: string): Promise<T> {
-    return JSON.parse(await page.evaluate(script)) as T;
-}
-
 async function apiJson<T = Record<string, unknown>>(
     base: string,
     token: string,
@@ -142,55 +146,6 @@ async function apiJson<T = Record<string, unknown>>(
     const text = await res.text();
 
     return { status: res.status, data: (text === "" ? {} : JSON.parse(text)) as T };
-}
-
-async function openMachinesViaMenu(page: BrowserPage): Promise<void> {
-    await page.click({ selector: '[aria-label="Menu"]' });
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `return JSON.stringify([...document.querySelectorAll("button")].some((b) => b.textContent.includes("Machines")))`,
-            ),
-        "Machines menu row",
-        10_000,
-    );
-    await page.evaluate(`
-        const btn = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Machines"));
-        btn.click();
-    `);
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `return JSON.stringify(document.querySelector('[data-part="peers-section"]') !== null)`,
-            ),
-        "Machines sheet Peers section",
-        10_000,
-    );
-}
-
-async function clickButtonIn(
-    page: BrowserPage,
-    rootSelector: string,
-    exactLabel: string,
-): Promise<void> {
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `const host = document.querySelector(${JSON.stringify(rootSelector)});
-                 if (!host) return JSON.stringify(false);
-                 return JSON.stringify([...host.querySelectorAll("button")].some((b) => b.textContent.trim() === ${JSON.stringify(exactLabel)} && !b.disabled));`,
-            ),
-        `button "${exactLabel}" in ${rootSelector}`,
-        15_000,
-    );
-    await page.evaluate(`
-        const host = document.querySelector(${JSON.stringify(rootSelector)});
-        const btn = [...host.querySelectorAll("button")].find((b) => b.textContent.trim() === ${JSON.stringify(exactLabel)} && !b.disabled);
-        btn.click();
-    `);
 }
 
 function makeOpKey(tag: string): string {
@@ -340,59 +295,24 @@ before(async () => {
         title: "Local A Session",
     });
 
-    browsers = new Browsers({
-        dataDir: mkdtempSync(join(root, "peer-approvals-ui-browser-")),
-        load: async () => undefined,
-        save: () => {},
+    browsers = createDisposableBrowsers(mkdtempSync(join(root, "peer-approvals-ui-browser-")));
+    pageA = await openAuthedPage(browsers, {
+        id: 1,
+        base: nodeA.base,
+        token: nodeA.token,
+        next: `/s/${localA.id}`,
+        viewport: DESKTOP,
+        waitLabel: "pageA Menu ready",
     });
-    pageA = await browsers.open(1);
-    pageB = await browsers.open(2);
-    await pageA.setViewport(DESKTOP);
-    await pageB.setViewport(DESKTOP);
+    pageB = await openAuthedPage(browsers, {
+        id: 2,
+        base: nodeB.base,
+        token: nodeB.token,
+        viewport: DESKTOP,
+        waitLabel: "pageB Menu ready",
+    });
 
-    await pageA.navigate(
-        `${nodeA.base}/login?token=${encodeURIComponent(nodeA.token)}&next=${encodeURIComponent(`/s/${localA.id}`)}`,
-    );
-    await pageB.navigate(
-        `${nodeB.base}/login?token=${encodeURIComponent(nodeB.token)}&next=${encodeURIComponent("/")}`,
-    );
-
-    await until(
-        async () =>
-            await inPage<boolean>(
-                pageA!,
-                `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
-            ),
-        "pageA Menu ready",
-        20_000,
-    );
-    await until(
-        async () =>
-            await inPage<boolean>(
-                pageB!,
-                `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
-            ),
-        "pageB Menu ready",
-        20_000,
-    );
-
-    await pageA.evaluate(`
-        window.__peerUiErrors = [];
-        window.__peerForeignFetches = [];
-        window.addEventListener("error", (e) => window.__peerUiErrors.push(String(e.message || e.error)));
-        window.addEventListener("unhandledrejection", (e) => window.__peerUiErrors.push(String(e.reason)));
-        const origFetch = window.fetch.bind(window);
-        window.fetch = (input, init) => {
-            const url = typeof input === "string" ? input : input?.url ?? "";
-            try {
-                const resolved = new URL(url, location.origin);
-                if (resolved.origin !== location.origin) {
-                    window.__peerForeignFetches.push(resolved.href);
-                }
-            } catch {}
-            return origFetch(input, init);
-        };
-    `);
+    await installSingleOriginGuard(pageA, "__peerUiErrors", "__peerForeignFetches");
 });
 
 after(async () => {
@@ -824,20 +744,14 @@ test(
         // 8. Guest in private Chromium page on A cannot see peers or reach approval routes (403).
         const guest = a.app.config.addUser("SteeringGuest", "guest");
 
-        pageGuest = await browsers!.open(3);
-        await pageGuest.setViewport(DESKTOP);
-        await pageGuest.navigate(
-            `${a.base}/login?token=${encodeURIComponent(guest.token)}&next=${encodeURIComponent("/")}`,
-        );
-        await until(
-            async () =>
-                await inPage<boolean>(
-                    pageGuest!,
-                    `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
-                ),
-            "guest page loaded",
-            15_000,
-        );
+        pageGuest = await openAuthedPage(browsers!, {
+            id: 3,
+            base: a.base,
+            token: guest.token,
+            viewport: DESKTOP,
+            waitLabel: "guest page loaded",
+            timeoutMs: 15_000,
+        });
         const guestCheck = await inPage<{
             peerRows: number;
             approvalsGetStatus: number;

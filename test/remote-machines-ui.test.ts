@@ -18,12 +18,20 @@ import { createServer, type Server } from "node:http";
 import { userInfo } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
-import { Browsers } from "../src/server/browser.ts";
+import type { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
 import { startSshdOrSkip } from "./ssh-fixture.ts";
+import {
+    clickButtonIn,
+    createDisposableBrowsers,
+    inPage as inPageOf,
+    installPageErrorWatch,
+    openAuthedPage,
+    openMachinesSheet as openMachinesSheetFor,
+} from "./ui-browser-helpers.ts";
 
 delete process.env.SSH_AUTH_SOCK;
 
@@ -48,57 +56,9 @@ let page: BrowserPage | undefined;
 let base = "";
 const httpFailures: { url: string; status: number }[] = [];
 
-async function inPage<T>(script: string): Promise<T> {
-    return JSON.parse(await page!.evaluate(script)) as T;
-}
-
-async function openMachinesSheet(): Promise<void> {
-    await page!.click({ selector: '[aria-label="Menu"]' });
-    await until(
-        async () =>
-            await inPage<boolean>(`
-                return JSON.stringify(
-                    [...document.querySelectorAll("button")].some((b) =>
-                        b.textContent.includes("Machines"),
-                    ),
-                );
-            `),
-        "Machines menu row",
-        10_000,
-    );
-    await page!.evaluate(`
-        const btn = [...document.querySelectorAll("button")].find((b) =>
-            b.textContent.includes("Machines"),
-        );
-        btn.click();
-    `);
-    await until(
-        async () =>
-            await inPage<boolean>(
-                `return JSON.stringify(document.querySelector(".rm-sheet") !== null && document.querySelector(".rm-sheet").textContent.includes("SSH machines"))`,
-            ),
-        "Machines sheet SSH machines section",
-        10_000,
-    );
-}
-
-async function clickButtonByText(label: string): Promise<void> {
-    await until(
-        async () =>
-            await inPage<boolean>(`
-                const buttons = [...document.querySelectorAll(".rm-sheet button")];
-                return JSON.stringify(buttons.some((b) => b.textContent.trim() === ${JSON.stringify(label)} && !b.disabled));
-            `),
-        `button "${label}"`,
-        15_000,
-    );
-    await page!.evaluate(`
-        const btn = [...document.querySelectorAll(".rm-sheet button")].find(
-            (b) => b.textContent.trim() === ${JSON.stringify(label)} && !b.disabled,
-        );
-        btn.click();
-    `);
-}
+const inPage = <T>(script: string) => inPageOf<T>(page!, script);
+const openMachinesSheet = () => openMachinesSheetFor(page!);
+const clickButtonByText = (label: string) => clickButtonIn(page!, ".rm-sheet", label);
 
 async function fillInputByLabel(labelText: string, value: string): Promise<void> {
     await until(
@@ -149,29 +109,15 @@ before(async () => {
     await new Promise<void>((resolve) => server!.listen(0, "127.0.0.1", resolve));
     base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
 
-    browsers = new Browsers({
-        dataDir: mkdtempSync(join(root, "rm-ui-browser-")),
-        load: async () => undefined,
-        save: () => {},
+    browsers = createDisposableBrowsers(mkdtempSync(join(root, "rm-ui-browser-")));
+    page = await openAuthedPage(browsers, {
+        base,
+        token: app.config.ownerToken,
+        next: `/s/${first}`,
+        viewport: MOBILE,
+        waitLabel: "app Menu button to load",
     });
-    page = await browsers.open(1);
-    await page.setViewport(MOBILE);
-    await page.navigate(
-        `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=${encodeURIComponent(`/s/${first}`)}`,
-    );
-    await until(
-        async () =>
-            await inPage<boolean>(
-                `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
-            ),
-        "app Menu button to load",
-        20_000,
-    );
-    await page.evaluate(`
-        window.__rmUiErrors = [];
-        window.addEventListener("error", (e) => window.__rmUiErrors.push(String(e.message || e.error)));
-        window.addEventListener("unhandledrejection", (e) => window.__rmUiErrors.push(String(e.reason)));
-    `);
+    await installPageErrorWatch(page, "__rmUiErrors");
 });
 
 after(async () => {

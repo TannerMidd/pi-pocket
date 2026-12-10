@@ -4,6 +4,14 @@
 // zero B-path/.git DOM leakage, and narrowing allowWorktree off via PeerNarrowView.
 // Uses disposable loopback PocketApps, ephemeral local git repo, and scripted faux model only.
 import { cleanUp, home, lastText, owner, root, scriptedModel, until } from "./helpers.ts";
+import {
+    clickButtonIn as clickButtonInBase,
+    createDisposableBrowsers,
+    inPage,
+    installSingleOriginGuard,
+    openAuthedPage,
+    openMachinesViaMenu as openMachinesViaMenuBase,
+} from "./ui-browser-helpers.ts";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import assert from "node:assert/strict";
@@ -20,7 +28,7 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { PocketApp } from "../src/server/app.ts";
-import { Browsers } from "../src/server/browser.ts";
+import type { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
@@ -51,69 +59,14 @@ function runGitSync(cwd: string, args: string[]): string {
     });
 }
 
-async function inPage<T>(page: BrowserPage, script: string): Promise<T> {
-    return JSON.parse(await page.evaluate(script)) as T;
-}
+const openMachinesViaMenu = (page: BrowserPage) =>
+    openMachinesViaMenuBase(page, {
+        waitForSelector: ".machines-sheet",
+        allowAccountNavFallback: false,
+    });
 
-async function openMachinesViaMenu(page: BrowserPage): Promise<void> {
-    await page.click({ selector: '[aria-label="Menu"]' });
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `return JSON.stringify([...document.querySelectorAll("button")].some((b) => b.textContent.includes("Machines")))`,
-            ),
-        "Machines menu row",
-        10_000,
-    );
-    await page.evaluate(`
-        const btn = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Machines"));
-        btn.click();
-    `);
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `return JSON.stringify(document.querySelector(".machines-sheet") !== null)`,
-            ),
-        "Machines sheet visible",
-        10_000,
-    );
-}
-
-async function clickButtonIn(
-    page: BrowserPage,
-    containerSelector: string,
-    textIncludes: string,
-): Promise<void> {
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `const rootEl = document.querySelector(${JSON.stringify(containerSelector)});
-                 if (!rootEl) return JSON.stringify(false);
-                 const btn = [...rootEl.querySelectorAll("button")].find((b) => b.textContent.includes(${JSON.stringify(textIncludes)}) && !b.disabled);
-                 return JSON.stringify(Boolean(btn));`,
-            ),
-        `enabled button "${textIncludes}" inside ${containerSelector}`,
-        10_000,
-    );
-    const clicked = await inPage<boolean>(
-        page,
-        `const rootEl = document.querySelector(${JSON.stringify(containerSelector)});
-         if (!rootEl) return JSON.stringify(false);
-         const btn = [...rootEl.querySelectorAll("button")].find((b) => b.textContent.includes(${JSON.stringify(textIncludes)}) && !b.disabled);
-         if (!btn) return JSON.stringify(false);
-         btn.click();
-         return JSON.stringify(true);`,
-    );
-
-    assert.equal(
-        clicked,
-        true,
-        `Expected enabled button "${textIncludes}" inside ${containerSelector}`,
-    );
-}
+const clickButtonIn = (page: BrowserPage, containerSelector: string, textIncludes: string) =>
+    clickButtonInBase(page, containerSelector, textIncludes, { exact: false });
 
 after(() => {
     cleanUp();
@@ -234,60 +187,26 @@ test(
             const baseA = `http://127.0.0.1:${(serverA.address() as { port: number }).port}`;
             const baseB = `http://127.0.0.1:${(serverB.address() as { port: number }).port}`;
 
-            browsers = new Browsers({
-                dataDir: mkdtempSync(join(root, "peer-wt-ui-browser-")),
-                load: async () => undefined,
-                save: () => {},
+            browsers = createDisposableBrowsers(mkdtempSync(join(root, "peer-wt-ui-browser-")));
+            const pageA = await openAuthedPage(browsers, {
+                id: 1,
+                base: baseA,
+                token: appA.config.ownerToken,
+                next: `/s/${localSession.id}`,
+                viewport: DESKTOP,
+                waitLabel: "pageA loaded",
+                timeoutMs: 15_000,
             });
-            const pageA = await browsers.open(1);
-            const pageB = await browsers.open(2);
+            const pageB = await openAuthedPage(browsers, {
+                id: 2,
+                base: baseB,
+                token: appB.config.ownerToken,
+                viewport: DESKTOP,
+                waitLabel: "pageB loaded",
+                timeoutMs: 15_000,
+            });
 
-            await pageA.setViewport(DESKTOP);
-            await pageB.setViewport(DESKTOP);
-
-            await pageA.navigate(
-                `${baseA}/login?token=${encodeURIComponent(appA.config.ownerToken)}&next=${encodeURIComponent(`/s/${localSession.id}`)}`,
-            );
-            await pageB.navigate(
-                `${baseB}/login?token=${encodeURIComponent(appB.config.ownerToken)}&next=${encodeURIComponent("/")}`,
-            );
-
-            await until(
-                async () =>
-                    await inPage<boolean>(
-                        pageA,
-                        `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
-                    ),
-                "pageA loaded",
-                15_000,
-            );
-            await until(
-                async () =>
-                    await inPage<boolean>(
-                        pageB,
-                        `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
-                    ),
-                "pageB loaded",
-                15_000,
-            );
-
-            await pageA.evaluate(`
-                window.__wtUiErrors = [];
-                window.__wtForeignFetches = [];
-                window.addEventListener("error", (e) => window.__wtUiErrors.push(String(e.message || e.error)));
-                window.addEventListener("unhandledrejection", (e) => window.__wtUiErrors.push(String(e.reason)));
-                const origFetch = window.fetch.bind(window);
-                window.fetch = (input, init) => {
-                    const url = typeof input === "string" ? input : input?.url ?? "";
-                    try {
-                        const resolved = new URL(url, location.origin);
-                        if (resolved.origin !== location.origin) {
-                            window.__wtForeignFetches.push(resolved.href);
-                        }
-                    } catch {}
-                    return origFetch(input, init);
-                };
-            `);
+            await installSingleOriginGuard(pageA, "__wtUiErrors", "__wtForeignFetches");
 
             // 1. On B's Machines sheet, create an offer with Drive preset and explicit worktree opt-in.
             await openMachinesViaMenu(pageB);

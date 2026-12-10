@@ -17,7 +17,7 @@ import { mkdtempSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { Browsers } from "../src/server/browser.ts";
+import type { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
@@ -27,6 +27,14 @@ import {
     type StoredMcpServer,
 } from "../src/server/extensions/remote-machines/registry.ts";
 import { createHandler } from "../src/server/http.ts";
+import {
+    clickButtonIn,
+    createDisposableBrowsers,
+    inPage,
+    installPageErrorWatch,
+    openAuthedPage,
+    openMachinesSheet,
+} from "./ui-browser-helpers.ts";
 
 delete process.env.SSH_AUTH_SOCK;
 
@@ -84,64 +92,8 @@ async function apiJson(
     return { status: res.status, data };
 }
 
-async function inPage<T>(page: BrowserPage, script: string): Promise<T> {
-    return JSON.parse(await page.evaluate(script)) as T;
-}
-
-async function openMachinesSheet(page: BrowserPage): Promise<void> {
-    await page.click({ selector: '[aria-label="Menu"]' });
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `
-                    return JSON.stringify(
-                        [...document.querySelectorAll("button")].some((b) =>
-                            b.textContent.includes("Machines"),
-                        ),
-                    );
-                `,
-            ),
-        "Machines menu row",
-        10_000,
-    );
-    await page.evaluate(`
-        const btn = [...document.querySelectorAll("button")].find((b) =>
-            b.textContent.includes("Machines"),
-        );
-        btn.click();
-    `);
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `return JSON.stringify(document.querySelector(".rm-sheet") !== null && document.querySelector(".rm-sheet").textContent.includes("SSH machines"))`,
-            ),
-        "Machines sheet SSH machines section",
-        10_000,
-    );
-}
-
-async function clickSheetButton(page: BrowserPage, label: string): Promise<void> {
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `
-                    const buttons = [...document.querySelectorAll(".rm-sheet button")];
-                    return JSON.stringify(buttons.some((b) => b.textContent.trim() === ${JSON.stringify(label)} && !b.disabled));
-                `,
-            ),
-        `sheet button "${label}"`,
-        15_000,
-    );
-    await page.evaluate(`
-        const btn = [...document.querySelectorAll(".rm-sheet button")].find(
-            (b) => b.textContent.trim() === ${JSON.stringify(label)} && !b.disabled,
-        );
-        btn.click();
-    `);
-}
+const clickSheetButton = (page: BrowserPage, label: string) =>
+    clickButtonIn(page, ".rm-sheet", label);
 
 async function fillFieldByLabel(
     page: BrowserPage,
@@ -352,26 +304,15 @@ test(
             );
         }
 
-        guestBrowsers = new Browsers({
-            dataDir: mkdtempSync(join(root, "mcp-ui-guest-browser-")),
-            load: async () => undefined,
-            save: () => {},
+        guestBrowsers = createDisposableBrowsers(mkdtempSync(join(root, "mcp-ui-guest-browser-")));
+        const guestPage = await openAuthedPage(guestBrowsers, {
+            base,
+            token: guest.token,
+            next: `/s/${firstSession}`,
+            viewport: MOBILE,
+            waitLabel: "guest Menu button",
         });
-        const guestPage = await guestBrowsers.open(1);
 
-        await guestPage.setViewport(MOBILE);
-        await guestPage.navigate(
-            `${base}/login?token=${encodeURIComponent(guest.token)}&next=${encodeURIComponent(`/s/${firstSession}`)}`,
-        );
-        await until(
-            async () =>
-                await inPage<boolean>(
-                    guestPage,
-                    `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
-                ),
-            "guest Menu button",
-            20_000,
-        );
         await guestPage.click({ selector: '[aria-label="Menu"]' });
         await until(
             async () =>
@@ -407,31 +348,16 @@ test(
         guestBrowsers = undefined;
 
         // 2. Owner private Chromium session at mobile 390x844.
-        ownerBrowsers = new Browsers({
-            dataDir: mkdtempSync(join(root, "mcp-ui-owner-browser-")),
-            load: async () => undefined,
-            save: () => {},
+        ownerBrowsers = createDisposableBrowsers(mkdtempSync(join(root, "mcp-ui-owner-browser-")));
+        const page = await openAuthedPage(ownerBrowsers, {
+            base,
+            token: app.config.ownerToken,
+            next: `/s/${firstSession}`,
+            viewport: MOBILE,
+            waitLabel: "owner Menu button",
         });
-        const page = await ownerBrowsers.open(1);
 
-        await page.setViewport(MOBILE);
-        await page.navigate(
-            `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=${encodeURIComponent(`/s/${firstSession}`)}`,
-        );
-        await until(
-            async () =>
-                await inPage<boolean>(
-                    page,
-                    `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
-                ),
-            "owner Menu button",
-            20_000,
-        );
-        await page.evaluate(`
-            window.__mcpUiErrors = [];
-            window.addEventListener("error", (e) => window.__mcpUiErrors.push(String(e.message || e.error)));
-            window.addEventListener("unhandledrejection", (e) => window.__mcpUiErrors.push(String(e.reason)));
-        `);
+        await installPageErrorWatch(page, "__mcpUiErrors");
 
         await openMachinesSheet(page);
         await until(

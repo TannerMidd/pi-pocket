@@ -17,6 +17,11 @@
 // 6. Clock-ahead (+5 min) remote timestamps keep dismissed failures hidden and cleared finished work
 //    cleared across re-renders and unchanged refreshes, while genuine new events reappear.
 import { cleanUp, home, root, scriptedModel, until, work } from "./helpers.ts";
+import {
+    createDisposableBrowsers,
+    inPage,
+    installSingleOriginGuard as installSingleOriginGuardBase,
+} from "./ui-browser-helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
@@ -28,7 +33,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { PocketApp, type OpenOptions } from "../src/server/app.ts";
-import { Browsers } from "../src/server/browser.ts";
+import type { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import type { User } from "../src/server/config.ts";
@@ -678,32 +683,11 @@ async function openTrackedPage(
     return page;
 }
 
-async function inPage<T>(page: BrowserPage, script: string): Promise<T> {
-    return JSON.parse(await page.evaluate(script)) as T;
-}
-
 const see = (page: BrowserPage, script: string, what: string, timeoutMs = 15_000) =>
     until(async () => (await inPage<boolean>(page, script)) === true, what, timeoutMs);
 
-async function installSingleOriginGuard(page: BrowserPage): Promise<void> {
-    await page.evaluate(`
-        window.__pwbErrors = [];
-        window.__pwbForeignFetches = [];
-        window.addEventListener("error", (e) => window.__pwbErrors.push(String(e.message || e.error)));
-        window.addEventListener("unhandledrejection", (e) => window.__pwbErrors.push(String(e.reason)));
-        const origFetch = window.fetch.bind(window);
-        window.fetch = (input, init) => {
-            const url = typeof input === "string" ? input : input?.url ?? "";
-            try {
-                const resolved = new URL(url, location.origin);
-                if (resolved.origin !== location.origin) {
-                    window.__pwbForeignFetches.push(resolved.href);
-                }
-            } catch {}
-            return origFetch(input, init);
-        };
-    `);
-}
+const installSingleOriginGuard = (page: BrowserPage) =>
+    installSingleOriginGuardBase(page, "__pwbErrors", "__pwbForeignFetches");
 
 async function assertNoErrorsOrForeignFetches(page: BrowserPage): Promise<void> {
     const check = await inPage<{ foreign: string[]; errors: string[] }>(
@@ -841,11 +825,7 @@ before(() => {
         return;
     }
 
-    browsers = new Browsers({
-        dataDir: mkdtempSync(join(root, "peer-work-bar-browser-")),
-        load: async () => undefined,
-        save: () => {},
-    });
+    browsers = createDisposableBrowsers(mkdtempSync(join(root, "peer-work-bar-browser-")));
 });
 
 after(async () => {

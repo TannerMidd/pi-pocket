@@ -13,6 +13,15 @@
  *   real Tailscale ACLs, live profiles, or external endpoints.
  */
 import { cleanUp, home, owner, root, scriptedModel, until } from "./helpers.ts";
+import {
+    assertNoOverflow,
+    clickButtonIn,
+    createDisposableBrowsers,
+    inPage,
+    installSingleOriginGuard,
+    openAuthedPage,
+    openMachinesViaMenu,
+} from "./ui-browser-helpers.ts";
 import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync } from "node:fs";
@@ -20,9 +29,8 @@ import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { PocketApp, type OpenOptions } from "../src/server/app.ts";
-import { Browsers } from "../src/server/browser.ts";
+import type { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
-import type { BrowserPage } from "../src/server/browser/page.ts";
 import { createHandler } from "../src/server/http.ts";
 import { ceilingFromPreset, PAIRING_STRING_PREFIX } from "../src/server/peers/index.ts";
 
@@ -95,97 +103,6 @@ async function startUiNode(
     return node;
 }
 
-async function inPage<T>(page: BrowserPage, script: string): Promise<T> {
-    return JSON.parse(await page.evaluate(script)) as T;
-}
-
-async function assertNoOverflow(
-    page: BrowserPage,
-    maxWidth: number,
-    stepLabel: string,
-): Promise<void> {
-    const width = await inPage<number>(
-        page,
-        `return JSON.stringify(document.documentElement.scrollWidth)`,
-    );
-
-    assert.ok(width <= maxWidth, `${stepLabel} overflowed ${maxWidth}px: ${width}px`);
-}
-
-async function waitForAppLoaded(page: BrowserPage, label: string): Promise<void> {
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `return JSON.stringify(
-                    document.querySelector('[aria-label="Menu"]') !== null ||
-                    document.querySelector('[data-nav="account"]') !== null
-                )`,
-            ),
-        label,
-        15_000,
-    );
-}
-
-async function openMachinesViaMenu(page: BrowserPage): Promise<void> {
-    const hasMenuBtn = await inPage<boolean>(
-        page,
-        `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
-    );
-
-    if (hasMenuBtn) {
-        await page.click({ selector: '[aria-label="Menu"]' });
-    } else {
-        await page.click({ selector: '[data-nav="account"]' });
-    }
-
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `return JSON.stringify([...document.querySelectorAll("button")].some((b) => b.textContent.includes("Machines")))`,
-            ),
-        "Machines menu row",
-        10_000,
-    );
-    await page.evaluate(`
-        const btn = [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Machines"));
-        btn.click();
-    `);
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `return JSON.stringify(document.querySelector('[data-part="peers-section"]') !== null)`,
-            ),
-        "Machines sheet Peers section",
-        10_000,
-    );
-}
-
-async function clickButtonIn(
-    page: BrowserPage,
-    rootSelector: string,
-    exactLabel: string,
-): Promise<void> {
-    await until(
-        async () =>
-            await inPage<boolean>(
-                page,
-                `const host = document.querySelector(${JSON.stringify(rootSelector)});
-                 if (!host) return JSON.stringify(false);
-                 return JSON.stringify([...host.querySelectorAll("button")].some((b) => b.textContent.trim() === ${JSON.stringify(exactLabel)} && !b.disabled));`,
-            ),
-        `button "${exactLabel}" in ${rootSelector}`,
-        15_000,
-    );
-    await page.evaluate(`
-        const host = document.querySelector(${JSON.stringify(rootSelector)});
-        const btn = [...host.querySelectorAll("button")].find((b) => b.textContent.trim() === ${JSON.stringify(exactLabel)} && !b.disabled);
-        btn.click();
-    `);
-}
-
 after(async () => {
     for (const browser of openBrowsers) {
         await browser.closeAll({ final: true });
@@ -236,53 +153,32 @@ test(
             title: "Local Home Session",
         });
 
-        const browserA = new Browsers({
-            dataDir: mkdtempSync(join(root, "peer-direct-browser-a-")),
-            load: async () => undefined,
-            save: () => {},
-        });
-        const browserB = new Browsers({
-            dataDir: mkdtempSync(join(root, "peer-direct-browser-b-")),
-            load: async () => undefined,
-            save: () => {},
-        });
+        const browserA = createDisposableBrowsers(
+            mkdtempSync(join(root, "peer-direct-browser-a-")),
+        );
+        const browserB = createDisposableBrowsers(
+            mkdtempSync(join(root, "peer-direct-browser-b-")),
+        );
 
         openBrowsers.push(browserA, browserB);
 
-        const pageA = await browserA.open(1);
-        const pageB = await browserB.open(1);
-
-        await pageA.setViewport(DESKTOP);
-        await pageB.setViewport(DESKTOP);
-
-        await pageA.navigate(
-            `${nodeA.base}/login?token=${encodeURIComponent(nodeA.app.config.ownerToken)}&next=${encodeURIComponent("/")}`,
-        );
-        await pageB.navigate(
-            `${nodeB.base}/login?token=${encodeURIComponent(nodeB.app.config.ownerToken)}&next=${encodeURIComponent("/")}`,
-        );
-
-        await waitForAppLoaded(pageA, "desktop pageA loaded");
-        await waitForAppLoaded(pageB, "desktop pageB loaded");
+        const pageA = await openAuthedPage(browserA, {
+            base: nodeA.base,
+            token: nodeA.app.config.ownerToken,
+            viewport: DESKTOP,
+            waitFor: "app",
+            waitLabel: "desktop pageA loaded",
+        });
+        const pageB = await openAuthedPage(browserB, {
+            base: nodeB.base,
+            token: nodeB.app.config.ownerToken,
+            viewport: DESKTOP,
+            waitFor: "app",
+            waitLabel: "desktop pageB loaded",
+        });
 
         // Instrument pageA to catch any unexpected JS errors or foreign-origin fetches.
-        await pageA.evaluate(`
-            window.__directErrors = [];
-            window.__directForeign = [];
-            window.addEventListener("error", (e) => window.__directErrors.push(String(e.message || e.error)));
-            window.addEventListener("unhandledrejection", (e) => window.__directErrors.push(String(e.reason)));
-            const origFetch = window.fetch.bind(window);
-            window.fetch = (input, init) => {
-                const url = typeof input === "string" ? input : input?.url ?? "";
-                try {
-                    const resolved = new URL(url, location.origin);
-                    if (resolved.origin !== location.origin) {
-                        window.__directForeign.push(resolved.href);
-                    }
-                } catch {}
-                return origFetch(input, init);
-            };
-        `);
+        await installSingleOriginGuard(pageA, "__directErrors", "__directForeign");
 
         // 1. Receiver B (Desktop 1440x900): Machines -> Turn Peers on -> Let another Pi Pocket connect.
         await openMachinesViaMenu(pageB);
@@ -583,13 +479,15 @@ test(
         assert.deepEqual(desktopSessionAudit.foreign, [], "zero foreign fetches on Desktop");
 
         // 5. Phone (390x844) verification of the paired Direct Tailscale card and relayed session view.
-        const pageAPhone = await browserA.open(2);
+        const pageAPhone = await openAuthedPage(browserA, {
+            id: 2,
+            base: nodeA.base,
+            token: nodeA.app.config.ownerToken,
+            viewport: PHONE,
+            waitFor: "app",
+            waitLabel: "phone pageA loaded",
+        });
 
-        await pageAPhone.setViewport(PHONE);
-        await pageAPhone.navigate(
-            `${nodeA.base}/login?token=${encodeURIComponent(nodeA.app.config.ownerToken)}&next=${encodeURIComponent("/")}`,
-        );
-        await waitForAppLoaded(pageAPhone, "phone pageA loaded");
         await openMachinesViaMenu(pageAPhone);
         await until(
             async () =>
@@ -734,21 +632,20 @@ test(
         await nodeB.app.flushPeerLifecycle();
         assert.equal(nodeB.app.activePeerDirectEndpoint(), null);
 
-        const browserA = new Browsers({
-            dataDir: mkdtempSync(join(root, "peer-direct-acl-browser-a-")),
-            load: async () => undefined,
-            save: () => {},
-        });
+        const browserA = createDisposableBrowsers(
+            mkdtempSync(join(root, "peer-direct-acl-browser-a-")),
+        );
 
         openBrowsers.push(browserA);
 
-        const pageA = await browserA.open(1);
+        const pageA = await openAuthedPage(browserA, {
+            base: nodeA.base,
+            token: nodeA.app.config.ownerToken,
+            viewport: PHONE,
+            waitFor: "app",
+            waitLabel: "phone acl pageA loaded",
+        });
 
-        await pageA.setViewport(PHONE);
-        await pageA.navigate(
-            `${nodeA.base}/login?token=${encodeURIComponent(nodeA.app.config.ownerToken)}&next=${encodeURIComponent("/")}`,
-        );
-        await waitForAppLoaded(pageA, "phone acl pageA loaded");
         await openMachinesViaMenu(pageA);
         await clickButtonIn(pageA, ".machines-sheet", "Connect to a Pi Pocket");
         await until(

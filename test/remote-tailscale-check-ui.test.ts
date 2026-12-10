@@ -23,7 +23,7 @@ import { createServer, type Server } from "node:http";
 import { delimiter, join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import type { VNode } from "preact";
-import { Browsers } from "../src/server/browser.ts";
+import type { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
@@ -36,6 +36,12 @@ import {
     treeText,
     walkTree,
 } from "./ui-preact-harness.ts";
+import {
+    createDisposableBrowsers,
+    inPage as inPageOf,
+    openAuthedPage,
+    openMachinesSheet as openMachinesSheetFor,
+} from "./ui-browser-helpers.ts";
 
 delete process.env.SSH_AUTH_SOCK;
 
@@ -329,39 +335,8 @@ function countTestRequests(machineId: string): number {
     return serverRequests.filter((entry) => entry.method === "POST" && entry.url === target).length;
 }
 
-async function inPage<T>(script: string): Promise<T> {
-    return JSON.parse(await page!.evaluate(script)) as T;
-}
-
-async function openMachinesSheet(): Promise<void> {
-    await page!.click({ selector: '[aria-label="Menu"]' });
-    await until(
-        async () =>
-            await inPage<boolean>(`
-                return JSON.stringify(
-                    [...document.querySelectorAll("button")].some((b) =>
-                        b.textContent.includes("Machines"),
-                    ),
-                );
-            `),
-        "Machines menu row",
-        10_000,
-    );
-    await page!.evaluate(`
-        const btn = [...document.querySelectorAll("button")].find((b) =>
-            b.textContent.includes("Machines"),
-        );
-        btn.click();
-    `);
-    await until(
-        async () =>
-            await inPage<boolean>(
-                `return JSON.stringify(document.querySelector(".rm-sheet") !== null && document.querySelector(".rm-sheet").textContent.includes("SSH machines"))`,
-            ),
-        "Machines sheet SSH machines section",
-        10_000,
-    );
-}
+const inPage = <T>(script: string) => inPageOf<T>(page!, script);
+const openMachinesSheet = () => openMachinesSheetFor(page!);
 
 async function clickMachineButton(machineName: string, buttonLabel: string): Promise<void> {
     await until(
@@ -595,24 +570,14 @@ describe("Tailscale SSH check-mode Chromium E2E", { skip: browserSkip }, () => {
             assert.ok(response.ok, `failed to add machine ${machine.id}: HTTP ${response.status}`);
         }
 
-        browsers = new Browsers({
-            dataDir: mkdtempSync(join(root, "ts-ui-browser-")),
-            load: async () => undefined,
-            save: () => {},
+        browsers = createDisposableBrowsers(mkdtempSync(join(root, "ts-ui-browser-")));
+        page = await openAuthedPage(browsers, {
+            base,
+            token: app.config.ownerToken,
+            next: `/s/${first}`,
+            viewport: MOBILE,
+            waitLabel: "app Menu button to load",
         });
-        page = await browsers.open(1);
-        await page.setViewport(MOBILE);
-        await page.navigate(
-            `${base}/login?token=${encodeURIComponent(app.config.ownerToken)}&next=${encodeURIComponent(`/s/${first}`)}`,
-        );
-        await until(
-            async () =>
-                await inPage<boolean>(
-                    `return JSON.stringify(document.querySelector('[aria-label="Menu"]') !== null)`,
-                ),
-            "app Menu button to load",
-            20_000,
-        );
 
         // Instrument browser globals to enforce zero external requests, zero popups, and explicit copy.
         await page.evaluate(`
