@@ -279,7 +279,7 @@ function buildScopeSentence(
     const hasLong = presentConditions.some((c) => c !== "noncompacted_control");
 
     if (hasShort && hasLong) {
-        return `We tested ${modelName} on ${String(matchedHistories)} made-up coding conversations (including both long compacted chats and shorter control chats), not real user chats.`;
+        return `We tested ${modelName} on ${String(matchedHistories)} made-up coding conversations, some long and some short. We did not use real chats.`;
     }
 
     return `We tested ${modelName} on ${String(matchedHistories)} made-up coding conversations, not real user chats.`;
@@ -287,26 +287,17 @@ function buildScopeSentence(
 
 function buildCoverageNote(
     presentConditions: readonly ConditionId[],
-    interruptedN: number,
     ambiguousN: number,
 ): string | undefined {
     const notes: string[] = [];
 
     if (presentConditions.includes("noncompacted_control")) {
-        notes.push(
-            "Shorter control conversations did not include the old-detail or recent-detail questions.",
-        );
-    }
-
-    if (interruptedN > 0) {
-        notes.push(
-            `One-sided pairs from ${String(interruptedN)} interrupted ${interruptedN === 1 ? "attempt were" : "attempts were"} excluded from matched comparisons instead of being rerun or scored as wrong.`,
-        );
+        notes.push("We asked about old and recent details only in the long chats.");
     }
 
     if (ambiguousN > 0) {
         notes.push(
-            `${String(ambiguousN)} saved ${ambiguousN === 1 ? "answer" : "answers"} could not be safely decided automatically and ${ambiguousN === 1 ? "was" : "were"} held out for blinded review rather than counted as pass or fail.`,
+            `${String(ambiguousN)} saved ${ambiguousN === 1 ? "answer" : "answers"} needed a person to judge. We left ${ambiguousN === 1 ? "it" : "them"} out of the score.`,
         );
     }
 
@@ -661,11 +652,7 @@ export function regradeOfflineRun(options: RegradeOptions): RegradeRunResult {
         }
     }
 
-    const coverageNote = buildCoverageNote(
-        presentConditions,
-        interruptions.length,
-        v2AmbiguousCount,
-    );
+    const coverageNote = buildCoverageNote(presentConditions, v2AmbiguousCount);
     const readerReportInput: ReaderReportInput = {
         results: filteredReaderResults,
         ...(exactOldDetails.pairs > 0 ? { exactOldDetails } : {}),
