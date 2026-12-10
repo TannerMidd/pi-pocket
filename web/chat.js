@@ -203,7 +203,6 @@ function show(entryId, jump, quiet) {
 
 /** How many entries a page of earlier history holds (`app.history`), and how many contiguous pages a jump tries before seeking directly. */
 const HISTORY_PAGE = 400;
-const NEARBY_HISTORY_PAGES = 2;
 
 /**
  * Resolve a target entry id inside an ordered list of entries to a renderable transcript row id.
@@ -246,10 +245,8 @@ const activeEntriesOf = (view) => view.order.map((id) => view.entries.get(id)).f
 const firstRowOf = (view) => activeEntriesOf(view).find((each) => isRow(each));
 
 /**
- * Jump to any authorized historical or active entry in the current session, including `toolResult` entries.
- * Tries bounded nearby contiguous history paging first (up to 2 pages), then seeks directly via
- * `GET /api/c/:id/history?around=<entryId>` for arbitrarily deep citations so far-back chips work in
- * 1–2 requests without mounting thousands of intermediate DOM rows.
+ * Jump to any authorized historical or active entry in the current session, including `toolResult` entries,
+ * with `GET /api/c/:id/history?around=<entryId>` for entries before the loaded transcript.
  */
 export async function jumpToHistoricalEntry(entryId) {
     if (!Number.isInteger(entryId) || entryId <= 0) {
@@ -390,167 +387,62 @@ export async function jumpToHistoricalEntry(entryId) {
             }
         }
 
-        // 3. Page earlier history via `actions.history(before)`.
-        if (loadedFrom(store.state.view) > 0) {
-            await loadEarlier();
+        // 3. A window around the entry. Within HISTORY_PAGE entries of the active context, it reaches that
+        // context, so the transcript stays continuous; further back it is detached.
+        const firstActiveId = store.state.view.order[0];
+        const joined = firstActiveId !== undefined && firstActiveId - entryId <= HISTORY_PAGE;
+        let windowEntries = await actions.historyAround(
+            entryId,
+            joined ? firstActiveId : undefined,
+        );
 
-            if (!current()) {
-                return false;
-            }
+        if (!current()) {
+            return false;
         }
 
-        const now = store.state.view;
-        const activeAfterLoad = activeEntriesOf(now);
-        const activeTarget = resolveTarget(activeAfterLoad, entryId);
+        if (Array.isArray(windowEntries) && windowEntries.length > 0) {
+            const active = activeEntriesOf(store.state.view);
+            let target = resolveTarget([...windowEntries, ...active], entryId);
 
-        if (activeTarget.found) {
-            return finish(activeTarget.rowId, activeTarget.callId);
-        }
-
-        let entries =
-            Array.isArray(store.state.history) && store.state.historyMeta?.detached !== true
-                ? [...store.state.history]
-                : [];
-        const first = now.order.length > 0 ? now.entries.get(now.order[0]) : undefined;
-        let before =
-            entries.length > 0
-                ? entries[0].id
-                : first && (first.kind === "compaction" || first.kind === "reset")
-                  ? first.id
-                  : null;
-        let exhaustedContiguous = false;
-
-        if (before !== null) {
-            for (let page = 0; page <= NEARBY_HISTORY_PAGES; page++) {
-                const batch = await actions.history(before);
+            // A tool result's assistant can lie just before the window: fetch one older page.
+            if (target.needsOwner && windowEntries[0].id > 1) {
+                const older = await actions.history(windowEntries[0].id);
 
                 if (!current()) {
                     return false;
                 }
 
-                if (!Array.isArray(batch) || batch.length === 0) {
-                    exhaustedContiguous = true;
-                    break;
+                if (Array.isArray(older) && older.length > 0) {
+                    windowEntries = [...older, ...windowEntries];
+                    target = resolveTarget([...windowEntries, ...active], entryId);
                 }
-
-                entries = [...batch, ...entries];
-                const combined = [...entries, ...activeEntriesOf(store.state.view)];
-                const target = resolveTarget(combined, entryId);
-
-                if (target.found) {
-                    const targetIndex = entries.findIndex((each) => each.id === target.rowId);
-
-                    if (targetIndex !== -1) {
-                        const slice = entries.slice(Math.max(0, targetIndex - 10));
-                        const firstRow = firstRowOf(store.state.view);
-
-                        store.set({
-                            history: slice,
-                            historyMeta: {
-                                detached: false,
-                                hasOlder: batch.length >= HISTORY_PAGE || targetIndex > 10,
-                            },
-                            ...(firstRow ? { transcriptFrom: firstRow.id } : {}),
-                        });
-                        await nextFrame();
-                    }
-
-                    return finish(target.rowId, target.callId);
-                }
-
-                if (batch.length < HISTORY_PAGE || batch[0].id >= before) {
-                    exhaustedContiguous = true;
-                    break;
-                }
-
-                // Allow one extra nearby page only when a `toolResult` landed at the start of the last page without its owner.
-                if (page >= NEARBY_HISTORY_PAGES - 1 && !target.needsOwner) {
-                    break;
-                }
-
-                before = batch[0].id;
-            }
-        }
-
-        // 4. Deep citation direct-seek window (`GET /api/c/:id/history?around=<entryId>`):
-        // reaches arbitrarily far-back entries in 1–2 requests without mounting thousands of intermediate rows.
-        if (!exhaustedContiguous) {
-            const around = await actions.historyAround(entryId);
-
-            if (!current()) {
-                return false;
             }
 
-            if (Array.isArray(around) && around.length > 0) {
-                let windowEntries = around;
-                let target = resolveTarget(
-                    [...windowEntries, ...activeEntriesOf(store.state.view)],
-                    entryId,
+            if (target.found) {
+                const firstId = Math.min(target.rowId, entryId);
+                const lastId = Math.max(target.rowId, entryId);
+                const start = Math.max(
+                    0,
+                    windowEntries.findIndex((each) => each.id === firstId) - 15,
                 );
+                const end = joined
+                    ? windowEntries.length
+                    : windowEntries.findIndex((each) => each.id === lastId) + 25;
+                const history = windowEntries.slice(start, end);
+                const firstRow = firstRowOf(store.state.view);
 
-                // If a toolResult's owning assistant call lies just before the 30-entry window, fetch one older page.
-                if (target.needsOwner && windowEntries[0]?.id > 1) {
-                    const older = await actions.history(windowEntries[0].id);
+                store.set({
+                    history,
+                    historyMeta: {
+                        detached: !joined,
+                        aroundEntryId: entryId,
+                        hasOlder: (history[0]?.id ?? 0) > 1,
+                    },
+                    ...(firstRow ? { transcriptFrom: firstRow.id } : {}),
+                });
+                await nextFrame();
 
-                    if (!current()) {
-                        return false;
-                    }
-
-                    if (Array.isArray(older) && older.length > 0) {
-                        windowEntries = [...older, ...windowEntries];
-                        target = resolveTarget(
-                            [...windowEntries, ...activeEntriesOf(store.state.view)],
-                            entryId,
-                        );
-                    }
-                }
-
-                if (target.found) {
-                    const targetIndex = windowEntries.findIndex((each) => each.id === target.rowId);
-                    const citedIndex =
-                        entryId === target.rowId
-                            ? targetIndex
-                            : windowEntries.findIndex((each) => each.id === entryId);
-                    const boundedWindow =
-                        targetIndex !== -1
-                            ? windowEntries.slice(
-                                  Math.max(
-                                      0,
-                                      Math.min(
-                                          targetIndex,
-                                          citedIndex !== -1 ? citedIndex : targetIndex,
-                                      ) - 15,
-                                  ),
-                                  Math.min(
-                                      windowEntries.length,
-                                      Math.max(
-                                          targetIndex + 25,
-                                          citedIndex !== -1 ? citedIndex + 16 : targetIndex + 25,
-                                      ),
-                                  ),
-                              )
-                            : windowEntries;
-                    const firstActiveId = store.state.view.order[0];
-                    const lastWindowId = boundedWindow.at(-1)?.id;
-                    const detached =
-                        firstActiveId !== undefined &&
-                        lastWindowId !== undefined &&
-                        lastWindowId < firstActiveId;
-                    const firstRow = firstRowOf(store.state.view);
-
-                    store.set({
-                        history: boundedWindow,
-                        historyMeta: {
-                            detached,
-                            aroundEntryId: entryId,
-                            hasOlder: (boundedWindow[0]?.id ?? 0) > 1,
-                        },
-                        ...(firstRow ? { transcriptFrom: firstRow.id } : {}),
-                    });
-                    await nextFrame();
-
-                    return finish(target.rowId, target.callId);
-                }
+                return finish(target.rowId, target.callId);
             }
         }
 

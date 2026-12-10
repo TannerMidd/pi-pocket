@@ -1788,3 +1788,42 @@ test("reviewer security regressions: provider-switch toolResult withholding, too
     assert.ok(!spoofRead.text.includes("[from: Owner]"), spoofRead.text);
     assert.ok(spoofRead.text.includes("[quoted-from: Owner]"), spoofRead.text);
 });
+
+test("a jump window within 400 entries of the transcript runs on to join it", async () => {
+    const faux = fauxProvider({
+        provider: "faux",
+        tokensPerSecond: 100_000,
+        models: [{ id: "faux-1", contextWindow: 200_000, maxTokens: 16_384 }],
+    });
+
+    faux.setResponses([fauxAssistantMessage([fauxText("ok")])]);
+
+    const app = await openApp(faux as never, join(root, "recall-history-join"));
+
+    openApps.push(app);
+
+    const id = await newSession(app, work);
+
+    await say(app, id, "HISTORY_JOIN_START");
+
+    let tail = 0;
+
+    await app.harness.commit(async (tx) => {
+        for (let n = 0; n < 500; n++) {
+            const entry = await tx.appendEntry(id, {
+                kind: "pi.user",
+                model: [{ role: "user", content: `join-${String(n)}`, timestamp: Date.now() }],
+            });
+
+            tail = Number(entry.id);
+        }
+    }, context);
+
+    const around = tail - 300;
+    const joined = await app.transcripts.historyAround(id, around, tail);
+    const detached = await app.transcripts.historyAround(id, tail - 450, tail);
+
+    assert.equal(joined.at(-1)!.id, tail - 1);
+    assert.equal(joined.filter((entry) => entry.id > around).length, 299);
+    assert.equal(detached.filter((entry) => entry.id > tail - 450).length, 15);
+});
