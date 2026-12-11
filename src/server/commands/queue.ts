@@ -351,6 +351,7 @@ export class RunQueue {
                         ? {}
                         : { entry: copyJson(item.entry) as JsonValue }),
                     ...(person?.wrote === true ? { by: person.userId } : {}),
+                    ...(item.onAbort === "keep" ? { keep: true as const } : {}),
                     heldAt: now,
                 });
             }
@@ -422,6 +423,7 @@ export class RunQueue {
                                 content: item.content as unknown as UserInput,
                                 whenBusy: item.mode,
                                 requestId: item.requestId,
+                                ...(item.keep === true ? { onAbort: "keep" as const } : {}),
                                 ...(item.entry === undefined
                                     ? {}
                                     : { entry: item.entry as unknown as InputEntry }),
