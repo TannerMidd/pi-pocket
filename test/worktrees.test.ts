@@ -21,6 +21,7 @@ import {
     lstatSync,
     mkdirSync,
     readFileSync,
+    rmSync,
     symlinkSync,
     writeFileSync,
 } from "node:fs";
@@ -34,6 +35,7 @@ import {
     checkWorktreeDestination,
     createWorktree,
     discardWorktree,
+    inWorktree,
     setWorktreeGitForTest,
     type WorktreeDestProbe,
     worktreeReportFacts,
@@ -308,6 +310,117 @@ test("a fork made while its worktree is removed does not keep a folder that is g
         release();
         setWorktreeGitForTest();
     }
+});
+
+test("Remove worktree waits for no session that is being made in the worktree, and a failed one lets it go", async () => {
+    const { id } = await app.commands.createSession(owner(app), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+    const worktree = app.sessionMeta(id)!.worktree!;
+    let entered!: () => void;
+    const making = new Promise<void>((resolve) => {
+        entered = resolve;
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+
+    // A session (a fork, a linked session) is being made in the worktree: not listed yet.
+    const made = app.commands.inPlace(join(worktree.path, "app"), false, "fork", async () => {
+        entered();
+        await held;
+
+        return "made";
+    });
+
+    await making;
+    await assert.rejects(app.commands.removeWorktree(id, owner(app), true), {
+        status: 409,
+        message: /A session is being made in this worktree/,
+    });
+    assert.equal(existsSync(worktree.path), true);
+    release();
+    assert.equal(await made, "made");
+
+    // One that fails releases the worktree.
+    await assert.rejects(
+        app.commands.inPlace(join(worktree.path, "app"), false, "fork", () => {
+            throw new Error("no session");
+        }),
+        /no session/,
+    );
+    await app.commands.removeWorktree(id, owner(app), true);
+    assert.equal(existsSync(worktree.path), false);
+    assert.equal(app.cwdOf(id), join(repo, "app"));
+});
+
+test("a linked session whose folder was removed while its start waited is refused", async () => {
+    const { id } = await app.commands.createSession(owner(app), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+
+    await app.commands.configure(id, owner(app), {
+        model: { provider: "faux", modelId: "faux-1" },
+    });
+    await say(app, id, "hello");
+    const worktree = app.sessionMeta(id)!.worktree!;
+    const problem = app.providers.problem.bind(app.providers);
+    let waiting!: () => void;
+    const started = new Promise<void>((resolve) => {
+        waiting = resolve;
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+
+    // The start took the session's folder (the worktree), then waits on the model check.
+    app.providers.problem = async (...args: Parameters<typeof problem>) => {
+        waiting();
+        await held;
+
+        return problem(...args);
+    };
+
+    try {
+        const start = app.linkedSessions.start(id, { message: "look around" }, "stale-folder");
+
+        await Promise.race([started, start]);
+        await app.commands.removeWorktree(id, owner(app), true);
+        release();
+        const made = await start.then(
+            ({ session }) => session,
+            (error: { status?: number; message: string }) => error,
+        );
+
+        assert.ok(
+            !(typeof made === "number" || typeof made === "string"),
+            `the linked session works in ${app.cwdOf(made as never)}, which is gone`,
+        );
+        assert.equal((made as { status?: number }).status, 409);
+        assert.match((made as Error).message, /is not there anymore/);
+        assert.equal(existsSync(worktree.path), false);
+    } finally {
+        release();
+        app.providers.problem = problem;
+    }
+});
+
+test("a removed worktree reached through a symbolic link still holds the folders inside it", () => {
+    const real = join(root, "link-target");
+    const link = join(root, "link-to-target");
+
+    mkdirSync(join(real, "tree", "sub"), { recursive: true });
+    symlinkSync(real, link, "dir");
+    const tree = { path: join(link, "tree"), branch: "pocket/tree", source: repo };
+
+    assert.equal(inWorktree(tree, join(real, "tree", "sub")), true, "while it is there");
+    rmSync(join(real, "tree"), { recursive: true });
+    assert.equal(inWorktree(tree, join(real, "tree", "sub")), true, "once it is gone");
+    assert.equal(inWorktree(tree, join(real, "other")), false);
 });
 
 test("parallel worktree creation serializes per repo without index.lock races, honors .worktreeinclude safely, and reports diff/merge preflight", async () => {

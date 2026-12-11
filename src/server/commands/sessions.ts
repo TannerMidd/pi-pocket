@@ -3,6 +3,7 @@
  * its own, one of Pi's terminal sessions continued here, a rename or an archive, and a session's worktree removed. Also
  * the model a new session starts with.
  */
+import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
@@ -219,6 +220,14 @@ export class SessionCommands {
                 );
             }
 
+            // A folder taken before a wait (a linked start, a fork) may have gone since: a worktree removed meanwhile.
+            if (this.#app.workspaceScheme(cwd) === undefined && !existsSync(cwd)) {
+                throw new HttpError(
+                    409,
+                    `${cwd} is not there anymore. Try again in another folder.`,
+                );
+            }
+
             this.#placing.push(cwd);
 
             try {
@@ -291,6 +300,10 @@ export class SessionCommands {
         // A session made there now (a fork, a linked session) is not listed yet: its folder would go.
         if (this.#placing.some(inside)) {
             throw new HttpError(409, "A session is being made in this worktree. Try again.");
+        }
+
+        if (this.#removing.some((tree) => tree.path === worktree.path)) {
+            throw new HttpError(409, "This worktree is being removed already.");
         }
 
         this.#removing.push(worktree);

@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { constants, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { copyFile, lstat, mkdir, readFile, symlink } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { inflateSync } from "node:zlib";
 import { describe, HttpError } from "./errors.ts";
 import { git as runGit, GitError } from "./git.ts";
@@ -836,14 +836,18 @@ export async function createWorktree(
 
 /**
  * A path as the system has it: links resolved, and on Windows the long name of each part with its case on disk, so
- * that `C:\Users\RUNNER~1` and `C:\Users\runneradmin` (or a path git gives with `/`) compare equal. The path itself
- * when it does not exist.
+ * that `C:\Users\RUNNER~1` and `C:\Users\runneradmin` (or a path git gives with `/`) compare equal. A path that does
+ * not exist is resolved from its nearest folder that does.
  */
 function real(path: string): string {
     try {
         return realpathSync.native(path);
     } catch {
-        return resolve(path);
+        // Gone (a removed worktree): a path through a symbolic link still compares equal to its real path.
+        const absolute = resolve(path);
+        const parent = dirname(absolute);
+
+        return parent === absolute ? absolute : join(real(parent), basename(absolute));
     }
 }
 
