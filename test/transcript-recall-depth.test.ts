@@ -14,10 +14,15 @@ import {
 } from "./helpers.ts";
 import {
     allRawEntries,
+    appendTurns,
+    assistantTurn,
     compactAndWait,
     compactionUserPrompt,
     entryText,
+    fillerTurns,
     isCompactionPrompt,
+    toolResultTurn,
+    userTurn,
 } from "./recall-helpers.ts";
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -52,15 +57,6 @@ after(async () => {
     cleanUp();
 });
 
-const FAST_USAGE = {
-    input: 4,
-    output: 4,
-    cacheRead: 0,
-    cacheWrite: 0,
-    totalTokens: 8,
-    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-};
-
 function makeSimpleProvider(providerName = "faux", modelId = "faux-1") {
     const faux = fauxProvider({
         provider: providerName,
@@ -77,91 +73,30 @@ async function appendSyntheticFiller(
     app: App,
     id: ConversationId,
     count: number,
-    options?: {
+    options: {
         readonly provider?: string;
-        readonly model?: string;
         readonly prefix?: string;
         readonly withImagesEvery?: number;
         readonly imageCount?: number;
-    },
+    } = {},
 ): Promise<number> {
-    const provider = options?.provider ?? "faux";
-    const model = options?.model ?? "faux-1";
-    const prefix = options?.prefix ?? "filler";
-    const withImagesEvery = options?.withImagesEvery ?? 0;
-    const maxImages = options?.imageCount ?? 0;
-    const base64Blob = maxImages > 0 ? "A".repeat(100_000) : "";
-    const batchSize = 1_000;
-    const now = Date.now();
-    let lastId = 0;
-    let imagesAdded = 0;
+    const prefix = options.prefix ?? "filler";
+    const every = options.withImagesEvery ?? 0;
+    let images = options.imageCount ?? 0;
+    const turns = fillerTurns(count, prefix, options.provider).map((turn, at) => {
+        if (every === 0 || images === 0 || (at + 1) % every !== 0) {
+            return turn;
+        }
 
-    for (let offset = 0; offset < count; offset += batchSize) {
-        const chunk = Math.min(batchSize, count - offset);
+        images--;
 
-        await app.harness.commit(async (tx) => {
-            for (let i = 0; i < chunk; i++) {
-                const n = offset + i + 1;
-                const addImage =
-                    withImagesEvery > 0 && imagesAdded < maxImages && n % withImagesEvery === 0;
+        return userTurn([
+            { type: "text", text: `${prefix}-image-${String(at + 1)}` },
+            { type: "image", mimeType: "image/png", data: "A".repeat(100_000) },
+        ]);
+    });
 
-                if (addImage) {
-                    imagesAdded++;
-                    const entry = await tx.appendEntry(id, {
-                        kind: "pi.user",
-                        model: [
-                            {
-                                role: "user",
-                                content: [
-                                    { type: "text", text: `${prefix}-image-${String(n)}` },
-                                    { type: "image", mimeType: "image/png", data: base64Blob },
-                                ],
-                                timestamp: now + n,
-                            },
-                        ],
-                    });
-
-                    lastId = Number(entry.id);
-                    continue;
-                }
-
-                if (n % 2 === 1) {
-                    const entry = await tx.appendEntry(id, {
-                        kind: "pi.user",
-                        model: [
-                            {
-                                role: "user",
-                                content: `${prefix}-u-${String(n)}`,
-                                timestamp: now + n,
-                            },
-                        ],
-                    });
-
-                    lastId = Number(entry.id);
-                } else {
-                    const entry = await tx.appendEntry(id, {
-                        kind: "pi.assistant",
-                        model: [
-                            {
-                                role: "assistant",
-                                content: [{ type: "text", text: `${prefix}-a-${String(n)}` }],
-                                api: provider,
-                                provider,
-                                model,
-                                usage: FAST_USAGE,
-                                stopReason: "stop",
-                                timestamp: now + n,
-                            },
-                        ],
-                    });
-
-                    lastId = Number(entry.id);
-                }
-            }
-        }, context);
-    }
-
-    return lastId;
+    return (await appendTurns(app, id, turns)).at(-1)!;
 }
 
 test("transcript_read reopens target + neighbors >5,500 entries back in O(1) work (with base64 blobs) and survives restart", async () => {
@@ -180,24 +115,12 @@ test("transcript_read reopens target + neighbors >5,500 entries back in O(1) wor
     let afterNeighborId = 0;
 
     await app.harness.commit(async (tx) => {
-        const b = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [{ role: "user", content: "NEIGHBOR_BEFORE_5500", timestamp: Date.now() }],
-        });
-        const t = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [
-                {
-                    role: "user",
-                    content: "DEEP_TARGET_5500: Exact retained original citation.",
-                    timestamp: Date.now() + 1,
-                },
-            ],
-        });
-        const a = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [{ role: "user", content: "NEIGHBOR_AFTER_5500", timestamp: Date.now() + 2 }],
-        });
+        const b = await tx.appendEntry(id, userTurn("NEIGHBOR_BEFORE_5500"));
+        const t = await tx.appendEntry(
+            id,
+            userTurn("DEEP_TARGET_5500: Exact retained original citation.", Date.now() + 1),
+        );
+        const a = await tx.appendEntry(id, userTurn("NEIGHBOR_AFTER_5500", Date.now() + 2));
 
         beforeNeighborId = Number(b.id);
         targetId = Number(t.id);
@@ -280,20 +203,9 @@ test("later omit/replace edit, pi.reset, and fork isolation hold across >11,000-
     let replaceId = 0;
 
     await app.harness.commit(async (tx) => {
-        const k = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [{ role: "user", content: "KEEP_11K_ORIGIN", timestamp: Date.now() }],
-        });
-        const o = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [{ role: "user", content: "OMIT_11K_SECRET", timestamp: Date.now() + 1 }],
-        });
-        const r = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [
-                { role: "user", content: "ORIGINAL_BEFORE_REPLACE_11K", timestamp: Date.now() + 2 },
-            ],
-        });
+        const k = await tx.appendEntry(id, userTurn("KEEP_11K_ORIGIN"));
+        const o = await tx.appendEntry(id, userTurn("OMIT_11K_SECRET", Date.now() + 1));
+        const r = await tx.appendEntry(id, userTurn("ORIGINAL_BEFORE_REPLACE_11K", Date.now() + 2));
 
         keepId = Number(k.id);
         omitId = Number(o.id);
@@ -493,14 +405,8 @@ test("cold unindexed legacy gap returns explicit bounded continuation (never fal
     let omittedId = 0;
 
     await app.harness.commit(async (tx) => {
-        const t = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [{ role: "user", content: "LEGACY_KEPT_ENTRY", timestamp: Date.now() }],
-        });
-        const o = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [{ role: "user", content: "LEGACY_LATE_OMITTED", timestamp: Date.now() + 1 }],
-        });
+        const t = await tx.appendEntry(id, userTurn("LEGACY_KEPT_ENTRY"));
+        const o = await tx.appendEntry(id, userTurn("LEGACY_LATE_OMITTED", Date.now() + 1));
 
         targetId = Number(t.id);
         omittedId = Number(o.id);
@@ -611,60 +517,38 @@ test("provider-switch withholding and pre-match secret redaction hold across 5,0
     let provAUserId = 0;
 
     await app.harness.commit(async (tx) => {
-        const u = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [
-                {
-                    role: "user",
-                    content: "PROV_A_SECRET_CONTAINER: DEEP_SECRET_TOKEN_987654",
-                    timestamp: Date.now(),
-                },
-            ],
-        });
+        const u = await tx.appendEntry(
+            id,
+            userTurn("PROV_A_SECRET_CONTAINER: DEEP_SECRET_TOKEN_987654"),
+        );
 
         provAUserId = Number(u.id);
-        await tx.appendEntry(id, {
-            kind: "pi.assistant",
-            model: [
-                {
-                    role: "assistant",
-                    content: [
-                        {
-                            type: "toolCall",
-                            id: "deep-call-a-1",
-                            name: "bash",
-                            arguments: { command: "echo a" },
-                        },
-                    ],
-                    api: "faux",
-                    provider: "faux",
-                    model: "faux-1",
-                    usage: FAST_USAGE,
-                    stopReason: "toolUse",
-                    timestamp: Date.now() + 1,
-                },
-            ],
-        });
-        const tr = await tx.appendEntry(id, {
-            kind: "pi.tool-result",
-            model: [
-                {
-                    role: "toolResult",
-                    toolCallId: "deep-call-a-1",
-                    toolName: "bash",
-                    content: [{ type: "text", text: "PROV_A_DEEP_TOOL_OUTPUT" }],
-                    isError: false,
-                    timestamp: Date.now() + 2,
-                },
-            ],
-        });
+        await tx.appendEntry(
+            id,
+            assistantTurn(
+                [
+                    {
+                        type: "toolCall",
+                        id: "deep-call-a-1",
+                        name: "bash",
+                        arguments: { command: "echo a" },
+                    },
+                ],
+                { timestamp: Date.now() + 1 },
+            ),
+        );
+        const tr = await tx.appendEntry(
+            id,
+            toolResultTurn("deep-call-a-1", "bash", "PROV_A_DEEP_TOOL_OUTPUT", {
+                timestamp: Date.now() + 2,
+            }),
+        );
 
         provAToolResultId = Number(tr.id);
     }, context);
 
     await appendSyntheticFiller(app, id, 4_600, {
         provider: "faux",
-        model: "faux-1",
         prefix: "pa",
     });
 
@@ -675,7 +559,6 @@ test("provider-switch withholding and pre-match secret redaction hold across 5,0
     await say(app, id, "PROV_B_TURN");
     await appendSyntheticFiller(app, id, 600, {
         provider: "faux-b",
-        model: "faux-b-1",
         prefix: "pb",
     });
 
@@ -985,10 +868,7 @@ test("never-enabled fresh and legacy profiles do zero recall indexing and write 
     );
 
     await app.harness.commit(async (tx) => {
-        await tx.appendEntry(worker.id, {
-            kind: "pi.user",
-            model: [{ role: "user", content: "OFF_WORKER_TURN", timestamp: Date.now() }],
-        });
+        await tx.appendEntry(worker.id, userTurn("OFF_WORKER_TURN"));
     }, context);
 
     const verifiedWhileOff = await app.transcriptRecall.verifyCompactionSources(id, [
@@ -1068,18 +948,9 @@ test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing 
     let replaceId = 0;
 
     await app.harness.commit(async (tx) => {
-        const k = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [{ role: "user", content: "TOGGLE_KEEP_FACT", timestamp: Date.now() }],
-        });
-        const o = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [{ role: "user", content: "TOGGLE_OMIT_SECRET", timestamp: Date.now() + 1 }],
-        });
-        const r = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [{ role: "user", content: "TOGGLE_ORIGINAL_TEXT", timestamp: Date.now() + 2 }],
-        });
+        const k = await tx.appendEntry(id, userTurn("TOGGLE_KEEP_FACT"));
+        const o = await tx.appendEntry(id, userTurn("TOGGLE_OMIT_SECRET", Date.now() + 1));
+        const r = await tx.appendEntry(id, userTurn("TOGGLE_ORIGINAL_TEXT", Date.now() + 2));
 
         keepId = Number(k.id);
         omitId = Number(o.id);
@@ -1377,10 +1248,7 @@ test("fresh opt-in profile keeps O(1) deep recall across restart while doing zer
     let targetId = 0;
 
     await app.harness.commit(async (tx) => {
-        const t = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [{ role: "user", content: "OPTIN_DEEP_TARGET_4500", timestamp: Date.now() }],
-        });
+        const t = await tx.appendEntry(id, userTurn("OPTIN_DEEP_TARGET_4500"));
 
         targetId = Number(t.id);
     }, context);
@@ -1412,10 +1280,7 @@ test("fresh opt-in profile keeps O(1) deep recall across restart while doing zer
     );
 
     await app.harness.commit(async (tx) => {
-        await tx.appendEntry(workerConv.id, {
-            kind: "pi.user",
-            model: [{ role: "user", content: "RAW_WORKER_ENTRY", timestamp: Date.now() }],
-        });
+        await tx.appendEntry(workerConv.id, userTurn("RAW_WORKER_ENTRY"));
     }, context);
 
     const liveRead = await app.transcriptRecall.read(
@@ -1476,56 +1341,17 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
     let newestId = 0;
 
     await app.harness.commit(async (tx) => {
-        const a = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [
-                {
-                    role: "user",
-                    content: "SNAP_CTRL_NEEDLE alpha-to-omit-later",
-                    timestamp: Date.now(),
-                },
-            ],
-        });
-        const b = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [
-                {
-                    role: "user",
-                    content: "SNAP_CTRL_NEEDLE beta-original-before-replace",
-                    timestamp: Date.now(),
-                },
-            ],
-        });
-        const c = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [
-                {
-                    role: "user",
-                    content: "SNAP_CTRL_NEEDLE gamma-with-SYNTH_SECRET_MARKER_42",
-                    timestamp: Date.now(),
-                },
-            ],
-        });
-        const d = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [
-                {
-                    role: "user",
-                    content: "SNAP_CTRL_NEEDLE delta-kept",
-                    timestamp: Date.now(),
-                },
-            ],
-        });
-        const e = await tx.appendEntry(id, {
-            kind: "pi.user",
-            model: [
-                {
-                    role: "user",
-                    content: "SNAP_CTRL_NEEDLE epsilon-page1-hit",
-                    timestamp: Date.now(),
-                },
-            ],
-        });
+        const a = await tx.appendEntry(id, userTurn("SNAP_CTRL_NEEDLE alpha-to-omit-later"));
+        const b = await tx.appendEntry(
+            id,
+            userTurn("SNAP_CTRL_NEEDLE beta-original-before-replace"),
+        );
+        const c = await tx.appendEntry(
+            id,
+            userTurn("SNAP_CTRL_NEEDLE gamma-with-SYNTH_SECRET_MARKER_42"),
+        );
+        const d = await tx.appendEntry(id, userTurn("SNAP_CTRL_NEEDLE delta-kept"));
+        const e = await tx.appendEntry(id, userTurn("SNAP_CTRL_NEEDLE epsilon-page1-hit"));
 
         omitId = Number(a.id);
         replaceId = Number(b.id);
@@ -1633,21 +1459,7 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
         assert.equal(verifiedAtOld.valid.has(keepId), true);
 
         await app.harness.commit(async (tx) => {
-            await tx.appendEntry(id, {
-                kind: "pi.assistant",
-                model: [
-                    {
-                        role: "assistant",
-                        content: [{ type: "text", text: "faux answer for saved page" }],
-                        api: "faux",
-                        provider: "faux",
-                        model: "faux-1",
-                        usage: FAST_USAGE,
-                        stopReason: "stop",
-                        timestamp: Date.now(),
-                    },
-                ],
-            });
+            await tx.appendEntry(id, assistantTurn("faux answer for saved page"));
         }, context);
         const origAgentState = app.agentState.bind(app);
         let mockedProvider: string | undefined = "other-provider";
@@ -1755,60 +1567,31 @@ test("dense-match transcript_search pagination visits every eligible hit once ac
             const roleKind = i % 3;
 
             if (roleKind === 1) {
-                const entry = await tx.appendEntry(id, {
-                    kind: "pi.user",
-                    model: [
-                        {
-                            role: "user",
-                            content: `DENSE_PAGING_TOKEN old-user-${String(i)}`,
-                            timestamp: now + i,
-                        },
-                    ],
-                });
+                const entry = await tx.appendEntry(
+                    id,
+                    userTurn(`DENSE_PAGING_TOKEN old-user-${String(i)}`, now + i),
+                );
 
                 expectedHitIds.push(Number(entry.id));
             } else if (roleKind === 2) {
-                const entry = await tx.appendEntry(id, {
-                    kind: "pi.assistant",
-                    model: [
-                        {
-                            role: "assistant",
-                            content: [
-                                {
-                                    type: "text",
-                                    text: `DENSE_PAGING_TOKEN old-assistant-${String(i)}`,
-                                },
-                            ],
-                            api: "faux",
-                            provider: "faux",
-                            model: "faux-1",
-                            usage: FAST_USAGE,
-                            stopReason: "stop",
-                            timestamp: now + i,
-                        },
-                    ],
-                });
+                const entry = await tx.appendEntry(
+                    id,
+                    assistantTurn(`DENSE_PAGING_TOKEN old-assistant-${String(i)}`, {
+                        timestamp: now + i,
+                    }),
+                );
 
                 expectedHitIds.push(Number(entry.id));
             } else {
-                const entry = await tx.appendEntry(id, {
-                    kind: "pi.tool-result",
-                    model: [
-                        {
-                            role: "toolResult",
-                            toolCallId: `dense-old-${String(i)}`,
-                            toolName: "bash",
-                            content: [
-                                {
-                                    type: "text",
-                                    text: `DENSE_PAGING_TOKEN old-tool-${String(i)}`,
-                                },
-                            ],
-                            isError: false,
-                            timestamp: now + i,
-                        },
-                    ],
-                });
+                const entry = await tx.appendEntry(
+                    id,
+                    toolResultTurn(
+                        `dense-old-${String(i)}`,
+                        "bash",
+                        `DENSE_PAGING_TOKEN old-tool-${String(i)}`,
+                        { timestamp: now + i },
+                    ),
+                );
 
                 expectedHitIds.push(Number(entry.id));
             }
@@ -1822,60 +1605,31 @@ test("dense-match transcript_search pagination visits every eligible hit once ac
             const roleKind = i % 3;
 
             if (roleKind === 1) {
-                const entry = await tx.appendEntry(id, {
-                    kind: "pi.user",
-                    model: [
-                        {
-                            role: "user",
-                            content: `DENSE_PAGING_TOKEN new-user-${String(i)}`,
-                            timestamp: now + 50_000 + i,
-                        },
-                    ],
-                });
+                const entry = await tx.appendEntry(
+                    id,
+                    userTurn(`DENSE_PAGING_TOKEN new-user-${String(i)}`, now + 50_000 + i),
+                );
 
                 expectedHitIds.push(Number(entry.id));
             } else if (roleKind === 2) {
-                const entry = await tx.appendEntry(id, {
-                    kind: "pi.assistant",
-                    model: [
-                        {
-                            role: "assistant",
-                            content: [
-                                {
-                                    type: "text",
-                                    text: `DENSE_PAGING_TOKEN new-assistant-${String(i)}`,
-                                },
-                            ],
-                            api: "faux",
-                            provider: "faux",
-                            model: "faux-1",
-                            usage: FAST_USAGE,
-                            stopReason: "stop",
-                            timestamp: now + 50_000 + i,
-                        },
-                    ],
-                });
+                const entry = await tx.appendEntry(
+                    id,
+                    assistantTurn(`DENSE_PAGING_TOKEN new-assistant-${String(i)}`, {
+                        timestamp: now + 50_000 + i,
+                    }),
+                );
 
                 expectedHitIds.push(Number(entry.id));
             } else {
-                const entry = await tx.appendEntry(id, {
-                    kind: "pi.tool-result",
-                    model: [
-                        {
-                            role: "toolResult",
-                            toolCallId: `dense-new-${String(i)}`,
-                            toolName: "bash",
-                            content: [
-                                {
-                                    type: "text",
-                                    text: `DENSE_PAGING_TOKEN new-tool-${String(i)}`,
-                                },
-                            ],
-                            isError: false,
-                            timestamp: now + 50_000 + i,
-                        },
-                    ],
-                });
+                const entry = await tx.appendEntry(
+                    id,
+                    toolResultTurn(
+                        `dense-new-${String(i)}`,
+                        "bash",
+                        `DENSE_PAGING_TOKEN new-tool-${String(i)}`,
+                        { timestamp: now + 50_000 + i },
+                    ),
+                );
 
                 expectedHitIds.push(Number(entry.id));
             }
@@ -1944,16 +1698,10 @@ test("control ceilings return truthful terminal limitExceeded without looping or
     let editsTargetId = 0;
 
     await app.harness.commit(async (tx) => {
-        const target = await tx.appendEntry(editsSession, {
-            kind: "pi.user",
-            model: [
-                {
-                    role: "user",
-                    content: "CEILING_EDITS_NEEDLE EDITS_BODY_MUST_NOT_LEAK",
-                    timestamp: Date.now(),
-                },
-            ],
-        });
+        const target = await tx.appendEntry(
+            editsSession,
+            userTurn("CEILING_EDITS_NEEDLE EDITS_BODY_MUST_NOT_LEAK"),
+        );
 
         editsTargetId = Number(target.id);
         const edits = Array.from({ length: 2_050 }, (_, idx) => ({
@@ -2017,10 +1765,7 @@ test("control ceilings return truthful terminal limitExceeded without looping or
 
     await app.harness.commit(async (tx) => {
         await tx.appendEntry(editsSession, { kind: "pi.reset", head: 0 as unknown as EntryId });
-        const fresh = await tx.appendEntry(editsSession, {
-            kind: "pi.user",
-            model: [{ role: "user", content: "AFTER_CEILING_RESET_TOKEN", timestamp: Date.now() }],
-        });
+        const fresh = await tx.appendEntry(editsSession, userTurn("AFTER_CEILING_RESET_TOKEN"));
 
         postResetId = Number(fresh.id);
     }, context);
@@ -2052,37 +1797,20 @@ test("control ceilings return truthful terminal limitExceeded without looping or
     let provTargetId = 0;
 
     await app.harness.commit(async (tx) => {
-        const target = await tx.appendEntry(providersSession, {
-            kind: "pi.user",
-            model: [
-                {
-                    role: "user",
-                    content: "CEILING_PROVIDERS_SENSITIVE_TOKEN",
-                    timestamp: Date.now(),
-                },
-            ],
-        });
+        const target = await tx.appendEntry(
+            providersSession,
+            userTurn("CEILING_PROVIDERS_SENSITIVE_TOKEN"),
+        );
 
         provTargetId = Number(target.id);
 
         for (let i = 0; i < 1_026; i++) {
             const prov = i % 2 === 0 ? "faux" : "other-provider";
 
-            await tx.appendEntry(providersSession, {
-                kind: "pi.assistant",
-                model: [
-                    {
-                        role: "assistant",
-                        content: [{ type: "text", text: `p${String(i)}` }],
-                        api: "faux",
-                        provider: prov,
-                        model: "faux-1",
-                        usage: FAST_USAGE,
-                        stopReason: "stop",
-                        timestamp: Date.now() + i,
-                    },
-                ],
-            });
+            await tx.appendEntry(
+                providersSession,
+                assistantTurn(`p${String(i)}`, { provider: prov }),
+            );
         }
     }, context);
 
@@ -2114,16 +1842,10 @@ test("control ceilings return truthful terminal limitExceeded without looping or
     let markerTargetId = 0;
 
     await app.harness.commit(async (tx) => {
-        const target = await tx.appendEntry(markersSession, {
-            kind: "pi.user",
-            model: [
-                {
-                    role: "user",
-                    content: "CEILING_MARKERS_NEEDLE MARKERS_BODY_MUST_NOT_LEAK",
-                    timestamp: Date.now(),
-                },
-            ],
-        });
+        const target = await tx.appendEntry(
+            markersSession,
+            userTurn("CEILING_MARKERS_NEEDLE MARKERS_BODY_MUST_NOT_LEAK"),
+        );
 
         markerTargetId = Number(target.id);
 
