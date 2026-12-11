@@ -51,6 +51,7 @@ import { homePath } from "./paths.ts";
 import { type ClientEntry, projectEntry, snippet } from "./projection.ts";
 import type { RepoWatchRequest, RepoWatchView } from "./repo-watches.ts";
 import { clientKey, requestFor } from "./requests.ts";
+import { afterStops } from "./resend.ts";
 import { describeMoment, describeRepeat } from "./when.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -1877,8 +1878,19 @@ export class Pip {
         if (pip !== undefined && canReport()) {
             try {
                 if (this.#app.spend.heldBack(pipId, input.userId) === undefined) {
-                    await pip.submit(
-                        { type: "input", content: text, whenBusy: "followUp", requestId },
+                    // A Stop of PiP under way would withdraw a report that goes in now, and the follow is settled after
+                    // it: the report waits for the Stop (`RunQueue.gate`), and goes in after it.
+                    await afterStops(
+                        () =>
+                            this.#app.harness.commit(async (tx) => {
+                                await this.#app.commands.gate(tx, pipId);
+                                await pip.admit(tx, {
+                                    type: "input",
+                                    content: text,
+                                    whenBusy: "followUp",
+                                    requestId,
+                                });
+                            }, context),
                         context,
                     );
                 } else {
