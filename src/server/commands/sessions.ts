@@ -514,14 +514,20 @@ export class SessionCommands {
             );
         }
 
+        const stopped = () => {
+            if (this.#stopping) {
+                throw new HttpError(503, "The server is stopping. Try again once it is back.");
+            }
+        };
+
+        stopped();
+
         // A removed session's worktree has no one to try again: it waits for that removal to end.
         while (chained()) {
             await new Promise<void>((resolve) => this.#removalEnded.push(resolve));
         }
 
-        if (this.#stopping) {
-            throw new HttpError(503, "The server is stopping. Try again once it is back.");
-        }
+        stopped();
 
         this.#removing.push(worktree);
         const work = (async () => {
@@ -549,6 +555,11 @@ export class SessionCommands {
      * For a stop: no removal starts from now on, and this ends when the ones in git or their commit end. A git child
      * outlives its server, and the next start would look for a removed folder before it went.
      */
+    /** A stop began (`removalsSettled`): nothing that it cuts off is done. */
+    get stopping(): boolean {
+        return this.#stopping;
+    }
+
     async removalsSettled(): Promise<void> {
         this.#stopping = true;
         await Promise.allSettled([...this.#inFlight]);

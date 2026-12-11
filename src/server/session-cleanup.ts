@@ -1285,6 +1285,11 @@ export class SessionCleanup {
             try {
                 await run();
             } catch (error) {
+                // A stop cut it off: the removal stays open, and the next start goes on (`resume`).
+                if (app.commands.stopping) {
+                    throw error;
+                }
+
                 left.push(`${what}: ${describe(error)}`);
             }
         };

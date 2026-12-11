@@ -182,6 +182,10 @@ export class Commands {
     }
 
     /** At start: undo the worktrees that a stop left half made (`SessionCommands.recoverWorktrees`). */
+    get stopping(): boolean {
+        return this.#sessions.stopping;
+    }
+
     removalsSettled(): Promise<void> {
         return this.#sessions.removalsSettled();
     }
