@@ -501,6 +501,24 @@ export class SessionCleanup {
         return result;
     }
 
+    /** Sessions outside `leaving` that work in `worktree` (a fork without one of its own), oldest first. */
+    #sharers(
+        items: Record<string, SessionMeta>,
+        worktree: Worktree,
+        leaving: ReadonlySet<number>,
+    ): [string, SessionMeta][] {
+        return Object.entries(items)
+            .filter(
+                ([key, other]) =>
+                    !leaving.has(Number(key)) &&
+                    other.pip === undefined &&
+                    [other.cwd, this.#app.cwdOf(Number(key) as unknown as ConversationId)].some(
+                        (cwd) => cwd !== undefined && inWorktree(worktree, cwd),
+                    ),
+            )
+            .sort(([a, x], [b, y]) => x.createdAt - y.createdAt || Number(a) - Number(b));
+    }
+
     #worktreeName(worktree: Worktree): string {
         const name = basename(worktree.path);
 
@@ -1147,20 +1165,7 @@ export class SessionCleanup {
             const sharers =
                 own === undefined || (clean === undefined && plan.worktree?.state !== "shared")
                     ? []
-                    : Object.entries(sessions.items)
-                          .filter(
-                              ([key, other]) =>
-                                  !numbers.has(Number(key)) &&
-                                  other.pip === undefined &&
-                                  [
-                                      other.cwd,
-                                      app.cwdOf(Number(key) as unknown as ConversationId),
-                                  ].some((cwd) => cwd !== undefined && inWorktree(own, cwd)),
-                          )
-                          .sort(
-                              ([a, x], [b, y]) =>
-                                  x.createdAt - y.createdAt || Number(a) - Number(b),
-                          );
+                    : this.#sharers(sessions.items, own, numbers);
             const heir = sharers.find(([, other]) => other.worktree === undefined);
 
             if (heir !== undefined && own !== undefined) {
@@ -1327,12 +1332,21 @@ export class SessionCleanup {
 
                 const size = await sizeOf(folder);
                 let gone = false;
+                let handed = false;
 
-                // As Remove worktree does: never at the same time as a removal of a worktree made from this one.
+                // As Remove worktree does: never at the same time as a removal of a worktree made from this one. It waits
+                // for one, and then a session may work in the worktree (a fork whose own worktree went sends it back
+                // here): that session gets it, as at the removal's commit, and the folder stays.
                 await app.commands.whileRemoving(
                     tree,
-                    () =>
-                        removeWorktree(tree, false, () => {
+                    async () => {
+                        handed = await this.#handOver(id, tree);
+
+                        if (handed) {
+                            return;
+                        }
+
+                        await removeWorktree(tree, false, () => {
                             if (checkedFolder() === folder) {
                                 return;
                             }
@@ -1345,11 +1359,12 @@ export class SessionCleanup {
                             }
 
                             throw new Error("The worktree changed during cleanup.");
-                        }),
+                        });
+                    },
                     { again: true },
                 );
 
-                if (!gone) {
+                if (!gone && !handed) {
                     bytes += size;
                 }
             });
@@ -1410,6 +1425,51 @@ export class SessionCleanup {
         }, context);
 
         return bytes;
+    }
+
+    /**
+     * Give a removed session's worktree to the oldest session that works in it now and has none of its own, in one commit
+     * with the removal record, which then no longer holds it. True when it was handed over; a worktree that sessions work
+     * in but none can take stays with a note.
+     */
+    async #handOver(id: ConversationId, tree: Worktree): Promise<boolean> {
+        const app = this.#app;
+        let heir: number | undefined;
+
+        await app.harness.commit(async (tx) => {
+            heir = undefined;
+            const sessions = await tx.doc(SessionsDoc);
+            const sharers = this.#sharers(sessions.items, tree, new Set());
+
+            if (sharers.length === 0) {
+                return;
+            }
+
+            const next = sharers.find(([, other]) => other.worktree === undefined);
+
+            if (next === undefined) {
+                throw new Error("Sessions with worktrees of their own work in it.");
+            }
+
+            next[1].worktree = { ...tree };
+            heir = Number(next[0]);
+            const item = (await tx.doc(DeletedDoc)).items[String(id)];
+
+            if (item !== undefined) {
+                delete item.worktree;
+                delete item.folders?.worktree;
+            }
+        }, context);
+
+        if (heir === undefined) {
+            return false;
+        }
+
+        app.log(
+            `Session ${String(id)} was removed; session ${String(heir)} works in its worktree and has it now`,
+        );
+
+        return true;
     }
 
     /** Once no session that stays reads them. */
