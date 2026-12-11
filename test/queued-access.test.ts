@@ -157,9 +157,9 @@ test("an interrupt rechecks its sender before stopping and checks each restored 
     assert.deepEqual(sent, ["u:current:resend"]);
 });
 
-test("an interrupt's message and the inputs it restores wait for a Stop under way, then go in", async () => {
+test("an interrupt's message waits for a Stop under way, then goes first, before the inputs it restores", async () => {
     const sent: string[] = [];
-    const interrupts = { pending: { [ids[1]!]: 10 } };
+    const interrupts = { pending: { [ids[0]!]: 10 } };
     const tx = { submissionByRequest: () => undefined, doc: () => interrupts };
     const runtime = {
         conversationId: id,
@@ -169,25 +169,44 @@ test("an interrupt's message and the inputs it restores wait for a Stop under wa
             admit: (_tx: unknown, draft: { requestId: string }) => sent.push(draft.requestId),
         }),
     };
-    const input = { content: "interrupt", requestId: ids[1], run: 10, others: ids.map(held) };
-    let stops = 0;
+    // An allowed sender's Interrupt, and the queued inputs it restores, one of them no longer allowed.
+    const input = {
+        content: "interrupt",
+        requestId: ids[0],
+        run: 10,
+        others: [ids[1]!, ids[2]!].map(held),
+    };
+    let release!: () => void;
+    const stop = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    let gates = 0;
 
-    // Each admission meets a Stop once, and goes in after it.
+    // The first admission, the message's, meets a Stop under way.
     const gate = async () => {
-        stops += 1;
+        gates += 1;
 
-        if (stops % 2 === 1) {
-            throw new StopUnderway(Promise.resolve());
+        if (gates === 1) {
+            throw new StopUnderway(stop);
         }
     };
-
-    await interruptTask(async () => {}, canSteer, gate).definition.phases.send(
+    const sending = interruptTask(async () => {}, canSteer, gate).definition.phases.send(
         { input } as never,
         runtime as never,
         BACKGROUND_CONTEXT,
     );
+
+    for (let tick = 0; tick < 20; tick++) {
+        await new Promise((resolve) => setImmediate(resolve));
+    }
+
+    assert.equal(gates, 1);
+    assert.deepEqual(sent, [], "nothing goes in while the Stop ends the run");
+    release();
+    await sending;
     assert.deepEqual(sent, [ids[0], ids[2]]);
-    assert.equal(stops, 4);
+    assert.equal(gates, 3);
+    assert.deepEqual(interrupts.pending, {});
 });
 
 test("turn notes cannot admit a message after its requester loses access during annotation", async () => {
