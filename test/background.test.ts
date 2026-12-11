@@ -35,6 +35,7 @@ import {
 } from "../src/server/background.ts";
 import { BackgroundDoc, SubagentsDoc } from "../src/server/docs.ts";
 import { blockedInPlanMode } from "../src/server/extensions/plan.ts";
+import { taskProcesses, type TaskProcesses } from "../src/server/processes.ts";
 import { runningNow } from "../src/server/running.ts";
 
 const skip = existsSync("/proc/self/stat") ? false : "no /proc on this machine";
@@ -2044,6 +2045,45 @@ test(
         assert.match(told[0]!, new RegExp(`Task ${theirs.id} stopped by a person`));
     },
 );
+
+test("a person's stop that a restart cuts off still tells Pi once", { skip }, async (t) => {
+    const id = await session();
+    const procs = Object.getPrototypeOf(taskProcesses()) as TaskProcesses;
+    const signal = procs.signal;
+    let closing: Promise<void> | undefined;
+    const theirs = await app.background.start(id, {
+        requestedBy: owner(app).id,
+        command: "exec tail -f /dev/null",
+    });
+
+    await until(async () => (await one(id)).status === "running", "the task to run");
+    // The server goes down as the stop signals the processes: before the stop could say who stopped it.
+    t.mock.method(
+        procs,
+        "signal",
+        async function (this: TaskProcesses, ...args: Parameters<TaskProcesses["signal"]>) {
+            await signal.apply(this, args);
+            closing ??= app.harness.close(context);
+        },
+    );
+    await app.background.stop(id, theirs.id, "person").catch(() => undefined);
+    await until(() => closing !== undefined, "the cut");
+    await closing;
+    t.mock.restoreAll();
+    await app.close();
+    app = await openApp(model, dataDir);
+    quick();
+
+    await until(
+        async () => (await userTexts(id)).some((text) => text.includes("stopped by a person")),
+        "Pi's message about the person's stop",
+    );
+    await until(() => !app.isBusy(id), "Pi to answer");
+    const told = (await userTexts(id)).filter((text) => text.includes(`Task ${theirs.id} `));
+
+    assert.equal(told.length, 1);
+    assert.equal((await one(id)).by, "person");
+});
 
 test("background_tasks section is gated on background tool availability and notes the command limit", async () => {
     const sectionsByPrompt = new Map<string, Record<string, string>>();

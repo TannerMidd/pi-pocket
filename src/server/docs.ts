@@ -720,6 +720,8 @@ export type BackgroundTask = {
     why?: string;
     /** "person": a person stopped it, and Pi is told, as Pi may wait for it. */
     by?: "person";
+    /** A person asked to stop it while it ran: the watch's stop tells Pi, also when a restart cut that stop off. */
+    personStop?: true;
     /** How long it may print nothing before Pi Pocket stops it; 0 or absent (a task from before 0.29): no limit. */
     quietMs?: number;
     /** Processes it started that left its group and still ran when it ended (a daemon): a stop ends them. */

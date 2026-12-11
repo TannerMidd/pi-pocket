@@ -491,8 +491,29 @@ export class BackgroundTasks {
                         }
 
                         Object.assign(stored, this.#outputEvidence(conversationId, stored));
-                        // Stopped, not ended of itself: Pi did it, or someone here, so no message about it is needed.
-                        stored.notify = false;
+
+                        if (stored.personStop && stored.notify) {
+                            // A person stopped it, and Pi may wait for it: told in this commit, so a restart loses
+                            // no message.
+                            stored.by = "person";
+                            stored.untold = true;
+                            stored.taskId = await tx.createTask(
+                                this.task,
+                                { backgroundId: id },
+                                {
+                                    ownership: { kind: "conversation" },
+                                    background: true,
+                                    conversationId,
+                                },
+                            );
+                        } else {
+                            // Stopped by Pi, so no message about it is needed.
+                            stored.notify = false;
+                        }
+                    }
+
+                    if (stored !== undefined) {
+                        delete stored.personStop;
                     }
 
                     pruned = await this.#prune(doc, tx, conversationId);
@@ -2788,6 +2809,18 @@ export class BackgroundTasks {
         }
 
         authorize?.();
+
+        // Saved before the stop starts, so the watch's stop tells Pi even when a restart cuts this call off.
+        if (by === "person" && item.notify) {
+            await this.#app.harness.commit(async (tx) => {
+                const stored = (await tx.doc(BackgroundDoc, conversationId)).items[id];
+
+                if (stored?.status === "running" || stored?.status === "starting") {
+                    stored.personStop = true;
+                }
+            }, context);
+        }
+
         // Durable checks this context when its queued abort enters the mutation line. After admission,
         // the watch owns cleanup even if the requester changes.
         const stopContext: Context =
@@ -2841,7 +2874,11 @@ export class BackgroundTasks {
             await this.#app.harness.commit(async (tx) => {
                 const stored = (await tx.doc(BackgroundDoc, conversationId)).items[id];
 
-                if (stored?.status !== "stopped" || stored.toldAt !== undefined) {
+                if (
+                    stored?.status !== "stopped" ||
+                    stored.toldAt !== undefined ||
+                    stored.by === "person"
+                ) {
                     return;
                 }
 
