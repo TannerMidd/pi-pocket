@@ -55,9 +55,9 @@ export default function createTranscriptRecall(host: PocketHost, web?: Extension
             name: "crossProviderRecall",
             label: "Allow cross-provider recall",
             description:
-                "Allow recalling turns recorded under a different model provider. Off by default: after switching providers mid-session, earlier-provider turns stay withheld until enabled.",
+                "Recall turns recorded under a different model provider and send them to the current one. On by default: turn it off to withhold earlier-provider turns after a provider switch.",
             type: "boolean",
-            default: false,
+            default: true,
         },
     ]);
 

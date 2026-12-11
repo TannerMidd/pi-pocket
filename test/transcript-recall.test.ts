@@ -63,7 +63,7 @@ after(async () => {
     cleanUp();
 });
 
-test("transcript-recall is OFF by default, preserves v0.33.2 compaction, and fails closed immediately when toggled OFF", async () => {
+test("Total Recall is ON by default with cross-provider recall; turned off, it fails closed and compacts as v0.33.2", async () => {
     const observedTools: string[][] = [];
     const compactionPrompts: string[] = [];
     const faux = fauxProvider({
@@ -94,23 +94,41 @@ test("transcript-recall is OFF by default, preserves v0.33.2 compaction, and fai
     openApps.push(app);
     app.settings.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 20 } });
 
-    assert.equal(app.transcriptRecall.enabled(), false);
-    assert.equal(app.transcriptRecall.compactionCitationsEnabled(), false);
+    assert.equal(app.config.extensionChoice(TRANSCRIPT_RECALL_FILE), undefined);
+    assert.equal(app.transcriptRecall.enabled(), true);
+    assert.equal(app.transcriptRecall.compactionCitationsEnabled(), true);
+    assert.equal(app.transcriptRecall.crossProviderEnabled(), true);
 
     const id = await newSession(app, work);
 
-    await say(app, id, "DEFAULT_OFF_FACT_ONE " + "word ".repeat(30));
-    await say(app, id, "DEFAULT_OFF_FACT_TWO " + "word ".repeat(30));
+    await say(app, id, "DEFAULT_ON_FACT_ONE " + "word ".repeat(30));
+    assert.ok(observedTools.at(-1)!.includes("transcript_search"));
+    assert.ok(observedTools.at(-1)!.includes("transcript_read"));
 
-    assert.ok(observedTools.length >= 2);
-    assert.ok(!observedTools[0]!.includes("transcript_search"));
-    assert.ok(!observedTools[0]!.includes("transcript_read"));
+    const found = await app.transcriptRecall.search(id, {
+        query: "DEFAULT_ON_FACT_ONE",
+        role: "user",
+    });
+
+    assert.equal(found.details.totalHits, 1);
+
+    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, false);
+    assert.equal(app.config.extensionChoice(TRANSCRIPT_RECALL_FILE), false);
+    assert.equal(app.transcriptRecall.enabled(), false);
+    assert.equal(app.transcriptRecall.compactionCitationsEnabled(), false);
+    observedTools.length = 0;
+    await say(app, id, "TURNED_OFF_FACT_TWO " + "word ".repeat(30));
+    assert.ok(!observedTools.at(-1)!.includes("transcript_search"));
+    assert.ok(!observedTools.at(-1)!.includes("transcript_read"));
 
     await assert.rejects(
-        app.transcriptRecall.search(id, { query: "DEFAULT_OFF_FACT_ONE" }),
+        app.transcriptRecall.search(id, { query: "DEFAULT_ON_FACT_ONE" }),
         /turned off/,
     );
-    await assert.rejects(app.transcriptRecall.read(id, { entryId: 1 }), /turned off/);
+    await assert.rejects(
+        app.transcriptRecall.read(id, { entryId: found.details.hits[0]!.entryId }),
+        /turned off/,
+    );
 
     const comp = await compactAndWait(app, id);
     const compText = entryText(comp);
@@ -119,40 +137,16 @@ test("transcript-recall is OFF by default, preserves v0.33.2 compaction, and fai
     assert.ok(!compactionPrompts[0]!.includes("Source citations:"));
     assert.ok(!compText.includes("_History index:"));
     assert.ok(!compText.includes("[src:"));
-
-    const anchors = await app.harness.snapshot(CompactionAnchorsDoc, id, context);
-
-    assert.equal(anchors?.epochs.length ?? 0, 0);
+    assert.equal(
+        (await app.harness.snapshot(CompactionAnchorsDoc, id, context))?.epochs.length ?? 0,
+        0,
+    );
 
     await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
     assert.equal(app.transcriptRecall.enabled(), true);
     observedTools.length = 0;
-    await say(app, id, "NOW_ENABLED_TURN");
-    assert.ok(observedTools[0]!.includes("transcript_search"));
-    assert.ok(observedTools[0]!.includes("transcript_read"));
-
-    const found = await app.transcriptRecall.search(id, {
-        query: "DEFAULT_OFF_FACT_ONE",
-        role: "user",
-    });
-
-    assert.equal(found.details.totalHits, 1);
-
-    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, false);
-    assert.equal(app.transcriptRecall.enabled(), false);
-    observedTools.length = 0;
-    await say(app, id, "NOW_DISABLED_AGAIN");
-    assert.ok(!observedTools[0]!.includes("transcript_search"));
-    assert.ok(!observedTools[0]!.includes("transcript_read"));
-
-    await assert.rejects(
-        app.transcriptRecall.search(id, { query: "DEFAULT_OFF_FACT_ONE" }),
-        /turned off/,
-    );
-    await assert.rejects(
-        app.transcriptRecall.read(id, { entryId: found.details.hits[0]!.entryId }),
-        /turned off/,
-    );
+    await say(app, id, "TURNED_ON_AGAIN");
+    assert.ok(observedTools.at(-1)!.includes("transcript_search"));
 });
 
 test("fork boundaries, CompactionAnchorsDoc pruning, identical Entry not found errors, and same-folder sibling isolation", async () => {
@@ -731,7 +725,7 @@ test("pre-match secret redaction prevents prefix-search oracle and never returns
     assert.ok(secretArgRead.text.includes("[arg-secret]"), secretArgRead.text);
 });
 
-test("provider switch withholds earlier-provider turns until crossProviderRecall is explicitly enabled", async () => {
+test("with crossProviderRecall turned off, a provider switch withholds earlier-provider turns until it is on again", async () => {
     const fauxA = fauxProvider({
         provider: "faux",
         api: "faux-a-api",
@@ -801,6 +795,8 @@ test("provider switch withholds earlier-provider turns until crossProviderRecall
     });
     await say(app, id, "PROVIDER_BETA_FACT");
 
+    assert.equal(app.transcriptRecall.crossProviderEnabled(), true);
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: false });
     assert.equal(app.transcriptRecall.crossProviderEnabled(), false);
 
     const withheldTool = await app.transcriptRecall.search(

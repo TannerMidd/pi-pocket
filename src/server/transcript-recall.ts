@@ -901,7 +901,7 @@ export class TranscriptRecall {
 
     enabled(): boolean {
         return (
-            this.#app.config.extensionChoice(TRANSCRIPT_RECALL_FILE) === true &&
+            this.#app.config.extensionChoice(TRANSCRIPT_RECALL_FILE) !== false &&
             this.#app.loader?.extensionNames().includes(TRANSCRIPT_RECALL_EXTENSION) === true
         );
     }
@@ -937,7 +937,7 @@ export class TranscriptRecall {
     }
 
     crossProviderEnabled(): boolean {
-        return this.enabled() && this.#setting("crossProviderRecall") === true;
+        return this.enabled() && this.#setting("crossProviderRecall") !== false;
     }
 
     #storage(): Storage {

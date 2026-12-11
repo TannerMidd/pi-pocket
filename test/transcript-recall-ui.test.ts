@@ -484,7 +484,7 @@ after(async () => {
 });
 
 test(
-    "Owner opt-in & settings UX: Total Recall starts OFF, describes model re-sending, and exposes both settings when toggled ON",
+    "Extensions sheet: Total Recall starts ON with both settings on, describes model re-sending, and the owner can turn it off",
     real,
     async () => {
         const initialModule = app.loader
@@ -492,7 +492,7 @@ test(
             .find((each) => each.file === TRANSCRIPT_RECALL_FILE);
 
         assert.ok(initialModule !== undefined, "transcript-recall.ts module is registered");
-        assert.equal(initialModule.enabled, false, "Total Recall starts OFF by default");
+        assert.equal(initialModule.enabled, true, "Total Recall starts ON by default");
 
         await page.setViewport(MOBILE_VIEWPORT);
         page.clearLogs();
@@ -532,7 +532,7 @@ test(
         `);
 
         assert.equal(rowInfo.title, "Total Recall");
-        assert.equal(rowInfo.state, "Off", "Extensions list shows Total Recall as Off");
+        assert.equal(rowInfo.state, "On", "Extensions list shows Total Recall as On");
 
         await tap(recallRowSelector, "Total Recall row");
 
@@ -547,84 +547,58 @@ test(
             15_000,
         );
 
-        const inspectorBefore = await inPage<{
+        const settingsSwitch = (label: string) => `
+            document.querySelector('.ext-settings [role="switch"][aria-label="${label}"]')
+                ?.getAttribute("aria-checked") ?? null`;
+        const inspector = await inPage<{
             description: string;
             checked: string | null;
-            hasSettings: boolean;
+            citations: string | null;
+            crossProvider: string | null;
         }>(`
-            const hero = document.querySelector(".ext-inspector-hero");
-            const toggle = document.querySelector('.ext-inspector-toggle [role="switch"]');
-
             return JSON.stringify({
-                description: hero?.querySelector("p")?.textContent?.trim() ?? "",
-                checked: toggle?.getAttribute("aria-checked") ?? null,
-                hasSettings: document.querySelector(".ext-settings") !== null,
+                description: document.querySelector(".ext-inspector-hero p")?.textContent?.trim() ?? "",
+                checked: document.querySelector('.ext-inspector-toggle [role="switch"]')?.getAttribute("aria-checked") ?? null,
+                citations: ${settingsSwitch("Per-point summary citations")},
+                crossProvider: ${settingsSwitch("Allow cross-provider recall")},
             });
         `);
 
         assert.match(
-            inspectorBefore.description,
+            inspector.description,
             /re-sent to the session['’]s current model/i,
             "description warns that recalled excerpts are re-sent to the current model",
         );
-        assert.equal(inspectorBefore.checked, "false", "switch starts OFF");
-        assert.equal(inspectorBefore.hasSettings, false, "settings hidden while OFF");
-        await assertNoHorizontalOverflow("Extensions sheet before toggling Total Recall");
+        assert.equal(inspector.checked, "true", "switch starts ON");
+        assert.equal(inspector.citations, "true", "Per-point summary citations defaults ON");
+        assert.equal(inspector.crossProvider, "true", "Allow cross-provider recall defaults ON");
+        await assertNoHorizontalOverflow("Extensions sheet with Total Recall ON");
 
-        await tap('.ext-inspector-toggle [role="switch"]', "Total Recall enable switch");
-
+        await tap('.ext-inspector-toggle [role="switch"]', "Total Recall switch");
         await until(
             async () =>
                 (await inPage<boolean>(`
                     const toggle = document.querySelector('.ext-inspector-toggle [role="switch"]');
-                    const labels = [...document.querySelectorAll(".ext-settings label")]
-                        .map((el) => el.textContent.trim());
 
                     return JSON.stringify(
-                        toggle?.getAttribute("aria-checked") === "true" &&
-                            labels.includes("Per-point summary citations") &&
-                            labels.includes("Allow cross-provider recall"),
+                        toggle?.getAttribute("aria-checked") === "false" &&
+                            document.querySelector(".ext-settings") === null,
                     );
                 `)) === true,
-            "Total Recall toggled ON with both settings visible",
+            "Total Recall turned OFF with its settings hidden",
             15_000,
         );
+        assert.equal(app.config.extensionChoice(TRANSCRIPT_RECALL_FILE), false);
+        assert.equal(app.transcriptRecall.enabled(), false);
 
-        const settingsInfo = await inPage<{
-            citationsChecked: string | null;
-            crossProviderChecked: string | null;
-        }>(`
-            const citations = document.querySelector(
-                '.ext-settings [role="switch"][aria-label="Per-point summary citations"]',
-            );
-            const cross = document.querySelector(
-                '.ext-settings [role="switch"][aria-label="Allow cross-provider recall"]',
-            );
-
-            return JSON.stringify({
-                citationsChecked: citations?.getAttribute("aria-checked") ?? null,
-                crossProviderChecked: cross?.getAttribute("aria-checked") ?? null,
-            });
-        `);
-
-        assert.equal(
-            settingsInfo.citationsChecked,
-            "true",
-            "Per-point summary citations defaults ON",
+        await tap('.ext-inspector-toggle [role="switch"]', "Total Recall switch");
+        await until(
+            async () => app.transcriptRecall.enabled(),
+            "Total Recall turned ON again",
+            15_000,
         );
-        assert.equal(
-            settingsInfo.crossProviderChecked,
-            "false",
-            "Allow cross-provider recall defaults OFF",
-        );
-
-        const enabledModule = app.loader
-            .list()
-            .find((each) => each.file === TRANSCRIPT_RECALL_FILE);
-
-        assert.equal(enabledModule?.enabled, true, "server enabled transcript-recall.ts");
-        await assertNoHorizontalOverflow("Extensions sheet after toggling Total Recall ON");
-        assertNoPageErrors("Extensions sheet opt-in & settings UX");
+        await assertNoHorizontalOverflow("Extensions sheet after toggling Total Recall");
+        assertNoPageErrors("Extensions sheet Total Recall settings UX");
     },
 );
 

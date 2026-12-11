@@ -486,6 +486,7 @@ test("provider-switch withholding and pre-match secret redaction hold across 5,0
 
     openApps.push(app);
     await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
+    app.setExtensionSettings(owner(app), "transcript-recall", { crossProviderRecall: false });
 
     const id = await newSession(app, work);
 
@@ -680,6 +681,7 @@ test("compaction carry blocks legacy ID-syntax resurrection, enforces sent-and-v
 
     appRef = app;
     openApps.push(app);
+    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, false);
     app.settings.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 20 } });
 
     const id = await newSession(app, work);
@@ -793,11 +795,13 @@ function countRecallDocRows(dataDir: string): {
     }
 }
 
-test("never-enabled fresh and legacy profiles do zero recall indexing and write zero recall docs across messages, compaction, fork, PiP, and restart", async () => {
+test("a profile where the owner turned Total Recall off writes zero recall docs and stays off; a legacy profile with no choice turns on", async () => {
     const dataDir = join(root, "optin-never-enabled");
     const app = await openApp(makeSimpleProvider() as never, dataDir);
 
     openApps.push(app);
+    assert.equal(app.transcriptRecall.enabled(), true);
+    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, false);
     assert.equal(app.transcriptRecall.enabled(), false);
     assert.equal(app.loader.extensionNames().includes(TRANSCRIPT_RECALL_EXTENSION), false);
     app.settings.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 20 } });
@@ -892,19 +896,18 @@ test("never-enabled fresh and legacy profiles do zero recall indexing and write 
     const legacyApp = await openApp(makeSimpleProvider() as never, dataDir);
 
     openApps.push(legacyApp);
-    assert.equal(legacyApp.transcriptRecall.enabled(), false);
-    assert.equal(legacyApp.loader.extensionNames().includes(TRANSCRIPT_RECALL_EXTENSION), false);
-    await say(legacyApp, id, "LEGACY_OFF_TURN");
-    await legacyApp.commands.fork(id, owner(legacyApp), {});
-    await legacyApp.close();
-    openApps.pop();
+    assert.equal(legacyApp.config.extensionChoice(TRANSCRIPT_RECALL_FILE), undefined);
+    assert.equal(legacyApp.transcriptRecall.enabled(), true);
+    assert.equal(legacyApp.loader.extensionNames().includes(TRANSCRIPT_RECALL_EXTENSION), true);
+    await say(legacyApp, id, "LEGACY_ON_TURN");
 
-    assert.deepEqual(countRecallDocRows(dataDir), {
-        recallIndex: 0,
-        compactionAnchors: 0,
-        liveRecallIndex: 0,
-        liveCompactionAnchors: 0,
-    });
+    const legacySearch = await legacyApp.transcriptRecall.search(
+        id,
+        { query: "LEGACY_ON_TURN" },
+        { turnKey: "legacy-on" },
+    );
+
+    assert.equal(legacySearch.details.totalHits, 1);
 });
 
 test("on -> off -> edits, reset, fork, and scheduled flush -> on writes nothing while off and converges accurately via bounded catch-up", async () => {
@@ -1307,6 +1310,7 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
 
     openApps.push(app);
     await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
+    app.setExtensionSettings(owner(app), "transcript-recall", { crossProviderRecall: false });
 
     const id = await newSession(app, work);
 
