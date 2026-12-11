@@ -540,10 +540,11 @@ test(
             async () =>
                 (await inPage<boolean>(`
                     const heading = document.querySelector(".ext-inspector h3")?.textContent?.trim();
+                    const settings = document.querySelectorAll('.ext-settings [role="switch"]');
 
-                    return JSON.stringify(heading === "Total Recall");
+                    return JSON.stringify(heading === "Total Recall" && settings.length >= 2);
                 `)) === true,
-            "Total Recall inspector",
+            "Total Recall inspector with its settings",
             15_000,
         );
 
