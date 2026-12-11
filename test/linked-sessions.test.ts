@@ -1844,6 +1844,60 @@ test("a lead past its spend limit gets the report once the limit is raised", asy
     }
 });
 
+test("a report queued in a busy lead that its spend limit stops goes once the limit is raised", async () => {
+    // The lead's slow turn ends only when it is stopped.
+    const isolated = await openApp(
+        scriptedModel((request, options) =>
+            lastText(request as never).text.includes("LEAD_SLOW")
+                ? new Promise((resolve) => {
+                      options?.signal?.addEventListener("abort", () =>
+                          resolve(fauxAssistantMessage([fauxText("Stopped.")])),
+                      );
+                  })
+                : fauxAssistantMessage([fauxText("Done.")]),
+        ),
+        join(root, "kept-data"),
+    );
+    const finished = /Linked session \S+ finished its run/;
+    const count = async (id: ConversationId) =>
+        (await modelTexts(isolated, id)).filter(
+            (text) => text.startsWith('"') && finished.test(text),
+        ).length;
+
+    try {
+        const origin = await newSession(isolated);
+
+        await say(isolated, origin, "hello");
+        void isolated.commands.submit(origin, owner(isolated), {
+            text: "LEAD_SLOW",
+            requestId: "slow",
+        });
+        await until(() => isolated.isBusy(origin), "the lead to work");
+        await isolated.linkedSessions.start(origin, { message: "a task" }, "kept");
+        await until(
+            async () =>
+                ((await isolated.harness.snapshot(InboxDoc, origin, context))?.items.length ?? 0) >
+                0,
+            "the report to wait in the lead's queue",
+        );
+
+        // The limit stops the lead's run: the report that waits in its queue must not go with it.
+        await isolated.spend.setSessionBudget(owner(isolated), origin, 0.01);
+        await recordCost(isolated, origin, 0.02);
+        await until(() => isolated.runStop(origin)?.by === "spend", "the limit to stop the lead");
+        assert.equal(await count(origin), 0, "held while the lead is past its limit");
+
+        await isolated.spend.setSessionBudget(owner(isolated), origin, null);
+        await until(async () => (await count(origin)) === 1, "the report once the limit is raised");
+        await until(() => !isolated.isBusy(origin), "the lead to answer");
+        await isolated.linkedSessions.sweep();
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        assert.equal(await count(origin), 1, "once");
+    } finally {
+        await isolated.close();
+    }
+});
+
 test("a worker in plan mode still reports its run's end", async () => {
     const id = await source();
     const { session: target, address } = await start(id);

@@ -197,6 +197,8 @@ export class Commands {
     /**
      * Send a message to Pi as `user`. With `via`, an assistant (PiP) sends it for them: it is marked as sent through it,
      * and is theirs to pay for and steer, but not their own words (`requestFor`). Only server code passes `via`.
+     * With `admission.keep`, a Stop that does not hold the queue (a spend limit's) leaves the message queued: for a
+     * message its sender cannot send again, such as a linked session's report.
      */
     async submit(
         id: ConversationId,
@@ -206,6 +208,7 @@ export class Commands {
         admission?: {
             beforeSubmit(): Promise<{ user: User; context: Context }>;
             afterSubmit(): void;
+            keep?: true;
         },
         checkCurrent?: () => void,
         checkPolicy?: (tx: Tx) => Promise<void>,
@@ -359,6 +362,7 @@ export class Commands {
             ...uploadInput(refs),
             whenBusy: request.mode === "steer" ? ("steer" as const) : ("followUp" as const),
             requestId,
+            ...(admission?.keep === true ? { onAbort: "keep" as const } : {}),
         };
         const admitted = await (
             request.mode === "interrupt" && via === undefined

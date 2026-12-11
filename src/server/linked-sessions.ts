@@ -1228,8 +1228,65 @@ export class LinkedSessions implements LinkedSessionsApi {
                     });
                 }
             } while (this.#again);
+
+            await this.#wakeKept();
         } finally {
             this.#retrying = false;
+        }
+    }
+
+    /**
+     * Start a run in each lead whose reports wait in its queue after a stop that kept them (its spend limit's), once it
+     * can take them: idle after a stopped run, not past a limit. The run takes the reports, as a message would.
+     */
+    async #wakeKept(): Promise<void> {
+        const app = this.#app;
+        const leads = new Set<ConversationId>();
+
+        for (const session of app.sessions()) {
+            const lead =
+                session.linkedFrom === undefined
+                    ? undefined
+                    : this.#reportsTo(session.id as unknown as ConversationId);
+
+            if (lead !== undefined) {
+                leads.add(lead);
+            }
+        }
+
+        for (const lead of leads) {
+            if (app.isBusy(lead) || app.spend.heldBack(lead) !== undefined) {
+                continue;
+            }
+
+            const conversation = await app.conversation(lead).catch(() => undefined);
+
+            await app.harness
+                .commit(async (tx) => {
+                    const live = await tx.doc(LiveDoc, lead);
+                    const kept = (await tx.doc(InboxDoc, lead)).items.some(
+                        (item) => item.mode !== "write" && item.onAbort === "keep",
+                    );
+
+                    // A failed run keeps its whole queue for the person's next message: only a stopped run's is woken.
+                    if (
+                        conversation === undefined ||
+                        !kept ||
+                        live.run !== undefined ||
+                        (live.runFailure !== undefined && live.runFailure.reason !== "aborted")
+                    ) {
+                        return;
+                    }
+
+                    await conversation.admit(tx, { type: "continue" });
+                }, context)
+                .catch((error: unknown) => {
+                    if (!app.isClosingError?.(error)) {
+                        app.log(
+                            `could not take the reports that wait in ${String(lead)}: ${describe(error)}`,
+                        );
+                    }
+                });
         }
     }
 
@@ -1262,6 +1319,8 @@ export class LinkedSessions implements LinkedSessionsApi {
                 );
             }
         }
+
+        await this.#wakeKept();
     }
 
     /**
@@ -2964,6 +3023,8 @@ export class LinkedSessions implements LinkedSessionsApi {
                               return { user: current, context };
                           },
                           afterSubmit: () => {},
+                          // A report waits in the lead's queue through a Stop that does not hold it (its spend limit's).
+                          ...(ended === undefined ? {} : { keep: true as const }),
                       }
                     : {
                           beforeSubmit: () =>
