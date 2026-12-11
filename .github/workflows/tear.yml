@@ -1,0 +1,65 @@
+# Runs the tear bug-hunting suite (test/tear, docs/tear.md) every night and on demand, on Linux only. It is not part of
+# pull request CI: a failure here blocks no pull request. On a failure, the job summary shows each shrunk plan and its
+# replay token, and the logs are uploaded.
+name: Tear
+
+on:
+    schedule:
+        - cron: "17 7 * * *"
+    workflow_dispatch:
+        inputs:
+            runs:
+                description: Plans for each property (RUNS)
+                default: "20"
+            areas:
+                description: Areas to run, separated by spaces (empty for all)
+                default: ""
+
+permissions:
+    contents: read
+
+concurrency:
+    group: tear-${{ github.ref }}
+    cancel-in-progress: false
+
+jobs:
+    tear:
+        name: Tear models (nightly)
+        runs-on: ubuntu-latest
+        timeout-minutes: 180
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  persist-credentials: false
+
+            - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+              with:
+                  node-version: 26
+                  cache: npm
+
+            - run: npm ci
+
+            # The worktree models make real git repositories, and git needs a name to commit.
+            - name: Set a git identity
+              run: |
+                  git config --global user.name "tear"
+                  git config --global user.email "tear@example.invalid"
+
+            - name: Tear
+              env:
+                  RUNS: ${{ inputs.runs || '20' }}
+                  AREAS: ${{ inputs.areas }}
+                  TEAR_LOG_DIR: ${{ runner.temp }}/tear-logs
+              # AREAS is split into words on purpose: each word is one area.
+              run: npm run test:tear -- $AREAS
+
+            - name: Upload the logs
+              if: failure()
+              uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: tear-logs
+                  path: |
+                      ${{ runner.temp }}/tear-logs
+                      .tear-failures
+                  if-no-files-found: ignore
+                  retention-days: 14

@@ -45,6 +45,7 @@
         "dev": "node bin/pi-pocket.js --cwd .",
         "check": "tsc --noEmit -p . && node test/types-file.ts && node docs-site/check-reference.mjs",
         "test": "node --test --test-concurrency=4 --test-timeout=600000 test/*.test.ts",
+        "test:tear": "node test/tear/run.ts",
         "site:publish": "gh workflow run pages.yml",
         "format": "eslint --fix . && prettier --write .",
         "format:check": "prettier --check . && eslint .",
@@ -78,6 +79,7 @@
         "undici": "$undici"
     },
     "devDependencies": {
+        "@anomaly/tear": "^0.3.1",
         "@stylistic/eslint-plugin": "5.10.0",
         "@types/node": "^26.6.5",
         "@types/qrcode": "^1.5.6",

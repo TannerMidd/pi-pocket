@@ -18,3 +18,5 @@ result-*
 /*.tgz
 packaging/windows/out/
 packaging/macos/out/
+.tear-failures/
+.tear-logs/
