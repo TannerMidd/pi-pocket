@@ -2031,6 +2031,33 @@ test("an empty page that stops at the scan budget says older entries were not se
     assert.equal((JSON.parse(suggested) as { query: string }).query, fenced);
 });
 
+test("a match after characters that lowercase longer (İ) gives an offset and snippet in the original text", async () => {
+    const { app, id } = await recallSession(openApps, "depth-unicode-offset");
+
+    await say(app, id, "UNICODE_BOOT");
+
+    const [entryId] = await appendTurns(app, id, [
+        userTurn(`${"İ".repeat(1_000)} NEEDLE_AFTER_DOTTED tail`),
+    ]);
+    const found = await app.transcriptRecall.search(
+        id,
+        { query: "NEEDLE_AFTER_DOTTED" },
+        { turnKey: "uni-1" },
+    );
+    const hit = found.details.hits[0]!;
+
+    assert.equal(hit.entryId, entryId);
+    assert.ok(hit.snippet.includes("NEEDLE_AFTER_DOTTED"), hit.snippet);
+
+    const read = await app.transcriptRecall.read(
+        id,
+        { entryId: entryId!, offset: hit.offset },
+        { turnKey: "uni-2" },
+    );
+
+    assert.ok(read.text.includes("NEEDLE_AFTER_DOTTED"), read.text);
+});
+
 test("a message behind a long fixed preamble: read shows its fenced body, and a deep search hit gives the read offset", async () => {
     const { app, id } = await recallSession(openApps, "depth-preamble-read");
     const preamble = `[via relay] ${"Fixed relay instructions that repeat on every message. ".repeat(35)}`;

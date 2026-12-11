@@ -752,6 +752,27 @@ function extractAssistantText(content: unknown, redactText: (s: string) => strin
     return parts.join("\n");
 }
 
+/** `lowerPos` in `text.toLowerCase()` as a position in `text`: lowercasing can change the length (`İ`). */
+function originalIndex(text: string, lower: string, lowerPos: number): number {
+    if (lowerPos <= 0 || lower.length === text.length) {
+        return lowerPos;
+    }
+
+    let at = 0;
+    let lowered = 0;
+
+    for (const char of text) {
+        if (lowered >= lowerPos) {
+            break;
+        }
+
+        lowered += char.toLowerCase().length;
+        at += char.length;
+    }
+
+    return at;
+}
+
 /** JSON a model can copy out of the evidence fence: `defang` changes `<`, and `\\u003c` is the same string. */
 function jsonArgs(value: unknown): string {
     return JSON.stringify(value).replaceAll("<", "\\u003c");
@@ -1960,9 +1981,7 @@ export class TranscriptRecall {
         this.#assertAuthorized(id, signal);
         const crossProvider = this.crossProviderEnabled();
 
-        const matchText = (text: string): number => {
-            const lower = text.toLowerCase();
-
+        const lowerMatch = (lower: string): number => {
             if (mode === "substring") {
                 return lower.indexOf(needle);
             }
@@ -1982,6 +2001,12 @@ export class TranscriptRecall {
             }
 
             return earliest;
+        };
+
+        const matchText = (text: string): number => {
+            const lower = text.toLowerCase();
+
+            return originalIndex(text, lower, lowerMatch(lower));
         };
 
         let sawProviderWithheld = false;
