@@ -474,6 +474,161 @@ test("a fork into a worktree of its own and Remove worktree of its source's work
     }
 });
 
+test("a worktree made from a worktree that was removed since is removed too, and its session goes to the main checkout", async () => {
+    const { id } = await app.commands.createSession(owner(app), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+
+    await app.commands.configure(id, owner(app), {
+        model: { provider: "faux", modelId: "faux-1" },
+    });
+    await say(app, id, "hello");
+    const first = app.sessionMeta(id)!.worktree!;
+    // A fork into a worktree of its own is made from the session's folder: the first worktree.
+    const { id: fork } = await app.commands.fork(id, owner(app), { worktree: true });
+    const second = app.sessionMeta(fork)!.worktree!;
+
+    assert.ok(realpathSync.native(second.source).startsWith(realpathSync.native(first.path)));
+
+    // Forced: the folders came with the repository's uncommitted files.
+    await app.commands.removeWorktree(id, owner(app), true);
+    assert.equal(existsSync(first.path), false);
+
+    await app.commands.removeWorktree(fork, owner(app), true);
+    assert.equal(existsSync(second.path), false);
+    assert.equal(app.sessionMeta(fork)!.worktree, undefined);
+    assert.equal(realpathSync.native(app.cwdOf(fork)), realpathSync.native(join(repo, "app")));
+    assert.ok(!gitIn(repo, "worktree", "list").includes(second.path));
+
+    // The 2 removals at once: the second waits, so the fork never goes back to a folder that goes.
+    const { id: again } = await app.commands.createSession(owner(app), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+
+    await app.commands.configure(again, owner(app), {
+        model: { provider: "faux", modelId: "faux-1" },
+    });
+    await say(app, again, "hello");
+    const { id: child } = await app.commands.fork(again, owner(app), { worktree: true });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+        entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (args[0] === "worktree" && args[1] === "remove") {
+            entered();
+            await gate;
+        }
+
+        return runGit(cwd, args, options);
+    });
+
+    try {
+        const childRemoved = app.commands.removeWorktree(child, owner(app), true);
+
+        await started;
+        const parentRemoved = app.commands.removeWorktree(again, owner(app), true).then(
+            () => undefined,
+            (error: unknown) => error as { status?: number; message?: string },
+        );
+
+        release();
+        await childRemoved;
+        const refused = await parentRemoved;
+
+        assert.equal(
+            refused?.message,
+            "A worktree made from this one, or the one it was made from, is being removed. Try again.",
+        );
+        assert.ok(existsSync(app.cwdOf(child)), `the fork works in ${app.cwdOf(child)}`);
+    } finally {
+        release();
+        setWorktreeGitForTest();
+    }
+});
+
+test("a fork's worktree made from a removed worktree: a cut-off removal goes on, and a session's removal waits for its parent's", async () => {
+    const pair = async () => {
+        const { id } = await app.commands.createSession(owner(app), {
+            cwd: join(repo, "app"),
+            worktree: true,
+        });
+
+        await app.commands.configure(id, owner(app), {
+            model: { provider: "faux", modelId: "faux-1" },
+        });
+        await say(app, id, "hello");
+        const { id: fork } = await app.commands.fork(id, owner(app), { worktree: true });
+
+        return { id, fork };
+    };
+
+    // A restart cut off Remove worktree of the fork after git removed it: the next start sends the fork to the main
+    // checkout, not to the parent's worktree that went before.
+    const cut = await pair();
+
+    await app.commands.removeWorktree(cut.id, owner(app), true);
+    const gone = app.sessionMeta(cut.fork)!.worktree!;
+
+    gitIn(repo, "worktree", "remove", "--force", gone.path);
+    await app.commands.finishWorktreeRemovals();
+    assert.equal(app.sessionMeta(cut.fork)!.worktree, undefined);
+    assert.equal(realpathSync.native(app.cwdOf(cut.fork)), realpathSync.native(join(repo, "app")));
+
+    // A session's removal takes its worktree as Remove worktree does: not while a fork's worktree made from it goes.
+    const held = await pair();
+    const parent = app.sessionMeta(held.id)!.worktree!;
+
+    gitIn(parent.path, "add", "-A");
+    gitIn(parent.path, "commit", "-qm", "clean for removal");
+    await app.commands.updateSession(held.id, owner(app), { archived: true });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+        entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (args[0] === "worktree" && args[1] === "remove") {
+            setWorktreeGitForTest();
+            entered();
+            await gate;
+        }
+
+        return runGit(cwd, args, options);
+    });
+
+    try {
+        const forkRemoved = app.commands.removeWorktree(held.fork, owner(app), true);
+
+        await started;
+        const removal = app.sessionCleanup.remove(owner(app).id, [held.id]);
+
+        // With the guard it ends at once and leaves the parent's worktree; without, it waits behind the fork's.
+        await Promise.race([removal, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+        release();
+        await forkRemoved;
+        const [outcome] = await removal;
+
+        assert.equal(outcome!.done, true);
+    } finally {
+        release();
+        setWorktreeGitForTest();
+    }
+
+    assert.ok(existsSync(app.cwdOf(held.fork)), `the fork works in ${app.cwdOf(held.fork)}`);
+});
+
 test("Remove worktree waits for no session that is being made in the worktree, and a failed one lets it go", async () => {
     const { id } = await app.commands.createSession(owner(app), {
         cwd: join(repo, "app"),

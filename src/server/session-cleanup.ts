@@ -1267,11 +1267,17 @@ export class SessionCleanup {
 
                 const size = await sizeOf(folder);
 
-                await removeWorktree(tree, false, () => {
-                    if (checkedFolder() !== folder) {
-                        throw new Error("The worktree changed during cleanup.");
-                    }
-                });
+                // As Remove worktree does: never at the same time as a removal of a worktree made from this one.
+                await app.commands.whileRemoving(
+                    tree,
+                    () =>
+                        removeWorktree(tree, false, () => {
+                            if (checkedFolder() !== folder) {
+                                throw new Error("The worktree changed during cleanup.");
+                            }
+                        }),
+                    { again: true },
+                );
                 bytes += size;
             });
         }

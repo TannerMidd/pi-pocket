@@ -882,18 +882,54 @@ export function inWorktree(worktree: Worktree, cwd: string): boolean {
  * Where each folder of a worktree is in the folder it was made from: the same place in the repository, and the
  * session's folder as it was given. A folder that is only in the worktree maps to the session's folder.
  */
+/**
+ * The folder a worktree was made from, while it is still in the repository. A worktree made from another worktree that
+ * was removed since falls back to the repository's main checkout, found from the worktree itself, when both share the
+ * recorded git directory.
+ */
+async function liveSource(worktree: Worktree): Promise<string | undefined> {
+    if ((await repositoryOf(worktree.source)) !== undefined) {
+        return worktree.source;
+    }
+
+    if (worktree.gitDir === undefined) {
+        return undefined;
+    }
+
+    // The worktree itself, or (once it is gone: a restart before its session moved back) the recorded git directory.
+    const from = existsSync(worktree.path) ? worktree.path : worktree.gitDir;
+
+    if (!existsSync(from)) {
+        return undefined;
+    }
+
+    const out = await git(from, ["rev-parse", "--git-common-dir"]).catch(() => undefined);
+
+    if (out === undefined || real(resolve(from, out.trim())) !== real(worktree.gitDir)) {
+        return undefined;
+    }
+
+    const list = await git(from, ["worktree", "list", "--porcelain"]).catch(() => "");
+    const main = /^worktree (.+)$/m.exec(list)?.[1];
+
+    return main !== undefined && existsSync(main) && (await repositoryOf(main)) !== undefined
+        ? main
+        : undefined;
+}
+
 export async function sourceFolders(worktree: Worktree): Promise<(cwd: string) => string> {
-    const root = await repositoryOf(worktree.source);
-    const original = existsSync(worktree.source) ? real(worktree.source) : undefined;
+    const source = (await liveSource(worktree)) ?? worktree.source;
+    const root = await repositoryOf(source);
+    const original = existsSync(source) ? real(source) : undefined;
 
     return (cwd) => {
         if (root === undefined) {
-            return worktree.source;
+            return source;
         }
 
         const mapped = resolve(root, relative(real(worktree.path), real(cwd)));
 
-        return !existsSync(mapped) || real(mapped) === original ? worktree.source : mapped;
+        return !existsSync(mapped) || real(mapped) === original ? source : mapped;
     };
 }
 
@@ -944,7 +980,8 @@ export async function removeWorktree(
                 return;
             }
 
-            const root = await repositoryOf(worktree.source);
+            const source = await liveSource(worktree);
+            const root = source === undefined ? undefined : await repositoryOf(source);
 
             if (root === undefined) {
                 throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);

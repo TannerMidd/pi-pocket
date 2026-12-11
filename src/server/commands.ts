@@ -34,6 +34,7 @@ import { PlanDoc, type Schedule, SessionsDoc, SubagentsDoc } from "./docs.ts";
 import { ATTACHMENTS_HEADING, NOTE_ENTRY } from "./entry-format.ts";
 import { describe, HttpError, optionalText } from "./errors.ts";
 import { type Attachment, checkedUploads, uploadInput } from "./upload-references.ts";
+import type { Worktree } from "./worktrees.ts";
 import { forModel, issuedModelImage } from "./model-images.ts";
 import { homePath } from "./paths.ts";
 import { isThinkingLevel, THINKING_LEVELS } from "./models.ts";
@@ -169,6 +170,15 @@ export class Commands {
     /** Remove a session's worktree folder; its branch stays. One with uncommitted changes stays too, unless `force`. */
     removeWorktree(id: ConversationId, user: User, force: unknown): Promise<void> {
         return this.#sessions.removeWorktree(id, user, force);
+    }
+
+    /** Run `remove` as the one removal of `worktree` (`SessionCommands.whileRemoving`). */
+    whileRemoving<T>(
+        worktree: Worktree,
+        remove: () => Promise<T>,
+        options?: { again?: boolean },
+    ): Promise<T> {
+        return this.#sessions.whileRemoving(worktree, remove, options);
     }
 
     /** At start: undo the worktrees that a stop left half made (`SessionCommands.recoverWorktrees`). */
