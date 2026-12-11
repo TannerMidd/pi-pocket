@@ -15,18 +15,20 @@ import {
     offerSubagents,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import {
     existsSync,
     lstatSync,
     mkdirSync,
+    readdirSync,
     readFileSync,
     realpathSync,
     rmSync,
     symlinkSync,
     writeFileSync,
 } from "node:fs";
-import { join, sep } from "node:path";
+import { basename, join, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -1079,5 +1081,266 @@ test("a cut-off Remove worktree goes on for a session that reached it through an
         assert.equal(next.cwdOf(id), join(repo, "app"));
     } finally {
         await next.close();
+    }
+});
+
+test("a worktree that a stop left half made, with no session, goes at the next start", async () => {
+    const dataDir = join(root, "half-made-data");
+
+    mkdirSync(dataDir);
+    // A server in a child process stops dead (SIGKILL) right after `git worktree add`, before the session is made.
+    const server = pathToFileURL(join(import.meta.dirname, "..", "src", "server")).href;
+    const child = spawn(
+        process.execPath,
+        [
+            "--input-type=module",
+            "-e",
+            `
+            const { git } = await import("${server}/git.ts");
+            const { setWorktreeGitForTest } = await import("${server}/worktrees.ts");
+            const { PocketApp } = await import("${server}/app.ts");
+            setWorktreeGitForTest(async (cwd, args, options) => {
+                const out = await git(cwd, args, options);
+                if (args[0] === "worktree" && args[1] === "add") {
+                    process.stdout.write("ADDED\\n");
+                    await new Promise(() => {});
+                }
+                return out;
+            });
+            const app = await PocketApp.open({
+                dataDir: ${JSON.stringify(dataDir)},
+                defaultCwd: ${JSON.stringify(repo)},
+                supervised: false,
+                log: () => {},
+                home: ${JSON.stringify(join(root, "home"))},
+            });
+            const owner = app.config.users.find((user) => user.role === "owner");
+            await app.commands.createSession(owner, { cwd: ${JSON.stringify(repo)}, worktree: true });
+            process.stdout.write("MADE\\n");
+            `,
+        ],
+        { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    const said = await new Promise<string>((resolve) => {
+        let out = "";
+
+        child.stdout.on("data", (chunk: Buffer) => {
+            out += chunk.toString();
+
+            if (/ADDED|MADE/.test(out)) {
+                child.kill("SIGKILL");
+            }
+        });
+        child.on("exit", () => resolve(out));
+    });
+
+    assert.match(said, /ADDED/);
+    const folders = join(dataDir, "worktrees");
+    const [name] = readdirSync(folders);
+
+    assert.ok(name !== undefined, "git made the worktree");
+    const next = await openApp(scriptedModel(route), dataDir);
+
+    try {
+        // Done before the app opens for work: the folder, its branch, and git's entry for it.
+        assert.equal(existsSync(join(folders, name!)), false, "the half-made worktree went");
+        assert.equal(gitIn(repo, "branch", "--list", `pocket/${name!}`), "", "its branch went too");
+        assert.doesNotMatch(gitIn(repo, "worktree", "list"), new RegExp(name!));
+    } finally {
+        await next.close();
+    }
+});
+
+/** A repository with no uncommitted work, so a new worktree of it starts clean. */
+function cleanRepo(): string {
+    const clean = join(root, "clean-repo");
+
+    if (!existsSync(clean)) {
+        mkdirSync(join(clean, "app"), { recursive: true });
+        gitIn(clean, "init", "-q");
+        gitIn(clean, "config", "core.autocrlf", "false");
+        gitIn(clean, "config", "user.email", "t@example.com");
+        gitIn(clean, "config", "user.name", "T");
+        writeFileSync(join(clean, "app", "main.ts"), "export const answer = 1;\n");
+        gitIn(clean, "add", "-A");
+        gitIn(clean, "commit", "-qm", "init");
+    }
+
+    return clean;
+}
+
+/** A worktree as a stop could leave it, with its record, in a data folder of its own; `before` changes it first. */
+async function halfMade(
+    label: string,
+    before: (tree: { path: string; branch: string }, dataDir: string) => Promise<void> | void,
+    record: (tree: Record<string, unknown>) => Record<string, unknown> = (tree) => tree,
+) {
+    const dataDir = join(root, `half-${label}`);
+
+    mkdirSync(dataDir);
+    await (await openApp(scriptedModel(route), dataDir)).close();
+    const { worktree } = await createWorktree(cleanRepo(), join(dataDir, "worktrees"), label);
+
+    assert.equal(gitIn(worktree.path, "status", "--porcelain"), "", "it starts clean");
+
+    await before(worktree, dataDir);
+    mkdirSync(join(dataDir, "worktree-pending"), { recursive: true });
+    writeFileSync(
+        join(dataDir, "worktree-pending", `${basename(worktree.path)}.json`),
+        JSON.stringify(record({ ...worktree })),
+    );
+
+    return { worktree, dataDir };
+}
+
+test("start-up recovery never removes a half-made worktree that holds work or that a session uses", async () => {
+    const cases = [
+        await halfMade("committed", (tree) => {
+            writeFileSync(join(tree.path, "work.txt"), "work\n");
+            gitIn(tree.path, "add", "work.txt");
+            gitIn(tree.path, "commit", "-qm", "work");
+        }),
+        await halfMade("detached", (tree) => {
+            // A commit on a detached HEAD: the branch stays at its base, and the folder is clean.
+            gitIn(tree.path, "checkout", "-q", "--detach");
+            writeFileSync(join(tree.path, "detached.txt"), "work\n");
+            gitIn(tree.path, "add", "detached.txt");
+            gitIn(tree.path, "commit", "-qm", "detached work");
+        }),
+        await halfMade("dirty", (tree) => {
+            writeFileSync(join(tree.path, "app", "main.ts"), "export const answer = 3;\n");
+        }),
+        await halfMade("used", async (tree, dataDir) => {
+            const other = await openApp(scriptedModel(route), dataDir);
+
+            other.config.lastModel ??= {
+                provider: "faux",
+                modelId: "faux-1",
+                thinkingLevel: "off",
+            };
+            await other.commands.createSession(owner(other), { cwd: join(tree.path, "app") });
+            await other.close();
+        }),
+    ];
+
+    const control = await halfMade("clean", () => {});
+
+    for (const { worktree, dataDir } of cases) {
+        const next = await openApp(scriptedModel(route), dataDir);
+
+        try {
+            assert.equal(existsSync(worktree.path), true, `${worktree.path} stays`);
+            assert.match(gitIn(cleanRepo(), "branch", "--list", worktree.branch), /pocket\//);
+            assert.equal(
+                existsSync(join(dataDir, "worktree-pending", `${basename(worktree.path)}.json`)),
+                false,
+                "its record goes",
+            );
+        } finally {
+            await next.close();
+        }
+    }
+
+    // The same with nothing in it, and nobody's: it goes.
+    const next = await openApp(scriptedModel(route), control.dataDir);
+
+    try {
+        assert.equal(existsSync(control.worktree.path), false);
+        assert.equal(gitIn(cleanRepo(), "branch", "--list", control.worktree.branch), "");
+    } finally {
+        await next.close();
+    }
+});
+
+test("start-up recovery deletes no branch that a record names but Pocket did not make", async () => {
+    gitIn(cleanRepo(), "branch", "kept-feature");
+    const { worktree, dataDir } = await halfMade(
+        "named",
+        () => {},
+        (tree) => ({ ...tree, branch: "kept-feature" }),
+    );
+    const next = await openApp(scriptedModel(route), dataDir);
+
+    try {
+        // Long enough for start-up work that runs on its own.
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        assert.match(gitIn(cleanRepo(), "branch", "--list", "kept-feature"), /kept-feature/);
+        assert.equal(existsSync(worktree.path), true, "a record that does not fit touches nothing");
+    } finally {
+        await next.close();
+    }
+});
+
+test("a worktree record that cannot go does not take the session's worktree with it", async () => {
+    const pending = join(root, "data", "worktree-pending");
+    const place = await app.commands.inPlace(join(repo, "app"), true, "locked record", (made) => {
+        // The record is held (as a virus scanner on Windows can): removing it fails.
+        const file = join(pending, `${basename(made.worktree!.path)}.json`);
+
+        rmSync(file);
+        mkdirSync(join(file, "held"), { recursive: true });
+
+        return Promise.resolve(made);
+    });
+
+    assert.equal(existsSync(place.worktree!.path), true, "the worktree stays");
+    assert.match(gitIn(repo, "branch", "--list", place.worktree!.branch), /pocket\//);
+    rmSync(join(pending, `${basename(place.worktree!.path)}.json`), { recursive: true });
+    await discardWorktree(place.worktree!);
+});
+
+test("worktree add runs one at a time per repository, and a branch git made before it failed goes", async () => {
+    const outDir = join(root, "serial-worktrees");
+    let active = 0;
+    let most = 0;
+
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (args[0] !== "worktree" || args[1] !== "add") {
+            return runGit(cwd, args, options);
+        }
+
+        active++;
+        most = Math.max(most, active);
+
+        try {
+            await new Promise((resolve) => setTimeout(resolve, 30));
+
+            return await runGit(cwd, args, options);
+        } finally {
+            active--;
+        }
+    });
+
+    try {
+        const made = await Promise.all(
+            Array.from({ length: 4 }, (_, i) =>
+                createWorktree(repo, outDir, `serial-${String(i)}`),
+            ),
+        );
+
+        assert.equal(most, 1, "no two `git worktree add` in one repository at once");
+        await Promise.all(made.map((each) => discardWorktree(each.worktree)));
+
+        // Git makes the branch, then dies reading another worktree's half-written `commondir`.
+        let branch = "";
+
+        setWorktreeGitForTest(async (cwd, args, options) => {
+            if (args[0] === "worktree" && args[1] === "add") {
+                branch = args[3]!;
+                await runGit(cwd, ["branch", branch, args[5]!], options);
+
+                throw new GitError(
+                    "Preparing worktree (new branch)\nfatal: failed to read .git/worktrees/x/commondir: No error",
+                    128,
+                );
+            }
+
+            return runGit(cwd, args, options);
+        });
+        await assert.rejects(createWorktree(repo, outDir, "dies"), /commondir/);
+        assert.notEqual(branch, "");
+        assert.equal(gitIn(repo, "branch", "--list", branch), "", "the branch it made went");
+    } finally {
+        setWorktreeGitForTest();
     }
 });
