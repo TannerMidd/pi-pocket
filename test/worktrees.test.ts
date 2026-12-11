@@ -1351,6 +1351,76 @@ test("a Remove worktree that a restart cut off goes on at the next start", async
     }
 });
 
+test("a stop waits for a Remove worktree that git runs, so the next start finds the session out of the folder", async () => {
+    const dataDir = join(root, "stop-in-git-data");
+    const first = await openApp(scriptedModel(route), dataDir);
+
+    first.config.lastModel ??= { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
+    const { id } = await first.commands.createSession(owner(first), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+    const worktree = first.sessionMeta(id)!.worktree!;
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+        entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+
+    // git removes the folder only when released: a git child that outlives its server does the same.
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (args[0] === "worktree" && args[1] === "remove") {
+            entered();
+            await gate;
+        }
+
+        return runGit(cwd, args, options);
+    });
+    let next: App | undefined;
+
+    try {
+        const removal = first.commands.removeWorktree(id, owner(first), true).then(
+            () => undefined,
+            (error: unknown) => error,
+        );
+
+        await started;
+        const closing = first.close();
+        const closedFirst = await Promise.race([
+            closing.then(() => true),
+            new Promise<false>((resolve) => setTimeout(() => resolve(false), 1_500)),
+        ]);
+
+        if (closedFirst) {
+            // The stop did not wait: the next start looks while the folder is still there, and git takes it after.
+            next = await openApp(scriptedModel(route), dataDir);
+            release();
+            await removal;
+        } else {
+            // No removal starts while the stop waits.
+            await assert.rejects(
+                first.commands.whileRemoving(worktree, async () => {}, { again: true }),
+                /The server is stopping/,
+            );
+            release();
+            await removal;
+            await closing;
+            next = await openApp(scriptedModel(route), dataDir);
+        }
+
+        assert.equal(existsSync(worktree.path), false);
+        assert.equal(next.sessionMeta(id)?.worktree, undefined, "the removed worktree went");
+        assert.equal(next.cwdOf(id), join(repo, "app"), "it works in the original folder again");
+    } finally {
+        release();
+        setWorktreeGitForTest();
+        await next?.close();
+    }
+});
+
 test("a cut-off Remove worktree goes on for a session that reached it through another path", async () => {
     // The data folder through a symbolic link; the session moved to the same worktree through its real path.
     const target = join(root, "linked-data-target");

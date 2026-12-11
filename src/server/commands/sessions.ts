@@ -50,6 +50,9 @@ export class SessionCommands {
     readonly #removing: Worktree[] = [];
     /** Who waits for a removal in `#removing` to end (`whileRemoving` with `again`). */
     readonly #removalEnded: (() => void)[] = [];
+    /** The removals in `#removing`, as they run: a stop waits for them (`removalsSettled`). */
+    readonly #inFlight = new Set<Promise<unknown>>();
+    #stopping = false;
     /** Folders that a session without a worktree of its own is being made in now (`inPlace`). */
     readonly #placing: string[] = [];
 
@@ -516,17 +519,39 @@ export class SessionCommands {
             await new Promise<void>((resolve) => this.#removalEnded.push(resolve));
         }
 
+        if (this.#stopping) {
+            throw new HttpError(503, "The server is stopping. Try again once it is back.");
+        }
+
         this.#removing.push(worktree);
+        const work = (async () => {
+            try {
+                return await remove();
+            } finally {
+                this.#removing.splice(this.#removing.lastIndexOf(worktree), 1);
+
+                for (const wake of this.#removalEnded.splice(0)) {
+                    wake();
+                }
+            }
+        })();
+
+        this.#inFlight.add(work);
 
         try {
-            return await remove();
+            return await work;
         } finally {
-            this.#removing.splice(this.#removing.lastIndexOf(worktree), 1);
-
-            for (const wake of this.#removalEnded.splice(0)) {
-                wake();
-            }
+            this.#inFlight.delete(work);
         }
+    }
+
+    /**
+     * For a stop: no removal starts from now on, and this ends when the ones in git or their commit end. A git child
+     * outlives its server, and the next start would look for a removed folder before it went.
+     */
+    async removalsSettled(): Promise<void> {
+        this.#stopping = true;
+        await Promise.allSettled([...this.#inFlight]);
     }
 
     /**
