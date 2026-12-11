@@ -16,10 +16,13 @@ import {
 import {
     activeTools,
     allRawEntries,
+    appendTurns,
+    assistantTurn,
     compactAndWait,
     compactionUserPrompt,
     entryText,
     isCompactionPrompt,
+    userTurn,
 } from "./recall-helpers.ts";
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -39,7 +42,12 @@ import {
     ToolResultEntry,
     UserEntry,
 } from "@earendil-works/pi-durable";
-import { CompactionAnchorsDoc, MemoryDoc, SubagentsDoc } from "../src/server/docs.ts";
+import {
+    CompactionAnchorsDoc,
+    MemoryDoc,
+    RecallIndexDoc,
+    SubagentsDoc,
+} from "../src/server/docs.ts";
 import { COMMAND_ENTRY, FROM_PI_ENTRY } from "../src/server/entry-format.ts";
 import { isolatedToolBlock } from "../src/server/isolated-workspace.ts";
 import {
@@ -923,6 +931,64 @@ test("provider switch withholds earlier-provider turns until crossProviderRecall
 
     assert.equal(afterReplace.details.totalHits, 0);
     assert.equal(afterReplace.details.providerWithheld, true);
+
+    await app.transcriptRecall.flushDirty();
+    await app.harness.commit(async (tx) => {
+        const doc = await tx.doc(RecallIndexDoc, id);
+
+        assert.ok(doc.edits.some((ref) => ref.assistant === true));
+        doc.edits = doc.edits.map(({ assistant: _, ...ref }) => ref);
+    }, context);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const storedWithoutFlag = await app.transcriptRecall.search(
+        id,
+        { query: "REPLACE_GUARD_FACT" },
+        { turnKey: "prov-guard-3" },
+    );
+
+    assert.equal(storedWithoutFlag.details.totalHits, 0, "a 3e4b02d5 replace row fails closed");
+
+    const tailId = await newSession(app, work);
+
+    await app.commands.configure(tailId, owner(app), {
+        model: { provider: "faux-b", modelId: "faux-b-1" },
+    });
+    await say(app, tailId, "tail session seed");
+
+    const [, tailFactId, placeholderId] = await appendTurns(app, tailId, [
+        assistantTurn("beta again", { provider: "faux-b" }),
+        userTurn("TAIL_GUARD_FACT"),
+        userTurn("TAIL_PLACEHOLDER"),
+    ]);
+    const tailBefore = await app.transcriptRecall.search(
+        tailId,
+        { query: "TAIL_GUARD_FACT" },
+        { turnKey: "prov-guard-4" },
+    );
+
+    assert.equal(tailBefore.details.hits[0]?.entryId, tailFactId);
+    await appendTurns(app, tailId, [
+        {
+            kind: FROM_PI_ENTRY,
+            data: {},
+            edits: [
+                {
+                    target: placeholderId as unknown as EntryId,
+                    action: "replace",
+                    messages: [assistantOf("faux", "alpha tail answer")],
+                },
+            ],
+        },
+    ]);
+
+    const tailAfter = await app.transcriptRecall.search(
+        tailId,
+        { query: "TAIL_GUARD_FACT" },
+        { turnKey: "prov-guard-5" },
+    );
+
+    assert.equal(tailAfter.details.totalHits, 0, "a replaced answer after the last run withholds");
 
     app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { crossProviderRecall: true });
     assert.equal(app.transcriptRecall.crossProviderEnabled(), true);

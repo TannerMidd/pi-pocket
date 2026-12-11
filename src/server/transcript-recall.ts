@@ -439,9 +439,8 @@ function applyEntryToIndex(state: RecallIndexState, entry: EntryRecord): void {
                 editEntryId: entryId,
                 editIndex,
                 action: edit.action,
-                ...(edit.action === "replace" &&
-                edit.messages.some((message) => message.role === "assistant")
-                    ? { assistant: true as const }
+                ...(edit.action === "replace"
+                    ? { assistant: edit.messages.some((message) => message.role === "assistant") }
                     : {}),
             });
         }
@@ -520,6 +519,7 @@ function resolveEntryProvider(
     const entryId = Number(entry.id);
     let prev: RecallProviderSpan | undefined;
     let next: RecallProviderSpan | undefined;
+    let barrier = snapshotTail;
 
     for (const span of spans) {
         if (span.startId > snapshotTail) {
@@ -528,6 +528,7 @@ function resolveEntryProvider(
 
         if (span.provider === "") {
             if (span.startId > entryId && editMap.get(span.startId)?.action !== "omit") {
+                barrier = span.startId;
                 break;
             }
 
@@ -545,12 +546,12 @@ function resolveEntryProvider(
     }
 
     const low = prev?.startId ?? 0;
-    const high = next === undefined ? entryId : Math.min(next.endId, snapshotTail);
+    const high = next === undefined ? barrier : Math.min(next.endId, snapshotTail);
 
     for (const ref of editMap.values()) {
         if (
             ref.action === "replace" &&
-            ref.assistant === true &&
+            ref.assistant !== false &&
             ref.target !== entryId &&
             ref.target >= low &&
             ref.target <= high
@@ -1013,12 +1014,16 @@ export class TranscriptRecall {
                 ) {
                     const control = this.#controls.get(change.conversationId);
 
-                    // Another writer changed the stored index: load it again.
-                    if (
-                        control !== undefined &&
-                        change.kind === "change" &&
-                        (change.value as unknown as RecallIndexState).watermark !== control.writing
-                    ) {
+                    if (control === undefined || change.kind !== "change") {
+                        continue;
+                    }
+
+                    const { watermark } = change.value as unknown as RecallIndexState;
+
+                    // Our own write comes back once; any other writer's makes the index load again.
+                    if (watermark === control.writing) {
+                        control.writing = undefined;
+                    } else {
                         this.#controls.delete(change.conversationId);
                     }
                 }
@@ -1078,6 +1083,8 @@ export class TranscriptRecall {
 
         const snapshot = cloneIndexState(control.state);
 
+        let wrote = false;
+
         control.writing = snapshot.watermark;
 
         try {
@@ -1095,11 +1102,17 @@ export class TranscriptRecall {
 
                 if (doc.conversationId !== Number(id) || doc.watermark < snapshot.watermark) {
                     writeRecallIndexState(doc, snapshot);
+                    wrote = true;
                 }
             }, callContext);
             control.persisted = Math.max(control.persisted, snapshot.watermark);
         } catch {
             // The stored index only saves work after a restart; recall works without it.
+            wrote = false;
+        }
+
+        if (!wrote && control.writing === snapshot.watermark) {
+            control.writing = undefined;
         }
     }
 

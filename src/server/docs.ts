@@ -1260,8 +1260,8 @@ export type RecallEditRef = {
     editEntryId: number;
     editIndex: number;
     action: "omit" | "replace";
-    /** Set when the replacement holds an assistant message, which can change the provider of its turn. */
-    assistant?: true;
+    /** Whether a replacement holds an assistant message, which can change the provider of its turn; absent in rows that older builds wrote. */
+    assistant?: boolean;
 };
 
 /**
