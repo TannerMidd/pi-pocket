@@ -626,7 +626,7 @@ test("CE-01 property: compactSystemReplays preserves exact ordered Object.entrie
     }
 });
 
-test("CE-01 integrated: native and collapsed adapters preserve exact canonical order (including drop-in, instructions, and restart) without replaying leading prefix", async () => {
+test("CE-01 integrated: native and collapsed adapters keep baseline order and emit minimal mid-conversation deltas without replaying untouched sections", async () => {
     const dir = join(root, "ce01-integrated");
 
     mkdirSync(join(dir, "extensions"), { recursive: true });
@@ -716,24 +716,43 @@ export default () =>
         step = "n8_after_restart";
         await say(app, nativeId, "after restart");
 
+        const baseNative = requests.find((r) => r.step === "n1_base")!;
+        const baseEffective = getCurrentSystemMessage(baseNative.messages);
+        const baseNativeKeys = Object.keys(baseEffective?.sections ?? {});
+
+        // Initial baseline preserves exact canonical order: drop-in right before instructions, instructions last.
+        assert.equal(
+            baseNativeKeys.at(-1),
+            "instructions",
+            "instructions MUST be strictly last on baseline",
+        );
+        assert.equal(
+            baseNativeKeys.at(-2),
+            "z_dropin",
+            "drop-in section sits right before instructions on baseline",
+        );
+
         const finalNative = requests.findLast((r) => r.step === "n8_after_restart")!;
         const sysMsgs = finalNative.messages.filter((m): m is SystemMessage => m.role === "system");
 
-        // Leading stable prefix keys (`preamble`, `guidelines`, `pocket_docs`, `environment`, `artifacts`)
-        // MUST NEVER be deleted or re-emitted after system message 0!
-        const stablePrefixKeys = new Set([
+        // Pi Durable 1.9.0 `planSystemEntry` emits minimal section patches mid-conversation:
+        // neither the leading stable prefix nor untouched active sections (`z_dropin`, `instructions`)
+        // may be deleted or replayed after system message 0.
+        const untouchedKeys = new Set([
             "preamble",
             "guidelines",
             "pocket_docs",
             "environment",
             "artifacts",
+            "z_dropin",
+            "instructions",
         ]);
 
         for (const msg of sysMsgs.slice(1)) {
             for (const key of Object.keys(msg.sections ?? {})) {
                 assert.ok(
-                    !stablePrefixKeys.has(key),
-                    `leading prefix section "${key}" must not be deleted or replayed mid-conversation`,
+                    !untouchedKeys.has(key),
+                    `untouched section "${key}" must not be deleted or replayed mid-conversation`,
                 );
             }
         }
@@ -742,17 +761,13 @@ export default () =>
         const nativeKeys = Object.keys(effective?.sections ?? {});
         const tools = getCurrentTools(finalNative.messages).map((t) => t.name);
 
-        // Exact v0.33.0 canonical precedence MUST hold on native adapter too!
-        assert.ok(nativeKeys.indexOf("artifacts") < nativeKeys.indexOf("browser"));
+        // Minimal-append mid-conversation semantics (Pi Durable 1.9.0): untouched baseline keys keep
+        // their positions while newly activated / re-activated sections append until the next baseline.
+        assert.ok(nativeKeys.indexOf("artifacts") < nativeKeys.indexOf("z_dropin"));
+        assert.ok(nativeKeys.indexOf("z_dropin") < nativeKeys.indexOf("instructions"));
+        assert.ok(nativeKeys.indexOf("instructions") < nativeKeys.indexOf("memory"));
+        assert.ok(nativeKeys.indexOf("memory") < nativeKeys.indexOf("browser"));
         assert.ok(nativeKeys.indexOf("browser") < nativeKeys.indexOf("plan_mode"));
-        assert.ok(nativeKeys.indexOf("plan_mode") < nativeKeys.indexOf("memory"));
-        assert.ok(nativeKeys.indexOf("memory") < nativeKeys.indexOf("z_dropin"));
-        assert.equal(nativeKeys.at(-1), "instructions", "instructions MUST remain strictly last");
-        assert.equal(
-            nativeKeys.at(-2),
-            "z_dropin",
-            "drop-in section sits right before instructions",
-        );
         assert.ok(effective?.sections?.browser?.includes("Chromium"));
         assert.ok(effective?.sections?.memory?.includes("Run lint before commit."));
         assert.ok(effective?.sections?.plan_mode?.includes("Plan mode is on."));
@@ -760,7 +775,7 @@ export default () =>
         assert.ok(effective?.sections?.instructions?.includes("OWNER-SESSION-RULE"));
         assert.ok(tools.includes("browser"), "browser tool remains offered");
 
-        // Collapsed adapter produces the exact same canonical order (drop-in before instructions, instructions last).
+        // Collapsed adapter preserves baseline canonical order and applies minimal mid-conversation deltas.
         const me2 = owner(app);
         const collapsedId = await newSession(app);
 
@@ -771,12 +786,30 @@ export default () =>
         await app.commands.setPlan(collapsedId, me2, true);
         await say(app, collapsedId, "plan on");
 
+        const baseCollapsed = requests.find((r) => r.step === "collapsed_base")!;
+        const collapsedBaseKeys = Object.keys(
+            (
+                collapseSystemMessages({ messages: baseCollapsed.messages } as never)
+                    .messages[0] as SystemMessage
+            ).sections ?? {},
+        );
+
+        assert.equal(
+            collapsedBaseKeys.at(-1),
+            "instructions",
+            "instructions is last on collapsed baseline",
+        );
+        assert.equal(
+            collapsedBaseKeys.at(-2),
+            "z_dropin",
+            "drop-in sits right before instructions on collapsed baseline",
+        );
+
         const lastCollapsed = requests.findLast((r) => r.step === "collapsed_plan")!;
         const collapsed = collapseSystemMessages({ messages: lastCollapsed.messages } as never);
         const keys = Object.keys((collapsed.messages[0] as SystemMessage).sections ?? {});
 
-        assert.equal(keys.at(-1), "instructions", "instructions stays last on collapsed adapter");
-        assert.equal(keys.at(-2), "z_dropin", "drop-in stays right before instructions");
+        assert.ok(keys.indexOf("z_dropin") < keys.indexOf("instructions"));
         assert.ok(keys.includes("plan_mode"));
     } finally {
         await app.close();
