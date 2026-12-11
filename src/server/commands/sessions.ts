@@ -259,6 +259,7 @@ export class SessionCommands {
                 },
                 created: (worktree) => storage.recordWorktree(basename(worktree.path)),
                 check: (worktree) => this.#checkWorktree(worktree),
+                log: (line) => this.#app.log(line),
             });
         } catch (error) {
             // createWorktree undid its work, or tried: the record stays while anything of it is left.

@@ -1200,6 +1200,13 @@ test("start-up recovery never removes a half-made worktree that holds work or th
             gitIn(tree.path, "add", "work.txt");
             gitIn(tree.path, "commit", "-qm", "work");
         }),
+        await halfMade("detached", (tree) => {
+            // A commit on a detached HEAD: the branch stays at its base, and the folder is clean.
+            gitIn(tree.path, "checkout", "-q", "--detach");
+            writeFileSync(join(tree.path, "detached.txt"), "work\n");
+            gitIn(tree.path, "add", "detached.txt");
+            gitIn(tree.path, "commit", "-qm", "detached work");
+        }),
         await halfMade("dirty", (tree) => {
             writeFileSync(join(tree.path, "app", "main.ts"), "export const answer = 3;\n");
         }),

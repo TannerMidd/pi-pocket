@@ -767,6 +767,8 @@ export async function createWorktree(
         adding?(tree: Worktree): void;
         created(tree: Worktree): void;
         check(tree: Worktree): void;
+        /** Why a failed setup could not be undone. */
+        log?(line: string): void;
     },
 ): Promise<{ worktree: Worktree; cwd: string; skipped: string[] }> {
     if (workspaceScheme(cwd) !== undefined) {
@@ -843,7 +845,9 @@ export async function createWorktree(
             throw error;
         }
 
-        await discardWorktree(worktree, () => guard?.check(worktree)).catch(() => undefined);
+        await discardWorktree(worktree, () => guard?.check(worktree)).catch((cleanup: unknown) =>
+            guard?.log?.(`worktree ${worktree.path} left behind: ${describe(cleanup)}`),
+        );
 
         throw new HttpError(500, `The worktree could not be set up: ${describe(error)}`);
     }
@@ -1081,6 +1085,18 @@ export async function discardHalfMade(
         }
 
         if (existsSync(worktree.path)) {
+            // Its own HEAD too: a commit made there on a detached HEAD is on no branch, and would be lost with it.
+            const [ref, head] = await Promise.all([
+                git(worktree.path, ["symbolic-ref", "-q", "HEAD"], { allowExit: [1] }).catch(
+                    () => undefined,
+                ),
+                git(worktree.path, ["rev-parse", "--verify", "HEAD"]).catch(() => undefined),
+            ]);
+
+            if (ref?.trim() !== `refs/heads/${worktree.branch}` || head?.trim() !== worktree.base) {
+                return "its folder is not on its branch at the commit it was made from";
+            }
+
             const status = await git(worktree.path, ["status", "--porcelain"]).catch(
                 () => undefined,
             );
