@@ -577,6 +577,11 @@ export function ProvidersSheet() {
                 provider.needsSignIn &&
                 html`<div class="muted small mono provider-why">${provider.needsSignIn}</div>`
             }
+            ${
+                // A sign-in Pi holds for Pi alone, which Pi Pocket does not offer: why, in the server's words.
+                provider.piOnly &&
+                html`<div class="small warn provider-pi-only">${provider.piOnly}</div>`
+            }
         </div>
         ${
             owner &&

@@ -26,6 +26,7 @@ import { getAgentDir, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import type { PocketApp } from "./app.ts";
 import { describe, HttpError } from "./errors.ts";
 import { MODELS_JSON_REFUSED } from "./model-refresh.ts";
+import { PI_ONLY_PROVIDERS } from "./pi-only-providers.ts";
 
 /** The API every endpoint here speaks. */
 const API = "openai-completions";
@@ -531,7 +532,9 @@ export class CustomProviders {
                     each in providers ||
                     keyed.has(each) ||
                     this.#app.models.getProvider(each) !== undefined ||
-                    getBuiltinProviders().includes(each as never),
+                    getBuiltinProviders().includes(each as never) ||
+                    // Taken out of Pi's runtime here, and still Pi's: a key under its id would replace Pi's sign-in.
+                    PI_ONLY_PROVIDERS[each] !== undefined,
             );
 
             providers[id] = {
