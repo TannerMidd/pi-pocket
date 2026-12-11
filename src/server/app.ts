@@ -456,6 +456,8 @@ export interface OpenOptions {
     usageFetch?: typeof fetch;
     /** The clock durable work runs by, such as scheduled messages. Tests move it ahead. */
     now?: () => number;
+    /** How often to look whether the clock jumped ahead, in milliseconds (`watchClock`). Tests make it short. */
+    clockCheckMs?: number;
     /** The browser to run for the Browser panel and tool; null for none. Undefined finds one on this machine. */
     browser?: string | null;
     /** The home folder, whose `.agents/skills/` every session has. Undefined is Pi's: `$HOME`. Tests use their own. */
@@ -649,6 +651,13 @@ export class PocketApp {
     #usageTimer: NodeJS.Timeout | undefined;
     #pipTuneTimer: NodeJS.Timeout | undefined;
     #seenPruneTimer: NodeJS.Timeout | undefined;
+    #clockTimer: NodeJS.Timeout | undefined;
+    readonly #clockCheckMs: number;
+    /** The harness clock's time of the earliest sleep not yet due, and the timer that resumes the harness then. */
+    #wakeAt: number | undefined;
+    #wakeTimer: NodeJS.Timeout | undefined;
+    /** Whether startup resumed the harness: before, no wake resumes it (`#armWake`). */
+    #resumed = false;
     #moveUpTimer: NodeJS.Timeout | undefined;
     readonly #pendingMoveUp = new Map<ConversationId, number>();
     /** The extensions installed now: every conversation runs with them, except PiP's own, which PiP alone selects. */
@@ -696,6 +705,7 @@ export class PocketApp {
         this.#bootHead = readGitHeadSync(this.#appRoot);
         this.#home = options.home ?? (process.env.HOME || homedir());
         this.now = options.now ?? Date.now;
+        this.#clockCheckMs = options.clockCheckMs ?? 30_000;
         this.dataDir = options.dataDir;
         this.defaultCwd = options.defaultCwd;
         this.supervised = options.supervised;
@@ -1263,6 +1273,8 @@ export class PocketApp {
                 settings: this.#harnessSettings(),
                 telemetry: this.sessionCompaction.telemetry,
                 now: this.now,
+                // Pocket arms the wake for sleeping tasks itself, so a clock jump can arm it again (`#armWake`).
+                onWake: (wake) => this.#armWake(wake.at),
                 env: ({ conversationId, cwd }) =>
                     this.#wrapped(conversationId, cwd ?? this.defaultCwd),
                 conversationCreated: async (tx, conversation) => {
@@ -1367,9 +1379,12 @@ export class PocketApp {
                 this.#log(`Worktree removals could not go on: ${describe(error)}`),
             );
         this.harness.resume();
+        this.#resumed = true;
+        this.#armWake(this.#wakeAt);
         this.surfacePending.resume();
         this.#seenPruneTimer = setInterval(() => this.seen.prune(), 3_600_000);
         this.#seenPruneTimer.unref();
+        this.#watchClock();
         void this.linkedSessions
             .sweep()
             .catch((error: unknown) =>
@@ -4884,6 +4899,75 @@ export class PocketApp {
         return { conversationId: Number(conversationId), ...state };
     }
 
+    /**
+     * Resume the harness at `at`, its earliest sleep not yet due. The delay is counted on the monotonic clock, so a
+     * clock jump makes it wrong: `#watchClock` arms it again.
+     */
+    #armWake(at: number | undefined): void {
+        clearTimeout(this.#wakeTimer);
+        this.#wakeTimer = undefined;
+        this.#wakeAt = at;
+
+        // The harness calls `onWake` from its open on: startup's work (revoked people, secrets, PiP) comes before any
+        // sleep runs, and startup's own resume arms the wake.
+        if (at === undefined || this.#closing !== undefined || !this.#resumed) {
+            return;
+        }
+
+        // A delay longer than a timer holds is waited for in steps.
+        const delay = Math.min(Math.max(0, at - this.now()), 2_147_483_647);
+
+        this.#wakeTimer = setTimeout(() => {
+            this.#wakeTimer = undefined;
+
+            if (this.now() < at) {
+                this.#armWake(at);
+
+                return;
+            }
+
+            this.#resumeHarness();
+        }, delay);
+    }
+
+    #resumeHarness(): void {
+        if (this.#closing !== undefined || !this.#resumed) {
+            return;
+        }
+
+        try {
+            this.harness.resume();
+        } catch (error) {
+            this.#log(`Sleeping work could not be resumed: ${describe(error)}`);
+        }
+    }
+
+    /**
+     * Wake durable work whose time came while the machine slept, and keep the wake for the rest on time. Timers run on
+     * the monotonic clock, which stops during a suspend on Linux: a sleep's timer fires that much later than its
+     * wall-clock time, so a scheduled message due during or after a night's suspend would wait for hours. When the
+     * clock moved further than the timers did, the harness looks again for sleeps that are due, and the wake for the
+     * next one is armed again from the clock. On macOS and Windows the monotonic clock goes on in a suspend, but a
+     * wait for events does not: this check, every 30 seconds, also ends such a wait.
+     */
+    #watchClock(): void {
+        let wall = this.now();
+        let monotonic = performance.now();
+
+        this.#clockTimer = setInterval(() => {
+            const jumped = this.now() - wall - (performance.now() - monotonic) > 1_000;
+
+            wall = this.now();
+            monotonic = performance.now();
+
+            if (jumped) {
+                this.#armWake(this.#wakeAt);
+                this.#resumeHarness();
+            }
+        }, this.#clockCheckMs);
+        this.#clockTimer.unref();
+    }
+
     // ─── Shutdown ───────────────────────────────────────────────────────────
 
     close(): Promise<void> {
@@ -4894,6 +4978,8 @@ export class PocketApp {
             clearTimeout(this.#moveUpTimer);
             this.#pendingMoveUp.clear();
             clearInterval(this.#seenPruneTimer);
+            clearInterval(this.#clockTimer);
+            clearTimeout(this.#wakeTimer);
             this.#stopWebWatch?.();
             this.alerts.close();
             this.assistantTurns.close();
