@@ -199,6 +199,8 @@ function linkedCard(address, sent) {
     const done = /^Linked session \S+ finished its run/.test(preface);
     const failed = /^Linked session \S+ failed:/.test(preface);
     const stopped = /^Linked session \S+ was stopped/.test(preface);
+    // A held report a person sent after something newer may have come (`lateReport` in commands/queue.ts).
+    const late = /Held report, delivered late \(held at ([^)\n]+)\)\./.exec(preface)?.[1];
 
     if (!fence && !done && !failed && !stopped) {
         return undefined;
@@ -221,7 +223,7 @@ function linkedCard(address, sent) {
         address,
         body,
         outcome,
-        meta: [],
+        meta: late === undefined ? [] : [`Delivered late (held at ${late})`],
     };
 }
 

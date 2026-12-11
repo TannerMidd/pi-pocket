@@ -2101,6 +2101,66 @@ test("a kept report does not start the lead while someone else drives it", async
     }
 });
 
+test("a held report that goes in after a newer one says it is late, and when it was held", async () => {
+    const isolated = await slowLeadApp("late-data");
+    const reportsIn = async (id: ConversationId) =>
+        (await modelTexts(isolated, id)).filter(
+            (text) => text.startsWith('"') && /Linked session \S+ finished its run/.test(text),
+        );
+
+    try {
+        const origin = await newSession(isolated);
+
+        await say(isolated, origin, "hello");
+        void isolated.commands.submit(origin, owner(isolated), {
+            text: "LEAD_SLOW",
+            requestId: "slow",
+        });
+        await until(() => isolated.isBusy(origin), "the lead to work");
+        const { address } = await isolated.linkedSessions.start(
+            origin,
+            { message: "a task" },
+            "late-worker",
+        );
+
+        await until(async () => (await queuedIn(isolated, origin)) > 0, "the first report queued");
+        await isolated.commands.abort(origin, owner(isolated));
+        await until(() => !isolated.isBusy(origin), "the lead to stop");
+        const [held] = (await isolated.harness.snapshot(HeldDoc, origin, context))?.items ?? [];
+
+        assert.ok(held !== undefined, "the Stop holds the first report");
+
+        // The worker's next run reports at once; the held one goes in after it.
+        await isolated.linkedSessions.send(
+            origin,
+            { to: address, message: "more work" },
+            "late-more",
+        );
+        await until(async () => (await reportsIn(origin)).length === 1, "the newer report");
+        await until(() => !isolated.isBusy(origin), "the lead to answer it");
+        await isolated.commands.sendHeld(origin, owner(isolated));
+        await until(async () => (await reportsIn(origin)).length === 2, "the held report");
+
+        const [newer, late] = await reportsIn(origin);
+        const when = new Date(held.heldAt).toISOString().slice(0, 16).replace("T", " ");
+
+        assert.doesNotMatch(newer!, /delivered late/);
+        // The label goes before the fence, after the report's own first words: the card and the run's key stay as they were.
+        assert.match(
+            late!,
+            new RegExp(
+                `^"(\\[from: [^\\]]+\\] )?\\[via linked session ${address}\\] Linked session ${address} finished its run\\. .* Held report, delivered late \\(held at ${when} UTC\\)\\.\\\\n<linked-session-message>`,
+            ),
+        );
+        assert.equal(
+            (await isolated.harness.snapshot(HeldDoc, origin, context))?.items.length ?? 0,
+            0,
+        );
+    } finally {
+        await isolated.close();
+    }
+});
+
 test("a worker in plan mode still reports its run's end", async () => {
     const id = await source();
     const { session: target, address } = await start(id);
