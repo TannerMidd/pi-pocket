@@ -589,7 +589,7 @@ export class Forks {
                     await tx.retireDoc(CompactionAnchorsDoc, forked);
                 }
             } else {
-                // While transcript recall is off, never create recall docs on forks and retire any
+                // While Total Recall is off, never create recall docs on forks and retire any
                 // fork-copied docs inherited from an earlier opt-in so stale metadata is never resurrected.
                 await tx.retireDoc(CompactionAnchorsDoc, forked);
             }

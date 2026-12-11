@@ -24402,7 +24402,7 @@ button.live-why.open {
     color: var(--err);
 }
 
-/* Compaction citations and transcript recall source jumps */
+/* Compaction citations and Total Recall source jumps */
 .divider-body a[href^="#pocket-entry-"],
 .evidence-chip {
     display: inline-flex;
