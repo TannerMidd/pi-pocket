@@ -1321,6 +1321,7 @@ test("worktree add runs one at a time per repository, and a branch git made befo
             if (args[0] === "worktree" && args[1] === "add") {
                 branch = args[3]!;
                 await runGit(cwd, ["branch", branch, args[5]!], options);
+
                 throw new GitError(
                     "Preparing worktree (new branch)\nfatal: failed to read .git/worktrees/x/commondir: No error",
                     128,
