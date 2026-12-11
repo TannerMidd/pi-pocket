@@ -254,12 +254,13 @@ export interface SessionsApi {
 export interface CompactionApi {
     /**
      * Start compacting the context of `source`, with `instructions` for its summary, or find the one that runs.
+     * `reason` (default `"manual"`) is what the compaction's entry and status record.
      *
      * @experimental @since 0.33.0
      */
     start(
         source: ConversationId,
-        request: { instructions?: string },
+        request: { instructions?: string; reason?: "manual" | "threshold" },
         key: string,
     ): Promise<{ status: "started" | "running"; taskId: TaskId<CompactionResult> }>;
 }
