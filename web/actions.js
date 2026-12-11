@@ -157,7 +157,10 @@ export const actions = {
     /** Show a path in the server machine's file manager: the owner's only. */
     reveal: (path) => api(`c/${current()}/reveal`, { path }),
     history: (before) => api(`c/${current()}/history?before=${before}`),
-    historyAround: (around) => api(`c/${current()}/history?around=${around}`),
+    historyAround: (around, until) =>
+        api(
+            `c/${current()}/history?around=${around}${until === undefined ? "" : `&until=${until}`}`,
+        ),
     context: (before, query) => api(`c/${current()}/context?before=${before}&${query}`),
 };
 

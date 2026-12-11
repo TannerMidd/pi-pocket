@@ -316,8 +316,9 @@ test("CE-03 integrated: ordinary session compaction preserves tails/labels/image
             `compaction #1 input must be bounded (<32KB, down from 66KB), got ${first.bytes} B`,
         );
         assert.ok(first.text.includes("SENTINEL-READ-TAIL-21K"), "read tail preserved");
-        assert.ok(
-            first.text.includes("[Tool result (read, ok)]:"),
+        assert.match(
+            first.text,
+            /\[Tool result (?:e#\d+ )?\(read, ok\)\]:/,
             "tool name + ok status present",
         );
         assert.ok(first.text.includes("[image]"), "image marker preserved");

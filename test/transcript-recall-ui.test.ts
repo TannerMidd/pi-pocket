@@ -14,7 +14,14 @@ import {
     work,
 } from "./helpers.ts";
 import { clickNavigation } from "./navigation-click.ts";
-import { recallDemoModel, seedRecallDemo } from "./serve-recall-demo.ts";
+import {
+    appendTurns,
+    assistantTurn,
+    compactionTurn,
+    fillerTurns,
+    toolResultTurn,
+    userTurn,
+} from "./recall-helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -22,7 +29,7 @@ import { join } from "node:path";
 import { after, before, test } from "node:test";
 import type { FauxResponseStep, Message } from "@earendil-works/pi-ai";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { type ConversationId, type EntryId, LiveDoc } from "@earendil-works/pi-durable";
+import { type ConversationId, LiveDoc } from "@earendil-works/pi-durable";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
@@ -49,12 +56,10 @@ let base = "";
 let seedSession: ConversationId;
 let trackedUserId = 0;
 
-/** Run a script in the browser page and parse its JSON return value. */
 async function inPage<T>(script: string): Promise<T> {
     return JSON.parse(await page.evaluate(script)) as T;
 }
 
-/** Assert that the page logged zero console errors or uncaught page exceptions since the last clear. */
 function assertNoPageErrors(contextLabel: string): void {
     const errors = page.logs().filter((entry) => entry.level === "error");
 
@@ -65,7 +70,6 @@ function assertNoPageErrors(contextLabel: string): void {
     );
 }
 
-/** Assert that the document does not overflow the viewport horizontally. */
 async function assertNoHorizontalOverflow(contextLabel: string): Promise<void> {
     const metrics = await inPage<{ scrollWidth: number; innerWidth: number }>(`
         return JSON.stringify({
@@ -80,7 +84,6 @@ async function assertNoHorizontalOverflow(contextLabel: string): Promise<void> {
     );
 }
 
-/** Wait for an element matching `selector` to exist and click it. */
 async function tap(selector: string, label = selector): Promise<void> {
     await until(
         async () =>
@@ -98,7 +101,6 @@ async function tap(selector: string, label = selector): Promise<void> {
     `);
 }
 
-/** Build a 6-section cited compaction summary from the serialized source prompt. */
 function buildCitedSummary(promptText: string): string {
     const userMatch =
         new RegExp(`\\[User e#(\\d+)\\][^\\n]*${REQUIREMENT_TOKEN}`).exec(promptText) ??
@@ -138,7 +140,6 @@ function buildCitedSummary(promptText: string): string {
     ].join("\n");
 }
 
-/** Build a legacy 6-section compaction summary with zero inline citations. */
 function buildLegacySummary(): string {
     return [
         "## Goal",
@@ -228,7 +229,6 @@ const route: FauxResponseStep = (request) => {
     return fauxAssistantMessage([fauxText(`Acknowledged: ${text.slice(0, 120)}`)]);
 };
 
-/** Trigger manual compaction on `id` and wait until the compaction task settles. */
 async function compactAndWait(id: ConversationId): Promise<void> {
     await app.commands.compact(id, owner(app), undefined);
     await until(
@@ -246,7 +246,6 @@ async function compactAndWait(id: ConversationId): Promise<void> {
     );
 }
 
-/** Navigate to a session and wait for its compaction divider to render. */
 async function openCompactedSession(id: ConversationId, viewport: Viewport): Promise<void> {
     await page.setViewport(viewport);
     page.clearLogs();
@@ -264,7 +263,6 @@ async function openCompactedSession(id: ConversationId, viewport: Viewport): Pro
     );
 }
 
-/** Expand the compaction divider and wait for `.divider-body` to appear. */
 async function expandCompactionDivider(): Promise<void> {
     await page.evaluate(`
         const button = [...document.querySelectorAll(".divider button.link")]
@@ -287,7 +285,6 @@ async function expandCompactionDivider(): Promise<void> {
     );
 }
 
-/** Click a specific `e#<id>` chip inside `.divider-body .evidence-footer`. */
 async function clickCompactionChip(entryId: number): Promise<void> {
     const clicked = await inPage<boolean>(`
         const chip = [...document.querySelectorAll(".divider-body .evidence-footer .evidence-chip")]
@@ -306,7 +303,6 @@ async function clickCompactionChip(entryId: number): Promise<void> {
     assert.equal(clicked, true, `expected compaction citation chip for e#${entryId}`);
 }
 
-/** Wait until `#entry-<entryId>` is in the DOM and visible inside the viewport. */
 async function waitForEntryInView(entryId: number, what: string): Promise<void> {
     await until(
         async () =>
@@ -328,7 +324,6 @@ async function waitForEntryInView(entryId: number, what: string): Promise<void> 
     );
 }
 
-/** Wait until a tool call step `[data-call-id]` is open and scrolled into view. */
 async function waitForOpenToolStepInView(callId: string, what: string): Promise<void> {
     await until(
         async () =>
@@ -357,7 +352,6 @@ async function waitForOpenToolStepInView(callId: string, what: string): Promise<
     );
 }
 
-/** Ensure a tool call step is rendered (opening its parent activity group if folded), expand it, and inspect it. */
 async function expandAndInspectRecallToolCard(callId: string): Promise<{
     label: string;
     outcome: string;
@@ -425,6 +419,22 @@ async function expandAndInspectRecallToolCard(callId: string): Promise<{
     `);
 }
 
+async function tapBackToCurrentContext(): Promise<void> {
+    await page.evaluate(`
+        [...document.querySelectorAll(".history-gap button")]
+            .find((el) => /Back to current context/i.test(el.textContent ?? ""))
+            ?.click();
+    `);
+    await until(
+        async () =>
+            (await inPage<boolean>(
+                `return JSON.stringify(document.querySelector(".history-gap") === null)`,
+            )) === true,
+        "archived window cleared",
+        10_000,
+    );
+}
+
 before(async () => {
     if (chromium === undefined) {
         return;
@@ -474,7 +484,7 @@ after(async () => {
 });
 
 test(
-    "Owner opt-in & settings UX: Transcript recall starts OFF, describes model re-sending, and exposes both settings when toggled ON",
+    "Extensions sheet: Total Recall starts ON with both settings on, describes model re-sending, and the owner can turn it off",
     real,
     async () => {
         const initialModule = app.loader
@@ -482,7 +492,7 @@ test(
             .find((each) => each.file === TRANSCRIPT_RECALL_FILE);
 
         assert.ok(initialModule !== undefined, "transcript-recall.ts module is registered");
-        assert.equal(initialModule.enabled, false, "Transcript recall starts OFF by default");
+        assert.equal(initialModule.enabled, true, "Total Recall starts ON by default");
 
         await page.setViewport(MOBILE_VIEWPORT);
         page.clearLogs();
@@ -508,7 +518,7 @@ test(
                 (await inPage<boolean>(
                     `return JSON.stringify(document.querySelector(${JSON.stringify(recallRowSelector)}) !== null)`,
                 )) === true,
-            "Transcript recall row in Extensions sheet",
+            "Total Recall row in Extensions sheet",
             15_000,
         );
 
@@ -521,100 +531,74 @@ test(
             });
         `);
 
-        assert.equal(rowInfo.title, "Transcript recall");
-        assert.equal(rowInfo.state, "Off", "Extensions list shows Transcript recall as Off");
+        assert.equal(rowInfo.title, "Total Recall");
+        assert.equal(rowInfo.state, "On", "Extensions list shows Total Recall as On");
 
-        await tap(recallRowSelector, "Transcript recall row");
+        await tap(recallRowSelector, "Total Recall row");
 
         await until(
             async () =>
                 (await inPage<boolean>(`
                     const heading = document.querySelector(".ext-inspector h3")?.textContent?.trim();
 
-                    return JSON.stringify(heading === "Transcript recall");
+                    return JSON.stringify(heading === "Total Recall");
                 `)) === true,
-            "Transcript recall inspector",
+            "Total Recall inspector",
             15_000,
         );
 
-        const inspectorBefore = await inPage<{
+        const settingsSwitch = (label: string) => `
+            document.querySelector('.ext-settings [role="switch"][aria-label="${label}"]')
+                ?.getAttribute("aria-checked") ?? null`;
+        const inspector = await inPage<{
             description: string;
             checked: string | null;
-            hasSettings: boolean;
+            citations: string | null;
+            crossProvider: string | null;
         }>(`
-            const hero = document.querySelector(".ext-inspector-hero");
-            const toggle = document.querySelector('.ext-inspector-toggle [role="switch"]');
-
             return JSON.stringify({
-                description: hero?.querySelector("p")?.textContent?.trim() ?? "",
-                checked: toggle?.getAttribute("aria-checked") ?? null,
-                hasSettings: document.querySelector(".ext-settings") !== null,
+                description: document.querySelector(".ext-inspector-hero p")?.textContent?.trim() ?? "",
+                checked: document.querySelector('.ext-inspector-toggle [role="switch"]')?.getAttribute("aria-checked") ?? null,
+                citations: ${settingsSwitch("Per-point summary citations")},
+                crossProvider: ${settingsSwitch("Allow cross-provider recall")},
             });
         `);
 
         assert.match(
-            inspectorBefore.description,
+            inspector.description,
             /re-sent to the session['’]s current model/i,
             "description warns that recalled excerpts are re-sent to the current model",
         );
-        assert.equal(inspectorBefore.checked, "false", "switch starts OFF");
-        assert.equal(inspectorBefore.hasSettings, false, "settings hidden while OFF");
-        await assertNoHorizontalOverflow("Extensions sheet before toggling Transcript recall");
+        assert.equal(inspector.checked, "true", "switch starts ON");
+        assert.equal(inspector.citations, "true", "Per-point summary citations defaults ON");
+        assert.equal(inspector.crossProvider, "true", "Allow cross-provider recall defaults ON");
+        await assertNoHorizontalOverflow("Extensions sheet with Total Recall ON");
 
-        await tap('.ext-inspector-toggle [role="switch"]', "Transcript recall enable switch");
-
+        await tap('.ext-inspector-toggle [role="switch"]', "Total Recall switch");
         await until(
             async () =>
                 (await inPage<boolean>(`
                     const toggle = document.querySelector('.ext-inspector-toggle [role="switch"]');
-                    const labels = [...document.querySelectorAll(".ext-settings label")]
-                        .map((el) => el.textContent.trim());
 
                     return JSON.stringify(
-                        toggle?.getAttribute("aria-checked") === "true" &&
-                            labels.includes("Per-point summary citations") &&
-                            labels.includes("Allow cross-provider recall"),
+                        toggle?.getAttribute("aria-checked") === "false" &&
+                            document.querySelector(".ext-settings") === null,
                     );
                 `)) === true,
-            "Transcript recall toggled ON with both settings visible",
+            "Total Recall turned OFF with its settings hidden",
             15_000,
         );
+        assert.equal(app.config.extensionChoice(TRANSCRIPT_RECALL_FILE), false);
+        assert.equal(app.transcriptRecall.enabled(), false);
 
-        const settingsInfo = await inPage<{
-            citationsChecked: string | null;
-            crossProviderChecked: string | null;
-        }>(`
-            const citations = document.querySelector(
-                '.ext-settings [role="switch"][aria-label="Per-point summary citations"]',
-            );
-            const cross = document.querySelector(
-                '.ext-settings [role="switch"][aria-label="Allow cross-provider recall"]',
-            );
-
-            return JSON.stringify({
-                citationsChecked: citations?.getAttribute("aria-checked") ?? null,
-                crossProviderChecked: cross?.getAttribute("aria-checked") ?? null,
-            });
-        `);
-
-        assert.equal(
-            settingsInfo.citationsChecked,
-            "true",
-            "Per-point summary citations defaults ON",
+        await tap('.ext-inspector-toggle [role="switch"]', "Total Recall switch");
+        await until(
+            async () => app.transcriptRecall.enabled(),
+            "Total Recall turned ON again",
+            15_000,
         );
-        assert.equal(
-            settingsInfo.crossProviderChecked,
-            "false",
-            "Allow cross-provider recall defaults OFF",
-        );
-
-        const enabledModule = app.loader
-            .list()
-            .find((each) => each.file === TRANSCRIPT_RECALL_FILE);
-
-        assert.equal(enabledModule?.enabled, true, "server enabled transcript-recall.ts");
-        await assertNoHorizontalOverflow("Extensions sheet after toggling Transcript recall ON");
-        assertNoPageErrors("Extensions sheet opt-in & settings UX");
+        await assertNoHorizontalOverflow("Extensions sheet after toggling Total Recall");
+        assertNoPageErrors("Extensions sheet Total Recall settings UX");
     },
 );
 
@@ -719,7 +703,6 @@ test(
         const searchCallId = searchResult.callId;
         const readCallId = readRecallResult.callId;
 
-        // ─── Mobile viewport (390 × 844) ───────────────────────────────────────
         await openCompactedSession(id, MOBILE_VIEWPORT);
         await assertNoHorizontalOverflow("Mobile 390x844 initial compacted session");
         assertNoPageErrors("Mobile 390x844 initial compacted session");
@@ -779,7 +762,6 @@ test(
         );
         await assertNoHorizontalOverflow("Mobile 390x844 expanded compaction divider");
 
-        // Tap e#<userId> chip -> loads earlier history automatically and scrolls #entry-<userId> into view.
         await clickCompactionChip(userId);
         await waitForEntryInView(userId, `mobile jump to #entry-${userId}`);
 
@@ -794,7 +776,6 @@ test(
             "loaded historical user entry contains the original requirement text",
         );
 
-        // Tap e#<toolResultId> chip -> resolves to owning assistant toolCall entry and opens [data-call-id].
         await clickCompactionChip(toolResultId);
         await waitForOpenToolStepInView(
             earlierCallId,
@@ -816,7 +797,6 @@ test(
             `toolResult citation e#${toolResultId} resolved to owning assistant entry #entry-${earlierAssistantId} and opened step ${earlierCallId}`,
         );
 
-        // Expand post-compaction transcript_search and transcript_read tool cards at mobile 390x844.
         const mobileSearchCard = await expandAndInspectRecallToolCard(searchCallId);
 
         assert.match(
@@ -843,7 +823,6 @@ test(
             `transcript_read card renders tappable e#${userId} pill`,
         );
 
-        // Tap the .recall-sources .evidence-chip pill inside the transcript_read card to verify it jumps cleanly.
         const tappedRecallChip = await inPage<boolean>(`
             const step = [...document.querySelectorAll(".step.open[data-call-id]")]
                 .find((el) => el.dataset.callId === ${JSON.stringify(readCallId)});
@@ -873,7 +852,6 @@ test(
         await assertNoHorizontalOverflow("Mobile 390x844 expanded recall tool cards");
         assertNoPageErrors("Mobile 390x844 citations and recall tool cards");
 
-        // ─── Desktop viewport (1280 × 800) ─────────────────────────────────────
         await openCompactedSession(id, DESKTOP_VIEWPORT);
         await assertNoHorizontalOverflow("Desktop 1280x800 initial compacted session");
         assertNoPageErrors("Desktop 1280x800 initial compacted session");
@@ -991,188 +969,102 @@ test(
 );
 
 test(
-    "Seeded recall demo & deep archived-window jump (>4,400 entries): user + toolResult chips, Load earlier, Back to current context",
+    "Deep archived-window jump (>4,400 entries): user and toolResult chips, clipped badge, inline link, Load earlier, Back to current context",
     real,
     async () => {
-        const demo = recallDemoModel();
-        const demoApp = await openApp(demo.model, join(root, "recall-demo-ui-verify"));
-        const demoServer = createServer(
-            createHandler({ app: demoApp, listen: { host: loopback, port: 0 }, restart: () => {} }),
-        );
+        const id = await newSession(app, work);
+        const [originId, , toolResultId] = await appendTurns(app, id, [
+            userTurn(
+                "DEEP_ORIGIN_INVARIANT: Keep billing webhooks strictly idempotent across retries.",
+            ),
+            assistantTurn([
+                {
+                    type: "toolCall",
+                    id: "deep-read",
+                    name: "read",
+                    arguments: { path: "README.md" },
+                },
+            ]),
+            toolResultTurn("deep-read", "read", "RELEASE_MARKER_ALPHA: canary stage is 10%."),
+            assistantTurn("Read the manifest."),
+        ]);
+        const filler = await appendTurns(app, id, fillerTurns(4_400, "deep"));
 
-        await new Promise<void>((resolve) => demoServer.listen(0, loopback, resolve));
+        await appendTurns(app, id, [
+            compactionTurn(
+                filler.at(-1)!,
+                [
+                    "## Goal",
+                    `- Keep billing webhooks idempotent [src: e#${String(originId)}]`,
+                    "## Critical Context",
+                    `- Manifest read before release [src: e#${String(toolResultId)} (clipped)]`,
+                ].join("\n"),
+            ),
+            userTurn("Current turn after compaction"),
+        ]);
+        await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
+        await openCompactedSession(id, MOBILE_VIEWPORT);
+        await expandCompactionDivider();
+        await clickCompactionChip(originId!);
+        await waitForEntryInView(originId!, `deep jump to #entry-${String(originId)}`);
 
-        try {
-            const addr = demoServer.address();
+        const deep = await inPage<{
+            entryText: string;
+            gapLabel: string;
+            hasBackButton: boolean;
+            hasLoadEarlier: boolean;
+            renderedHistoryRows: number;
+        }>(`
+            const gap = document.querySelector(".history-gap");
 
-            assert.ok(addr !== null && typeof addr === "object");
-            const demoBase = `http://${loopback}:${String(addr.port)}`;
-            const seeded = await seedRecallDemo(demoApp, demo.setDeepTarget, {
-                deepFillerCount: 4_400,
+            return JSON.stringify({
+                entryText: document.getElementById("entry-${String(originId)}")?.textContent ?? "",
+                gapLabel: gap?.querySelector(".history-gap-label")?.textContent ?? "",
+                hasBackButton: [...document.querySelectorAll(".history-gap button")]
+                    .some((el) => /Back to current context/i.test(el.textContent ?? "")),
+                hasLoadEarlier: [...document.querySelectorAll(".history-controls button")]
+                    .some((el) => /Load earlier messages/i.test(el.textContent ?? "")),
+                renderedHistoryRows: document.querySelectorAll(".history .row, .history .user-row, .history .activity").length,
             });
+        `);
 
-            // Sign into the disposable demo instance.
-            await page.setViewport(MOBILE_VIEWPORT);
-            await page.navigate(
-                `${demoBase}/login?token=${encodeURIComponent(demoApp.config.ownerToken)}`,
-            );
-            await until(
-                async () =>
-                    (await inPage<boolean>(`
-                        return JSON.stringify(document.querySelector(".composer, .session-list, .rail") !== null);
-                    `)) === true,
-                "demo owner sign-in",
-                15_000,
-            );
+        assert.match(deep.entryText, /DEEP_ORIGIN_INVARIANT/);
+        assert.match(deep.gapLabel, new RegExp(`Archived context around e#${String(originId)}`));
+        assert.equal(deep.hasBackButton, true);
+        assert.equal(deep.hasLoadEarlier, true);
+        assert.ok(deep.renderedHistoryRows <= 60, String(deep.renderedHistoryRows));
+        await assertNoHorizontalOverflow("Mobile 390x844 deep archived citation jump");
+        await tapBackToCurrentContext();
+        await clickCompactionChip(toolResultId!);
+        await waitForOpenToolStepInView(
+            "deep-read",
+            `deep jump to toolResult e#${String(toolResultId)}`,
+        );
+        assertNoPageErrors("Mobile 390x844 deep archived jump");
 
-            // 1. Open the 4,400+ entry deep session at Mobile 390x844.
-            page.clearLogs();
-            await page.navigate(`${demoBase}/s/${String(seeded.deepSession)}`);
-            await until(
-                async () =>
-                    (await inPage<boolean>(`
-                        const button = [...document.querySelectorAll(".divider button.link")]
-                            .find((el) => /Context compacted/.test(el.textContent ?? ""));
-
-                        return JSON.stringify(Boolean(button));
-                    `)) === true,
-                "deep demo compaction divider",
-                20_000,
-            );
-
-            await expandCompactionDivider();
-            await clickCompactionChip(seeded.deepOriginEntryId);
-            await waitForEntryInView(
-                seeded.deepOriginEntryId,
-                `deep jump to #entry-${String(seeded.deepOriginEntryId)} (>4,400 entries back)`,
-            );
-
-            const deepUiState = await inPage<{
-                entryText: string;
-                gapLabel: string;
-                hasBackButton: boolean;
-                hasLoadEarlier: boolean;
-                renderedHistoryRows: number;
-            }>(`
-                const target = document.getElementById(${JSON.stringify(`entry-${String(seeded.deepOriginEntryId)}`)});
-                const gap = document.querySelector(".history-gap");
-                const backBtn = [...document.querySelectorAll(".history-gap button")]
-                    .find((el) => /Back to current context/i.test(el.textContent ?? ""));
-                const loadBtn = [...document.querySelectorAll(".history-controls button")]
-                    .find((el) => /Load earlier messages/i.test(el.textContent ?? ""));
-
-                return JSON.stringify({
-                    entryText: target?.textContent ?? "",
-                    gapLabel: gap?.querySelector(".history-gap-label")?.textContent ?? "",
-                    hasBackButton: Boolean(backBtn),
-                    hasLoadEarlier: Boolean(loadBtn),
-                    renderedHistoryRows: document.querySelectorAll(".history .row, .history .user-row, .history .activity").length,
-                });
-            `);
-
-            assert.match(deepUiState.entryText, /DEEP_ORIGIN_INVARIANT/);
-            assert.match(
-                deepUiState.gapLabel,
-                new RegExp(`Archived context around e#${String(seeded.deepOriginEntryId)}`),
-            );
-            assert.equal(deepUiState.hasBackButton, true);
-            assert.equal(deepUiState.hasLoadEarlier, true);
-            assert.ok(
-                deepUiState.renderedHistoryRows <= 60,
-                `expected bounded archived window DOM, got ${String(deepUiState.renderedHistoryRows)} rows`,
-            );
-            await assertNoHorizontalOverflow("Mobile 390x844 deep archived citation jump");
-
-            // Click "Back to current context" and verify detached window clears cleanly.
-            await page.evaluate(`
-                const backBtn = [...document.querySelectorAll(".history-gap button")]
-                    .find((el) => /Back to current context/i.test(el.textContent ?? ""));
-
-                backBtn?.click();
-            `);
-            await until(
-                async () =>
-                    (await inPage<boolean>(`
-                        return JSON.stringify(document.querySelector(".history-gap") === null);
-                    `)) === true,
-                "detached archived window cleared",
-                10_000,
-            );
-
-            // Jump to the deep toolResult citation (>4,400 entries back) and verify owning tool step opens.
-            const deepEntries = await demoApp.transcripts.allEntries(seeded.deepSession, true);
-            const deepToolEntry = deepEntries.find(
-                (entry) => entry.id === seeded.deepToolResultEntryId,
-            );
-
-            assert.ok(
-                deepToolEntry !== undefined && deepToolEntry.kind === "toolResult",
-                "deep toolResult entry exists",
-            );
-
-            await clickCompactionChip(seeded.deepToolResultEntryId);
-            await waitForOpenToolStepInView(
-                deepToolEntry.callId,
-                `deep jump to toolResult e#${String(seeded.deepToolResultEntryId)}`,
-            );
-            assertNoPageErrors("Mobile 390x844 deep archived jump");
-
-            // 2. Open the standard seeded demo session at Desktop 1280x800 and verify clipped badge + inline link click.
-            await page.setViewport(DESKTOP_VIEWPORT);
-            page.clearLogs();
-            await page.navigate(`${demoBase}/s/${String(seeded.standardSession)}`);
-            await until(
-                async () =>
-                    (await inPage<boolean>(`
-                        const button = [...document.querySelectorAll(".divider button.link")]
-                            .find((el) => /Context compacted/.test(el.textContent ?? ""));
-
-                        return JSON.stringify(Boolean(button));
-                    `)) === true,
-                "standard demo compaction divider",
-                20_000,
-            );
-
-            await expandCompactionDivider();
-            const stdState = await inPage<{
-                hasClippedBadge: boolean;
-                inlineHref: string | null;
-            }>(`
+        await openCompactedSession(id, DESKTOP_VIEWPORT);
+        await expandCompactionDivider();
+        assert.equal(
+            await inPage<boolean>(`
                 const badge = document.querySelector(".divider-body .evidence-badge");
-                const inlineLink = document.querySelector('.divider-body a[href^="#pocket-entry-"]');
 
-                return JSON.stringify({
-                    hasClippedBadge: Boolean(badge && /clipped/i.test(badge.textContent ?? "")),
-                    inlineHref: inlineLink?.getAttribute("href") ?? null,
-                });
-            `);
+                return JSON.stringify(/clipped/i.test(badge?.textContent ?? ""));
+            `),
+            true,
+            "the clipped citation shows a badge",
+        );
+        await page.evaluate(`
+            const link = document.querySelector('.divider-body a[href="#pocket-entry-${String(originId)}"]');
 
-            assert.equal(
-                stdState.hasClippedBadge,
-                true,
-                "standard demo shows (clipped) citation badge",
-            );
-            assert.ok(stdState.inlineHref !== null, "standard demo renders inline citation link");
-
-            const inlineEntryId = Number(stdState.inlineHref.replace("#pocket-entry-", ""));
-
-            await page.evaluate(`
-                const link = document.querySelector('.divider-body a[href^="#pocket-entry-"]');
-
-                link?.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-                link?.click();
-            `);
-            await waitForEntryInView(
-                inlineEntryId,
-                `inline citation link jump to #entry-${String(inlineEntryId)}`,
-            );
-            await assertNoHorizontalOverflow("Desktop 1280x800 standard demo");
-            assertNoPageErrors("Desktop 1280x800 standard demo");
-        } finally {
-            demoServer.closeAllConnections();
-            demoServer.close();
-            await demoApp.close();
-        }
+            link.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+            link.click();
+        `);
+        await waitForEntryInView(
+            originId!,
+            `inline citation link jump to #entry-${String(originId)}`,
+        );
+        await assertNoHorizontalOverflow("Desktop 1280x800 deep citation");
+        assertNoPageErrors("Desktop 1280x800 deep citation");
     },
 );
 
@@ -1181,177 +1073,40 @@ test(
     real,
     async () => {
         const wideSession = await newSession(app, work);
-        const now = Date.now();
-        const TOTAL_CALLS = 30;
+        const calls = Array.from({ length: 30 }, (_, at) => `wide-call-${String(at + 1)}`);
+        const [, , ...resultIds] = await appendTurns(app, wideSession, [
+            userTurn("Run 30 diagnostic checks"),
+            assistantTurn(
+                calls.map((callId, at) => ({
+                    type: "toolCall" as const,
+                    id: callId,
+                    name: "bash",
+                    arguments: { command: `echo wide-check-${String(at + 1)}` },
+                })),
+            ),
+            ...calls.map((callId, at) =>
+                toolResultTurn(callId, "bash", `WIDE_TOOL_OUTPUT_${String(at + 1)}_VERIFIED_LINE`),
+            ),
+        ]);
+        const result27Id = resultIds[26]!;
+        const result30Id = resultIds[29]!;
+        const filler = await appendTurns(app, wideSession, fillerTurns(1_000, "wide"));
 
-        let wideAssistantId = 0;
-        let result27Id = 0;
-        let result30Id = 0;
-        let lastFillerId = 0;
-
-        await app.harness.commit(async (tx) => {
-            await tx.appendEntry(wideSession, {
-                kind: "pi.user",
-                model: [{ role: "user", content: "Run 30 diagnostic checks", timestamp: now }],
-            });
-
-            const assistantEntry = await tx.appendEntry(wideSession, {
-                kind: "pi.assistant",
-                model: [
-                    {
-                        role: "assistant",
-                        content: Array.from({ length: TOTAL_CALLS }, (_, i) => ({
-                            type: "toolCall" as const,
-                            id: `wide-call-${String(i + 1)}`,
-                            name: "bash",
-                            arguments: { command: `echo wide-check-${String(i + 1)}` },
-                        })),
-                        api: "faux",
-                        provider: "faux",
-                        model: "faux-1",
-                        usage: {
-                            input: 10,
-                            output: 10,
-                            cacheRead: 0,
-                            cacheWrite: 0,
-                            totalTokens: 20,
-                            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-                        },
-                        stopReason: "toolUse",
-                        timestamp: now + 10,
-                    },
-                ],
-            });
-
-            wideAssistantId = Number(assistantEntry.id);
-
-            for (let i = 1; i <= TOTAL_CALLS; i++) {
-                const res = await tx.appendEntry(wideSession, {
-                    kind: "pi.tool-result",
-                    model: [
-                        {
-                            role: "toolResult",
-                            toolCallId: `wide-call-${String(i)}`,
-                            toolName: "bash",
-                            content: [
-                                {
-                                    type: "text",
-                                    text: `WIDE_TOOL_OUTPUT_${String(i)}_VERIFIED_LINE`,
-                                },
-                            ],
-                            isError: false,
-                            timestamp: now + 100 + i,
-                        },
-                    ],
-                });
-
-                if (i === 27) {
-                    result27Id = Number(res.id);
-                } else if (i === 30) {
-                    result30Id = Number(res.id);
-                }
-            }
-
-            // Push past the 2 contiguous 400-entry history pages so deep historyAround runs.
-            for (let i = 1; i <= 1_000; i++) {
-                const filler = await tx.appendEntry(wideSession, {
-                    kind: i % 2 === 1 ? "pi.user" : "pi.assistant",
-                    model:
-                        i % 2 === 1
-                            ? [
-                                  {
-                                      role: "user",
-                                      content: `wide-filler-${String(i)}`,
-                                      timestamp: now + 10_000 + i,
-                                  },
-                              ]
-                            : [
-                                  {
-                                      role: "assistant",
-                                      content: [{ type: "text", text: `wide-reply-${String(i)}` }],
-                                      api: "faux",
-                                      provider: "faux",
-                                      model: "faux-1",
-                                      usage: {
-                                          input: 4,
-                                          output: 4,
-                                          cacheRead: 0,
-                                          cacheWrite: 0,
-                                          totalTokens: 8,
-                                          cost: {
-                                              input: 0,
-                                              output: 0,
-                                              cacheRead: 0,
-                                              cacheWrite: 0,
-                                              total: 0,
-                                          },
-                                      },
-                                      stopReason: "stop",
-                                      timestamp: now + 10_000 + i,
-                                  },
-                              ],
-                });
-
-                lastFillerId = Number(filler.id);
-            }
-
-            await tx.appendEntry(wideSession, {
-                kind: "pi.compaction",
-                head: lastFillerId as unknown as EntryId,
-                model: [
-                    {
-                        role: "user",
-                        content: [
-                            "## Goal",
-                            `- Check #27 output retained [src: e#${String(result27Id)}]`,
-                            `- Check #30 output retained [src: e#${String(result30Id)}]`,
-                        ].join("\n"),
-                        timestamp: now + 90_000,
-                    },
-                ],
-            });
-            await tx.appendEntry(wideSession, {
-                kind: "pi.user",
-                model: [
-                    {
-                        role: "user",
-                        content: "Current turn after compaction",
-                        timestamp: now + 91_000,
-                    },
-                ],
-            });
-        }, context);
-
-        assert.ok(wideAssistantId > 0 && result27Id > 0 && result30Id > 0);
-
+        await appendTurns(app, wideSession, [
+            compactionTurn(
+                filler.at(-1)!,
+                [
+                    "## Goal",
+                    `- Check #27 output retained [src: e#${String(result27Id)}]`,
+                    `- Check #30 output retained [src: e#${String(result30Id)}]`,
+                ].join("\n"),
+            ),
+            userTurn("Current turn after compaction"),
+        ]);
         await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
-        await page.setViewport(MOBILE_VIEWPORT);
-        await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
-        await until(
-            async () =>
-                (await inPage<boolean>(`
-                    return JSON.stringify(document.querySelector(".composer, .session-list, .rail") !== null);
-                `)) === true,
-            "owner re-sign-in for wide tool-call test",
-            15_000,
-        );
-        page.clearLogs();
-        await page.navigate(`${base}/s/${String(wideSession)}`);
-        await until(
-            async () =>
-                (await inPage<boolean>(`
-                    const button = [...document.querySelectorAll(".divider button.link")]
-                        .find((el) => /Context compacted/.test(el.textContent ?? ""));
-
-                    return JSON.stringify(Boolean(button));
-                `)) === true,
-            "wide tool-call compaction divider",
-            20_000,
-        );
-
+        await openCompactedSession(wideSession, MOBILE_VIEWPORT);
         await expandCompactionDivider();
 
-        // 1. Click citation for the 30th toolResult (historyAround must fetch older page for owner + retain result30).
         await clickCompactionChip(result30Id);
         await waitForOpenToolStepInView(
             "wide-call-30",
@@ -1370,24 +1125,8 @@ test(
             `expected 30th tool result output in open step, got: ${step30Text}`,
         );
 
-        // Clear archived window via "Back to current context".
-        await page.evaluate(`
-            const backBtn = [...document.querySelectorAll(".history-gap button")]
-                .find((el) => /Back to current context/i.test(el.textContent ?? ""));
+        await tapBackToCurrentContext();
 
-            backBtn?.click();
-        `);
-        await until(
-            async () =>
-                (await inPage<boolean>(`
-                    return JSON.stringify(document.querySelector(".history-gap") === null);
-                `)) === true,
-            "wide archived window cleared",
-            10_000,
-        );
-
-        // 2. Click citation for the 27th toolResult (owner is already inside historyAround's 30-entry before window,
-        //    but >24 entries before result27).
         await clickCompactionChip(result27Id);
         await waitForOpenToolStepInView(
             "wide-call-27",
@@ -1408,5 +1147,76 @@ test(
 
         await assertNoHorizontalOverflow("Mobile 390x844 wide >24 tool-call deep jump");
         assertNoPageErrors("Mobile 390x844 wide >24 tool-call deep jump");
+    },
+);
+
+test(
+    "a recall chip below more active entries than the client loads (TRANSCRIPT_ROWS = 60) jumps to an entry before the compaction",
+    real,
+    async () => {
+        const id = await newSession(app, work);
+        const [originId] = await appendTurns(app, id, [
+            userTurn("NEAR_ORIGIN_REQUIREMENT: keep the audit read-only."),
+            assistantTurn("Noted."),
+        ]);
+        const older = await appendTurns(app, id, fillerTurns(20, "near-old"));
+        const [compactionId] = await appendTurns(app, id, [
+            compactionTurn(
+                older.at(-1)!,
+                `## Goal\n- Keep the audit read-only [src: e#${String(originId)}]`,
+            ),
+        ]);
+
+        await appendTurns(app, id, [
+            ...fillerTurns(140, "near-active"),
+            userTurn("Recall the audit rule."),
+            assistantTurn([
+                {
+                    type: "toolCall",
+                    id: "near-read",
+                    name: "transcript_read",
+                    arguments: { entryId: originId! },
+                },
+            ]),
+            toolResultTurn("near-read", "transcript_read", "NEAR_ORIGIN_REQUIREMENT", {
+                details: {
+                    kind: "transcript_read",
+                    targetEntryId: originId!,
+                    entries: [{ entryId: originId!, role: "user", isTarget: true }],
+                },
+            }),
+            assistantTurn("The audit stays read-only."),
+        ]);
+        await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
+        await page.setViewport(MOBILE_VIEWPORT);
+        page.clearLogs();
+        await page.navigate(`${base}/s/${String(id)}`);
+        await until(
+            async () =>
+                (await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector('.step[data-call-id="near-read"], .activity') !== null)`,
+                )) === true,
+            "recall tool card at the bottom",
+            20_000,
+        );
+        assert.equal(
+            await inPage<boolean>(
+                `return JSON.stringify(document.getElementById("entry-${String(compactionId)}") !== null)`,
+            ),
+            false,
+            "the compaction divider is not loaded yet",
+        );
+
+        const card = await expandAndInspectRecallToolCard("near-read");
+
+        assert.deepEqual(card.chips, [`e#${String(originId)}· user`]);
+        await page.evaluate(`
+            const step = [...document.querySelectorAll(".step.open[data-call-id]")]
+                .find((el) => el.dataset.callId === "near-read");
+
+            step.querySelector(".recall-sources .evidence-chip").click();
+        `);
+        await waitForEntryInView(originId!, `jump to #entry-${String(originId)}`);
+        assertNoPageErrors("recall chip jump past unloaded active rows");
     },
 );

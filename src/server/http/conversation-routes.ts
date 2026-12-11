@@ -845,7 +845,17 @@ export async function conversationRoutes(
                 throw new HttpError(400, "around must be a positive entry id");
             }
 
-            return json(response, 200, await app.transcripts.historyAround(id, around));
+            const until = url.searchParams.get("until");
+
+            return json(
+                response,
+                200,
+                await app.transcripts.historyAround(
+                    id,
+                    around,
+                    until === null ? undefined : Number(until),
+                ),
+            );
         }
 
         return json(

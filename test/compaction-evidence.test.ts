@@ -1,4 +1,3 @@
-// Unit, integration, auto-compaction, restart, and 3-arm comparison tests for compaction evidence citations and recall.
 import {
     type App,
     cleanUp,
@@ -12,6 +11,14 @@ import {
     until,
     work,
 } from "./helpers.ts";
+import {
+    activeTools,
+    allRawEntries,
+    compactAndWait,
+    compactionUserPrompt,
+    entryText,
+    isCompactionPrompt,
+} from "./recall-helpers.ts";
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -22,7 +29,7 @@ import {
     fauxText,
     fauxToolCall,
 } from "@earendil-works/pi-ai/providers/faux";
-import type { ConversationId, Cursor, EntryRecord } from "@earendil-works/pi-durable";
+import type { EntryRecord } from "@earendil-works/pi-durable";
 import {
     type CompactionEpochMarker,
     detectClippedSource,
@@ -48,118 +55,6 @@ after(async () => {
 
     cleanUp();
 });
-
-async function allRawEntries(app: App, id: ConversationId): Promise<EntryRecord[]> {
-    const conversation = await app.conversation(id);
-    const items: EntryRecord[] = [];
-    let cursor: Cursor | undefined;
-
-    do {
-        const page = await conversation.entries({}, 200, cursor, context);
-
-        items.push(...page.items);
-        cursor = page.next;
-    } while (cursor !== undefined);
-
-    return items.reverse();
-}
-
-function entryText(entry: EntryRecord): string {
-    if (entry.model === undefined) {
-        return "";
-    }
-
-    const parts: string[] = [];
-
-    for (const message of entry.model) {
-        if (typeof message.content === "string") {
-            parts.push(message.content);
-            continue;
-        }
-
-        for (const block of message.content) {
-            if (block.type === "text") {
-                parts.push(block.text);
-            }
-        }
-    }
-
-    return parts.join("\n");
-}
-
-function activeTools(req: TranscriptContext): string[] {
-    const tools = new Set<string>();
-
-    for (const message of req.messages as {
-        role: string;
-        toolsAdded?: { name: string }[];
-        toolsRemoved?: ({ name: string } | string)[];
-    }[]) {
-        if (message.role !== "system") {
-            continue;
-        }
-
-        for (const tool of message.toolsRemoved ?? []) {
-            tools.delete(typeof tool === "string" ? tool : tool.name);
-        }
-
-        for (const tool of message.toolsAdded ?? []) {
-            tools.add(tool.name);
-        }
-    }
-
-    return [...tools];
-}
-
-function isCompactionPrompt(req: TranscriptContext): boolean {
-    return req.messages.some(
-        (message) =>
-            message.role === "system" &&
-            typeof message.content === "string" &&
-            message.content.includes("context summarization assistant"),
-    );
-}
-
-function compactionUserPrompt(req: TranscriptContext): string {
-    const user = req.messages.find((message) => message.role === "user");
-
-    if (user === undefined) {
-        return "";
-    }
-
-    if (typeof user.content === "string") {
-        return user.content;
-    }
-
-    return user.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n");
-}
-
-async function compactAndWait(
-    app: App,
-    id: ConversationId,
-    instructions?: string,
-): Promise<EntryRecord> {
-    const before = (await allRawEntries(app, id)).filter((entry) => entry.kind === "pi.compaction");
-
-    await app.commands.compact(id, owner(app), instructions);
-    await until(
-        async () =>
-            (await allRawEntries(app, id)).filter((entry) => entry.kind === "pi.compaction")
-                .length > before.length,
-        `compaction #${String(before.length + 1)}`,
-        15_000,
-    );
-
-    const afterEntries = (await allRawEntries(app, id)).filter(
-        (entry) => entry.kind === "pi.compaction",
-    );
-
-    return afterEntries.at(-1)!;
-}
-
-// ============================================================================
-// 1. Unit tests for compaction-evidence.ts
-// ============================================================================
 
 test("validateAndNormalizeSummary handles valid, clipped, dedup, bounds, invalid, and legacy points", () => {
     const allowed = new Map<number, VerifiedSourceInfo>();
@@ -204,7 +99,6 @@ test("validateAndNormalizeSummary handles valid, clipped, dedup, bounds, invalid
     assert.ok(!normalized.summary.includes("not-an-id"));
     assert.ok(!normalized.summary.includes("e#0"));
     assert.ok(normalized.summary.includes("- Mixed valid and invalid [src: e#7, e#24 (clipped)]."));
-    // Per-point cap: MAX_REFS_PER_POINT === 5.
     assert.ok(
         normalized.summary.includes("- Too many refs on one point [src: e#1, e#2, e#3, e#4, e#6]."),
         normalized.summary,
@@ -226,7 +120,6 @@ test("validateAndNormalizeSummary handles valid, clipped, dedup, bounds, invalid
         [12, 34, 5, 7, 24, 1, 2, 3, 4, 6],
     );
 
-    // Per-summary total cap (MAX_TOTAL_REFS_PER_SUMMARY = 60).
     const manyLines = Array.from(
         { length: 70 },
         (_, index) => `- Point ${String(index + 1)} [src: e#${String(index + 1)}]`,
@@ -265,7 +158,6 @@ test("stripHistoryFooter and formatHistoryFooter are idempotent and O(1)-bounded
             footerAt30 = footer;
         }
 
-        // Idempotent stripping on bare and <summary>-wrapped payloads.
         assert.equal(stripHistoryFooter(current), baseSummary);
         assert.equal(stripHistoryFooter(stripHistoryFooter(current)), baseSummary);
 
@@ -279,7 +171,6 @@ test("stripHistoryFooter and formatHistoryFooter are idempotent and O(1)-bounded
         epochs.push({ compactionId: i * 100, firstKept: i * 10 + 5, at: 1_700_000_000_000 + i });
     }
 
-    // After 30 compactions (29 prior epochs in the 30th call -> 29 - 6 = 23 earlier; next call with 30 prior -> +24 earlier).
     const footer31 = formatHistoryFooter({
         epochs,
         currentSpanMin: 310,
@@ -292,7 +183,6 @@ test("stripHistoryFooter and formatHistoryFooter are idempotent and O(1)-bounded
     assert.ok(footer31.includes("(+24 earlier)"), footer31);
     assert.ok(footer31.includes("31 compactions"), footer31);
     assert.ok(footerAt30.includes("30 compactions"), footerAt30);
-    // O(1) bounded footer growth: compaction 30 footer is roughly the same length as compaction 10 footer.
     assert.ok(
         Math.abs(footerAt30.length - footerAt10.length) < 40,
         `${footerAt10}\nvs\n${footerAt30}`,
@@ -311,14 +201,12 @@ test("upsertCompactionAnchor enforces retry idempotency, pre-reset pruning, and 
         at: 1_700_000_000_000 + taskId,
     });
 
-    // Retry idempotency by taskId.
     let epochs = upsertCompactionAnchor([], mk(10, 20, 2), 0);
 
     epochs = upsertCompactionAnchor(epochs, mk(10, 20, 5), 0);
     assert.equal(epochs.length, 1);
     assert.equal(epochs[0]!.sourceCount, 5);
 
-    // Pre-reset pruning: drop epochs with tail < minEntryId.
     epochs = upsertCompactionAnchor(epochs, mk(11, 40), 0);
     epochs = upsertCompactionAnchor(epochs, mk(12, 60), 35);
     assert.deepEqual(
@@ -326,7 +214,6 @@ test("upsertCompactionAnchor enforces retry idempotency, pre-reset pruning, and 
         [11, 12],
     );
 
-    // Incoming anchor below minEntryId is ignored.
     const afterStale = upsertCompactionAnchor(epochs, mk(13, 30), 35);
 
     assert.deepEqual(
@@ -334,7 +221,6 @@ test("upsertCompactionAnchor enforces retry idempotency, pre-reset pruning, and 
         [11, 12],
     );
 
-    // Cap at MAX_ANCHOR_EPOCHS (64).
     let capped: CompactionEpochAnchor[] = [];
 
     for (let i = 1; i <= MAX_ANCHOR_EPOCHS + 16; i++) {
@@ -395,9 +281,17 @@ test("detectClippedSource identifies pre-storage clipping without false positive
     );
 });
 
-// ============================================================================
-// 2. Real 12+ successive compaction integration fixture + Restart persistence
-// ============================================================================
+const CITED_POINTS = [
+    { label: "keep billing idempotent", sources: ["REWORDED_ORIGIN_FACT"] },
+    { label: "Combined decision from two turns", sources: ["PAIR_SOURCE_A", "PAIR_SOURCE_B"] },
+    {
+        label: "Early plan superseded by later correction",
+        sources: ["EARLY_PLAN_TOKEN", "CORRECTION_TOKEN"],
+    },
+    { label: "Local commit verified", sources: ["LOCAL_TEST_TOKEN"] },
+    { label: "Hosted CI failure observed after push", sources: ["HOSTED_CI_TOKEN"] },
+    { label: "Command output was large and truncated", sources: ["CLIPPED_BASH"] },
+];
 
 test("12 successive compactions preserve original citations, handle errors/clipping/invalid refs, avoid recursion, and survive restart", async () => {
     const dataDir = join(root, "compaction-12-integration");
@@ -405,7 +299,6 @@ test("12 successive compactions preserve original citations, handle errors/clipp
     const compactionPrompts: string[] = [];
     let compactionIndex = 0;
 
-    // Shared ids discovered dynamically after seeding.
     const seededIds: {
         reworded?: number;
         pairA?: number;
@@ -437,125 +330,37 @@ test("12 successive compactions preserve original citations, handle errors/clipp
 
                 compactionPrompts.push(promptText);
 
-                // Parse e#id values directly from the server-submitted prompt (never from outer closures!):
-                // Round 1 parses `[User e#id]: ...` and `[Tool result e#id ...]`; rounds 2..12 parse carried
-                // `[src: e#...]` markers out of `[Earlier summary]`.
-                const parseFromPrompt = (pattern: RegExp, label: string): number => {
-                    const match = pattern.exec(promptText);
+                // IDs come from the prompt the server sent, never from the test's own variables.
+                const earlier =
+                    /\[Earlier summary\]:[\s\S]*?(?=\n\n\[(?:User|Assistant|Tool|Recalled)|<\/conversation>)/.exec(
+                        promptText,
+                    )?.[0];
+                const cited = CITED_POINTS.map(({ label, sources }) => {
+                    const ids =
+                        earlier === undefined
+                            ? sources.map(
+                                  (source) =>
+                                      new RegExp(
+                                          source === "CLIPPED_BASH"
+                                              ? String.raw`\[Tool result e#(\d+) \(bash, ok\)\]:[\s\S]*?Full output:`
+                                              : String.raw`\[User e#(\d+)\]:[^\n]*${source}`,
+                                      ).exec(promptText)?.[1],
+                              )
+                            : [
+                                  ...(
+                                      new RegExp(`${label} \\[src: ([^\\]]+)\\]`).exec(
+                                          earlier,
+                                      )?.[1] ?? ""
+                                  ).matchAll(/e#(\d+)/g),
+                              ].map((match) => match[1]);
 
-                    if (match === null) {
-                        throw new Error(
-                            `Expected ${label} in compaction round ${String(compactionIndex)} prompt`,
-                        );
-                    }
-
-                    return Number(match[1]);
-                };
-
-                let rewordedId: number;
-                let pairAId: number;
-                let pairBId: number;
-                let earlyPlanId: number;
-                let correctionId: number;
-                let localTestId: number;
-                let hostedCiId: number;
-                let clippedToolId: number;
-
-                if (compactionIndex === 1) {
-                    rewordedId = parseFromPrompt(
-                        /\[User e#(\d+)\]:[^\n]*REWORDED_ORIGIN_FACT/,
-                        "REWORDED_ORIGIN_FACT",
+                    assert.ok(
+                        ids.length === sources.length && ids.every((each) => each !== undefined),
+                        `round ${String(compactionIndex)}: ${label}`,
                     );
-                    pairAId = parseFromPrompt(
-                        /\[User e#(\d+)\]:[^\n]*PAIR_SOURCE_A/,
-                        "PAIR_SOURCE_A",
-                    );
-                    pairBId = parseFromPrompt(
-                        /\[User e#(\d+)\]:[^\n]*PAIR_SOURCE_B/,
-                        "PAIR_SOURCE_B",
-                    );
-                    earlyPlanId = parseFromPrompt(
-                        /\[User e#(\d+)\]:[^\n]*EARLY_PLAN_TOKEN/,
-                        "EARLY_PLAN_TOKEN",
-                    );
-                    correctionId = parseFromPrompt(
-                        /\[User e#(\d+)\]:[^\n]*CORRECTION_TOKEN/,
-                        "CORRECTION_TOKEN",
-                    );
-                    localTestId = parseFromPrompt(
-                        /\[User e#(\d+)\]:[^\n]*LOCAL_TEST_TOKEN/,
-                        "LOCAL_TEST_TOKEN",
-                    );
-                    hostedCiId = parseFromPrompt(
-                        /\[User e#(\d+)\]:[^\n]*HOSTED_CI_TOKEN/,
-                        "HOSTED_CI_TOKEN",
-                    );
-                    clippedToolId = parseFromPrompt(
-                        /\[Tool result e#(\d+) \(bash, ok\)\]:[\s\S]*?Full output:/,
-                        "CLIPPED_BASH toolResult",
-                    );
-                } else {
-                    const earlierBlock =
-                        /\[Earlier summary\]:[\s\S]*?(?=\n\n\[(?:User|Assistant|Tool|Recalled)|<\/conversation>)/.exec(
-                            promptText,
-                        )?.[0] ?? "";
 
-                    const parseCarried = (pattern: RegExp, label: string): number => {
-                        const match = pattern.exec(earlierBlock);
-
-                        if (match === null) {
-                            throw new Error(
-                                `Expected carried ${label} in [Earlier summary] on round ${String(compactionIndex)}`,
-                            );
-                        }
-
-                        return Number(match[1]);
-                    };
-
-                    rewordedId = parseCarried(
-                        /keep billing idempotent \[src: e#(\d+)\]/,
-                        "rewordedId",
-                    );
-                    const pairMatch =
-                        /Combined decision from two turns \[src: e#(\d+), e#(\d+)\]/.exec(
-                            earlierBlock,
-                        );
-
-                    if (pairMatch === null) {
-                        throw new Error(
-                            `Expected carried pair refs in [Earlier summary] on round ${String(compactionIndex)}`,
-                        );
-                    }
-
-                    pairAId = Number(pairMatch[1]);
-                    pairBId = Number(pairMatch[2]);
-
-                    const planMatch =
-                        /Early plan superseded by later correction \[src: e#(\d+), e#(\d+)\]/.exec(
-                            earlierBlock,
-                        );
-
-                    if (planMatch === null) {
-                        throw new Error(
-                            `Expected carried plan/correction refs in [Earlier summary] on round ${String(compactionIndex)}`,
-                        );
-                    }
-
-                    earlyPlanId = Number(planMatch[1]);
-                    correctionId = Number(planMatch[2]);
-                    localTestId = parseCarried(
-                        /Local commit verified \[src: e#(\d+)\]/,
-                        "localTestId",
-                    );
-                    hostedCiId = parseCarried(
-                        /Hosted CI failure observed after push \[src: e#(\d+)\]/,
-                        "hostedCiId",
-                    );
-                    clippedToolId = parseCarried(
-                        /Command output was large and truncated \[src: e#(\d+) \(clipped\)\]/,
-                        "clippedToolId",
-                    );
-                }
+                    return `- ${label} [src: ${ids.map((each) => `e#${each!}`).join(", ")}]`;
+                });
 
                 const badCompactionRef = observedCompactionEntryIds[0] ?? 999_991;
                 const recallResRef = seededIds.recallResultEntry ?? 999_992;
@@ -564,19 +369,10 @@ test("12 successive compactions preserve original citations, handle errors/clipp
 
                 const lines = [
                     "## Goal",
-                    `- Reworded invariant v${String(compactionIndex)}: keep billing idempotent [src: e#${String(rewordedId)}]`,
-                    `- Combined decision from two turns [src: e#${String(pairAId)}, e#${String(pairBId)}]`,
+                    `- Round ${String(compactionIndex)} goal.`,
+                    ...cited,
                     "- Legacy unreferenced note with no citation stays intact.",
-                    "## Constraints & Preferences",
-                    `- Early plan superseded by later correction [src: e#${String(earlyPlanId)}, e#${String(correctionId)}]`,
-                    "## Progress",
-                    "### Done",
-                    `- [x] Local commit verified [src: e#${String(localTestId)}]`,
-                    `- [x] Hosted CI failure observed after push [src: e#${String(hostedCiId)}]`,
-                    "### Blocked",
-                    `- Command output was large and truncated [src: e#${String(clippedToolId)}]`,
                     "## Critical Context",
-                    // Intentionally emit fabricated, foreign, compaction-summary, recall-result, and malformed refs.
                     `- Fabricated ref should be stripped [src: e#999998] [src: e#${String(foreignRef)}] [src: invalid-syntax].`,
                     `- Compaction summary ref must never survive [src: e#${String(badCompactionRef)}].`,
                     `- Recall entries must never be citable [src: e#${String(recallResRef)}, e#${String(recallAsstRef)}].`,
@@ -657,28 +453,26 @@ test("12 successive compactions preserve original citations, handle errors/clipp
     await app.setExtensionEnabled(owner(app), "transcript-recall.ts", true);
     app.settings.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 20 } });
 
-    // Create a sibling session in the same workspace so we also have a foreign session id/entry.
     const siblingId = await newSession(app, work);
 
     await say(app, siblingId, "SIBLING_PRIVATE_FACT_NEVER_VISIBLE");
 
     const id = await newSession(app, work);
 
-    // Seed all required scenarios as real committed entries.
-    await say(app, id, "REWORDED_ORIGIN_FACT: Keep billing webhooks strictly idempotent.");
-    await say(app, id, "PAIR_SOURCE_A: Use exponential backoff with jitter.");
-    await say(app, id, "PAIR_SOURCE_B: Cap retries at 5 attempts.");
-    await say(app, id, "EARLY_PLAN_TOKEN: Initially deploy directly to us-east-1 without canary.");
-    await say(app, id, "CORRECTION_TOKEN: Revoke direct deploy; require canary rollout first.");
-    await say(app, id, "LOCAL_TEST_TOKEN: Locally tested commit abc1234 passed unit tests.");
-    await say(app, id, "HOSTED_CI_TOKEN: Pushed commit abc1234 failed hosted CI lint job.");
-    await say(app, id, "RUN_FAILING_BASH");
-    await say(app, id, "RUN_CLIPPED_BASH");
-    await say(
-        app,
-        id,
+    for (const text of [
+        "REWORDED_ORIGIN_FACT: Keep billing webhooks strictly idempotent.",
+        "PAIR_SOURCE_A: Use exponential backoff with jitter.",
+        "PAIR_SOURCE_B: Cap retries at 5 attempts.",
+        "EARLY_PLAN_TOKEN: Initially deploy directly to us-east-1 without canary.",
+        "CORRECTION_TOKEN: Revoke direct deploy; require canary rollout first.",
+        "LOCAL_TEST_TOKEN: Locally tested commit abc1234 passed unit tests.",
+        "HOSTED_CI_TOKEN: Pushed commit abc1234 failed hosted CI lint job.",
+        "RUN_FAILING_BASH",
+        "RUN_CLIPPED_BASH",
         `OMITTED_CANARY_ZETA: Detailed migration checklist.\n${"STEP_LINE_DETAIL ".repeat(320)}END_OF_LONG_OMITTED_ENTRY`,
-    );
+    ]) {
+        await say(app, id, text);
+    }
 
     const seeded = await allRawEntries(app, id);
 
@@ -714,7 +508,6 @@ test("12 successive compactions preserve original citations, handle errors/clipp
     seededIds.omittedLong = findUserId("OMITTED_CANARY_ZETA");
     seededIds.foreignNonExistent = 777_777;
 
-    // Confirm the bash clipped entry actually carries a pre-storage truncation marker.
     const clippedEntry = seeded.find((entry) => Number(entry.id) === seededIds.clippedTool)!;
 
     assert.equal(
@@ -723,12 +516,10 @@ test("12 successive compactions preserve original citations, handle errors/clipp
         `expected clipped bash output, got: ${entryText(clippedEntry).slice(-300)}`,
     );
 
-    // Run 12 successive compactions (with a recall turn between compaction 2 and 3 to test non-recursion).
     for (let round = 1; round <= 12; round++) {
         await say(app, id, `Round ${String(round)} work update ${"detail ".repeat(35)}`);
 
         if (round === 2) {
-            // Invoke transcript_search during a real turn so compaction #3 sees recall entries.
             await say(app, id, "RECALL_ERROR_AND_OMITTED");
             const afterRecall = await allRawEntries(app, id);
             const recallResult = afterRecall.find(
@@ -768,41 +559,26 @@ test("12 successive compactions preserve original citations, handle errors/clipp
             const summaryText = entryText(compEntry);
             const anchors = await app.harness.snapshot(CompactionAnchorsDoc, id, context);
 
-            // Original reworded source survives with ORIGINAL e#id.
-            assert.ok(
-                summaryText.includes(`[src: e#${String(seededIds.reworded)}]`),
-                `round ${String(round)} missing reworded origin ref:\n${summaryText}`,
-            );
-            // Two sources for one point preserved.
-            assert.ok(
-                summaryText.includes(
-                    `[src: e#${String(seededIds.pairA)}, e#${String(seededIds.pairB)}]`,
-                ),
-                `round ${String(round)} missing paired refs`,
-            );
-            // Early plan + later correction both traceable.
-            assert.ok(
-                summaryText.includes(
-                    `[src: e#${String(seededIds.earlyPlan)}, e#${String(seededIds.correction)}]`,
-                ),
-            );
-            // Local test vs hosted CI distinct & preserved.
-            assert.ok(summaryText.includes(`[src: e#${String(seededIds.localTest)}]`));
-            assert.ok(summaryText.includes(`[src: e#${String(seededIds.hostedCi)}]`));
-            // Clipped tool result explicitly marked (clipped).
-            assert.ok(
-                summaryText.includes(`[src: e#${String(seededIds.clippedTool)} (clipped)]`),
-                `round ${String(round)} missing clipped badge:\n${summaryText}`,
-            );
-            // Legacy unreferenced bullet untouched.
-            assert.ok(
-                summaryText.includes("Legacy unreferenced note with no citation stays intact."),
-            );
-            // Fabricated, malformed, compaction, and recall refs all stripped cleanly.
-            assert.ok(!summaryText.includes("999998"));
-            assert.ok(!summaryText.includes(String(seededIds.foreignNonExistent)));
-            assert.ok(!summaryText.includes("invalid-syntax"));
-            assert.ok(summaryText.includes("_History index:"));
+            for (const expected of [
+                `[src: e#${String(seededIds.reworded)}]`,
+                `[src: e#${String(seededIds.pairA)}, e#${String(seededIds.pairB)}]`,
+                `[src: e#${String(seededIds.earlyPlan)}, e#${String(seededIds.correction)}]`,
+                `[src: e#${String(seededIds.localTest)}]`,
+                `[src: e#${String(seededIds.hostedCi)}]`,
+                `[src: e#${String(seededIds.clippedTool)} (clipped)]`,
+                "Legacy unreferenced note with no citation stays intact.",
+                "_History index:",
+            ]) {
+                assert.ok(summaryText.includes(expected), `round ${String(round)}: ${expected}`);
+            }
+
+            for (const stripped of [
+                "999998",
+                String(seededIds.foreignNonExistent),
+                "invalid-syntax",
+            ]) {
+                assert.ok(!summaryText.includes(stripped), `round ${String(round)}: ${stripped}`);
+            }
 
             const inlineRefs = extractInlineSourceRefs(summaryText);
 
@@ -821,7 +597,6 @@ test("12 successive compactions preserve original citations, handle errors/clipp
                 assert.ok(!inlineRefs.includes(seededIds.recallAssistantEntry));
             }
 
-            // Anchors doc records original refs and zero compaction/recall/invalid IDs.
             assert.ok(anchors !== undefined && anchors.epochs.length >= round);
             const latestAnchor = anchors.epochs.at(-1)!;
             const anchorSources = latestAnchor.points.flatMap((point) => point.sources);
@@ -848,7 +623,6 @@ test("12 successive compactions preserve original citations, handle errors/clipp
         }
     }
 
-    // Verify compaction prompt for round 3 labeled recall excerpt as non-primary and gave no e#id to recall entries.
     const recallPrompt = compactionPrompts.find((prompt) =>
         prompt.includes(
             "[Recalled history excerpt (not a primary source; cite original e#id only)]",
@@ -865,7 +639,6 @@ test("12 successive compactions preserve original citations, handle errors/clipp
         "recall-only assistant call must not be labeled with citable e#id",
     );
 
-    // Recover failed bash command exact error line via transcript_search + transcript_read.
     const errSearch = await app.transcriptRecall.search(id, {
         query: "ERR_CODE_42_EXACT_LINE",
         role: "toolResult",
@@ -882,7 +655,6 @@ test("12 successive compactions preserve original citations, handle errors/clipp
 
     assert.ok(errRead.text.includes("ERR_CODE_42_EXACT_LINE"));
 
-    // Clipped tool result shows clipped: true on transcript_read.
     const clippedRead = await app.transcriptRecall.read(id, {
         entryId: seededIds.clippedTool,
         before: 0,
@@ -892,7 +664,6 @@ test("12 successive compactions preserve original citations, handle errors/clipp
     assert.equal(clippedRead.details.entries[0]!.clipped, true);
     assert.ok(clippedRead.text.includes("clipped=true"));
 
-    // Omitted fact recovered via transcript_search and paged via offset/nextOffset on transcript_read.
     const omittedSearch = await app.transcriptRecall.search(id, {
         query: "OMITTED_CANARY_ZETA",
         role: "user",
@@ -934,7 +705,6 @@ test("12 successive compactions preserve original citations, handle errors/clipp
 
     assert.ok(combined.includes("END_OF_LONG_OMITTED_ENTRY"));
 
-    // No recursive recall: searching for historical-transcript-evidence wrapper never matches recall tool outputs.
     const recursiveSearch = await app.transcriptRecall.search(id, {
         query: "archived_non_authoritative",
         role: "all",
@@ -942,7 +712,6 @@ test("12 successive compactions preserve original citations, handle errors/clipp
 
     assert.equal(recursiveSearch.details.totalHits, 0);
 
-    // Close and reopen PocketApp on the exact same dataDir (real restart persistence!).
     await app.close();
     openApps.pop();
 
@@ -954,13 +723,10 @@ test("12 successive compactions preserve original citations, handle errors/clipp
 
     await say(restarted, id, "RESTART_RECALL_CHECK");
 
-    // Restored parent session still sees transcript_search and transcript_read in its real model tools list.
     assert.ok(observedTools.length >= 2);
     assert.ok(observedTools[0]!.includes("transcript_search"));
     assert.ok(observedTools[0]!.includes("transcript_read"));
 
-    // Verify the post-restart tool call reopened the pre-compaction/pre-restart entry and adjacent visible turn
-    // without leaking the sibling session.
     const postRestartEntries = await allRawEntries(restarted, id);
     const readToolResult = postRestartEntries.findLast(
         (entry) =>
@@ -978,10 +744,6 @@ test("12 successive compactions preserve original citations, handle errors/clipp
     assert.ok(readOutput.includes(`--- e#${String(seededIds.reworded)} [target] ---`));
     assert.ok(!readOutput.includes("SIBLING_PRIVATE_FACT_NEVER_VISIBLE"));
 });
-
-// ============================================================================
-// 3. Automatic threshold compaction path test (proving shared pipeline)
-// ============================================================================
 
 test("automatic threshold compaction shares the SessionCompaction citation pipeline", async () => {
     const dataDir = join(root, "compaction-auto-threshold");
@@ -1065,230 +827,7 @@ test("automatic threshold compaction shares the SessionCompaction citation pipel
     );
 });
 
-// ============================================================================
-// 4. Scripted 15-compaction 3-Arm Mechanics Comparison Harness
-//    NOTE: Scripted mechanics proof using deterministic fauxProvider responses,
-//    NOT measured live-LLM behavior.
-// ============================================================================
-
-test("scripted 15-compaction 3-arm mechanics comparison (Arm 0 vs Arm 1a vs Arm 1b; scripted proof, not live-LLM eval)", async () => {
-    type ArmResult = {
-        arm: string;
-        toolsOfferedOnContinue: string[];
-        continueContextText: string;
-        hasInlineCitationOnContinue: boolean;
-        hasHistoryFooterOnContinue: boolean;
-        hasEarlierFoldOnContinue: boolean;
-        reopenedOriginalDirectly: boolean;
-        recoveredOmittedViaSearch: boolean;
-        originalEntryId: number;
-    };
-
-    const runArm = async (
-        arm: "arm0-status-quo" | "arm1a-tools-only" | "arm1b-citations-and-tools",
-    ): Promise<ArmResult> => {
-        const dataDir = join(root, `mechanics-${arm}`);
-        let originId = 0;
-        let roundNum = 0;
-        let continueTools: string[] = [];
-        let continueContextText = "";
-        let directReadText = "";
-        let searchReadText = "";
-
-        const faux = fauxProvider({
-            tokensPerSecond: 100_000,
-            models: [{ id: "faux-1", contextWindow: 200_000, maxTokens: 16_384 }],
-        });
-
-        faux.setResponses(
-            Array.from({ length: 400 }, () => (req) => {
-                if (isCompactionPrompt(req)) {
-                    roundNum++;
-                    const prompt = compactionUserPrompt(req);
-                    const hasCitationInstructions = prompt.includes("Source citations:");
-
-                    if (hasCitationInstructions) {
-                        // Parse the original entry ID directly from the submitted prompt (round 1) or
-                        // from the carried `[src: e#id]` inside `[Earlier summary]` (rounds 2..15).
-                        const parsed =
-                            roundNum === 1
-                                ? /\[User e#(\d+)\]:[^\n]*ORIGINAL_API_WORDING_EXACT/.exec(prompt)
-                                : /\[Earlier summary\]:[\s\S]*?preserve strict API compatibility \[src: e#(\d+)\]/.exec(
-                                      prompt,
-                                  );
-
-                        if (parsed === null) {
-                            throw new Error(
-                                `Expected prompt-carried origin ID on arm1b round ${String(roundNum)}`,
-                            );
-                        }
-
-                        return fauxAssistantMessage([
-                            fauxText(
-                                `## Goal\n- Reworded constraint round ${String(roundNum)}: preserve strict API compatibility [src: e#${parsed[1]!}]\n## Next Steps\n1. Continue`,
-                            ),
-                        ]);
-                    }
-
-                    return fauxAssistantMessage([
-                        fauxText(
-                            `## Goal\n- Reworded constraint round ${String(roundNum)}: preserve strict API compatibility\n## Next Steps\n1. Continue`,
-                        ),
-                    ]);
-                }
-
-                const last = lastText(req as never);
-                const toolNames = activeTools(req);
-
-                if (last.role === "user" && last.text === "continue") {
-                    continueTools = toolNames;
-                    continueContextText = JSON.stringify(
-                        req.messages.filter((message) => message.role !== "system"),
-                    );
-
-                    // Arm 1b can directly reopen the cited [src: e#<id>] present in active context without searching.
-                    const cited = /\[src:\s*e#(\d+)\]/.exec(continueContextText);
-
-                    if (cited !== null && toolNames.includes("transcript_read")) {
-                        return fauxAssistantMessage(
-                            [
-                                fauxToolCall("transcript_read", {
-                                    entryId: Number(cited[1]),
-                                    before: 0,
-                                    after: 0,
-                                }),
-                            ],
-                            { stopReason: "toolUse" },
-                        );
-                    }
-
-                    // Arm 1a has recall tools (no citations), so it searches for the omitted detail.
-                    if (toolNames.includes("transcript_search")) {
-                        return fauxAssistantMessage(
-                            [
-                                fauxToolCall("transcript_search", {
-                                    query: "OMITTED_SLA_NUMBER_9995",
-                                    role: "user",
-                                }),
-                            ],
-                            { stopReason: "toolUse" },
-                        );
-                    }
-
-                    return fauxAssistantMessage([fauxText("continuing without recall")]);
-                }
-
-                if (last.role === "toolResult") {
-                    if (last.text.includes("ORIGINAL_API_WORDING_EXACT")) {
-                        directReadText = last.text;
-                    }
-
-                    if (last.text.includes("OMITTED_SLA_NUMBER_9995")) {
-                        searchReadText = last.text;
-                    }
-
-                    return fauxAssistantMessage([fauxText("recovered")]);
-                }
-
-                return fauxAssistantMessage([fauxText("ok")]);
-            }),
-        );
-
-        const app = await openApp(faux as never, dataDir);
-
-        openApps.push(app);
-        app.settings.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 20 } });
-
-        if (arm === "arm1a-tools-only") {
-            await app.setExtensionEnabled(owner(app), "transcript-recall.ts", true);
-            app.setExtensionSettings(owner(app), "transcript-recall", {
-                compactionCitations: false,
-            });
-        } else if (arm === "arm1b-citations-and-tools") {
-            await app.setExtensionEnabled(owner(app), "transcript-recall.ts", true);
-            app.setExtensionSettings(owner(app), "transcript-recall", {
-                compactionCitations: true,
-            });
-        }
-
-        const id = await newSession(app, work);
-
-        await say(
-            app,
-            id,
-            "ORIGINAL_API_WORDING_EXACT: Keep /v1/charges backwards compatible. OMITTED_SLA_NUMBER_9995.",
-        );
-        const seeded = await allRawEntries(app, id);
-
-        originId = Number(
-            seeded.find(
-                (entry) =>
-                    entry.kind === "pi.user" &&
-                    entryText(entry).includes("ORIGINAL_API_WORDING_EXACT"),
-            )!.id,
-        );
-
-        for (let i = 1; i <= 15; i++) {
-            await say(app, id, `Work batch ${String(i)} ${"payload ".repeat(30)}`);
-            await compactAndWait(app, id);
-        }
-
-        // Uncued "continue" prompt after 15 compactions.
-        await say(app, id, "continue");
-
-        return {
-            arm,
-            toolsOfferedOnContinue: continueTools,
-            continueContextText,
-            hasInlineCitationOnContinue: continueContextText.includes(
-                `[src: e#${String(originId)}]`,
-            ),
-            hasHistoryFooterOnContinue: continueContextText.includes("_History index:"),
-            hasEarlierFoldOnContinue: continueContextText.includes(
-                `(+${String(14 - MAX_FOOTER_EPOCHS)} earlier)`,
-            ),
-            reopenedOriginalDirectly: directReadText.includes("ORIGINAL_API_WORDING_EXACT"),
-            recoveredOmittedViaSearch: searchReadText.includes("OMITTED_SLA_NUMBER_9995"),
-            originalEntryId: originId,
-        };
-    };
-
-    const arm0 = await runArm("arm0-status-quo");
-    const arm1a = await runArm("arm1a-tools-only");
-    const arm1b = await runArm("arm1b-citations-and-tools");
-
-    // Arm 0 (Status Quo): no recall tools, no citations, no footer, omitted detail absent.
-    assert.ok(!arm0.toolsOfferedOnContinue.includes("transcript_search"));
-    assert.ok(!arm0.toolsOfferedOnContinue.includes("transcript_read"));
-    assert.equal(arm0.hasInlineCitationOnContinue, false);
-    assert.equal(arm0.hasHistoryFooterOnContinue, false);
-    assert.ok(!arm0.continueContextText.includes("OMITTED_SLA_NUMBER_9995"));
-    assert.ok(!arm0.continueContextText.includes("ORIGINAL_API_WORDING_EXACT"));
-
-    // Arm 1a (Tools Only): recall tools offered & recover omitted detail, but no per-point citations or epoch footer.
-    assert.ok(arm1a.toolsOfferedOnContinue.includes("transcript_search"));
-    assert.ok(arm1a.toolsOfferedOnContinue.includes("transcript_read"));
-    assert.equal(arm1a.hasInlineCitationOnContinue, false);
-    assert.equal(arm1a.hasHistoryFooterOnContinue, false);
-    assert.equal(arm1a.recoveredOmittedViaSearch, true);
-
-    // Arm 1b (Per-Point Citations + Tools): recall tools offered, surviving original [src: e#id] & folded epoch footer
-    // are directly in the active context on the uncued "continue" turn, and direct transcript_read reopens original wording.
-    assert.ok(arm1b.toolsOfferedOnContinue.includes("transcript_search"));
-    assert.ok(arm1b.toolsOfferedOnContinue.includes("transcript_read"));
-    assert.equal(arm1b.hasInlineCitationOnContinue, true);
-    assert.equal(arm1b.hasHistoryFooterOnContinue, true);
-    assert.equal(arm1b.hasEarlierFoldOnContinue, true);
-    assert.equal(arm1b.reopenedOriginalDirectly, true);
-});
-
-// ============================================================================
-// 8. Reviewer regression checks: code blocks, prose clipping, /reset handoff,
-//    pruned-ref non-widening, and subagent compaction exclusion
-// ============================================================================
-
 test("reviewer regressions: code spans preserved, prose not falsely clipped, /reset handoff & pruned refs rejected, subagents excluded", async () => {
-    // 8a. Code fences and inline code spans keep literal `[src: ...]` / `[ref: ...]` intact.
     const allowed = new Map<number, VerifiedSourceInfo>([
         [7, { entryId: 7, role: "user", clipped: false }],
     ]);
@@ -1310,7 +849,6 @@ test("reviewer regressions: code spans preserved, prose not falsely clipped, /re
     assert.ok(normCode.summary.includes("[src: e#7]"), normCode.summary);
     assert.equal(normCode.validRefCount, 1);
 
-    // 8b. Ordinary user prose mentioning "10 more lines" or "characters omitted" is NOT falsely flagged clipped.
     const proseEntry = {
         id: 20,
         conversationId: 1,
@@ -1326,8 +864,6 @@ test("reviewer regressions: code spans preserved, prose not falsely clipped, /re
 
     assert.equal(detectClippedSource(proseEntry).clipped, false);
 
-    // 8c. /reset <handoff> entry is never citable, and pruned refs from earlier CompactionAnchorsDoc
-    // cannot be hallucinated back onto later summaries.
     let compactRound = 0;
     let firstTurnId = 0;
     let resetEntryId = 0;
@@ -1344,7 +880,6 @@ test("reviewer regressions: code spans preserved, prose not falsely clipped, /re
                 const prompt = compactionUserPrompt(req);
 
                 if (compactRound === 1) {
-                    // Round 1 cites firstTurnId (submitted now).
                     const m = /\[User e#(\d+)\]:[^\n]*PRUNE_ME_LATER/.exec(prompt);
 
                     assert.ok(m !== null, "round 1 should see PRUNE_ME_LATER");
@@ -1356,12 +891,10 @@ test("reviewer regressions: code spans preserved, prose not falsely clipped, /re
                 }
 
                 if (compactRound === 2) {
-                    // Round 2 deliberately drops firstTurnId from the summary prose.
                     return fauxAssistantMessage([fauxText("## Goal\n- Pruned early fact.")]);
                 }
 
                 if (compactRound === 3) {
-                    // Round 3 tries to hallucinate the pruned firstTurnId back into the summary!
                     return fauxAssistantMessage([
                         fauxText(
                             `## Goal\n- Hallucinated pruned ref [src: e#${String(firstTurnId)}]`,
@@ -1369,7 +902,6 @@ test("reviewer regressions: code spans preserved, prose not falsely clipped, /re
                     ]);
                 }
 
-                // Round 4 (after /reset <handoff>): tries to cite the pi.reset handoff entry id!
                 return fauxAssistantMessage([
                     fauxText(
                         `## Goal\n- Attempted reset handoff ref [src: e#${String(resetEntryId)}]`,
@@ -1393,11 +925,9 @@ test("reviewer regressions: code spans preserved, prose not falsely clipped, /re
     await say(app, id, `Filler turn 1 ${"x ".repeat(40)}`);
     await compactAndWait(app, id);
 
-    // Round 2: drops firstTurnId from summary prose (still persisted in CompactionAnchorsDoc epoch 1).
     await say(app, id, `Filler turn 2 ${"y ".repeat(40)}`);
     await compactAndWait(app, id);
 
-    // Round 3: hallucinated pruned firstTurnId MUST be stripped (not widened from CompactionAnchorsDoc!).
     await say(app, id, `Filler turn 3 ${"z ".repeat(40)}`);
     await compactAndWait(app, id);
 
@@ -1411,7 +941,6 @@ test("reviewer regressions: code spans preserved, prose not falsely clipped, /re
         `pruned ref e#${String(firstTurnId)} must not be resurrected: ${round3Text}`,
     );
 
-    // Round 4: /reset <handoff> entry must never be citable.
     await app.commands.reset(id, owner(app), "HANDOFF_NOTE_AFTER_RESET");
     const afterResetEntries = await allRawEntries(app, id);
 

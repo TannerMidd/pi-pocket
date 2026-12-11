@@ -99,7 +99,6 @@ const OFF_BY_DEFAULT = new Set([
     "hush.ts",
     "pippen-voice.ts",
     "antigravity.ts",
-    "transcript-recall.ts",
 ]);
 const TITLES: Record<string, string> = {
     "prompt.ts": "System prompt",
@@ -117,7 +116,7 @@ const TITLES: Record<string, string> = {
     "guard.ts": "Lancet Guard",
     "codemode.ts": "Codemode",
     "memory.ts": "Memory",
-    "transcript-recall.ts": "Transcript recall",
+    "transcript-recall.ts": "Total Recall",
     "pip.ts": "PiP",
     "triggers.ts": "Triggers",
     "pocket-relay.ts": "Relay",

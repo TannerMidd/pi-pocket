@@ -1,7 +1,3 @@
-/**
- * Compaction source provenance, pre-storage clipping detection, inline citation validation/normalization,
- * deterministic history-index footer formatting, and bounded anchor retention.
- */
 import type { Message } from "@earendil-works/pi-ai";
 import type { EntryRecord } from "@earendil-works/pi-durable";
 import type { CompactionEpochAnchor, CompactionPointAnchor } from "./docs.ts";
@@ -25,13 +21,16 @@ export type VerifiedCompactionSources = {
     readonly latestResetId: number;
     readonly epochs: readonly CompactionEpochMarker[];
     readonly incomplete?: boolean;
+    readonly limitExceeded?: boolean;
+    readonly limitReason?: "head_markers" | "edits" | "provider_spans" | "control_metadata";
 };
 
 export const MAX_REFS_PER_POINT = 5;
 export const MAX_TOTAL_REFS_PER_SUMMARY = 60;
 export const MAX_ANCHOR_EPOCHS = 64;
 export const MAX_FOOTER_EPOCHS = 6;
-export const HISTORY_FOOTER_PREFIX = "\n\n---\n_History index:";
+const HISTORY_FOOTER_PREFIX = "\n\n---\n_History index:";
+
 export const RECALL_TOOL_NAMES = new Set(["transcript_search", "transcript_read"]);
 
 const EXCLUDED_CITABLE_KINDS: ReadonlySet<string> = new Set([
@@ -83,11 +82,7 @@ function extractModelText(entry: EntryRecord): string {
     return parts.join("\n");
 }
 
-/**
- * Whether an entry (and optional model message) is an eligible original source for compaction citations and
- * transcript recall. Excludes system prompts, resets (including `/reset <handoff>`), compaction summaries,
- * local-only `!!` shell entries, non-model entries, excluded assistant stop reasons, and recall tool results.
- */
+/** Whether an entry can be a citation source; resets, summaries, `!!` shell runs, and recall results cannot. */
 export function isCitableEntry(entry: EntryRecord | undefined, message?: Message): boolean {
     if (entry === undefined || EXCLUDED_CITABLE_KINDS.has(entry.kind)) {
         return false;
@@ -120,7 +115,6 @@ export function isCitableEntry(entry: EntryRecord | undefined, message?: Message
     return true;
 }
 
-/** Detect known pre-storage truncation markers on a transcript entry so citations can flag clipped evidence honestly. */
 export function detectClippedSource(
     entry: EntryRecord,
     text?: string,
@@ -171,7 +165,6 @@ export function detectClippedSource(
     return { clipped: false };
 }
 
-/** Transform only segments of `line` outside inline backtick code spans. */
 function mapOutsideInlineCode(line: string, transform: (segment: string) => string): string {
     if (!line.includes("`")) {
         return transform(line);
@@ -199,7 +192,6 @@ function mapOutsideInlineCode(line: string, transform: (segment: string) => stri
     return out;
 }
 
-/** Advance fenced code block state across lines (matches ``` and ~~~ fences). */
 function updateCodeFence(
     line: string,
     openFence: { char: string; len: number } | null,
@@ -227,7 +219,6 @@ function updateCodeFence(
     return openFence;
 }
 
-/** Strip any trailing deterministic history-index footer so repeated compactions never duplicate or accumulate footers. */
 export function stripHistoryFooter(summary: string): string {
     if (!summary.includes("_History index:")) {
         return summary;
@@ -240,7 +231,6 @@ export function stripHistoryFooter(summary: string): string {
     return summary.replace(TRAILING_HISTORY_FOOTER, "");
 }
 
-/** Extract deduplicated positive safe integer entry IDs from inline citation brackets outside code blocks/spans. */
 export function extractInlineSourceRefs(summary: string): number[] {
     const cleaned = stripHistoryFooter(summary);
     const seen = new Set<number>();
@@ -278,11 +268,7 @@ export function extractInlineSourceRefs(summary: string): number[] {
     return ids;
 }
 
-/**
- * Validate and normalize inline citations in a compaction summary against the server-verified `allowed` set.
- * Strips invalid/unknown/over-cap IDs cleanly, marks clipped sources honestly, leaves unreferenced lines untouched,
- * and emits structured per-point provenance anchors.
- */
+/** Keep only the citations in `allowed`, mark clipped sources, and give the provenance anchors of each point. */
 export function validateAndNormalizeSummary(
     summary: string,
     allowed: ReadonlyMap<number, VerifiedSourceInfo>,
@@ -449,7 +435,6 @@ export function validateAndNormalizeSummary(
     };
 }
 
-/** Build a compact, O(1)-bounded deterministic Markdown footer describing compaction epochs and citation semantics. */
 export function formatHistoryFooter(info: {
     epochs: readonly CompactionEpochMarker[];
     currentSpanMin?: number;
@@ -494,11 +479,7 @@ export function formatHistoryFooter(info: {
     return `${HISTORY_FOOTER_PREFIX} ${segments.join(" | ")}. Citations [src: e#id] are historical evidence only: use transcript_read to reopen exact wording/code, transcript_search for omitted details, and verify live workspace/git/CI directly._`;
 }
 
-/**
- * Upsert one compaction epoch anchor into bounded history, dropping pre-reset epochs (`tail <= minEntryId` when
- * `minEntryId > 0`), replacing any existing epoch for the same `taskId` (idempotent on retries/restarts), and keeping
- * at most `MAX_ANCHOR_EPOCHS` newest entries.
- */
+/** Upsert the epoch of `taskId` (idempotent on retry), drop pre-reset epochs, and keep `MAX_ANCHOR_EPOCHS`. */
 export function upsertCompactionAnchor(
     epochs: readonly CompactionEpochAnchor[],
     next: CompactionEpochAnchor,

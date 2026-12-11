@@ -1260,6 +1260,8 @@ export type RecallEditRef = {
     editEntryId: number;
     editIndex: number;
     action: "omit" | "replace";
+    /** Whether a replacement holds an assistant message, which can change the provider of its turn; absent in rows that older builds wrote. */
+    assistant?: boolean;
 };
 
 /**
@@ -1269,13 +1271,6 @@ export type RecallEditRef = {
 export type RecallProviderSpan = {
     startId: number;
     endId: number;
-    provider: string;
-};
-
-/** Bounded calling-assistant provider reference for tool calls in multi-provider conversations. */
-export type RecallCallProviderRef = {
-    entryId: number;
-    callId: string;
     provider: string;
 };
 
@@ -1290,10 +1285,6 @@ export type RecallIndexState = {
     edits: RecallEditRef[];
     /** Run-length compressed provider spans and compaction barriers in `(latestResetId, watermark]`. */
     providers: RecallProviderSpan[];
-    /** Bounded calling-assistant provider overrides for tool calls in multi-provider histories. */
-    switchCalls?: RecallCallProviderRef[];
-    /** Set when `providers.at(-1).endId` was clamped on fork and needs a 1-page tail exact check if multi-provider. */
-    tailClampedAt?: number;
     /** Set if a hard metadata bound was exceeded, forcing bounded re-verification rather than trusting partial data. */
     overflowed?: true;
 };
