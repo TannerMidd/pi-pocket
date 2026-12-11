@@ -462,14 +462,7 @@ export class SessionCommands {
             throw new HttpError(409, "A session is being made in this worktree. Try again.");
         }
 
-        if (this.#removing.some((tree) => tree.path === worktree.path)) {
-            throw new HttpError(409, "This worktree is being removed already.");
-        }
-
-        this.#removing.push(worktree);
-        let cwd: string;
-
-        try {
+        const cwd = await this.whileRemoving(worktree, async () => {
             const back = await sourceFolders(worktree);
             const moves = app
                 .conversationsOf(id)
@@ -477,16 +470,51 @@ export class SessionCommands {
                 .map((each) => ({ id: each, cwd: back(app.cwdOf(each)) }));
 
             await removeWorktree(worktree, force === true, () => this.#checkWorktree(worktree));
-            cwd = await this.#forget(id, moves);
-        } finally {
-            this.#removing.splice(this.#removing.indexOf(worktree), 1);
-        }
+
+            return this.#forget(id, moves);
+        });
 
         await app.collab.activity(
             id,
             user,
             `removed the worktree; the branch ${worktree.branch} stays, and Pi works in ${homePath(cwd)} again`,
         );
+    }
+
+    /**
+     * Run `remove` as the one removal of `worktree` (Remove worktree, or a removed session's `#finish`): no session is
+     * made in it meanwhile, and no other removal of it, of the worktree it was made from, or of one made from it runs at
+     * the same time. A worktree made from another goes back to it: the two removals at once would leave a session in a
+     * folder that is gone.
+     */
+    async whileRemoving<T>(
+        worktree: Worktree,
+        remove: () => Promise<T>,
+        options: { again?: boolean } = {},
+    ): Promise<T> {
+        const inside = (cwd: string) => inWorktree(worktree, cwd);
+
+        // `again`: a removed session's worktree goes even while Remove worktree takes it; git's gate puts them in turn.
+        if (options.again !== true && this.#removing.some((tree) => tree.path === worktree.path)) {
+            throw new HttpError(409, "This worktree is being removed already.");
+        }
+
+        if (
+            this.#removing.some((tree) => inWorktree(tree, worktree.source) || inside(tree.source))
+        ) {
+            throw new HttpError(
+                409,
+                "A worktree made from this one, or the one it was made from, is being removed. Try again.",
+            );
+        }
+
+        this.#removing.push(worktree);
+
+        try {
+            return await remove();
+        } finally {
+            this.#removing.splice(this.#removing.lastIndexOf(worktree), 1);
+        }
     }
 
     /**
