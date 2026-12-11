@@ -187,6 +187,8 @@ const SWEEP_MS = 24 * 60 * 60 * 1000;
 const SWEEP_ENTRIES = 512;
 /** How many of a session's newest runs the sweep reports at most. */
 const MAX_SWEPT = 5;
+/** How many failed runs' counts of withdrawn lead messages a session keeps, for their reports (`#unstrand`). */
+const MAX_WITHDRAWN = 20;
 
 /**
  * What a run-end report says, and the entries that name it: `anchor` keys it. For the sweep, `latest` is the newest entry,
@@ -736,12 +738,8 @@ export class LinkedSessions implements LinkedSessionsApi {
             return this.#ended(id, lead, run.outcome, run.failure, run.stop, settled)
                 .then(async (found) => {
                     if (found !== undefined) {
-                        const stranded =
-                            found.end.outcome === "failed" ? await this.#unstrand(id, lead) : 0;
-
-                        await this.#report(id, lead, found.end, found, stranded).catch(
-                            (error: unknown) =>
-                                this.#refused(id, lead, run.outcome, error, found.end),
+                        await this.#report(id, lead, found.end, found).catch((error: unknown) =>
+                            this.#refused(id, lead, run.outcome, error, found.end),
                         );
                     }
                 })
@@ -958,39 +956,56 @@ export class LinkedSessions implements LinkedSessionsApi {
     }
 
     /**
-     * Withdraw `lead`'s messages that wait in the queue of `id`, idle after a failed run. Pi Durable keeps a failed run's
-     * queue until the next input, so they would wait there, and come back with the work the lead sends again. How many.
+     * Withdraw `lead`'s messages that wait in the queue of `id`, idle after a failed run, for the report of that run
+     * (`anchor`). Pi Durable keeps a failed run's queue until the next input, so they would wait there, and come back
+     * with the work the lead sends again. How many in all for this report: the count is kept with the withdrawal, so a
+     * report tried again (after a 409 or a restart) still names the messages an earlier try withdrew.
      */
-    async #unstrand(id: ConversationId, lead: ConversationId): Promise<number> {
+    async #unstrand(id: ConversationId, lead: ConversationId, anchor: number): Promise<number> {
         return this.#app.harness.commit(async (tx) => {
+            const record = await tx.doc(RunFailureDoc, id);
+            const key = String(anchor);
+            const before = record.withdrawn?.[key] ?? 0;
             const live = await tx.doc(LiveDoc, id);
+
+            // Only while the failed run is the newest and nothing runs: an input since then took the queue with it.
+            if (live.run !== undefined || live.runFailure === undefined) {
+                return before;
+            }
+
             const inbox = await tx.doc(InboxDoc, id);
             const calls = (await tx.doc(LinkedSessionCallsDoc, lead)).items;
             const taken = new Set<SubmissionId>();
 
-            if (live.run !== undefined) {
-                return 0;
-            }
-
             for (const item of inbox.items) {
                 const requestId =
                     item.mode === "write" ? undefined : (await tx.submission(item.id))?.requestId;
-                const token = /^p:[^:]+:(.+)$/.exec(requestId ?? "")?.[1];
+                // A message held by a Stop and sent again carries `~<id>` (`commands/queue.ts`).
+                const token = /^p:[^:]+:(.+?)(?:~\d+)*$/.exec(requestId ?? "")?.[1];
 
                 if (token !== undefined && calls[token]?.conversationId === Number(id)) {
                     taken.add(item.id);
                 }
             }
 
-            if (taken.size > 0) {
-                inbox.items = inbox.items.filter((item) => !taken.has(item.id));
-
-                for (const item of taken) {
-                    tx.settleSubmission(item, { status: "unanswered", reason: "aborted" });
-                }
+            if (taken.size === 0) {
+                return before;
             }
 
-            return taken.size;
+            inbox.items = inbox.items.filter((item) => !taken.has(item.id));
+
+            for (const item of taken) {
+                tx.settleSubmission(item, { status: "unanswered", reason: "aborted" });
+            }
+
+            const kept = Object.entries(record.withdrawn ?? {}).filter(([at]) => at !== key);
+
+            record.withdrawn = Object.fromEntries([
+                ...kept.slice(-(MAX_WITHDRAWN - 1)),
+                [key, before + taken.size],
+            ]);
+
+            return before + taken.size;
         }, context);
     }
 
@@ -1000,7 +1015,6 @@ export class LinkedSessions implements LinkedSessionsApi {
         lead: ConversationId,
         end: RunEnd,
         loaded?: { sent: boolean; answer: AssistantMessage | undefined },
-        stranded = 0,
     ): Promise<void> {
         const app = this.#app;
         const user = this.#person(id);
@@ -1038,6 +1052,9 @@ export class LinkedSessions implements LinkedSessionsApi {
         // The lead's checks, before the classifier reads the answer: a report that waits costs no call.
         await app.requireDriver(lead, user);
         app.spend.check(user, lead);
+
+        // Only once the lead can take the report: a report that waits leaves the queue as it is.
+        const stranded = end.outcome === "failed" ? await this.#unstrand(id, lead, end.anchor) : 0;
 
         const text = (answer?.content ?? [])
             .flatMap((part) => (part.type === "text" ? [part.text] : []))
@@ -1080,7 +1097,7 @@ export class LinkedSessions implements LinkedSessionsApi {
 
         if (stranded > 0) {
             const what = stranded === 1 ? "1 message" : `${String(stranded)} messages`;
-            const strandedNote = `It did not take ${what} from you that waited in its queue: they were withdrawn, so send that work again too.`;
+            const strandedNote = `It did not take ${what} from you that waited in its queue: ${stranded === 1 ? "it was" : "they were"} withdrawn, so send that work again too.`;
 
             worktreeNote =
                 worktreeNote === undefined ? strandedNote : `${worktreeNote} ${strandedNote}`;
