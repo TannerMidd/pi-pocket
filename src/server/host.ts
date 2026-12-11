@@ -784,6 +784,12 @@ export interface PocketHost {
      * spend limit its session or whoever pays there reached. Undefined when it may.
      */
     heldBack(conversationId: ConversationId): string | undefined;
+    /**
+     * Internal: in a commit that admits a message to a conversation without a person's send (a watch's warning), before
+     * it writes: throws `StopUnderway` while a Stop still ends the conversation's run, so the message goes in after it
+     * (`RunQueue.gate`; wrap the commit in `afterStops`). Undefined on a server from before it.
+     */
+    stopGate?(tx: Tx, conversationId: ConversationId): Promise<void>;
     /** Call `listener` whenever the owner changes a spend limit; returns how to stop. */
     onLimitsChanged(listener: () => void): () => void;
     /**

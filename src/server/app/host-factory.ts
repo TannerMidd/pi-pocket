@@ -112,6 +112,7 @@ export function createPocketHost(
         alertOwner: (conversationId, title, body) =>
             app.alerts.ownerAlert(conversationId, title, body),
         heldBack: (conversationId) => app.spend.heldBack(conversationId),
+        stopGate: (tx, conversationId) => app.commands.gate(tx, conversationId),
         inbox: Object.freeze({
             deliver: (target: ConversationId, delivery: InboxDelivery) =>
                 app.inbox.deliver(target, delivery),

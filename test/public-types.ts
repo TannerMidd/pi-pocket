@@ -93,6 +93,7 @@ type Internal =
     | "alertOwner"
     | "classifyRunOutcome"
     | "redactHidden"
+    | "stopGate"
     | "runtimeFacts"
     | "transcriptRecall";
 

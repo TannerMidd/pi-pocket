@@ -594,6 +594,14 @@ export class Commands {
         return this.#queue.abort(id, user, cause);
     }
 
+    /**
+     * In a commit that admits a message to `id` some other way than `submit` (a scheduled message): throws
+     * `StopUnderway` while a Stop still ends the run, so the message goes in after it (`RunQueue.gate`).
+     */
+    gate(tx: Tx, id: ConversationId): Promise<void> {
+        return this.#queue.gate(tx, id);
+    }
+
     /** Drop revoked people's queued and held inputs before recovery resumes or revoked runs stop. */
     pruneQueued(ids: Iterable<ConversationId>, personId?: string): Promise<void> {
         return this.#queue.pruneQueued(ids, personId);
