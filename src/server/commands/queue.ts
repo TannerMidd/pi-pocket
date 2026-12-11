@@ -33,6 +33,8 @@ export class RunQueue {
     readonly #app: PocketApp;
     readonly #canSteer: CanSteer;
     readonly #interruptTask: Task<Interrupt, { phase: "send" }, null, object>;
+    /** Each Stop that has not ended its run yet. */
+    readonly #stopping = new Map<ConversationId, Promise<void>>();
 
     constructor(
         app: PocketApp,
@@ -58,45 +60,81 @@ export class RunQueue {
 
         app.requireSee(user, id);
         app.requireSteer(user);
-        const conversation = await app.conversation(id);
-        const busy = app.isBusy(id);
-
-        await app.noteStop(id, {
-            by: cause?.by ?? "person",
-            who: user.name,
-            ...(cause?.note === undefined ? {} : { note: cause.note }),
+        // Until the run has stopped, a message sent waits for it (`stopped`): it goes in after the Stop, not into its run.
+        let ended!: () => void;
+        const stopping = new Promise<void>((resolve) => {
+            ended = resolve;
         });
-        // People's waiting messages are held, before the stop can withdraw them: they wait until someone sends them. PiP's
-        // panel has no place to show them, so a Stop there withdraws them, as before. Lead and stall-watch stops withdraw
-        // agent-queued messages rather than stranding them in HeldDoc.
-        const { held, withdrawn } =
-            app.pip.ownerOf(id) === undefined
-                ? await this.#hold(id, cause?.by === "lead" || cause?.by === "deadline")
-                : { held: 0, withdrawn: 0 };
 
-        // Subagents' reports go: a person meant the work stopped.
-        await this.#discardReports(id);
-        await this.#stoppedByPerson(id);
-        void conversation
-            .abort(context)
-            .catch((error: unknown) => app.notice("error", `Abort failed: ${describe(error)}`, id));
+        const end = () => {
+            ended();
 
-        if (busy || held > 0) {
-            const what =
-                cause === undefined
-                    ? "stopped the run"
-                    : `stopped the run, through ${cause.by === "lead" ? "Pi in the lead session" : "the stall watch of its lead"}`;
+            if (this.#stopping.get(id) === stopping) {
+                this.#stopping.delete(id);
+            }
+        };
 
-            await app.collab.activity(
-                id,
-                user,
-                held === 0
-                    ? what
-                    : `${what}; ${held} queued ${held === 1 ? "message waits" : "messages wait"} to be sent`,
-            );
+        let aborting = false;
+
+        this.#stopping.set(id, stopping);
+
+        try {
+            const conversation = await app.conversation(id);
+            const busy = app.isBusy(id);
+
+            await app.noteStop(id, {
+                by: cause?.by ?? "person",
+                who: user.name,
+                ...(cause?.note === undefined ? {} : { note: cause.note }),
+            });
+            // People's waiting messages are held, before the stop can withdraw them: they wait until someone sends them. PiP's
+            // panel has no place to show them, so a Stop there withdraws them, as before. Lead and stall-watch stops withdraw
+            // agent-queued messages rather than stranding them in HeldDoc.
+            const { held, withdrawn } =
+                app.pip.ownerOf(id) === undefined
+                    ? await this.#hold(id, cause?.by === "lead" || cause?.by === "deadline")
+                    : { held: 0, withdrawn: 0 };
+
+            // Subagents' reports go: a person meant the work stopped.
+            await this.#discardReports(id);
+            await this.#stoppedByPerson(id);
+            aborting = true;
+            void conversation
+                .abort(context)
+                .catch((error: unknown) =>
+                    app.notice("error", `Abort failed: ${describe(error)}`, id),
+                )
+                .finally(end);
+
+            if (busy || held > 0) {
+                const what =
+                    cause === undefined
+                        ? "stopped the run"
+                        : `stopped the run, through ${cause.by === "lead" ? "Pi in the lead session" : "the stall watch of its lead"}`;
+
+                await app.collab.activity(
+                    id,
+                    user,
+                    held === 0
+                        ? what
+                        : `${what}; ${held} queued ${held === 1 ? "message waits" : "messages wait"} to be sent`,
+                );
+            }
+
+            return { withdrawn };
+        } finally {
+            if (!aborting) {
+                end();
+            }
         }
+    }
 
-        return { withdrawn };
+    /**
+     * Until the Stop of `id` has ended its run. A message queued before that waits behind a run that ends aborted, and
+     * an aborted run starts no next run: the message would wait until someone sends another one.
+     */
+    async stopped(id: ConversationId): Promise<void> {
+        await this.#stopping.get(id);
     }
 
     /** A subagent a person stops: its report to its parent says a person did, not that it failed. */
@@ -294,6 +332,7 @@ export class RunQueue {
         }
 
         app.spend.check(user, id);
+        await this.stopped(id);
         const conversation = await app.conversation(id);
         const held = (await app.harness.snapshot(HeldDoc, id, context))?.items ?? [];
         let sent = 0;

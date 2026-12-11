@@ -311,6 +311,11 @@ export class Commands {
         // A failed subagent's failure as the person writes to it: what their message comes to settles it.
         const failure = await this.#failures.failureOf(id);
 
+        // A message sent while a Stop still ends the run goes in after it, else it waits in the queue of a stopped run.
+        if (request.mode !== "interrupt" || via !== undefined) {
+            await this.#queue.stopped(id);
+        }
+
         // A retry of a request finds its first submission: it is no new message, and no event goes out for it again.
         // Only run a standalone pre-check commit when annotators or Interrupt need `known` before admission; otherwise
         // `#submitInput` checks `submissionByRequest` inside its own admission commit.

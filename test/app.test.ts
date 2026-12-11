@@ -2022,6 +2022,49 @@ test("a restart between an Interrupt's stop and send keeps the handoff and every
     }
 });
 
+test("a message sent while Stop still winds the run down is answered once the run stopped", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "sw-1" });
+    await until(() => app.isBusy(id), "the run to start");
+    await app.commands.abort(id, owner());
+
+    // Sent at once after Stop, before the stopped run ends: no Stop holds it, so it must not wait in the queue.
+    for (const [mode, text] of [
+        ["followUp", "sent after the stop"],
+        ["steer", "steered after the stop"],
+    ] as const) {
+        await app.commands.submit(id, owner(), { text, mode, requestId: `sw-${mode}` });
+    }
+
+    await until(
+        async () => /echo: steered after the stop/.test((await modelTexts(app, id)).join("\n")),
+        "the messages sent after the stop to be answered",
+    );
+    await until(() => !app.isBusy(id), "their run to end");
+    const texts = (await modelTexts(app, id)).join("\n");
+
+    assert.equal(texts.match(/echo: sent after the stop/g)?.length, 1);
+    assert.equal((await app.harness.snapshot(InboxDoc, id, context))!.items.length, 0);
+    assert.deepEqual((await app.harness.snapshot(HeldDoc, id, context))?.items ?? [], []);
+});
+
+test("a message sent in the same moment as Stop is answered after it, not withdrawn by it", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "sm-1" });
+    await until(() => app.isBusy(id), "the run to start");
+
+    const [, sent] = await Promise.all([
+        app.commands.abort(id, owner()),
+        app.commands.submit(id, owner(), { text: "sent with the stop", requestId: "sm-2" }),
+    ]);
+    const record = await (await app.harness.submission(sent.submissionId, context))!.wait(context);
+
+    assert.equal(record.status, "done");
+    assert.match((await modelTexts(app, id)).join("\n"), /echo: sent with the stop/);
+});
+
 test("Stop holds queued follow-ups and steers, and sends nothing until someone sends them", async () => {
     const id = await newSession();
 
