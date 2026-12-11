@@ -598,19 +598,19 @@ The call acts as the person that Pi works for in `source`, and the checks of tha
 ```ts
 start(
     source: ConversationId,
-    request: { instructions?: string },
+    request: { instructions?: string; reason?: "manual" | "threshold" },
     key: string,
 ): Promise<{ status: "started" | "running"; taskId: TaskId<CompactionResult> }>;
 ```
 
 Since 0.33.0 · Experimental
 
-Starts a compaction of the context of `source`, and returns its task. `instructions` tell the summary what to keep.
+Starts a compaction of the context of `source`, and returns its task. `instructions` tell the summary what to keep. `reason` is what the compaction's entry and status record: `"manual"` (the default), or `"threshold"` for a compaction that a policy of the extension starts. `reason` is since 0.34.0.
 
 - `status` is `"started"` when this call started the compaction. It is `"running"` when a compaction runs in `source` already: then `taskId` is that compaction's task, and nothing new starts.
 - The compaction is the one Compact starts: the same task, the same "Compacting…" line in the session's tabs, and the same notice when it ends. PiP writes its own summary.
 - A source where Pi works for nobody, or whose person cannot see it, is refused. So is a person who is not the driver while take turns is on, a PiP that is off, and a source past its spend limit.
-- A blank or missing `key`, and `instructions` that are not text, are refused.
+- A blank or missing `key`, `instructions` that are not text, and a `reason` that is not `"manual"` or `"threshold"`, are refused.
 
 ## Outside data
 

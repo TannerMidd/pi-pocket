@@ -8,10 +8,11 @@ Core keeps the mechanism: who may compact, the spend limit, one compaction at a 
 
 ## What the call does
 
-`start(source, { instructions? }, key)` starts a compaction of the context of `source`, and returns `{ status, taskId }`.
+`start(source, { instructions?, reason? }, key)` starts a compaction of the context of `source`, and returns `{ status, taskId }`.
 
 - The compaction is the same one that Compact starts. Pi writes a summary of the older part of the context, and the session goes on with the summary and the recent part. The tabs show "Compacting…", and a notice tells how it ended.
 - `instructions` tell the summary what to keep, as the text that a person types after `/compact`.
+- `reason` (since 0.34.0) is what the compaction records: `"manual"`, the default, as for a person's Compact, or `"threshold"` for a compaction that a policy of the extension starts, such as a context limit of its own. The session's `pi.compaction` entry and the "Compacting…" status keep it. Any other value is refused with 400, and nothing starts. `"overflow"` stays Pi's own. The reason changes no check, and not when the summary is used.
 - Only one compaction runs in a session at a time. When one runs already, the call starts nothing: `status` is `"running"`, and `taskId` is the task of the one that runs. Else `status` is `"started"`, and `taskId` is the new task.
 - The call returns when the compaction starts, not when it ends. To know how it ended, wait for the task: `api.waitForTask(taskId, context)` in a tool or a task. When the context fits in the recent part, the task ends with no summary.
 - The session's chat gets an activity line: the person Pi works for "started compacting the context for an extension".
@@ -34,7 +35,7 @@ The error has a `status`: 403 when Pi works for nobody in the source, or that pe
 
 ## Once
 
-Give the call a `key` that stays the same when it runs again, such as `${api.taskId}:${api.callId}` in a tool, or the task's id in a task. A second call with the same `key` from the same source returns what the first call returned, and starts nothing. It does not check the person, the turn, or the spend limit again. A blank or missing `key` is refused.
+Give the call a `key` that stays the same when it runs again, such as `${api.taskId}:${api.callId}` in a tool, or the task's id in a task. A second call with the same `key` from the same source returns what the first call returned, and starts nothing, also when its `reason` is another. It does not check the person, the turn, or the spend limit again. A blank or missing `key` is refused.
 
 The keys of this call are apart from those of `sessions.start` and `linkedSessions`. Pi Pocket keeps the record of a key as long as those of linked sessions ([limits](reference/limits.md#linked-sessions)).
 
