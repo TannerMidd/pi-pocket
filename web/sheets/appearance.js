@@ -27,6 +27,7 @@ import {
     themeIds,
     textSizeOf,
     themeVars,
+    THINKING_MODES,
     varsStyle,
     MAX_TEXT,
     MIN_TEXT,
@@ -799,13 +800,27 @@ export function AppearanceSheet() {
         <div class="sheet-list">
             <${SettingRow}
                 title="Show thinking"
-                detail=${`Live and finished thoughts${touch ? "" : " · Alt+T"}`}
+                detail=${
+                    `Live and finished thoughts${touch ? "" : " · Alt+T"}.` +
+                    " Folded keeps a thought's words shut until you open it"
+                }
             >
-                <${Switch}
-                    on=${p.showThinking}
-                    label="Show thinking"
-                    onChange=${() => setPrefs({ showThinking: !p.showThinking })}
-                />
+                <div class="segmented">
+                    ${THINKING_MODES.map(
+                        ([value, label]) =>
+                            html`<button
+                                class=${p.showThinking === value ? "on" : ""}
+                                aria-pressed=${p.showThinking === value}
+                                onClick=${() =>
+                                    setPrefs({
+                                        showThinking: value,
+                                        ...(value === "off" ? {} : { showThinkingLast: value }),
+                                    })}
+                            >
+                                ${label}
+                            </button>`,
+                    )}
+                </div>
             <//>
             <${SettingRow}
                 title="Keep activity folded"

@@ -42,7 +42,7 @@ const SHORTCUTS = [
                 "Hold for Assistant mode (change in App settings)",
             ],
             ["Alt P", "Show or hide peek tiles"],
-            ["Alt T", "Toggle thinking display"],
+            ["Alt T", "Show thinking folded or open, or turn it off"],
             ["Mod F", "Find in this session"],
         ],
     ],
