@@ -48,6 +48,10 @@ const CHARS_PER_TOKEN = 4;
 const MAX_NESTED_CHARS = 1_000_000;
 const MEMORY_LIMIT_BYTES = 256 * 1024 * 1024;
 const MAX_NESTED_IMAGES = 4;
+/** The most tool calls one script makes: one more is refused, and the script goes on. */
+const MAX_SCRIPT_CALLS = 200;
+/** The most approvals (cards for a person) one script's calls ask for: after that, a call that asks is blocked. */
+const MAX_SCRIPT_APPROVALS = 20;
 /** How much of the request the Only listing can take: Pi's default `codemode.inlineBudget`, 3,000 tokens. */
 const INLINE_BUDGET = 3_000 * CHARS_PER_TOKEN;
 /**
@@ -287,6 +291,9 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
                     .details({ calls: calls.map((call) => ({ ...call })) }, context)
                     .catch(() => {});
             let next = 0;
+            // The approvals this script's calls asked for, counted as each asks, while the script runs.
+            let asked = 0;
+            let stopCounting: (() => unknown) | undefined;
 
             /** One call from the script: the steps of a direct call, with its own memos and its own output. */
             const nested = async (
@@ -294,6 +301,13 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
                 input: unknown,
                 signal: AbortSignal,
             ): Promise<string> => {
+                // Over a cap, a new call is refused: the script gets the error, and calls under way go on.
+                if (next >= MAX_SCRIPT_CALLS) {
+                    throw new Error(
+                        `This script made ${String(MAX_SCRIPT_CALLS)} tool calls, the most one script can make. Split the work into more scripts.`,
+                    );
+                }
+
                 const n = ++next;
                 const call: ToolCall = {
                     type: "toolCall",
@@ -483,11 +497,30 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
             let result: CodemodeResult;
 
             try {
+                // Before each card of this script's calls: past the cap, the request fails and its call is blocked.
+                stopCounting = host.approvals?.gate?.((request) => {
+                    if (
+                        request.conversationId !== api.conversationId ||
+                        request.taskId !== api.taskId ||
+                        !request.callId?.startsWith(`${api.callId}/`)
+                    ) {
+                        return undefined;
+                    }
+
+                    if (asked >= MAX_SCRIPT_APPROVALS) {
+                        return `This script's calls asked for ${String(MAX_SCRIPT_APPROVALS)} approvals, the most one script can ask for. Split the work into more scripts.`;
+                    }
+
+                    asked += 1;
+
+                    return undefined;
+                });
                 result = await sandbox.execute(code, {
                     ...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),
                     store: stored,
                 });
             } finally {
+                stopCounting?.();
                 await sandbox.close();
             }
 
