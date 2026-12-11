@@ -1126,6 +1126,7 @@ export class SessionCleanup {
             const retention = uploadRetention(sessions.items, deleted.items, leaving);
 
             const keepUploads = tree.filter((each) => retention(each) !== undefined);
+
             if (meta.worktree?.path !== seen) {
                 throw new HttpError(409, "The session worktree changed during cleanup.");
             }
