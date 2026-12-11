@@ -34,6 +34,7 @@ import { describe, HttpError } from "./errors.ts";
 import { FROM_PREFIX } from "./entry-format.ts";
 import { snippet } from "./projection.ts";
 import { ownRequest, requestFor } from "./requests.ts";
+import { afterStops } from "./resend.ts";
 import { checkMoment, nextRepeat, outsideWindow, parseWhen, type Repeat } from "./when.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -328,6 +329,24 @@ export class Schedules {
 
         // Sent in the commit that reads the schedule again, so an edit or cancel either comes first, and nothing goes
         // out, or after, and the message went out as it was. The request id makes a run again after a crash send once.
+        // A Stop under way would withdraw a message that goes in now, and a one-shot would be gone: it waits for the
+        // Stop, and then reads the schedule again.
+        await afterStops(
+            () => this.#sendNow(id, requestId, conversation, runtime, context),
+            context,
+        );
+    }
+
+    /** The commit that sends a schedule's message, or finds why it may not go now. */
+    async #sendNow(
+        id: string,
+        requestId: string,
+        conversation: NonNullable<Awaited<ReturnType<Runtime["conversation"]>>>,
+        runtime: Runtime,
+        context: Context,
+    ): Promise<void> {
+        const conversationId = runtime.conversationId;
+
         await runtime.commit(async (tx) => {
             const doc = await tx.doc(ScheduleDoc, conversationId);
             const item = doc.items[id];
@@ -337,6 +356,13 @@ export class Schedules {
             }
 
             if (item.paused !== undefined) {
+                return { status: "running", checkpoint: { phase: "wait" } };
+            }
+
+            // Asked again here: PiP can be turned off while this sending waited for a Stop or a compaction.
+            if (this.#waitsForPip(conversationId)) {
+                item.next = runtime.now() + this.holdMs;
+
                 return { status: "running", checkpoint: { phase: "wait" } };
             }
 
@@ -353,6 +379,7 @@ export class Schedules {
                     return { status: "running", checkpoint: { phase: "wait" } };
                 }
 
+                await this.#app.commands.gate(tx, conversationId);
                 await conversation.admit(tx, {
                     type: "input",
                     content: item.content,
