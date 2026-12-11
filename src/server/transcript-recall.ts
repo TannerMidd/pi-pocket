@@ -47,6 +47,8 @@ const RECALL_MAX_KEYWORDS = 8;
 export const RECALL_DEFAULT_SEARCH_LIMIT = 8;
 export const RECALL_MAX_SEARCH_LIMIT = 12;
 const RECALL_MAX_SNIPPET_CHARS = 200;
+/** Text kept before a match when a hit says where `transcript_read` should start. */
+const RECALL_READ_LEAD_CHARS = 200;
 const RECALL_MAX_SEARCH_RESPONSE_CHARS = 4_000;
 
 export const RECALL_DEFAULT_READ_CHARS = 4_000;
@@ -77,6 +79,7 @@ type TranscriptSearchHit = {
     authorAtTime?: string;
     at?: number;
     snippet: string;
+    offset?: number;
     clipped?: boolean;
     clipReason?: string;
 };
@@ -103,6 +106,7 @@ type TranscriptSearchResult = {
             toolName?: string;
             at?: number;
             snippet: string;
+            offset?: number;
             clipped?: boolean;
         }>;
     };
@@ -836,6 +840,10 @@ function formatSearchHitLine(hit: TranscriptSearchHit): string {
 
     if (iso !== undefined) {
         meta.push(`at=${iso}`);
+    }
+
+    if (hit.offset !== undefined) {
+        meta.push(`read offset=${String(hit.offset)}`);
     }
 
     if (hit.clipped === true) {
@@ -2008,6 +2016,9 @@ export class TranscriptRecall {
                         : { authorAtTime: this.#app.hidden.replace(normalized.authorAtTime, id) }),
                     ...(normalized.at === undefined ? {} : { at: normalized.at }),
                     snippet: buildSnippet(freshText, matchPos, RECALL_MAX_SNIPPET_CHARS),
+                    ...(matchPos > RECALL_READ_LEAD_CHARS
+                        ? { offset: matchPos - RECALL_READ_LEAD_CHARS }
+                        : {}),
                     ...(normalized.clipped ? { clipped: true } : {}),
                     ...(normalized.clipReason === undefined
                         ? {}
@@ -2128,6 +2139,7 @@ export class TranscriptRecall {
                     ...(hit.toolName === undefined ? {} : { toolName: hit.toolName }),
                     ...(hit.at === undefined ? {} : { at: hit.at }),
                     snippet: hit.snippet,
+                    ...(hit.offset === undefined ? {} : { offset: hit.offset }),
                     ...(hit.clipped === true ? { clipped: true } : {}),
                 })),
             },
@@ -2434,10 +2446,27 @@ export class TranscriptRecall {
 
         const starved = () => nextOffset !== undefined && nextOffset - offset < 80;
 
-        if (neighborCount > 0 && (defang(inner).length > maxInnerChars || starved())) {
+        if (
+            neighborCount > 0 &&
+            (defang(inner).length > maxInnerChars || nextOffset !== undefined)
+        ) {
+            const withNeighbors = { inner, nextOffset, starved: starved() };
+
             includedBefore = [];
             includedAfter = [];
             inner = render();
+
+            // Neighbors give way only when the target then fits whole, or would be starved with them.
+            if (
+                nextOffset !== undefined &&
+                !withNeighbors.starved &&
+                defang(withNeighbors.inner).length <= maxInnerChars
+            ) {
+                includedBefore = beforeEntries;
+                includedAfter = afterEntries;
+                inner = withNeighbors.inner;
+                nextOffset = withNeighbors.nextOffset;
+            }
         }
 
         if (defang(inner).length > maxInnerChars) {
