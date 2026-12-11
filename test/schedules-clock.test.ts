@@ -3,6 +3,7 @@
 import {
     type App,
     cleanUp,
+    lastText,
     context,
     home,
     newSession,
@@ -15,6 +16,7 @@ import {
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import { ScheduleDoc } from "../src/server/docs.ts";
 
 let app: App | undefined;
@@ -108,4 +110,69 @@ test("a scheduled message whose time comes after the machine woke goes out at it
         4_000,
     );
     assert.ok(Date.now() + offset >= schedule.next);
+});
+
+test("a schedule due while the server starts waits for the start: PiP's tuning and the steering checks come first", async () => {
+    await app?.close();
+    const { PocketApp } = await import("../src/server/app.ts");
+    const { Pip } = await import("../src/server/pip.ts");
+    let answeredAt: number | undefined;
+    // Pi's answer to the scheduled message says when it went out.
+    const model = scriptedModel((request) => {
+        const { text } = lastText(request as never);
+
+        if (text.includes("[scheduled] check the build")) {
+            answeredAt ??= Date.now();
+        }
+
+        return fauxAssistantMessage([fauxText("ok")]);
+    });
+    const dataDir = join(root, "data-3");
+    let offset = 0;
+    const open = () =>
+        PocketApp.open({
+            dataDir,
+            defaultCwd: work,
+            supervised: false,
+            log: () => {},
+            configureModels: (models) => models.registerNativeProvider(model.provider),
+            home,
+            now: () => Date.now() + offset,
+            clockCheckMs: 50,
+        });
+
+    app = await open();
+    const id = await newSession(app);
+    const schedule = await app.commands.schedule(id, owner(app), {
+        when: "in 30m check the build",
+        zone: "UTC",
+    });
+
+    await app.close();
+    // The server starts again 300 ms before the time, and PiP's tuning takes a second.
+    offset = schedule.next - Date.now() - 300;
+    const tuneAll = Object.getOwnPropertyDescriptor(Pip.prototype, "tuneAll")!.value as (
+        this: unknown,
+        ...args: unknown[]
+    ) => Promise<void>;
+    let tunedAt: number | undefined;
+
+    Pip.prototype.tuneAll = async function (this: unknown, ...args: unknown[]) {
+        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        await tuneAll.apply(this, args);
+        tunedAt = Date.now();
+    } as typeof Pip.prototype.tuneAll;
+
+    try {
+        app = await open();
+    } finally {
+        Pip.prototype.tuneAll = tuneAll as typeof Pip.prototype.tuneAll;
+    }
+
+    await until(
+        () => answeredAt !== undefined,
+        "the message to go out once the server started",
+        3_000,
+    );
+    assert.ok(answeredAt! >= tunedAt!, "nothing went out before PiP's tuning was done");
 });

@@ -656,6 +656,8 @@ export class PocketApp {
     /** The harness clock's time of the earliest sleep not yet due, and the timer that resumes the harness then. */
     #wakeAt: number | undefined;
     #wakeTimer: NodeJS.Timeout | undefined;
+    /** Whether startup resumed the harness: before, no wake resumes it (`#armWake`). */
+    #resumed = false;
     #moveUpTimer: NodeJS.Timeout | undefined;
     readonly #pendingMoveUp = new Map<ConversationId, number>();
     /** The extensions installed now: every conversation runs with them, except PiP's own, which PiP alone selects. */
@@ -1371,6 +1373,8 @@ export class PocketApp {
         // A restart must not resume work for a person who no longer has steering access.
         await this.#cancelRevoked(conversations);
         this.harness.resume();
+        this.#resumed = true;
+        this.#armWake(this.#wakeAt);
         this.surfacePending.resume();
         this.#seenPruneTimer = setInterval(() => this.seen.prune(), 3_600_000);
         this.#seenPruneTimer.unref();
@@ -4898,7 +4902,9 @@ export class PocketApp {
         this.#wakeTimer = undefined;
         this.#wakeAt = at;
 
-        if (at === undefined || this.#closing !== undefined) {
+        // The harness calls `onWake` from its open on: startup's work (revoked people, secrets, PiP) comes before any
+        // sleep runs, and startup's own resume arms the wake.
+        if (at === undefined || this.#closing !== undefined || !this.#resumed) {
             return;
         }
 
@@ -4919,7 +4925,7 @@ export class PocketApp {
     }
 
     #resumeHarness(): void {
-        if (this.#closing !== undefined) {
+        if (this.#closing !== undefined || !this.#resumed) {
             return;
         }
 
