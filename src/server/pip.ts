@@ -1876,45 +1876,72 @@ export class Pip {
         this.#looked(pipId, input.sessionId);
 
         if (pip !== undefined && canReport()) {
+            let off = false;
+
             try {
-                if (this.#app.spend.heldBack(pipId, input.userId) === undefined) {
-                    // A Stop of PiP under way would withdraw a report that goes in now, and the follow is settled after
-                    // it: the report waits for the Stop (`RunQueue.gate`), and goes in after it.
-                    await afterStops(
-                        () =>
-                            this.#app.harness.commit(async (tx) => {
-                                await this.#app.commands.gate(tx, pipId);
+                // A Stop of PiP under way would withdraw a report that goes in now, and the follow is settled after it:
+                // the report waits for the Stop (`RunQueue.gate`), and goes in after it. What it checked before is
+                // asked again in the commit, as the Stop can take a while: PiP turned off, the session gone, a limit.
+                await afterStops(
+                    () =>
+                        this.#app.harness.commit(async (tx) => {
+                            const now = this.#app.steeringUser(pipId, input.userId);
+
+                            if (now === undefined || !canReport()) {
+                                return;
+                            }
+
+                            if (!this.available(now)) {
+                                off = true;
+
+                                return;
+                            }
+
+                            if (this.#app.spend.heldBack(pipId, input.userId) !== undefined) {
                                 await pip.admit(tx, {
-                                    type: "input",
-                                    content: text,
-                                    whenBusy: "followUp",
+                                    type: "write",
+                                    entry: {
+                                        kind: NOTE_ENTRY,
+                                        data: { text, by: "pip", name: PIP_NAME },
+                                        model: [
+                                            {
+                                                role: "user",
+                                                content: [{ type: "text", text }],
+                                                timestamp: Date.now(),
+                                            },
+                                        ],
+                                    },
                                     requestId,
                                 });
-                            }, context),
-                        context,
-                    );
-                } else {
-                    await pip.submit(
-                        {
-                            type: "write",
-                            entry: {
-                                kind: NOTE_ENTRY,
-                                data: { text, by: "pip", name: PIP_NAME },
-                                model: [
-                                    {
-                                        role: "user",
-                                        content: [{ type: "text", text }],
-                                        timestamp: Date.now(),
-                                    },
-                                ],
-                            },
-                            requestId,
-                        },
-                        context,
-                    );
-                }
+
+                                return;
+                            }
+
+                            await this.#app.commands.gate(tx, pipId);
+                            await pip.admit(tx, {
+                                type: "input",
+                                content: text,
+                                whenBusy: "followUp",
+                                requestId,
+                            });
+                        }, context),
+                    context,
+                );
             } catch (error) {
+                // A close or an abort ends the task here, the follow kept: it reports once the server is back.
+                if (context.abortSignal?.aborted === true || this.#app.isClosingError(error)) {
+                    throw error;
+                }
+
                 runtime.report(new Error(`PiP's report was not delivered: ${describe(error)}`));
+            }
+
+            if (off) {
+                return runtime.sleepUntil(
+                    runtime.now() + this.holdMs,
+                    { phase: "report", text },
+                    context,
+                );
             }
         }
 
