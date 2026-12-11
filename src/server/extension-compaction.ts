@@ -60,7 +60,7 @@ export class ExtensionCompaction implements CompactionApi {
     ): Promise<Started> {
         const app = this.#app;
         const asked: unknown = request.instructions;
-        const reason: unknown = request.reason ?? "manual";
+        const reason: unknown = request.reason === undefined ? "manual" : request.reason;
 
         if (typeof key !== "string" || key.trim() === "") {
             throw new HttpError(400, "A compaction needs a key.");

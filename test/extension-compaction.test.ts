@@ -331,7 +331,7 @@ test("the reason the caller gives is the one the entry and the status record: ma
 
     const id = await worked();
 
-    for (const reason of ["overflow", "typo", 1]) {
+    for (const reason of ["overflow", "typo", 1, null]) {
         await assert.rejects(
             app.extensionCompaction.start(id, { reason: reason as never }, `bad-${reason}`),
             { status: 400, message: /reason/ },
