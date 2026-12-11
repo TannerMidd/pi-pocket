@@ -54,6 +54,7 @@ import { HttpError } from "./errors.ts";
 import { defang, quoted } from "./fence.ts";
 import { BACKGROUND_MARKER, type TaskProcesses, type TaskRef, taskProcesses } from "./processes.ts";
 import { requestFor } from "./requests.ts";
+import { afterStops } from "./resend.ts";
 
 export type { BackgroundJobSummary, BackgroundTask } from "./docs.ts";
 
@@ -1444,24 +1445,32 @@ export class BackgroundTasks {
             }, context);
 
             if (sent.length > 0) {
-                await runtime.commit(async (tx) => {
-                    if (sent.every((item) => this.#askable(conversationId, item))) {
-                        await conversation.admit(tx, {
-                            type: "input",
-                            content: sent
-                                .map((item) => this.#message(conversationId, item))
-                                .join("\n\n"),
-                            whenBusy: "steer",
-                            requestId,
-                        });
-                    } else {
-                        // A limit or a lost right to steer since the batch was chosen: the next look sorts it out.
-                        held = true;
-                        heldFor = sent[0]?.requestedBy;
-                    }
+                // A Stop under way would withdraw the message, or leave it behind a run that ends aborted, and the
+                // task would be marked told: it goes in once the Stop has ended the run (`RunQueue.gate`).
+                await afterStops(
+                    () =>
+                        runtime.commit(async (tx) => {
+                            if (sent.every((item) => this.#askable(conversationId, item))) {
+                                await app.commands.gate(tx, conversationId);
+                                await conversation.admit(tx, {
+                                    type: "input",
+                                    content: sent
+                                        .map((item) => this.#message(conversationId, item))
+                                        .join("\n\n"),
+                                    whenBusy: "steer",
+                                    requestId,
+                                });
+                            } else {
+                                // A limit or a lost right to steer since the batch was chosen: the next look sorts it
+                                // out.
+                                held = true;
+                                heldFor = sent[0]?.requestedBy;
+                            }
 
-                    return undefined;
-                }, context);
+                            return undefined;
+                        }, context),
+                    context,
+                );
             }
 
             if (!held) {

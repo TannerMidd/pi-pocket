@@ -54,6 +54,15 @@ const route: FauxResponseStep = async (request) => {
         return fauxAssistantMessage([fauxText(`tool said: ${text}`)]);
     }
 
+    // "pause" holds the run as "hold" does, also when the message starts with whom it is from.
+    const pause = /^(?:\[from: [^\]]+\] )?pause (\d+)$/.exec(text)?.[1];
+
+    if (pause !== undefined) {
+        await new Promise((resolve) => setTimeout(resolve, Number(pause) * 1000));
+
+        return fauxAssistantMessage([fauxText("paused")]);
+    }
+
     if (text.startsWith("hold ")) {
         await new Promise((resolve) => setTimeout(resolve, Number(text.slice(5)) * 1000));
 
@@ -2042,6 +2051,61 @@ test(
 
         assert.equal(told.length, 1);
         assert.match(told[0]!, new RegExp(`Task ${theirs.id} stopped by a person`));
+    },
+);
+
+test(
+    "a task's end that Pi is told of while a Stop is under way goes in after the Stop, not withdrawn",
+    { skip },
+    async () => {
+        const id = await session();
+
+        // Pi is at work: the task's message waits in the queue of that run, which the Stop ends.
+        void app.commands
+            .submit(id, owner(app), { text: "pause 5", requestId: crypto.randomUUID() })
+            .catch(() => undefined);
+        await until(() => app.isBusy(id), "the run");
+        const item = await app.background.start(id, {
+            requestedBy: owner(app).id,
+            command: "sleep 0.3",
+        });
+        // The Stop's abort reaches the harness a moment after its hold of the queue. The task ends, and its message goes
+        // to Pi, in that moment: the abort waits until it went in, or for 4 seconds.
+        const conversation = app.conversation.bind(app);
+
+        app.conversation = async (which) => {
+            const handle = await conversation(which);
+            const abort = handle.abort.bind(handle);
+
+            handle.abort = async (...args: Parameters<typeof abort>) => {
+                await until(
+                    async () => (await one(id)).toldAt !== undefined,
+                    "the message",
+                    4_000,
+                ).catch(() => undefined);
+
+                return abort(...args);
+            };
+
+            return handle;
+        };
+
+        try {
+            await app.commands.abort(id, owner(app));
+        } finally {
+            app.conversation = conversation;
+        }
+
+        await until(
+            async () =>
+                (await userTexts(id)).some((text) => text.includes(`Task ${item.id} exited`)),
+            "Pi's message about the task's end",
+        );
+        await until(() => !app.isBusy(id), "Pi to answer");
+        assert.equal(
+            (await userTexts(id)).filter((text) => text.includes(`Task ${item.id} `)).length,
+            1,
+        );
     },
 );
 
