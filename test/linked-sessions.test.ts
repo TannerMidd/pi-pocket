@@ -1172,6 +1172,61 @@ test("after a restart, every recent run its lead missed is reported, oldest firs
     }
 });
 
+test("after a restart, the sweep does not report again the first answer of a run that took a second message", async () => {
+    const dataDir = join(root, "sweep-continued-run-data");
+    const model = scriptedModel(async (request) => {
+        const { text } = lastText(request as never);
+
+        if (text.includes("SLOW_FIRST")) {
+            await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+
+        return fauxAssistantMessage([fauxText(`Done: ${text.slice(-40)}`)]);
+    });
+    const finished = /Linked session \S+ (finished its run|was stopped)/;
+    const reported = async (on: App, id: ConversationId) =>
+        (await modelTexts(on, id)).filter((text) => text.startsWith('"') && finished.test(text));
+    const first = await openApp(model, dataDir);
+    let origin: ConversationId;
+    let session: ConversationId;
+
+    try {
+        origin = await newSession(first);
+        await say(first, origin, "hello");
+        let to: string;
+
+        ({ session, address: to } = await first.linkedSessions.start(
+            origin,
+            { message: "SLOW_FIRST" },
+            "w1",
+        ));
+        await until(() => first.isBusy(session), "the run to start");
+        // Taken into the same run, after its first answer.
+        await first.linkedSessions.send(origin, { to, message: "THEN_SECOND" }, "w2");
+        await until(async () => (await reported(first, origin)).length === 1, "the report");
+        await until(() => !first.isBusy(session) && !first.isBusy(origin), "both to settle");
+        const [only] = await reported(first, origin);
+
+        assert.match(only!, /Done: .*THEN_SECOND/);
+        assert.equal(
+            (await modelTexts(first, session)).filter((text) => /Done:/.test(text)).length,
+            2,
+        );
+    } finally {
+        await first.close();
+    }
+
+    const second = await openApp(model, dataDir);
+
+    try {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        await until(() => !second.isBusy(origin!), "the sweep to settle");
+        assert.equal((await reported(second, origin!)).length, 1);
+    } finally {
+        await second.close();
+    }
+});
+
 test("after a restart, an older undelivered run is still reported once even when a newer run already delivered", async () => {
     const dataDir = join(root, "sweep-out-of-order-data");
     const model = scriptedModel();

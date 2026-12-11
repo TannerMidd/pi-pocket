@@ -296,7 +296,8 @@ type RunEntries = { input?: number; answer?: number; stopReason?: string };
 /**
  * The newest runs in `id`'s transcript, newest first: at most `max`, none past a reset of the context, and none that took
  * its input before `since`. Each goes from a message to Pi to the newest assistant message after it. An older part that
- * ends in a tool call, or in no answer, belongs to the run after it (a message steered it), so it is left out.
+ * ends in a tool call, or in no answer, or in an answer by the task that then took the next message into the same run (a
+ * steer or a follow-up), belongs to the run after it, so it is left out.
  */
 async function recentRuns(
     tx: Tx,
@@ -306,6 +307,9 @@ async function recentRuns(
 ): Promise<RunEntries[]> {
     const runs: RunEntries[] = [];
     let answer: { answer: number; stopReason?: string } | undefined;
+    // The task that placed the input after the part read so far: one that wrote the answer before it took that input
+    // into the same run.
+    let placedBy: string | undefined;
     let cursor: Parameters<Tx["scanEntries"]>[2];
     let read = 0;
 
@@ -336,16 +340,23 @@ async function recentRuns(
                 }
 
                 answer = undefined;
+                placedBy = entry.byTaskId === undefined ? undefined : String(entry.byTaskId);
                 continue;
             }
 
             if (answer === undefined && AssistantEntry.is(entry)) {
                 const stopReason = (entry.model?.[0] as { stopReason?: string } | undefined)
                     ?.stopReason;
+                const continued =
+                    placedBy !== undefined && String(entry.byTaskId ?? "") === placedBy;
 
                 answer = {
                     answer: Number(entry.id),
-                    ...(stopReason === undefined ? {} : { stopReason }),
+                    ...(continued
+                        ? { stopReason: "toolUse" }
+                        : stopReason === undefined
+                          ? {}
+                          : { stopReason }),
                 };
             }
         }
