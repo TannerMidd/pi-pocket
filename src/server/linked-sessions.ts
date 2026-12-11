@@ -45,7 +45,8 @@ import { UPLOAD_INPUT } from "./entry-format.ts";
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { snippet } from "./projection.ts";
-import { requestFor } from "./requests.ts";
+import { requestFor, requestPerson } from "./requests.ts";
+import { afterStops } from "./resend.ts";
 import { callTimeoutMs, progressOf, recentWork, waitingOn } from "./stall-facts.ts";
 import { worktreeReportFacts } from "./worktrees.ts";
 
@@ -1227,9 +1228,80 @@ export class LinkedSessions implements LinkedSessionsApi {
                         }
                     });
                 }
+
+                // In the loop: a limit raised while it wakes the sessions goes round again.
+                await this.#wakeKept();
             } while (this.#again);
         } finally {
             this.#retrying = false;
+        }
+    }
+
+    /**
+     * Start a run in each session whose reports wait in its queue after a stop that kept them (its spend limit's), once
+     * it can take them: idle after a stopped run, its worker there or not. The run takes the reports, as a message would,
+     * so it passes the checks a message passes: after a Stop or an Interrupt under way, each report's person still
+     * steers, drives, and is not past a limit, nor is the session.
+     */
+    async #wakeKept(): Promise<void> {
+        const app = this.#app;
+
+        for (const session of app.sessions()) {
+            const id = session.id as unknown as ConversationId;
+
+            // The in-memory queue count first: most sessions have nothing queued.
+            if (session.archived === true || app.isBusy(id) || app.inboxCount(id) === 0) {
+                continue;
+            }
+
+            await afterStops(async () => {
+                const conversation = await app.conversation(id);
+
+                await app.harness.commit(async (tx) => {
+                    const live = await tx.doc(LiveDoc, id);
+                    const items = (await tx.doc(InboxDoc, id)).items.filter(
+                        (item) => item.mode !== "write",
+                    );
+
+                    // A failed run keeps its whole queue for the person's next message: only a stopped run's is woken.
+                    if (
+                        !items.some((item) => item.onAbort === "keep") ||
+                        live.run !== undefined ||
+                        (live.runFailure !== undefined && live.runFailure.reason !== "aborted") ||
+                        app.spend.heldBack(id) !== undefined
+                    ) {
+                        return;
+                    }
+
+                    // The run takes every queued message: each one's person must be able to send it now.
+                    for (const item of items) {
+                        const userId = requestPerson(
+                            (await tx.submission(item.id))?.requestId,
+                        )?.userId;
+                        const user =
+                            userId === undefined ? undefined : app.steeringUser(id, userId);
+
+                        if (user === undefined || app.spend.heldBack(id, user.id) !== undefined) {
+                            return;
+                        }
+
+                        try {
+                            await app.requireDriver(id, user, tx);
+                        } catch {
+                            return;
+                        }
+                    }
+
+                    await app.commands.gate(tx, id);
+                    await conversation.admit(tx, { type: "continue" });
+                }, context);
+            }, context).catch((error: unknown) => {
+                if (!app.isClosingError?.(error)) {
+                    app.log(
+                        `could not take the reports that wait in ${String(id)}: ${describe(error)}`,
+                    );
+                }
+            });
         }
     }
 
@@ -1262,6 +1334,8 @@ export class LinkedSessions implements LinkedSessionsApi {
                 );
             }
         }
+
+        await this.#wakeKept();
     }
 
     /**
@@ -2964,6 +3038,8 @@ export class LinkedSessions implements LinkedSessionsApi {
                               return { user: current, context };
                           },
                           afterSubmit: () => {},
+                          // A report waits in the lead's queue through a Stop that does not hold it (its spend limit's).
+                          ...(ended === undefined ? {} : { keep: true as const }),
                       }
                     : {
                           beforeSubmit: () =>

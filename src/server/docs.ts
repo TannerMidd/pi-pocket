@@ -160,6 +160,8 @@ export type HeldMessage = {
     entry?: JsonValue;
     /** Who wrote it, when a person did. */
     by?: string;
+    /** It was queued with `onAbort: "keep"` (a linked session's report), and goes out again so. */
+    keep?: true;
     heldAt: number;
 };
 
