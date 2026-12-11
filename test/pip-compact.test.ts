@@ -372,7 +372,10 @@ test("a model that cannot turn thinking off writes the summary at its least thin
     ];
 
     for (const model of models) {
-        await app.pipCompaction.summarize(compaction, api(model), context);
+        assert.deepEqual(await app.pipCompaction.summarize(compaction, api(model), context), {
+            kind: "summary",
+            summary: NOTES,
+        });
     }
 
     const summary = asked[0]!.maxTokens!;
