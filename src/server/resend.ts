@@ -3,7 +3,7 @@
  * the message went out cannot leave the fork without it. Whoever sends it again sends it right away as well; with one
  * request id per fork, it goes out once either way.
  */
-import type { Context } from "@earendil-works/chord/context";
+import { awaitWithContext, type Context } from "@earendil-works/chord/context";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
 import {
     type ConversationId,
@@ -156,18 +156,18 @@ export const resendTask = (
             runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
     });
 
-/** Thrown from an admission commit, which then writes nothing: the message goes in once `ended` settles. */
+/** Thrown from an admission commit, which then writes nothing: the message goes in once `wait` settles. */
 export class StopUnderway extends Error {
-    readonly ended: Promise<void>;
+    readonly wait: (context: Context) => Promise<unknown>;
 
-    constructor(ended: Promise<void>) {
+    constructor(wait: (context: Context) => Promise<unknown>) {
         super("A Stop still ends the run.");
-        this.ended = ended;
+        this.wait = wait;
     }
 }
 
-/** `admit` again after each Stop it met (`RunQueue.gate`). */
-export async function afterStops<T>(admit: () => Promise<T>): Promise<T> {
+/** `admit` again after each Stop it met (`RunQueue.gate`), unless `context` is aborted meanwhile. */
+export async function afterStops<T>(admit: () => Promise<T>, context: Context): Promise<T> {
     for (;;) {
         try {
             return await admit();
@@ -176,7 +176,7 @@ export async function afterStops<T>(admit: () => Promise<T>): Promise<T> {
                 throw error;
             }
 
-            await error.ended;
+            await awaitWithContext(error.wait(context), context);
         }
     }
 }
@@ -205,8 +205,11 @@ export type Interrupt = {
 /** Stops run `run` (a task id) and waits for its end; nothing when it has ended or is not known. */
 export type StopRun = (run: number, context: Context, allowed: () => boolean) => Promise<void>;
 
-/** In an admission commit, before it writes: throws `StopUnderway` while a Stop still ends the run (`RunQueue.gate`). */
-export type StopGate = (tx: Tx, id: ConversationId) => Promise<void>;
+/**
+ * In an admission commit, before it writes: throws `StopUnderway` while a Stop still ends the run (`RunQueue.gate`).
+ * An Interrupt's own admissions pass `behindInterrupts: false`: they never wait for an Interrupt.
+ */
+export type StopGate = (tx: Tx, id: ConversationId, behindInterrupts?: boolean) => Promise<void>;
 
 /**
  * Stops the run, then sends the message stored by the commit making this task, so a restart in between cannot lose
@@ -244,23 +247,25 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer, gate: StopGa
                         }
 
                         // A Stop pressed meanwhile ends first: else it would stop the run this message starts.
-                        await afterStops(() =>
-                            runtime.commit(async (tx) => {
-                                const interrupts = await tx.doc(InterruptsDoc, id);
+                        await afterStops(
+                            () =>
+                                runtime.commit(async (tx) => {
+                                    const interrupts = await tx.doc(InterruptsDoc, id);
 
-                                if (!allowed()) {
-                                    return;
-                                }
+                                    if (!allowed()) {
+                                        return;
+                                    }
 
-                                await gate(tx, id);
-                                await conversation?.admit(tx, {
-                                    type: "input",
-                                    content,
-                                    requestId,
-                                    ...(entry === undefined ? {} : { entry }),
-                                });
-                                delete interrupts.pending[requestId];
-                            }, context),
+                                    await gate(tx, id, false);
+                                    await conversation?.admit(tx, {
+                                        type: "input",
+                                        content,
+                                        requestId,
+                                        ...(entry === undefined ? {} : { entry }),
+                                    });
+                                    delete interrupts.pending[requestId];
+                                }, context),
+                            context,
                         );
                     } catch (error) {
                         if (context.abortSignal?.aborted === true) {
@@ -278,21 +283,23 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer, gate: StopGa
                 // In their order, behind the message: a request id already known finds its submission.
                 for (const other of others ?? []) {
                     try {
-                        await afterStops(() =>
-                            runtime.commit(async (tx) => {
-                                if (canRequeue(id, other.requestId, canSteer)) {
-                                    await gate(tx, id);
-                                    await conversation?.admit(tx, {
-                                        type: "input",
-                                        content: other.content,
-                                        whenBusy: other.mode,
-                                        requestId: other.requestId,
-                                        ...(other.entry === undefined
-                                            ? {}
-                                            : { entry: other.entry }),
-                                    });
-                                }
-                            }, context),
+                        await afterStops(
+                            () =>
+                                runtime.commit(async (tx) => {
+                                    if (canRequeue(id, other.requestId, canSteer)) {
+                                        await gate(tx, id, false);
+                                        await conversation?.admit(tx, {
+                                            type: "input",
+                                            content: other.content,
+                                            whenBusy: other.mode,
+                                            requestId: other.requestId,
+                                            ...(other.entry === undefined
+                                                ? {}
+                                                : { entry: other.entry }),
+                                        });
+                                    }
+                                }, context),
+                            context,
                         );
                     } catch (error) {
                         if (context.abortSignal?.aborted === true) {

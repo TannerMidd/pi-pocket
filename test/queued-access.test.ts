@@ -86,7 +86,8 @@ test("startup does not create queue documents for an empty session", async () =>
 
 test("sending held messages checks the original requester separately from the driver", async () => {
     const doc = { items: ids.map(held) };
-    const tx = { doc: () => doc };
+    // No Interrupt and no run: nothing for the held messages to wait for.
+    const tx = { doc: (token: unknown) => (token === HeldDoc ? doc : { pending: {} }) };
     const sent: string[] = [];
     const commands = new Commands({
         steeringUser,
@@ -187,7 +188,7 @@ test("an interrupt's message waits for a Stop under way, then goes first, before
         gates += 1;
 
         if (gates === 1) {
-            throw new StopUnderway(stop);
+            throw new StopUnderway(() => stop);
         }
     };
 

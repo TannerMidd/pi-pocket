@@ -16,6 +16,7 @@ import {
     work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
+import { withAbortSignal } from "@earendil-works/chord/context";
 import {
     chmodSync,
     existsSync,
@@ -2193,6 +2194,108 @@ test("an Interrupt sent while a Stop ends the run waits for it, and the Stop doe
     await stopping;
 
     assert.equal(await answered((await interrupting).submissionId), "done");
+});
+
+test("a message whose caller gives up while a Stop hangs ends, and lets its admission lease go", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "gc-1" });
+    await until(() => app.isBusy(id), "the run to start");
+    const stop = holdNext(app, "noteStop");
+    const controller = new AbortController();
+    let stopping: Promise<unknown> | undefined;
+    let released = false;
+    const sending = app.commands.submit(
+        id,
+        owner(),
+        { text: "given up", requestId: "gc-2" },
+        undefined,
+        {
+            // The Stop begins once the message waited for none: its admission commit meets it, and it hangs.
+            beforeSubmit: async () => {
+                stopping = app.commands.abort(id, owner());
+                await stop.reached;
+
+                return { user: owner(), context: withAbortSignal(controller.signal, context) };
+            },
+            afterSubmit: () => {
+                released = true;
+            },
+        },
+    );
+
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.equal(released, false, "it waits for the Stop");
+    controller.abort();
+    const outcome = await Promise.race([
+        sending.then(
+            () => "sent",
+            () => "refused",
+        ),
+        new Promise((resolve) => setTimeout(() => resolve("parked"), 5000).unref()),
+    ]);
+
+    assert.equal(outcome, "refused");
+    assert.equal(released, true);
+    stop.release();
+    await stopping;
+    await until(() => !app.isBusy(id), "the run to stop");
+});
+
+test("a message sent while an Interrupt stops the run goes in behind the Interrupt's message", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "go-1" });
+    await until(() => app.isBusy(id), "the run to start");
+    const run = (await app.harness.snapshot(LiveDoc, id, context))!.run!.taskId;
+    const harness = app.harness;
+    const waitForTask = harness.waitForTask;
+    let release!: () => void;
+    let reach!: () => void;
+    const gate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    const reached = new Promise<void>((resolve) => {
+        reach = resolve;
+    });
+
+    // Held where the Interrupt waits for the run it stopped to end.
+    harness.waitForTask = (async (task, waiting) => {
+        if (Number(task) === Number(run)) {
+            harness.waitForTask = waitForTask;
+            reach();
+            await gate;
+        }
+
+        return waitForTask.call(harness, task, waiting);
+    }) as typeof waitForTask;
+
+    const interrupting = app.commands.submit(id, owner(), {
+        text: "INTERRUPT-MESSAGE",
+        mode: "interrupt",
+        requestId: "go-2",
+    });
+
+    await reached;
+    const following = app.commands.submit(id, owner(), {
+        text: "FOLLOW-MESSAGE",
+        requestId: "go-3",
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    release();
+    const sent = await Promise.all([interrupting, following]);
+
+    for (const each of sent) {
+        assert.equal(await answered(each.submissionId), "done");
+    }
+
+    const texts = (await modelTexts(app, id)).join("\n");
+
+    assert.ok(
+        texts.indexOf("INTERRUPT-MESSAGE") < texts.indexOf("FOLLOW-MESSAGE"),
+        "the Interrupt's message is answered first",
+    );
 });
 
 test("two Stops at once: a message sent after one ended waits for the other too, and is answered", async () => {

@@ -128,7 +128,7 @@ export class Commands {
                 await harness.waitForTask(task, context);
             },
             this.#canSteer,
-            (tx, id) => this.#queue.gate(tx, id),
+            (tx, id, behindInterrupts) => this.#queue.gate(tx, id, behindInterrupts),
         );
         this.followTask = followFailureTask(app);
         this.#sessions = new SessionCommands(app);
@@ -492,7 +492,7 @@ export class Commands {
 
                 return { submissionId: id, known: existed };
             }, submitContext);
-        });
+        }, submitContext);
     }
 
     /** Submissions `message.sent` went out for lately: a retry that raced its first try finds its id here. */
