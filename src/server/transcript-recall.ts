@@ -47,6 +47,8 @@ const RECALL_MAX_KEYWORDS = 8;
 export const RECALL_DEFAULT_SEARCH_LIMIT = 8;
 export const RECALL_MAX_SEARCH_LIMIT = 12;
 const RECALL_MAX_SNIPPET_CHARS = 200;
+/** Text kept before a match when a hit says where `transcript_read` should start. */
+const RECALL_READ_LEAD_CHARS = 200;
 const RECALL_MAX_SEARCH_RESPONSE_CHARS = 4_000;
 
 export const RECALL_DEFAULT_READ_CHARS = 4_000;
@@ -77,6 +79,7 @@ type TranscriptSearchHit = {
     authorAtTime?: string;
     at?: number;
     snippet: string;
+    offset?: number;
     clipped?: boolean;
     clipReason?: string;
 };
@@ -103,6 +106,7 @@ type TranscriptSearchResult = {
             toolName?: string;
             at?: number;
             snippet: string;
+            offset?: number;
             clipped?: boolean;
         }>;
     };
@@ -748,6 +752,32 @@ function extractAssistantText(content: unknown, redactText: (s: string) => strin
     return parts.join("\n");
 }
 
+/** `lowerPos` in `text.toLowerCase()` as a position in `text`: lowercasing can change the length (`İ`). */
+function originalIndex(text: string, lower: string, lowerPos: number): number {
+    if (lowerPos <= 0 || lower.length === text.length) {
+        return lowerPos;
+    }
+
+    let at = 0;
+    let lowered = 0;
+
+    for (const char of text) {
+        if (lowered >= lowerPos) {
+            break;
+        }
+
+        lowered += char.toLowerCase().length;
+        at += char.length;
+    }
+
+    return at;
+}
+
+/** JSON a model can copy out of the evidence fence: `defang` changes `<`, and `\\u003c` is the same string. */
+function jsonArgs(value: unknown): string {
+    return JSON.stringify(value).replaceAll("<", "\\u003c");
+}
+
 function buildSnippet(text: string, matchPos: number, maxChars: number): string {
     const flat = text.replace(/\s+/g, " ").trim();
 
@@ -836,6 +866,10 @@ function formatSearchHitLine(hit: TranscriptSearchHit): string {
 
     if (iso !== undefined) {
         meta.push(`at=${iso}`);
+    }
+
+    if (hit.offset !== undefined) {
+        meta.push(`read offset=${String(hit.offset)}`);
     }
 
     if (hit.clipped === true) {
@@ -1947,9 +1981,7 @@ export class TranscriptRecall {
         this.#assertAuthorized(id, signal);
         const crossProvider = this.crossProviderEnabled();
 
-        const matchText = (text: string): number => {
-            const lower = text.toLowerCase();
-
+        const lowerMatch = (lower: string): number => {
             if (mode === "substring") {
                 return lower.indexOf(needle);
             }
@@ -1969,6 +2001,12 @@ export class TranscriptRecall {
             }
 
             return earliest;
+        };
+
+        const matchText = (text: string): number => {
+            const lower = text.toLowerCase();
+
+            return originalIndex(text, lower, lowerMatch(lower));
         };
 
         let sawProviderWithheld = false;
@@ -2008,6 +2046,9 @@ export class TranscriptRecall {
                         : { authorAtTime: this.#app.hidden.replace(normalized.authorAtTime, id) }),
                     ...(normalized.at === undefined ? {} : { at: normalized.at }),
                     snippet: buildSnippet(freshText, matchPos, RECALL_MAX_SNIPPET_CHARS),
+                    ...(matchPos > RECALL_READ_LEAD_CHARS
+                        ? { offset: matchPos - RECALL_READ_LEAD_CHARS }
+                        : {}),
                     ...(normalized.clipped ? { clipped: true } : {}),
                     ...(normalized.clipReason === undefined
                         ? {}
@@ -2083,9 +2124,23 @@ export class TranscriptRecall {
         const truncated = hasMoreInScan || scanContinuation !== undefined;
 
         const finalHeader = buildHeader(included.length, truncated, nextBeforeEntryId);
+        const nextCall = () =>
+            `transcript_search(${jsonArgs({
+                query,
+                ...(mode === "keywords" ? {} : { mode }),
+                ...(role === "all" ? {} : { role }),
+                ...(afterEntryId === undefined ? {} : { afterEntryId }),
+                ...(request.limit === undefined ? {} : { limit }),
+                beforeEntryId: nextBeforeEntryId,
+                snapshotEntryId: pageCeiling,
+            })})`;
+        const empty =
+            nextBeforeEntryId === undefined
+                ? "No matching entries found."
+                : `No matches in e#${String(nextBeforeEntryId)}–e#${String(maxId)}. Entries before e#${String(nextBeforeEntryId)} were not searched yet, so this is not evidence that they do not match. Continue with ${nextCall()}.`;
         let inner =
             hitLines.length === 0
-                ? `${finalHeader}\n\nNo matching entries found.`
+                ? `${finalHeader}\n\n${empty}`
                 : `${finalHeader}\n\n${hitLines.join("\n")}`;
 
         if (defang(inner).length > maxInnerChars) {
@@ -2114,6 +2169,7 @@ export class TranscriptRecall {
                     ...(hit.toolName === undefined ? {} : { toolName: hit.toolName }),
                     ...(hit.at === undefined ? {} : { at: hit.at }),
                     snippet: hit.snippet,
+                    ...(hit.offset === undefined ? {} : { offset: hit.offset }),
                     ...(hit.clipped === true ? { clipped: true } : {}),
                 })),
             },
@@ -2420,10 +2476,27 @@ export class TranscriptRecall {
 
         const starved = () => nextOffset !== undefined && nextOffset - offset < 80;
 
-        if (neighborCount > 0 && (defang(inner).length > maxInnerChars || starved())) {
+        if (
+            neighborCount > 0 &&
+            (defang(inner).length > maxInnerChars || nextOffset !== undefined)
+        ) {
+            const withNeighbors = { inner, nextOffset, starved: starved() };
+
             includedBefore = [];
             includedAfter = [];
             inner = render();
+
+            // Neighbors give way only when the target then fits whole, or would be starved with them.
+            if (
+                nextOffset !== undefined &&
+                !withNeighbors.starved &&
+                defang(withNeighbors.inner).length <= maxInnerChars
+            ) {
+                includedBefore = beforeEntries;
+                includedAfter = afterEntries;
+                inner = withNeighbors.inner;
+                nextOffset = withNeighbors.nextOffset;
+            }
         }
 
         if (defang(inner).length > maxInnerChars) {

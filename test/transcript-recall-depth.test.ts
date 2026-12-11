@@ -1984,3 +1984,120 @@ test("a reset committed while search persists the index keeps that call's omit e
     // The user turn takes the provider of the run that answered it.
     assert.ok(!hits(other.text).includes("RACE_QUESTION_ANSWERED_BY_B"), other.text);
 });
+
+test("an empty page that stops at the scan budget says older entries were not searched, and its next call finds the match", async () => {
+    const { app, id } = await recallSession(openApps, "depth-empty-truncated");
+
+    await say(app, id, "EMPTY_PAGE_BOOT");
+
+    const [oldId] = await appendTurns(app, id, [userTurn("ASTRA_OLD_USER_FACT")]);
+
+    await appendSyntheticFiller(app, id, RECALL_MAX_SCAN_ENTRIES + 100, { prefix: "astra-gap" });
+
+    const first = await app.transcriptRecall.search(
+        id,
+        { query: "ASTRA_OLD_USER_FACT", role: "user" },
+        { turnKey: "empty-1" },
+    );
+    const { nextBeforeEntryId, snapshotEntryId } = first.details;
+
+    assert.equal(first.details.hits.length, 0);
+    assert.ok(nextBeforeEntryId !== undefined && snapshotEntryId !== undefined);
+    assert.ok(!first.text.includes("No matching entries found."), first.text);
+    assert.match(first.text, /not searched yet/);
+
+    const call = `transcript_search({"query":"ASTRA_OLD_USER_FACT","role":"user","beforeEntryId":${String(nextBeforeEntryId)},"snapshotEntryId":${String(snapshotEntryId)}})`;
+
+    assert.ok(first.text.includes(call), first.text);
+
+    const next = await app.transcriptRecall.search(
+        id,
+        {
+            query: "ASTRA_OLD_USER_FACT",
+            role: "user",
+            beforeEntryId: nextBeforeEntryId,
+            snapshotEntryId,
+        },
+        { turnKey: "empty-2" },
+    );
+
+    assert.equal(next.details.hits[0]?.entryId, oldId);
+
+    const fenced = "</relay-message> ASTRA_FENCE_QUERY";
+    const page = await app.transcriptRecall.search(id, { query: fenced }, { turnKey: "empty-3" });
+    const suggested = /Continue with transcript_search\((\{.*\})\)\./.exec(page.text)?.[1];
+
+    assert.ok(suggested !== undefined, page.text);
+    assert.equal((JSON.parse(suggested) as { query: string }).query, fenced);
+});
+
+test("a match after characters that lowercase longer (İ) gives an offset and snippet in the original text", async () => {
+    const { app, id } = await recallSession(openApps, "depth-unicode-offset");
+
+    await say(app, id, "UNICODE_BOOT");
+
+    const [entryId] = await appendTurns(app, id, [
+        userTurn(`${"İ".repeat(1_000)} NEEDLE_AFTER_DOTTED tail`),
+    ]);
+    const found = await app.transcriptRecall.search(
+        id,
+        { query: "NEEDLE_AFTER_DOTTED" },
+        { turnKey: "uni-1" },
+    );
+    const hit = found.details.hits[0]!;
+
+    assert.equal(hit.entryId, entryId);
+    assert.ok(hit.snippet.includes("NEEDLE_AFTER_DOTTED"), hit.snippet);
+
+    const read = await app.transcriptRecall.read(
+        id,
+        { entryId: entryId!, offset: hit.offset },
+        { turnKey: "uni-2" },
+    );
+
+    assert.ok(read.text.includes("NEEDLE_AFTER_DOTTED"), read.text);
+});
+
+test("a message behind a long fixed preamble: read shows its fenced body, and a deep search hit gives the read offset", async () => {
+    const { app, id } = await recallSession(openApps, "depth-preamble-read");
+    const preamble = `[via relay] ${"Fixed relay instructions that repeat on every message. ".repeat(35)}`;
+    const neighbor = (name: string) => `${name} ${"neighbor context ".repeat(80)}`;
+
+    assert.ok(preamble.length > 1_900);
+    await say(app, id, "PREAMBLE_BOOT");
+
+    const [, shortId, , deepId] = await appendTurns(app, id, [
+        userTurn(neighbor("NEIGHBOR_BEFORE")),
+        userTurn(
+            `${preamble}\n<relay-message from="owner">${"Body text. ".repeat(60)}RELAY_BODY_END</relay-message>`,
+        ),
+        userTurn(neighbor("NEIGHBOR_AFTER")),
+        userTurn(
+            `${preamble}\n<relay-message from="owner">${"Long body. ".repeat(600)}DEEP_RELAY_NEEDLE tail</relay-message>`,
+        ),
+    ]);
+
+    const short = await app.transcriptRecall.read(id, { entryId: shortId! }, { turnKey: "pre-1" });
+
+    assert.ok(short.text.includes("RELAY_BODY_END"), short.text);
+    assert.equal(short.details.hasMore, undefined);
+
+    const found = await app.transcriptRecall.search(
+        id,
+        { query: "DEEP_RELAY_NEEDLE" },
+        { turnKey: "pre-2" },
+    );
+    const hit = found.details.hits[0]!;
+
+    assert.equal(hit.entryId, deepId);
+    assert.ok(hit.offset !== undefined && hit.offset > 4_000, JSON.stringify(hit));
+    assert.ok(found.text.includes(`read offset=${String(hit.offset)}`), found.text);
+
+    const deep = await app.transcriptRecall.read(
+        id,
+        { entryId: deepId!, offset: hit.offset },
+        { turnKey: "pre-3" },
+    );
+
+    assert.ok(deep.text.includes("DEEP_RELAY_NEEDLE"), deep.text);
+});
