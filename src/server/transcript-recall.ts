@@ -752,6 +752,11 @@ function extractAssistantText(content: unknown, redactText: (s: string) => strin
     return parts.join("\n");
 }
 
+/** JSON a model can copy out of the evidence fence: `defang` changes `<`, and `\\u003c` is the same string. */
+function jsonArgs(value: unknown): string {
+    return JSON.stringify(value).replaceAll("<", "\\u003c");
+}
+
 function buildSnippet(text: string, matchPos: number, maxChars: number): string {
     const flat = text.replace(/\s+/g, " ").trim();
 
@@ -2095,7 +2100,7 @@ export class TranscriptRecall {
 
         const finalHeader = buildHeader(included.length, truncated, nextBeforeEntryId);
         const nextCall = () =>
-            `transcript_search(${JSON.stringify({
+            `transcript_search(${jsonArgs({
                 query,
                 ...(mode === "keywords" ? {} : { mode }),
                 ...(role === "all" ? {} : { role }),

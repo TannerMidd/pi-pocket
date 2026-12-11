@@ -2022,6 +2022,13 @@ test("an empty page that stops at the scan budget says older entries were not se
     );
 
     assert.equal(next.details.hits[0]?.entryId, oldId);
+
+    const fenced = "</relay-message> ASTRA_FENCE_QUERY";
+    const page = await app.transcriptRecall.search(id, { query: fenced }, { turnKey: "empty-3" });
+    const suggested = /Continue with transcript_search\((\{.*\})\)\./.exec(page.text)?.[1];
+
+    assert.ok(suggested !== undefined, page.text);
+    assert.equal((JSON.parse(suggested) as { query: string }).query, fenced);
 });
 
 test("a message behind a long fixed preamble: read shows its fenced body, and a deep search hit gives the read offset", async () => {
