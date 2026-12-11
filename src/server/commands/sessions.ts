@@ -48,6 +48,8 @@ export class SessionCommands {
     readonly #app: PocketApp;
     /** Worktrees that Remove worktree takes away now. */
     readonly #removing: Worktree[] = [];
+    /** Who waits for a removal in `#removing` to end (`whileRemoving` with `again`). */
+    readonly #removalEnded: (() => void)[] = [];
     /** Folders that a session without a worktree of its own is being made in now (`inPlace`). */
     readonly #placing: string[] = [];
 
@@ -499,13 +501,19 @@ export class SessionCommands {
             throw new HttpError(409, "This worktree is being removed already.");
         }
 
-        if (
-            this.#removing.some((tree) => inWorktree(tree, worktree.source) || inside(tree.source))
-        ) {
+        const chained = () =>
+            this.#removing.some((tree) => inWorktree(tree, worktree.source) || inside(tree.source));
+
+        if (chained() && options.again !== true) {
             throw new HttpError(
                 409,
                 "A worktree made from this one, or the one it was made from, is being removed. Try again.",
             );
+        }
+
+        // A removed session's worktree has no one to try again: it waits for that removal to end.
+        while (chained()) {
+            await new Promise<void>((resolve) => this.#removalEnded.push(resolve));
         }
 
         this.#removing.push(worktree);
@@ -514,6 +522,10 @@ export class SessionCommands {
             return await remove();
         } finally {
             this.#removing.splice(this.#removing.lastIndexOf(worktree), 1);
+
+            for (const wake of this.#removalEnded.splice(0)) {
+                wake();
+            }
         }
     }
 
