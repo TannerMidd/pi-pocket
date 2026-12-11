@@ -945,9 +945,16 @@ export type RunStop = {
  * Why a session's last run failed, in the same short line the session list shows, or why it was stopped (`stop`,
  * since 0.33.0). A later run clears both when that run starts, so a process that starts again still knows a run that
  * gave up or was stopped. A stop is not a failure. `suppressed` keeps recent input entry ids of lead-stopped runs
- * whose stop report was suppressed by design so startup recovery does not re-report them after later runs.
+ * whose stop report was suppressed by design so startup recovery does not re-report them after later runs. `withdrawn`
+ * counts, by the anchor of a failed run's report, the lead's messages withdrawn from the queue for that report (since
+ * 0.34.0), so a report tried again after a 409 or a restart still names them.
  */
-export const RunFailureDoc = defineDoc<{ text?: string; stop?: RunStop; suppressed?: number[] }>({
+export const RunFailureDoc = defineDoc<{
+    text?: string;
+    stop?: RunStop;
+    suppressed?: number[];
+    withdrawn?: Record<string, number>;
+}>({
     kind: "pocket.run-failure",
     version: 1,
     ...rebased,

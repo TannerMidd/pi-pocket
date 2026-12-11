@@ -395,6 +395,309 @@ test("a linked session that fails or is stopped says so to the session that star
     }
 });
 
+test("a lead's message queued behind a worker's failed run does not wait there: the failure report says to send it again", async () => {
+    const failing = scriptedModel(async (request) => {
+        const { text } = lastText(request as never);
+
+        if (text.includes("FAIL_SLOWLY")) {
+            await new Promise((resolve) => setTimeout(resolve, 300));
+
+            return {
+                role: "assistant",
+                content: [],
+                stopReason: "error",
+                errorMessage: "the model fell over",
+            } as never;
+        }
+
+        return fauxAssistantMessage([fauxText(`Done: ${text.slice(-40)}`)]);
+    });
+    const isolated = await openApp(failing, join(root, "failed-queue-data"));
+    const reportsIn = async (id: ConversationId, ended: RegExp) =>
+        (await modelTexts(isolated, id)).filter((text) => text.startsWith('"') && ended.test(text));
+
+    try {
+        const origin = await newSession(isolated);
+
+        await say(isolated, origin, "hello");
+        const { session, address: to } = await isolated.linkedSessions.start(
+            origin,
+            { message: "FAIL_SLOWLY" },
+            "fail-slowly",
+        );
+
+        await until(() => isolated.isBusy(session), "the run to start");
+        assert.equal(
+            (await isolated.linkedSessions.send(origin, { to, message: "QUEUED_WORK" }, "queued"))
+                .busy,
+            true,
+        );
+
+        const failed = /Linked session \S+ failed/;
+
+        await until(
+            async () => (await reportsIn(origin, failed)).length === 1,
+            "the failure report",
+        );
+        assert.match((await reportsIn(origin, failed))[0]!, /fell over/);
+        await until(() => !isolated.isBusy(session), "the worker to stop");
+        // Nothing waits in the idle worker's queue for an input that may never come.
+        assert.deepEqual(
+            (await isolated.harness.snapshot(InboxDoc, session, context))?.items ?? [],
+            [],
+        );
+        assert.match((await reportsIn(origin, failed))[0]!, /did not take 1 message/);
+
+        // Sent again, it is answered once, and the withdrawn copy does not come back with it.
+        await isolated.linkedSessions.send(origin, { to, message: "QUEUED_WORK again" }, "again");
+        await until(
+            async () =>
+                (await reportsIn(origin, /Linked session \S+ finished its run/)).length === 1,
+            "the answer",
+        );
+        const delivered = (await modelTexts(isolated, session)).filter(
+            (text) => text.includes("QUEUED_WORK") && !text.includes("Done:"),
+        );
+
+        assert.equal(delivered.length, 1);
+    } finally {
+        await isolated.close();
+    }
+});
+
+/**
+ * A model whose run for "FAIL_ON_CUE" fails once `release` is called, and whose run for "STREAM_A_WHILE" streams for
+ * a while; any other message gets an answer.
+ */
+function failOnCue() {
+    let release!: () => void;
+    const cue = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    const model = scriptedModel(async (request) => {
+        const { text } = lastText(request as never);
+
+        if (text.includes("FAIL_ON_CUE")) {
+            await cue;
+
+            return {
+                role: "assistant",
+                content: [],
+                stopReason: "error",
+                errorMessage: "the model fell over",
+            } as never;
+        }
+
+        if (text.includes("STREAM_A_WHILE")) {
+            return fauxAssistantMessage([fauxText("word ".repeat(80_000))]);
+        }
+
+        return fauxAssistantMessage([fauxText(`Done: ${text.slice(-40)}`)]);
+    });
+
+    return { model, release };
+}
+
+/** A worker of `on` whose run fails with the lead's message queued behind it, while the lead is past its spend limit. */
+async function failedPastLimit(on: App, release: () => void) {
+    const origin = await newSession(on);
+
+    await say(on, origin, "hello");
+    const { session, address } = await on.linkedSessions.start(
+        origin,
+        { message: "FAIL_ON_CUE" },
+        "fail-on-cue",
+    );
+
+    await until(() => on.isBusy(session), "the run to start");
+    assert.equal(
+        (await on.linkedSessions.send(origin, { to: address, message: "QUEUED_WORK" }, "queued"))
+            .busy,
+        true,
+    );
+    await on.spend.setSessionBudget(owner(on), origin, 0.01);
+    await recordCost(on, origin, 0.02);
+    await until(() => on.spend.sessionSpent(origin) === 0.02, "the spend");
+    release();
+    await until(() => !on.isBusy(session), "the run to fail");
+
+    return { origin, session };
+}
+
+const failedReports = async (on: App, id: ConversationId) =>
+    (await modelTexts(on, id)).filter(
+        (text) => text.startsWith('"') && /Linked session \S+ failed/.test(text),
+    );
+
+test("a failure report that waits for its lead's spend limit still names the lead's messages withdrawn from the queue", async () => {
+    const { model, release } = failOnCue();
+    const isolated = await openApp(model, join(root, "failed-queue-owed-data"));
+
+    try {
+        const { origin, session } = await failedPastLimit(isolated, release);
+
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        assert.equal((await failedReports(isolated, origin)).length, 0, "held past the limit");
+
+        await isolated.spend.setSessionBudget(owner(isolated), origin, null);
+        await until(
+            async () => (await failedReports(isolated, origin)).length === 1,
+            "the report once the limit is raised",
+        );
+        assert.match(
+            (await failedReports(isolated, origin))[0]!,
+            /did not take 1 message from you that waited in its queue: it was withdrawn/,
+        );
+        assert.deepEqual(
+            (await isolated.harness.snapshot(InboxDoc, session, context))?.items ?? [],
+            [],
+        );
+    } finally {
+        await isolated.close();
+    }
+});
+
+test("a failure report that a restart cut off still names the lead's messages withdrawn from the queue", async () => {
+    const dataDir = join(root, "failed-queue-restart-data");
+    const { model, release } = failOnCue();
+    const first = await openApp(model, dataDir);
+    let origin: ConversationId;
+    let session: ConversationId;
+
+    try {
+        ({ origin, session } = await failedPastLimit(first, release));
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        assert.equal((await failedReports(first, origin)).length, 0, "held past the limit");
+    } finally {
+        await first.close();
+    }
+
+    const second = await openApp(model, dataDir);
+
+    try {
+        // `open` starts its sweep without waiting for it: this one ends once the report is owed again.
+        await second.linkedSessions.sweep();
+        assert.equal((await failedReports(second, origin!)).length, 0, "still held past the limit");
+
+        await second.spend.setSessionBudget(owner(second), origin!, null);
+        await until(
+            async () => (await failedReports(second, origin!)).length === 1,
+            "the report once the limit is raised",
+        );
+        assert.match(
+            (await failedReports(second, origin!))[0]!,
+            /did not take 1 message from you that waited in its queue: it was withdrawn/,
+        );
+        assert.deepEqual(
+            (await second.harness.snapshot(InboxDoc, session!, context))?.items ?? [],
+            [],
+        );
+    } finally {
+        await second.close();
+    }
+});
+
+test("a failure report lost after its withdrawal still names the lead's withdrawn messages after a restart", async () => {
+    const dataDir = join(root, "failed-queue-lost-data");
+    const { model, release } = failOnCue();
+    const first = await openApp(model, dataDir);
+    let origin: ConversationId;
+    let session: ConversationId;
+
+    try {
+        ({ origin, session } = await failedPastLimit(first, release));
+
+        const submit = first.commands.submit.bind(first.commands);
+        let failed = false;
+
+        // The report's own submit fails once, after the withdrawal went in: as a crash between the two would.
+        first.commands.submit = (async () => {
+            failed = true;
+
+            throw new Error("the disk went away");
+        }) as typeof submit;
+        await first.spend.setSessionBudget(owner(first), origin, null);
+        await until(() => failed, "the report to be tried");
+        first.commands.submit = submit;
+        assert.equal((await failedReports(first, origin)).length, 0, "the report is lost");
+        assert.deepEqual(
+            (await first.harness.snapshot(InboxDoc, session, context))?.items ?? [],
+            [],
+        );
+    } finally {
+        await first.close();
+    }
+
+    const second = await openApp(model, dataDir);
+
+    try {
+        await second.linkedSessions.sweep();
+        await until(
+            async () => (await failedReports(second, origin!)).length === 1,
+            "the report after a restart",
+        );
+        assert.match(
+            (await failedReports(second, origin!))[0]!,
+            /did not take 1 message from you that waited in its queue: it was withdrawn/,
+        );
+    } finally {
+        await second.close();
+    }
+});
+
+test("a lead's message that a person's Stop held and sent again is withdrawn from a failed run's queue too", async () => {
+    const { model, release } = failOnCue();
+    const isolated = await openApp(model, join(root, "failed-queue-held-data"));
+    const person = owner(isolated);
+
+    try {
+        const origin = await newSession(isolated);
+
+        await say(isolated, origin, "hello");
+        const { session, address: to } = await isolated.linkedSessions.start(
+            origin,
+            { message: "STREAM_A_WHILE" },
+            "stream",
+        );
+
+        await until(() => isolated.isBusy(session), "the run to start");
+        await isolated.linkedSessions.send(origin, { to, message: "QUEUED_WORK" }, "queued");
+        await isolated.commands.abort(session, person);
+        await until(() => !isolated.isBusy(session), "the stop");
+        assert.equal((await isolated.harness.snapshot(HeldDoc, session, context))!.items.length, 1);
+
+        await isolated.commands.submit(session, person, {
+            text: "FAIL_ON_CUE",
+            requestId: "fail",
+        });
+        await until(() => isolated.isBusy(session), "the failing run to start");
+        assert.equal(await isolated.commands.sendHeld(session, person), 1);
+
+        const [queued] = (await isolated.harness.snapshot(InboxDoc, session, context))!.items;
+        const requestId = (await (await isolated.harness.submission(queued!.id, context))!.status(
+            context,
+        )) as { requestId?: string };
+
+        assert.match(requestId.requestId ?? "", /^p:[^:]+:[0-9a-f]+~\d+$/, "sent again with ~<id>");
+        release();
+        await until(
+            async () => (await failedReports(isolated, origin)).length === 1,
+            "the failure report",
+        );
+        await until(() => !isolated.isBusy(session), "the worker to stop");
+        assert.match(
+            (await failedReports(isolated, origin))[0]!,
+            /did not take 1 message from you that waited in its queue: it was withdrawn/,
+        );
+        assert.deepEqual(
+            (await isolated.harness.snapshot(InboxDoc, session, context))?.items ?? [],
+            [],
+        );
+    } finally {
+        await isolated.close();
+    }
+});
+
 test("a message to a linked session lands at its next pause unless told to wait for its run", async () => {
     const streaming = scriptedModel((request) => {
         const { text } = lastText(request as never);
