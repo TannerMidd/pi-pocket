@@ -2104,28 +2104,29 @@ test("a kept report does not start the lead while someone else drives it", async
 test("a kept report starts no run in a session archived or removed while the wake waits", async () => {
     const isolated = await slowLeadApp("kept-archived-data");
     const conversation = isolated.conversation.bind(isolated);
+    const driver = isolated.config.addUser("Archive driver", "guest").user;
 
     try {
         for (const removed of [false, true]) {
             const { origin } = await keptPastLimit(isolated);
+            const turns = (on: boolean) =>
+                isolated.harness.commit(async (tx) => {
+                    Object.assign(
+                        await tx.doc(TurnsDoc, origin),
+                        on
+                            ? { on: true, driver: driver.id, asks: [] }
+                            : { on: false, driver: undefined, asks: [] },
+                    );
+                }, context);
+
+            // The limit is raised while someone else drives, so the wake it starts takes nothing; the one below is the
+            // only wake that can take the report.
+            await turns(true);
+            await isolated.spend.setSessionBudget(owner(isolated), origin, null);
+            await isolated.linkedSessions.sweep();
+            await turns(false);
+
             let changed = false;
-
-            // The wake reads the session list, then waits for the conversation: a person archives (and removes) it then.
-            isolated.conversation = async (id: ConversationId) => {
-                if (Number(id) === Number(origin) && !changed) {
-                    changed = true;
-                    await isolated.commands.updateSession(origin, owner(isolated), {
-                        archived: true,
-                    });
-
-                    if (removed) {
-                        await isolated.sessionCleanup.remove(owner(isolated).id, [Number(origin)]);
-                    }
-                }
-
-                return conversation(id);
-            };
-
             let started = 0;
             const off = isolated.events.on("run.started", (run) => {
                 if (Number(run.conversationId) === Number(origin)) {
@@ -2133,15 +2134,38 @@ test("a kept report starts no run in a session archived or removed while the wak
                 }
             });
 
-            await isolated.spend.setSessionBudget(owner(isolated), origin, null);
-            await until(() => changed, "the wake to reach the session");
-            await new Promise((resolve) => setTimeout(resolve, 300));
-            isolated.conversation = conversation;
-            off();
+            // The wake reads the session list, then waits for the conversation: a person archives (and removes) it then.
+            isolated.conversation = async (id: ConversationId) => {
+                if (Number(id) === Number(origin) && !changed) {
+                    await isolated.commands.updateSession(origin, owner(isolated), {
+                        archived: true,
+                    });
+
+                    if (removed) {
+                        await isolated.sessionCleanup.remove(owner(isolated).id, [Number(origin)]);
+                    }
+
+                    changed = true;
+                }
+
+                return conversation(id);
+            };
+
+            // The sweep ends with the wake, after its commit settles.
+            try {
+                await isolated.linkedSessions.sweep();
+            } finally {
+                isolated.conversation = conversation;
+                off();
+            }
+
+            assert.equal(changed, true, "the wake reached the session");
             assert.equal(started, 0, `no run (removed: ${String(removed)})`);
 
             if (!removed) {
-                assert.equal(await finishedReports(isolated, origin), 0, "the report stays queued");
+                // A run would have taken the report out of the queue in the commit that started it.
+                assert.equal(await queuedIn(isolated, origin), 1, "the report stays queued");
+                assert.equal(await finishedReports(isolated, origin), 0);
             }
         }
     } finally {
