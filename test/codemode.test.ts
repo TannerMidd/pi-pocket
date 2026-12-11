@@ -152,6 +152,39 @@ test("nested calls are checked like direct ones: hooks that rewrite or block, an
     assert.equal(values[2], "ran rewritten ✓");
 });
 
+test("a hook sees each nested call's own id, and a hook that sleeps holds the call back", async () => {
+    const seen: string[] = [];
+    const gate = defineExtension({
+        name: "gate",
+        hooks: [
+            hook(ToolTask, {
+                beforeTool: async (call, api) => {
+                    seen.push((api as unknown as { callId: string }).callId);
+
+                    // A gate that waits (Pi Durable parks a direct call): a script cannot wait for its wake.
+                    return (call.arguments as { command?: string }).command === "gated"
+                        ? { sleep: { until: Date.now() + 60_000 } }
+                        : undefined;
+                },
+            }),
+        ],
+    });
+    const fake = fakeApi([shell], [gate]);
+    const result = await run(
+        fake,
+        `const outcomes = await Promise.allSettled([tools.bash({ command: "one" }), tools.bash({ command: "gated" })]);
+		return outcomes.map((o) => o.status === "fulfilled" ? o.value : "ERR " + o.reason.message);`,
+    );
+    const values = JSON.parse(result.text.split("Output:\n")[1]!) as string[];
+
+    assert.deepEqual(seen.sort(), ["call-1/1", "call-1/2"]);
+    assert.equal(values[0], "ran one ✓");
+    assert.equal(
+        values[1],
+        "ERR Tool call blocked: a hook holds this bash call back until later, which a codemode script cannot wait for: call it directly",
+    );
+});
+
 test("a nested call cannot park (Pi Durable 1.6): the tool's cancel runs, and the call fails", async () => {
     const cancelled: unknown[] = [];
     const waits = defineTool({

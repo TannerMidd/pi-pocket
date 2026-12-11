@@ -316,7 +316,14 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
                 // A tool's api cannot read the conversation's entries: hooks get them for a model's calls only.
                 const noEntries = (): Promise<never> =>
                     Promise.reject(new Error("A hook cannot read entries in a codemode call"));
-                const hookApi: HookApi = { ...api, memo, entry: noEntries, entries: noEntries };
+                // The nested call's own id, as its tool gets: a hook that keys on the call keys on this one.
+                const hookApi: HookApi = {
+                    ...api,
+                    callId: call.id,
+                    memo,
+                    entry: noEntries,
+                    entries: noEntries,
+                } as HookApi;
                 const check = (value: unknown): JsonObject =>
                     validateToolArguments(tool, {
                         ...call,
@@ -351,6 +358,13 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
                             throw new Error(`Tool call blocked: ${decision.block}`);
                         }
 
+                        // A direct call parks until the gate's wake; a script cannot wait for it, so the call does not run.
+                        if (decision?.sleep !== undefined) {
+                            throw new Error(
+                                `Tool call blocked: a hook holds this ${tool.name} call back until later, which a codemode script cannot wait for: call it directly`,
+                            );
+                        }
+
                         if (decision?.arguments !== undefined) {
                             callArgs = decision.arguments;
                         }
@@ -379,6 +393,10 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
                         // The script gets text; a nested call's details stay with it.
                         details: async () => {},
                     };
+
+                    // The script may have ended (or timed out) while the hooks ran: a call it no longer waits for
+                    // does not start, as it is reported cancelled.
+                    scope.abortSignal?.throwIfAborted();
                     const returned = await tool.execute(callArgs, toolApi, scope);
 
                     if (parked(returned)) {
