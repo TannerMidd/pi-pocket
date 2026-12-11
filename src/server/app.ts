@@ -653,6 +653,9 @@ export class PocketApp {
     #seenPruneTimer: NodeJS.Timeout | undefined;
     #clockTimer: NodeJS.Timeout | undefined;
     readonly #clockCheckMs: number;
+    /** The harness clock's time of the earliest sleep not yet due, and the timer that resumes the harness then. */
+    #wakeAt: number | undefined;
+    #wakeTimer: NodeJS.Timeout | undefined;
     #moveUpTimer: NodeJS.Timeout | undefined;
     readonly #pendingMoveUp = new Map<ConversationId, number>();
     /** The extensions installed now: every conversation runs with them, except PiP's own, which PiP alone selects. */
@@ -1268,6 +1271,8 @@ export class PocketApp {
                 settings: this.#harnessSettings(),
                 telemetry: this.sessionCompaction.telemetry,
                 now: this.now,
+                // Pocket arms the wake for sleeping tasks itself, so a clock jump can arm it again (`#armWake`).
+                onWake: (wake) => this.#armWake(wake.at),
                 env: ({ conversationId, cwd }) =>
                     this.#wrapped(conversationId, cwd ?? this.defaultCwd),
                 conversationCreated: async (tx, conversation) => {
@@ -4885,10 +4890,53 @@ export class PocketApp {
     }
 
     /**
-     * Wake durable work whose time came while the machine slept. Timers run on the monotonic clock, which stops during
-     * a suspend, so a sleep's timer fires that much later than its wall-clock time: a scheduled message due during a
-     * night's suspend would wait for hours after the machine wakes. When the clock moved further than the timers did,
-     * the harness looks again for sleeps that are due.
+     * Resume the harness at `at`, its earliest sleep not yet due. The delay is counted on the monotonic clock, so a
+     * clock jump makes it wrong: `#watchClock` arms it again.
+     */
+    #armWake(at: number | undefined): void {
+        clearTimeout(this.#wakeTimer);
+        this.#wakeTimer = undefined;
+        this.#wakeAt = at;
+
+        if (at === undefined || this.#closing !== undefined) {
+            return;
+        }
+
+        // A delay longer than a timer holds is waited for in steps.
+        const delay = Math.min(Math.max(0, at - this.now()), 2_147_483_647);
+
+        this.#wakeTimer = setTimeout(() => {
+            this.#wakeTimer = undefined;
+
+            if (this.now() < at) {
+                this.#armWake(at);
+
+                return;
+            }
+
+            this.#resumeHarness();
+        }, delay);
+    }
+
+    #resumeHarness(): void {
+        if (this.#closing !== undefined) {
+            return;
+        }
+
+        try {
+            this.harness.resume();
+        } catch (error) {
+            this.#log(`Sleeping work could not be resumed: ${describe(error)}`);
+        }
+    }
+
+    /**
+     * Wake durable work whose time came while the machine slept, and keep the wake for the rest on time. Timers run on
+     * the monotonic clock, which stops during a suspend on Linux: a sleep's timer fires that much later than its
+     * wall-clock time, so a scheduled message due during or after a night's suspend would wait for hours. When the
+     * clock moved further than the timers did, the harness looks again for sleeps that are due, and the wake for the
+     * next one is armed again from the clock. On macOS and Windows the monotonic clock goes on in a suspend, but a
+     * wait for events does not: this check, every 30 seconds, also ends such a wait.
      */
     #watchClock(): void {
         let wall = this.now();
@@ -4900,8 +4948,9 @@ export class PocketApp {
             wall = this.now();
             monotonic = performance.now();
 
-            if (jumped && this.#closing === undefined) {
-                this.harness.resume();
+            if (jumped) {
+                this.#armWake(this.#wakeAt);
+                this.#resumeHarness();
             }
         }, this.#clockCheckMs);
         this.#clockTimer.unref();
@@ -4918,6 +4967,7 @@ export class PocketApp {
             this.#pendingMoveUp.clear();
             clearInterval(this.#seenPruneTimer);
             clearInterval(this.#clockTimer);
+            clearTimeout(this.#wakeTimer);
             this.#stopWebWatch?.();
             this.alerts.close();
             this.assistantTurns.close();
