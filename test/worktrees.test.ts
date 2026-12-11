@@ -993,3 +993,45 @@ test("worktree per-repo gate keeps setup git reads exclusive with discard mutati
         setWorktreeGitForTest();
     }
 });
+
+test("a Remove worktree that a restart cut off goes on at the next start", async () => {
+    const dataDir = join(root, "cut-off-data");
+    const first = await openApp(scriptedModel(route), dataDir);
+
+    first.config.lastModel ??= { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
+    const { id } = await first.commands.createSession(owner(first), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+    const worktree = first.sessionMeta(id)!.worktree!;
+
+    // The server closes for a restart right after git removed the folder.
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        const out = await runGit(cwd, args, options);
+
+        if (args[0] === "worktree" && args[1] === "remove") {
+            await first.close();
+        }
+
+        return out;
+    });
+
+    try {
+        await assert.rejects(first.commands.removeWorktree(id, owner(first), true));
+    } finally {
+        setWorktreeGitForTest();
+    }
+
+    assert.equal(existsSync(worktree.path), false);
+    const next = await openApp(scriptedModel(route), dataDir);
+
+    try {
+        await until(
+            () => next.sessionMeta(id)?.worktree === undefined,
+            "the session to let the removed worktree go",
+        );
+        assert.equal(next.cwdOf(id), join(repo, "app"), "it works in the original folder again");
+    } finally {
+        await next.close();
+    }
+});

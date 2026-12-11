@@ -307,6 +307,7 @@ export class SessionCommands {
         }
 
         this.#removing.push(worktree);
+        let cwd: string;
 
         try {
             const back = await sourceFolders(worktree);
@@ -316,13 +317,30 @@ export class SessionCommands {
                 .map((each) => ({ id: each, cwd: back(app.cwdOf(each)) }));
 
             await removeWorktree(worktree, force === true, () => this.#checkWorktree(worktree));
-
-            // The session and its subagents go back to the folders the worktree came from.
-            for (const move of moves) {
-                await (await app.conversation(move.id)).configure({ cwd: move.cwd }, context);
-            }
+            cwd = await this.#forget(id, moves);
         } finally {
             this.#removing.splice(this.#removing.indexOf(worktree), 1);
+        }
+
+        await app.collab.activity(
+            id,
+            user,
+            `removed the worktree; the branch ${worktree.branch} stays, and Pi works in ${homePath(cwd)} again`,
+        );
+    }
+
+    /**
+     * After the worktree's folder went: the session and its subagents go back to the folders the worktree came from, and
+     * the session no longer has it. Returns the session's folder.
+     */
+    async #forget(
+        id: ConversationId,
+        moves: { id: ConversationId; cwd: string }[],
+    ): Promise<string> {
+        const app = this.#app;
+
+        for (const move of moves) {
+            await (await app.conversation(move.id)).configure({ cwd: move.cwd }, context);
         }
 
         const cwd = app.cwdOf(id);
@@ -337,11 +355,52 @@ export class SessionCommands {
             delete meta.worktree;
             meta.cwd = cwd;
         }, context);
-        await app.collab.activity(
-            id,
-            user,
-            `removed the worktree; the branch ${worktree.branch} stays, and Pi works in ${homePath(cwd)} again`,
-        );
+
+        return cwd;
+    }
+
+    /**
+     * At start: a Remove worktree that a stop cut off after git removed the folder goes on, so no session keeps a
+     * worktree that is gone or works in its folder.
+     */
+    async finishWorktreeRemovals(): Promise<void> {
+        const app = this.#app;
+
+        for (const session of app.sessions()) {
+            const id = session.id as unknown as ConversationId;
+            const worktree = app.sessionMeta(id)?.worktree;
+
+            if (worktree === undefined || existsSync(worktree.path)) {
+                continue;
+            }
+
+            try {
+                this.#checkWorktree(worktree);
+                const inside = (cwd: string) => inWorktree(worktree, cwd);
+                const back = await sourceFolders(worktree);
+                // A folder that is gone counts as in it, too: one spelled through another link never stays behind.
+                const moves = app
+                    .conversationsOf(id)
+                    .filter((each) => {
+                        const cwd = app.cwdOf(each);
+
+                        return (
+                            inside(cwd) ||
+                            (app.workspaceScheme(cwd) === undefined && !existsSync(cwd))
+                        );
+                    })
+                    .map((each) => ({ id: each, cwd: back(app.cwdOf(each)) }));
+
+                await this.#forget(id, moves);
+                app.log(
+                    `session ${String(id)}: its worktree ${worktree.path} was gone, so it works in ${app.cwdOf(id)} again`,
+                );
+            } catch (error) {
+                app.log(
+                    `session ${String(id)}: its worktree removal could not go on: ${describe(error)}`,
+                );
+            }
+        }
     }
 
     /**

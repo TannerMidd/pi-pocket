@@ -1360,6 +1360,12 @@ export class PocketApp {
         await this.pip.tuneAll((line) => this.#log(line));
         // A restart must not resume work for a person who no longer has steering access.
         await this.#cancelRevoked(conversations);
+        // A Remove worktree that a stop cut off goes on before any work can start in the folder that is gone.
+        await this.commands
+            .finishWorktreeRemovals()
+            .catch((error: unknown) =>
+                this.#log(`Worktree removals could not go on: ${describe(error)}`),
+            );
         this.harness.resume();
         this.surfacePending.resume();
         this.#seenPruneTimer = setInterval(() => this.seen.prune(), 3_600_000);
