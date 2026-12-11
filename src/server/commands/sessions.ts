@@ -221,23 +221,21 @@ export class SessionCommands {
         label: string,
         create: (place: Place) => Promise<T>,
     ): Promise<T> {
+        // A session made in a worktree while it is removed would work in a folder that is gone, and a worktree made from
+        // one would run git there.
+        if (this.#removing.some((tree) => inWorktree(tree, cwd))) {
+            throw new HttpError(
+                409,
+                "This worktree is being removed. Try again in another folder.",
+            );
+        }
+
+        // A folder taken before a wait (a linked start, a fork) may have gone since: a worktree removed meanwhile.
+        if (this.#app.workspaceScheme(cwd) === undefined && !existsSync(cwd)) {
+            throw new HttpError(409, `${cwd} is not there anymore. Try again in another folder.`);
+        }
+
         if (!isolated) {
-            // A session made in a worktree while it is removed would work in a folder that is gone.
-            if (this.#removing.some((tree) => inWorktree(tree, cwd))) {
-                throw new HttpError(
-                    409,
-                    "This worktree is being removed. Try again in another folder.",
-                );
-            }
-
-            // A folder taken before a wait (a linked start, a fork) may have gone since: a worktree removed meanwhile.
-            if (this.#app.workspaceScheme(cwd) === undefined && !existsSync(cwd)) {
-                throw new HttpError(
-                    409,
-                    `${cwd} is not there anymore. Try again in another folder.`,
-                );
-            }
-
             this.#placing.push(cwd);
 
             try {
@@ -250,6 +248,9 @@ export class SessionCommands {
         const storage = this.#app.managedStorage;
         let pending: { file: string; tree: Worktree } | undefined;
         let made: Place & { worktree: Worktree };
+
+        // A worktree made from a folder runs git there: a Remove worktree of the folder is refused until it is made.
+        this.#placing.push(cwd);
 
         try {
             made = await createWorktree(cwd, join(this.#app.dataDir, "worktrees"), label, {
@@ -270,6 +271,8 @@ export class SessionCommands {
             }
 
             throw error;
+        } finally {
+            this.#placing.splice(this.#placing.indexOf(cwd), 1);
         }
 
         let result: T;
