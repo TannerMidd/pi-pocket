@@ -2065,6 +2065,149 @@ test("a message sent in the same moment as Stop is answered after it, not withdr
     assert.match((await modelTexts(app, id)).join("\n"), /echo: sent with the stop/);
 });
 
+/** A gate on the next call of `object[name]`: `reached` once it is called, and it goes on at `release`. */
+function holdNext<T extends object, K extends keyof T>(object: T, name: K) {
+    const original = object[name] as (...args: unknown[]) => Promise<unknown>;
+    let release!: () => void;
+    let reach!: () => void;
+    const gate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    const reached = new Promise<void>((resolve) => {
+        reach = resolve;
+    });
+
+    (object as Record<K, unknown>)[name] = async (...args: unknown[]) => {
+        (object as Record<K, unknown>)[name] = original;
+        reach();
+        await gate;
+
+        return original.apply(object, args);
+    };
+
+    return { reached, release };
+}
+
+/** How a message ended, or "stuck" when it has not within 15 s: a message stranded in the queue never ends. */
+const answered = async (submissionId: unknown) =>
+    Promise.race([
+        app.harness
+            .submission(submissionId as never, context)
+            .then(async (submission) => (await submission!.wait(context)).status as string),
+        new Promise<string>((resolve) => setTimeout(() => resolve("stuck"), 15_000).unref()),
+    ]);
+
+test("a message past its wait for Stop before the Stop began still goes in after the Stop", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "gs-1" });
+    await until(() => app.isBusy(id), "the run to start");
+    // Held after `stopped` and before its admission commit, as a slow turn-note annotator holds it.
+    const late = holdNext(app.turnNotes, "submit");
+    const sending = app.commands.submit(id, owner(), {
+        text: "sent before the stop landed",
+        requestId: "gs-2",
+    });
+
+    await late.reached;
+    await app.commands.abort(id, owner());
+    late.release();
+
+    assert.equal(await answered((await sending).submissionId), "done");
+    assert.equal((await app.harness.snapshot(InboxDoc, id, context))!.items.length, 0);
+});
+
+test("a message sent while a run winds down from an abort that is not a Stop goes in once it ended", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "ga-1" });
+    await until(() => app.isBusy(id), "the run to start");
+    const late = holdNext(app.turnNotes, "submit");
+    const sending = app.commands.submit(id, owner(), {
+        text: "sent while the abort winds down",
+        requestId: "ga-2",
+    });
+
+    await late.reached;
+    // As a spend limit stops it: the run has its abort mark, and no Stop of this process knows of it.
+    void (await app.conversation(id)).abort(context);
+    await app.harness.commit(() => undefined, context);
+    late.release();
+
+    assert.equal(await answered((await sending).submissionId), "done");
+});
+
+test("held messages sent while a run winds down from an abort go in once it ended", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "gh-1" });
+    await until(() => app.isBusy(id), "the run to start");
+    await app.commands.submit(id, owner(), {
+        text: "held through the stop",
+        mode: "followUp",
+        requestId: "gh-2",
+    });
+    await app.commands.abort(id, owner());
+    await until(() => !app.isBusy(id), "the run to stop");
+    assert.equal((await app.harness.snapshot(HeldDoc, id, context))!.items.length, 1);
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "gh-3" });
+    await until(() => app.isBusy(id), "the next run to start");
+    void (await app.conversation(id)).abort(context);
+    await app.harness.commit(() => undefined, context);
+
+    assert.equal(await app.commands.sendHeld(id, owner()), 1);
+    await until(
+        async () => /echo: held through the stop/.test((await modelTexts(app, id)).join("\n")),
+        "the held message to be answered",
+    );
+});
+
+test("an Interrupt sent while a Stop ends the run waits for it, and the Stop does not stop the Interrupt's run", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "gi-1" });
+    await until(() => app.isBusy(id), "the run to start");
+    const stop = holdNext(app, "noteStop");
+    const stopping = app.commands.abort(id, owner());
+
+    await stop.reached;
+    const interrupting = app.commands.submit(id, owner(), {
+        text: "stream a long answer, interrupted",
+        mode: "interrupt",
+        requestId: "gi-2",
+    });
+
+    // Time for an Interrupt that did not wait to stop the run and start its own.
+    await Promise.race([interrupting, new Promise((resolve) => setTimeout(resolve, 1500))]);
+    stop.release();
+    await stopping;
+
+    assert.equal(await answered((await interrupting).submissionId), "done");
+});
+
+test("two Stops at once: a message sent after one ended waits for the other too, and is answered", async () => {
+    const id = await newSession();
+
+    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "gd-1" });
+    await until(() => app.isBusy(id), "the run to start");
+    const first = holdNext(app, "noteStop");
+    const slow = app.commands.abort(id, owner());
+
+    await first.reached;
+    await app.commands.abort(id, owner());
+    await until(() => !app.isBusy(id), "the second Stop to end the run");
+    const sending = app.commands.submit(id, owner(), {
+        text: "stream a long answer between the stops",
+        requestId: "gd-2",
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    first.release();
+    await slow;
+
+    assert.equal(await answered((await sending).submissionId), "done");
+});
+
 test("Stop holds queued follow-ups and steers, and sends nothing until someone sends them", async () => {
     const id = await newSession();
 

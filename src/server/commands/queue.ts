@@ -23,7 +23,14 @@ import type { User } from "../config.ts";
 import { HeldDoc, type HeldMessage, InterruptsDoc, RunFailureDoc, SubagentsDoc } from "../docs.ts";
 import { describe, HttpError } from "../errors.ts";
 import { ownRequest, requestPerson } from "../requests.ts";
-import { canRequeue, type CanSteer, type Interrupt, type Requeue } from "../resend.ts";
+import {
+    afterStops,
+    canRequeue,
+    type CanSteer,
+    type Interrupt,
+    type Requeue,
+    StopUnderway,
+} from "../resend.ts";
 import type { Attachment } from "../upload-references.ts";
 import { editableInput } from "./message-prep.ts";
 
@@ -33,8 +40,8 @@ export class RunQueue {
     readonly #app: PocketApp;
     readonly #canSteer: CanSteer;
     readonly #interruptTask: Task<Interrupt, { phase: "send" }, null, object>;
-    /** Each Stop that has not ended its run yet. */
-    readonly #stopping = new Map<ConversationId, Promise<void>>();
+    /** The Stops of each session that have not ended its run yet. */
+    readonly #stopping = new Map<ConversationId, Set<Promise<void>>>();
 
     constructor(
         app: PocketApp,
@@ -66,17 +73,21 @@ export class RunQueue {
             ended = resolve;
         });
 
+        const stops = this.#stopping.get(id) ?? new Set<Promise<void>>();
+
         const end = () => {
             ended();
+            stops.delete(stopping);
 
-            if (this.#stopping.get(id) === stopping) {
+            if (stops.size === 0 && this.#stopping.get(id) === stops) {
                 this.#stopping.delete(id);
             }
         };
 
         let aborting = false;
 
-        this.#stopping.set(id, stopping);
+        stops.add(stopping);
+        this.#stopping.set(id, stops);
 
         try {
             const conversation = await app.conversation(id);
@@ -134,7 +145,33 @@ export class RunQueue {
      * an aborted run starts no next run: the message would wait until someone sends another one.
      */
     async stopped(id: ConversationId): Promise<void> {
-        await this.#stopping.get(id);
+        for (let stops = this.#stopping.get(id); stops !== undefined && stops.size > 0;) {
+            await Promise.all(stops);
+            stops = this.#stopping.get(id);
+        }
+    }
+
+    /**
+     * In an admission commit, before it writes: throws `StopUnderway` while a Stop still ends the run of `id`, or the
+     * run has an abort mark (a Stop before a restart, a spend limit's), so the message goes in once the run has ended.
+     * An Interrupt that stops the run sends its message itself, and what comes meanwhile queues behind it, as before.
+     */
+    async gate(tx: Tx, id: ConversationId): Promise<void> {
+        if (this.#stopping.has(id)) {
+            throw new StopUnderway(this.stopped(id));
+        }
+
+        const run = (await tx.doc(LiveDoc, id)).run;
+
+        if (run === undefined || (await tx.task(run.taskId))?.abortRequested !== true) {
+            return;
+        }
+
+        if (Object.keys((await tx.doc(InterruptsDoc, id)).pending).length === 0) {
+            throw new StopUnderway(
+                this.#app.harness.waitForTask(run.taskId, context).then(() => undefined),
+            );
+        }
     }
 
     /** A subagent a person stops: its report to its parent says a person did, not that it failed. */
@@ -339,33 +376,37 @@ export class RunQueue {
 
         for (const { key } of held) {
             // Each goes in the commit that takes it from the list: one withdrawn meanwhile is not there to send.
-            const went = await app.harness.commit(async (tx) => {
-                const doc = await tx.doc(HeldDoc, id);
-                const item = doc.items.find((each) => each.key === key);
+            const went = await afterStops(() =>
+                app.harness.commit(async (tx) => {
+                    const doc = await tx.doc(HeldDoc, id);
+                    const item = doc.items.find((each) => each.key === key);
 
-                if (item === undefined) {
-                    return false;
-                }
+                    if (item === undefined) {
+                        return false;
+                    }
 
-                app.spend.check(this.requireRequester(id, user.id), id);
-                const allowed = canRequeue(id, item.requestId, this.#canSteer);
+                    await this.gate(tx, id);
 
-                if (allowed) {
-                    await conversation.admit(tx, {
-                        type: "input",
-                        content: item.content as unknown as UserInput,
-                        whenBusy: item.mode,
-                        requestId: item.requestId,
-                        ...(item.entry === undefined
-                            ? {}
-                            : { entry: item.entry as unknown as InputEntry }),
-                    });
-                }
+                    app.spend.check(this.requireRequester(id, user.id), id);
+                    const allowed = canRequeue(id, item.requestId, this.#canSteer);
 
-                doc.items = doc.items.filter((each) => each.key !== key);
+                    if (allowed) {
+                        await conversation.admit(tx, {
+                            type: "input",
+                            content: item.content as unknown as UserInput,
+                            whenBusy: item.mode,
+                            requestId: item.requestId,
+                            ...(item.entry === undefined
+                                ? {}
+                                : { entry: item.entry as unknown as InputEntry }),
+                        });
+                    }
 
-                return allowed;
-            }, context);
+                    doc.items = doc.items.filter((each) => each.key !== key);
+
+                    return allowed;
+                }, context),
+            );
 
             sent += went ? 1 : 0;
         }
@@ -630,139 +671,143 @@ export class RunQueue {
             app.spend.check(this.requireRequester(id, requestPerson(input.requestId)?.userId), id);
         };
 
-        return app.harness.commit(async (tx) => {
-            const known = await tx.submissionByRequest(id, input.requestId);
-            const interrupts = await tx.doc(InterruptsDoc, id);
-            const pending = interrupts.pending[input.requestId];
+        return afterStops(() =>
+            app.harness.commit(async (tx) => {
+                const known = await tx.submissionByRequest(id, input.requestId);
+                const interrupts = await tx.doc(InterruptsDoc, id);
+                const pending = interrupts.pending[input.requestId];
 
-            // The task is the receipt until the actual submission exists. Two concurrent POSTs, and a retry after
-            // a restart between stop and send, find that same handoff rather than stopping a newer run.
-            if (known !== undefined) {
-                return { submissionId: known.id };
-            }
-
-            if (pending !== undefined) {
-                return { task: pending as unknown as TaskId, started: false };
-            }
-
-            const items = (await tx.doc(InboxDoc, id)).items;
-            const item =
-                "submissionId" in input
-                    ? items.find((entry) => Number(entry.id) === input.submissionId)
-                    : undefined;
-
-            if (item?.mode === "write" || ("submissionId" in input && item === undefined)) {
-                throw new HttpError(409, "That message has already gone to Pi.");
-            }
-
-            // Every table read comes before the commit's first table write.
-            const subagents = await tx.doc(SubagentsDoc, id);
-            const batch =
-                subagents.sending === undefined
-                    ? undefined
-                    : await tx.submissionByRequest(id, subagents.sending.request);
-            const live = await tx.doc(LiveDoc, id);
-
-            if (live.run === undefined && "content" in input) {
-                check();
-
-                return {
-                    submissionId: await conversation.admit(tx, {
-                        type: "input",
-                        content: input.content,
-                        ...(input.entry === undefined ? {} : { entry: input.entry }),
-                        requestId: input.requestId,
-                    }),
-                };
-            }
-
-            const others: Requeue[] = [];
-            const stay = new Set<SubmissionId>();
-
-            for (const other of items) {
-                // Writes stay in the queue by themselves; the reports go back to their courier when withdrawn.
-                if (other.id === item?.id || other.mode === "write" || other.id === batch?.id) {
-                    continue;
+                // The task is the receipt until the actual submission exists. Two concurrent POSTs, and a retry after
+                // a restart between stop and send, find that same handoff rather than stopping a newer run.
+                if (known !== undefined) {
+                    return { submissionId: known.id };
                 }
 
-                const first = (await tx.submission(other.id))?.requestId;
-
-                stay.add(other.id);
-
-                if (first === undefined || !canRequeue(id, first, this.#canSteer)) {
-                    continue;
+                if (pending !== undefined) {
+                    return { task: pending as unknown as TaskId, started: false };
                 }
 
-                others.push({
-                    content: copyJson(other.content) as UserInput,
-                    mode: other.mode,
-                    // The person is in the request id: the new one keeps it, for who wrote it and whose work it is.
-                    requestId: `${first.replace(/(~\d+)+$/, "")}~${other.id}`,
-                    ...(other.entry === undefined
-                        ? {}
-                        : { entry: copyJson(other.entry) as InputEntry }),
-                });
-            }
+                await this.gate(tx, id);
 
-            const content =
-                "content" in input ? input.content : (copyJson(item!.content) as UserInput);
-            const entry = "content" in input ? input.entry : item?.entry;
-            const run = live.run === undefined ? undefined : Number(live.run.taskId);
+                const items = (await tx.doc(InboxDoc, id)).items;
+                const item =
+                    "submissionId" in input
+                        ? items.find((entry) => Number(entry.id) === input.submissionId)
+                        : undefined;
 
-            // Taken out of the queue here, so the stop's withdrawal cannot reach them: the task puts them back.
-            for (let at = items.length - 1; at >= 0; at--) {
-                const queued = items[at]!.id;
-
-                if (queued === item?.id || stay.has(queued)) {
-                    items.splice(at, 1);
+                if (item?.mode === "write" || ("submissionId" in input && item === undefined)) {
+                    throw new HttpError(409, "That message has already gone to Pi.");
                 }
-            }
 
-            if (run !== undefined) {
-                await this.#markStopped(tx, id);
+                // Every table read comes before the commit's first table write.
+                const subagents = await tx.doc(SubagentsDoc, id);
+                const batch =
+                    subagents.sending === undefined
+                        ? undefined
+                        : await tx.submissionByRequest(id, subagents.sending.request);
+                const live = await tx.doc(LiveDoc, id);
 
-                // Its lead hears that it works on the new message, not that it was stopped.
-                if (app.sessionMeta(id) !== undefined) {
-                    const who = app.config.userById(
-                        requestPerson(input.requestId)?.userId ?? "",
-                    )?.name;
+                if (live.run === undefined && "content" in input) {
+                    check();
 
-                    (await tx.doc(RunFailureDoc, id)).stop = {
-                        by: "interrupt",
-                        ...(who === undefined ? {} : { who }),
-                        at: app.now(),
+                    return {
+                        submissionId: await conversation.admit(tx, {
+                            type: "input",
+                            content: input.content,
+                            ...(input.entry === undefined ? {} : { entry: input.entry }),
+                            requestId: input.requestId,
+                        }),
                     };
                 }
-            }
 
-            check();
+                const others: Requeue[] = [];
+                const stay = new Set<SubmissionId>();
 
-            if (item !== undefined) {
-                tx.settleSubmission(item.id, { status: "unanswered", reason: "aborted" });
-            }
+                for (const other of items) {
+                    // Writes stay in the queue by themselves; the reports go back to their courier when withdrawn.
+                    if (other.id === item?.id || other.mode === "write" || other.id === batch?.id) {
+                        continue;
+                    }
 
-            for (const taken of stay) {
-                tx.settleSubmission(taken, {
-                    status: "unanswered",
-                    reason: "aborted",
-                });
-            }
+                    const first = (await tx.submission(other.id))?.requestId;
 
-            const task = await tx.createTask(
-                this.#interruptTask,
-                {
-                    content,
-                    requestId: input.requestId,
-                    ...(entry === undefined ? {} : { entry: copyJson(entry) as InputEntry }),
-                    ...(run === undefined ? {} : { run }),
-                    others,
-                },
-                { ownership: { kind: "conversation" }, background: true, conversationId: id },
-            );
+                    stay.add(other.id);
 
-            interrupts.pending[input.requestId] = Number(task);
+                    if (first === undefined || !canRequeue(id, first, this.#canSteer)) {
+                        continue;
+                    }
 
-            return { task, started: true };
-        }, admissionContext);
+                    others.push({
+                        content: copyJson(other.content) as UserInput,
+                        mode: other.mode,
+                        // The person is in the request id: the new one keeps it, for who wrote it and whose work it is.
+                        requestId: `${first.replace(/(~\d+)+$/, "")}~${other.id}`,
+                        ...(other.entry === undefined
+                            ? {}
+                            : { entry: copyJson(other.entry) as InputEntry }),
+                    });
+                }
+
+                const content =
+                    "content" in input ? input.content : (copyJson(item!.content) as UserInput);
+                const entry = "content" in input ? input.entry : item?.entry;
+                const run = live.run === undefined ? undefined : Number(live.run.taskId);
+
+                // Taken out of the queue here, so the stop's withdrawal cannot reach them: the task puts them back.
+                for (let at = items.length - 1; at >= 0; at--) {
+                    const queued = items[at]!.id;
+
+                    if (queued === item?.id || stay.has(queued)) {
+                        items.splice(at, 1);
+                    }
+                }
+
+                if (run !== undefined) {
+                    await this.#markStopped(tx, id);
+
+                    // Its lead hears that it works on the new message, not that it was stopped.
+                    if (app.sessionMeta(id) !== undefined) {
+                        const who = app.config.userById(
+                            requestPerson(input.requestId)?.userId ?? "",
+                        )?.name;
+
+                        (await tx.doc(RunFailureDoc, id)).stop = {
+                            by: "interrupt",
+                            ...(who === undefined ? {} : { who }),
+                            at: app.now(),
+                        };
+                    }
+                }
+
+                check();
+
+                if (item !== undefined) {
+                    tx.settleSubmission(item.id, { status: "unanswered", reason: "aborted" });
+                }
+
+                for (const taken of stay) {
+                    tx.settleSubmission(taken, {
+                        status: "unanswered",
+                        reason: "aborted",
+                    });
+                }
+
+                const task = await tx.createTask(
+                    this.#interruptTask,
+                    {
+                        content,
+                        requestId: input.requestId,
+                        ...(entry === undefined ? {} : { entry: copyJson(entry) as InputEntry }),
+                        ...(run === undefined ? {} : { run }),
+                        others,
+                    },
+                    { ownership: { kind: "conversation" }, background: true, conversationId: id },
+                );
+
+                interrupts.pending[input.requestId] = Number(task);
+
+                return { task, started: true };
+            }, admissionContext),
+        );
     }
 }

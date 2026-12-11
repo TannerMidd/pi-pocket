@@ -10,6 +10,7 @@ import {
     defineTask,
     type EntryId,
     type InputEntry,
+    type Tx,
     type UserInput,
 } from "@earendil-works/pi-durable";
 import { InterruptsDoc, SessionsDoc, type SessionMeta } from "./docs.ts";
@@ -155,6 +156,31 @@ export const resendTask = (
             runtime.commit(() => ({ status: "terminal", outcome: { status: "aborted" } }), context),
     });
 
+/** Thrown from an admission commit, which then writes nothing: the message goes in once `ended` settles. */
+export class StopUnderway extends Error {
+    readonly ended: Promise<void>;
+
+    constructor(ended: Promise<void>) {
+        super("A Stop still ends the run.");
+        this.ended = ended;
+    }
+}
+
+/** `admit` again after each Stop it met (`RunQueue.gate`). */
+export async function afterStops<T>(admit: () => Promise<T>): Promise<T> {
+    for (;;) {
+        try {
+            return await admit();
+        } catch (error) {
+            if (!(error instanceof StopUnderway)) {
+                throw error;
+            }
+
+            await error.ended;
+        }
+    }
+}
+
 /** A queued message that stays queued across an Interrupt: sent again, in its place, under its own request id. */
 export type Requeue = {
     content: UserInput;
@@ -179,6 +205,9 @@ export type Interrupt = {
 /** Stops run `run` (a task id) and waits for its end; nothing when it has ended or is not known. */
 export type StopRun = (run: number, context: Context, allowed: () => boolean) => Promise<void>;
 
+/** In an admission commit, before it writes: throws `StopUnderway` while a Stop still ends the run (`RunQueue.gate`). */
+export type StopGate = (tx: Tx, id: ConversationId) => Promise<void>;
+
 /**
  * Stops the run, then sends the message stored by the commit making this task, so a restart in between cannot lose
  * it, and puts the other messages that were queued back. Every message has a request id, so a
@@ -186,7 +215,7 @@ export type StopRun = (run: number, context: Context, allowed: () => boolean) =>
  * made for by its id (`stopRun`, from the app's harness), never whichever run is going: one that started after it ended
  * goes on.
  */
-export const interruptTask = (stopRun: StopRun, canSteer: CanSteer) =>
+export const interruptTask = (stopRun: StopRun, canSteer: CanSteer, gate: StopGate) =>
     defineTask<Interrupt, { phase: "send" }, null>({
         name: "pocket.interrupt",
         version: 1,
@@ -214,21 +243,25 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer) =>
                             await stopRun(run, context, allowed);
                         }
 
-                        await runtime.commit(async (tx) => {
-                            const interrupts = await tx.doc(InterruptsDoc, id);
+                        // A Stop pressed meanwhile ends first: else it would stop the run this message starts.
+                        await afterStops(() =>
+                            runtime.commit(async (tx) => {
+                                const interrupts = await tx.doc(InterruptsDoc, id);
 
-                            if (!allowed()) {
-                                return;
-                            }
+                                if (!allowed()) {
+                                    return;
+                                }
 
-                            await conversation?.admit(tx, {
-                                type: "input",
-                                content,
-                                requestId,
-                                ...(entry === undefined ? {} : { entry }),
-                            });
-                            delete interrupts.pending[requestId];
-                        }, context);
+                                await gate(tx, id);
+                                await conversation?.admit(tx, {
+                                    type: "input",
+                                    content,
+                                    requestId,
+                                    ...(entry === undefined ? {} : { entry }),
+                                });
+                                delete interrupts.pending[requestId];
+                            }, context),
+                        );
                     } catch (error) {
                         if (context.abortSignal?.aborted === true) {
                             throw error;
@@ -245,17 +278,22 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer) =>
                 // In their order, behind the message: a request id already known finds its submission.
                 for (const other of others ?? []) {
                     try {
-                        await runtime.commit(async (tx) => {
-                            if (canRequeue(id, other.requestId, canSteer)) {
-                                await conversation?.admit(tx, {
-                                    type: "input",
-                                    content: other.content,
-                                    whenBusy: other.mode,
-                                    requestId: other.requestId,
-                                    ...(other.entry === undefined ? {} : { entry: other.entry }),
-                                });
-                            }
-                        }, context);
+                        await afterStops(() =>
+                            runtime.commit(async (tx) => {
+                                if (canRequeue(id, other.requestId, canSteer)) {
+                                    await gate(tx, id);
+                                    await conversation?.admit(tx, {
+                                        type: "input",
+                                        content: other.content,
+                                        whenBusy: other.mode,
+                                        requestId: other.requestId,
+                                        ...(other.entry === undefined
+                                            ? {}
+                                            : { entry: other.entry }),
+                                    });
+                                }
+                            }, context),
+                        );
                     } catch (error) {
                         if (context.abortSignal?.aborted === true) {
                             throw error;

@@ -5,7 +5,7 @@ import { type ConversationId, InboxDoc } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
 import { Commands } from "../src/server/commands.ts";
 import { HeldDoc } from "../src/server/docs.ts";
-import { interruptTask, resendTask } from "../src/server/resend.ts";
+import { interruptTask, resendTask, StopUnderway } from "../src/server/resend.ts";
 import { TurnNotes } from "../src/server/turn-notes.ts";
 
 const id = 1 as unknown as ConversationId;
@@ -124,7 +124,9 @@ test("an interrupt rechecks its sender before stopping and checks each restored 
     };
     const input = { content: "interrupt", requestId: ids[1], run: 10, others: ids.map(held) };
 
-    await interruptTask(() => assert.fail("no stop"), canSteer).definition.phases.send(
+    const noStop = async () => {};
+
+    await interruptTask(() => assert.fail("no stop"), canSteer, noStop).definition.phases.send(
         { input } as never,
         runtime as never,
         BACKGROUND_CONTEXT,
@@ -140,6 +142,7 @@ test("an interrupt rechecks its sender before stopping and checks each restored 
             stopping = false;
         },
         (target, person) => (person === "old" ? stopping : canSteer(target, person)),
+        noStop,
     ).definition.phases.send({ input } as never, runtime as never, BACKGROUND_CONTEXT);
     assert.deepEqual(sent.splice(0), [ids[0], ids[2], ids[0], ids[2]]);
 
@@ -152,6 +155,39 @@ test("an interrupt rechecks its sender before stopping and checks each restored 
     }
 
     assert.deepEqual(sent, ["u:current:resend"]);
+});
+
+test("an interrupt's message and the inputs it restores wait for a Stop under way, then go in", async () => {
+    const sent: string[] = [];
+    const interrupts = { pending: { [ids[1]!]: 10 } };
+    const tx = { submissionByRequest: () => undefined, doc: () => interrupts };
+    const runtime = {
+        conversationId: id,
+        report: (error: unknown) => assert.fail(String(error)),
+        commit: (fn: (t: typeof tx) => unknown) => fn(tx),
+        conversation: () => ({
+            admit: (_tx: unknown, draft: { requestId: string }) => sent.push(draft.requestId),
+        }),
+    };
+    const input = { content: "interrupt", requestId: ids[1], run: 10, others: ids.map(held) };
+    let stops = 0;
+
+    // Each admission meets a Stop once, and goes in after it.
+    const gate = async () => {
+        stops += 1;
+
+        if (stops % 2 === 1) {
+            throw new StopUnderway(Promise.resolve());
+        }
+    };
+
+    await interruptTask(async () => {}, canSteer, gate).definition.phases.send(
+        { input } as never,
+        runtime as never,
+        BACKGROUND_CONTEXT,
+    );
+    assert.deepEqual(sent, [ids[0], ids[2]]);
+    assert.equal(stops, 4);
 });
 
 test("turn notes cannot admit a message after its requester loses access during annotation", async () => {
