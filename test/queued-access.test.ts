@@ -190,6 +190,7 @@ test("an interrupt's message waits for a Stop under way, then goes first, before
             throw new StopUnderway(stop);
         }
     };
+
     const sending = interruptTask(async () => {}, canSteer, gate).definition.phases.send(
         { input } as never,
         runtime as never,
