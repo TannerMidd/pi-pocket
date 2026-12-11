@@ -281,6 +281,18 @@ test("detectClippedSource identifies pre-storage clipping without false positive
     );
 });
 
+const CITED_POINTS = [
+    { label: "keep billing idempotent", sources: ["REWORDED_ORIGIN_FACT"] },
+    { label: "Combined decision from two turns", sources: ["PAIR_SOURCE_A", "PAIR_SOURCE_B"] },
+    {
+        label: "Early plan superseded by later correction",
+        sources: ["EARLY_PLAN_TOKEN", "CORRECTION_TOKEN"],
+    },
+    { label: "Local commit verified", sources: ["LOCAL_TEST_TOKEN"] },
+    { label: "Hosted CI failure observed after push", sources: ["HOSTED_CI_TOKEN"] },
+    { label: "Command output was large and truncated", sources: ["CLIPPED_BASH"] },
+];
+
 test("12 successive compactions preserve original citations, handle errors/clipping/invalid refs, avoid recursion, and survive restart", async () => {
     const dataDir = join(root, "compaction-12-integration");
     const observedTools: string[][] = [];
@@ -319,122 +331,36 @@ test("12 successive compactions preserve original citations, handle errors/clipp
                 compactionPrompts.push(promptText);
 
                 // IDs come from the prompt the server sent, never from the test's own variables.
-                const parseFromPrompt = (pattern: RegExp, label: string): number => {
-                    const match = pattern.exec(promptText);
+                const earlier =
+                    /\[Earlier summary\]:[\s\S]*?(?=\n\n\[(?:User|Assistant|Tool|Recalled)|<\/conversation>)/.exec(
+                        promptText,
+                    )?.[0];
+                const cited = CITED_POINTS.map(({ label, sources }) => {
+                    const ids =
+                        earlier === undefined
+                            ? sources.map(
+                                  (source) =>
+                                      new RegExp(
+                                          source === "CLIPPED_BASH"
+                                              ? String.raw`\[Tool result e#(\d+) \(bash, ok\)\]:[\s\S]*?Full output:`
+                                              : String.raw`\[User e#(\d+)\]:[^\n]*${source}`,
+                                      ).exec(promptText)?.[1],
+                              )
+                            : [
+                                  ...(
+                                      new RegExp(`${label} \\[src: ([^\\]]+)\\]`).exec(
+                                          earlier,
+                                      )?.[1] ?? ""
+                                  ).matchAll(/e#(\d+)/g),
+                              ].map((match) => match[1]);
 
-                    if (match === null) {
-                        throw new Error(
-                            `Expected ${label} in compaction round ${String(compactionIndex)} prompt`,
-                        );
-                    }
-
-                    return Number(match[1]);
-                };
-
-                let rewordedId: number;
-                let pairAId: number;
-                let pairBId: number;
-                let earlyPlanId: number;
-                let correctionId: number;
-                let localTestId: number;
-                let hostedCiId: number;
-                let clippedToolId: number;
-
-                if (compactionIndex === 1) {
-                    rewordedId = parseFromPrompt(
-                        /\[User e#(\d+)\]:[^\n]*REWORDED_ORIGIN_FACT/,
-                        "REWORDED_ORIGIN_FACT",
+                    assert.ok(
+                        ids.length === sources.length && ids.every((each) => each !== undefined),
+                        `round ${String(compactionIndex)}: ${label}`,
                     );
-                    pairAId = parseFromPrompt(
-                        /\[User e#(\d+)\]:[^\n]*PAIR_SOURCE_A/,
-                        "PAIR_SOURCE_A",
-                    );
-                    pairBId = parseFromPrompt(
-                        /\[User e#(\d+)\]:[^\n]*PAIR_SOURCE_B/,
-                        "PAIR_SOURCE_B",
-                    );
-                    earlyPlanId = parseFromPrompt(
-                        /\[User e#(\d+)\]:[^\n]*EARLY_PLAN_TOKEN/,
-                        "EARLY_PLAN_TOKEN",
-                    );
-                    correctionId = parseFromPrompt(
-                        /\[User e#(\d+)\]:[^\n]*CORRECTION_TOKEN/,
-                        "CORRECTION_TOKEN",
-                    );
-                    localTestId = parseFromPrompt(
-                        /\[User e#(\d+)\]:[^\n]*LOCAL_TEST_TOKEN/,
-                        "LOCAL_TEST_TOKEN",
-                    );
-                    hostedCiId = parseFromPrompt(
-                        /\[User e#(\d+)\]:[^\n]*HOSTED_CI_TOKEN/,
-                        "HOSTED_CI_TOKEN",
-                    );
-                    clippedToolId = parseFromPrompt(
-                        /\[Tool result e#(\d+) \(bash, ok\)\]:[\s\S]*?Full output:/,
-                        "CLIPPED_BASH toolResult",
-                    );
-                } else {
-                    const earlierBlock =
-                        /\[Earlier summary\]:[\s\S]*?(?=\n\n\[(?:User|Assistant|Tool|Recalled)|<\/conversation>)/.exec(
-                            promptText,
-                        )?.[0] ?? "";
 
-                    const parseCarried = (pattern: RegExp, label: string): number => {
-                        const match = pattern.exec(earlierBlock);
-
-                        if (match === null) {
-                            throw new Error(
-                                `Expected carried ${label} in [Earlier summary] on round ${String(compactionIndex)}`,
-                            );
-                        }
-
-                        return Number(match[1]);
-                    };
-
-                    rewordedId = parseCarried(
-                        /keep billing idempotent \[src: e#(\d+)\]/,
-                        "rewordedId",
-                    );
-                    const pairMatch =
-                        /Combined decision from two turns \[src: e#(\d+), e#(\d+)\]/.exec(
-                            earlierBlock,
-                        );
-
-                    if (pairMatch === null) {
-                        throw new Error(
-                            `Expected carried pair refs in [Earlier summary] on round ${String(compactionIndex)}`,
-                        );
-                    }
-
-                    pairAId = Number(pairMatch[1]);
-                    pairBId = Number(pairMatch[2]);
-
-                    const planMatch =
-                        /Early plan superseded by later correction \[src: e#(\d+), e#(\d+)\]/.exec(
-                            earlierBlock,
-                        );
-
-                    if (planMatch === null) {
-                        throw new Error(
-                            `Expected carried plan/correction refs in [Earlier summary] on round ${String(compactionIndex)}`,
-                        );
-                    }
-
-                    earlyPlanId = Number(planMatch[1]);
-                    correctionId = Number(planMatch[2]);
-                    localTestId = parseCarried(
-                        /Local commit verified \[src: e#(\d+)\]/,
-                        "localTestId",
-                    );
-                    hostedCiId = parseCarried(
-                        /Hosted CI failure observed after push \[src: e#(\d+)\]/,
-                        "hostedCiId",
-                    );
-                    clippedToolId = parseCarried(
-                        /Command output was large and truncated \[src: e#(\d+) \(clipped\)\]/,
-                        "clippedToolId",
-                    );
-                }
+                    return `- ${label} [src: ${ids.map((each) => `e#${each!}`).join(", ")}]`;
+                });
 
                 const badCompactionRef = observedCompactionEntryIds[0] ?? 999_991;
                 const recallResRef = seededIds.recallResultEntry ?? 999_992;
@@ -443,17 +369,9 @@ test("12 successive compactions preserve original citations, handle errors/clipp
 
                 const lines = [
                     "## Goal",
-                    `- Reworded invariant v${String(compactionIndex)}: keep billing idempotent [src: e#${String(rewordedId)}]`,
-                    `- Combined decision from two turns [src: e#${String(pairAId)}, e#${String(pairBId)}]`,
+                    `- Round ${String(compactionIndex)} goal.`,
+                    ...cited,
                     "- Legacy unreferenced note with no citation stays intact.",
-                    "## Constraints & Preferences",
-                    `- Early plan superseded by later correction [src: e#${String(earlyPlanId)}, e#${String(correctionId)}]`,
-                    "## Progress",
-                    "### Done",
-                    `- [x] Local commit verified [src: e#${String(localTestId)}]`,
-                    `- [x] Hosted CI failure observed after push [src: e#${String(hostedCiId)}]`,
-                    "### Blocked",
-                    `- Command output was large and truncated [src: e#${String(clippedToolId)}]`,
                     "## Critical Context",
                     `- Fabricated ref should be stripped [src: e#999998] [src: e#${String(foreignRef)}] [src: invalid-syntax].`,
                     `- Compaction summary ref must never survive [src: e#${String(badCompactionRef)}].`,
@@ -541,20 +459,20 @@ test("12 successive compactions preserve original citations, handle errors/clipp
 
     const id = await newSession(app, work);
 
-    await say(app, id, "REWORDED_ORIGIN_FACT: Keep billing webhooks strictly idempotent.");
-    await say(app, id, "PAIR_SOURCE_A: Use exponential backoff with jitter.");
-    await say(app, id, "PAIR_SOURCE_B: Cap retries at 5 attempts.");
-    await say(app, id, "EARLY_PLAN_TOKEN: Initially deploy directly to us-east-1 without canary.");
-    await say(app, id, "CORRECTION_TOKEN: Revoke direct deploy; require canary rollout first.");
-    await say(app, id, "LOCAL_TEST_TOKEN: Locally tested commit abc1234 passed unit tests.");
-    await say(app, id, "HOSTED_CI_TOKEN: Pushed commit abc1234 failed hosted CI lint job.");
-    await say(app, id, "RUN_FAILING_BASH");
-    await say(app, id, "RUN_CLIPPED_BASH");
-    await say(
-        app,
-        id,
+    for (const text of [
+        "REWORDED_ORIGIN_FACT: Keep billing webhooks strictly idempotent.",
+        "PAIR_SOURCE_A: Use exponential backoff with jitter.",
+        "PAIR_SOURCE_B: Cap retries at 5 attempts.",
+        "EARLY_PLAN_TOKEN: Initially deploy directly to us-east-1 without canary.",
+        "CORRECTION_TOKEN: Revoke direct deploy; require canary rollout first.",
+        "LOCAL_TEST_TOKEN: Locally tested commit abc1234 passed unit tests.",
+        "HOSTED_CI_TOKEN: Pushed commit abc1234 failed hosted CI lint job.",
+        "RUN_FAILING_BASH",
+        "RUN_CLIPPED_BASH",
         `OMITTED_CANARY_ZETA: Detailed migration checklist.\n${"STEP_LINE_DETAIL ".repeat(320)}END_OF_LONG_OMITTED_ENTRY`,
-    );
+    ]) {
+        await say(app, id, text);
+    }
 
     const seeded = await allRawEntries(app, id);
 
@@ -641,34 +559,26 @@ test("12 successive compactions preserve original citations, handle errors/clipp
             const summaryText = entryText(compEntry);
             const anchors = await app.harness.snapshot(CompactionAnchorsDoc, id, context);
 
-            assert.ok(
-                summaryText.includes(`[src: e#${String(seededIds.reworded)}]`),
-                `round ${String(round)} missing reworded origin ref:\n${summaryText}`,
-            );
-            assert.ok(
-                summaryText.includes(
-                    `[src: e#${String(seededIds.pairA)}, e#${String(seededIds.pairB)}]`,
-                ),
-                `round ${String(round)} missing paired refs`,
-            );
-            assert.ok(
-                summaryText.includes(
-                    `[src: e#${String(seededIds.earlyPlan)}, e#${String(seededIds.correction)}]`,
-                ),
-            );
-            assert.ok(summaryText.includes(`[src: e#${String(seededIds.localTest)}]`));
-            assert.ok(summaryText.includes(`[src: e#${String(seededIds.hostedCi)}]`));
-            assert.ok(
-                summaryText.includes(`[src: e#${String(seededIds.clippedTool)} (clipped)]`),
-                `round ${String(round)} missing clipped badge:\n${summaryText}`,
-            );
-            assert.ok(
-                summaryText.includes("Legacy unreferenced note with no citation stays intact."),
-            );
-            assert.ok(!summaryText.includes("999998"));
-            assert.ok(!summaryText.includes(String(seededIds.foreignNonExistent)));
-            assert.ok(!summaryText.includes("invalid-syntax"));
-            assert.ok(summaryText.includes("_History index:"));
+            for (const expected of [
+                `[src: e#${String(seededIds.reworded)}]`,
+                `[src: e#${String(seededIds.pairA)}, e#${String(seededIds.pairB)}]`,
+                `[src: e#${String(seededIds.earlyPlan)}, e#${String(seededIds.correction)}]`,
+                `[src: e#${String(seededIds.localTest)}]`,
+                `[src: e#${String(seededIds.hostedCi)}]`,
+                `[src: e#${String(seededIds.clippedTool)} (clipped)]`,
+                "Legacy unreferenced note with no citation stays intact.",
+                "_History index:",
+            ]) {
+                assert.ok(summaryText.includes(expected), `round ${String(round)}: ${expected}`);
+            }
+
+            for (const stripped of [
+                "999998",
+                String(seededIds.foreignNonExistent),
+                "invalid-syntax",
+            ]) {
+                assert.ok(!summaryText.includes(stripped), `round ${String(round)}: ${stripped}`);
+            }
 
             const inlineRefs = extractInlineSourceRefs(summaryText);
 
