@@ -45,6 +45,8 @@ import {
     type VerifiedSourceInfo,
 } from "../src/server/compaction-evidence.ts";
 import { CompactionAnchorsDoc, type CompactionEpochAnchor } from "../src/server/docs.ts";
+import { FROM_PI_ENTRY } from "../src/server/entry-format.ts";
+import { TRANSCRIPT_RECALL_MODULE } from "../src/server/transcript-recall.ts";
 
 const openApps: App[] = [];
 
@@ -958,4 +960,128 @@ test("reviewer regressions: code spans preserved, prose not falsely clipped, /re
         !round4Text.includes(`e#${String(resetEntryId)}`),
         `pi.reset handoff e#${String(resetEntryId)} must never be cited: ${round4Text}`,
     );
+});
+
+test("with citations off, a summary keeps no [src: e#id] the model writes, also of an omitted entry", async () => {
+    let compactRound = 0;
+    let citedId = 0;
+    const faux = fauxProvider({
+        tokensPerSecond: 100_000,
+        models: [{ id: "faux-1", contextWindow: 200_000, maxTokens: 16_384 }],
+    });
+
+    faux.setResponses(
+        Array.from({ length: 100 }, () => (req) => {
+            if (!isCompactionPrompt(req)) {
+                return fauxAssistantMessage([fauxText("ok")]);
+            }
+
+            compactRound++;
+            const prompt = compactionUserPrompt(req);
+
+            if (compactRound === 1) {
+                citedId = Number(/\[User e#(\d+)\]:[^\n]*OMIT_ME_LATER/.exec(prompt)![1]);
+
+                return fauxAssistantMessage([
+                    fauxText(`## Goal\n- Early fact [src: e#${String(citedId)}]`),
+                ]);
+            }
+
+            // The prompt no longer shows the earlier citation, but a model can still write one: here, the omitted
+            // entry's ID, which nothing checks with citations off.
+            assert.ok(!prompt.includes(`[src: e#${String(citedId)}]`), prompt);
+
+            return fauxAssistantMessage([
+                fauxText(`## Goal\n- Early fact [src: e#${String(citedId)}]`),
+            ]);
+        }),
+    );
+
+    const app = await openApp(faux as never, join(root, "citations-off-carried"));
+
+    openApps.push(app);
+    await app.setExtensionEnabled(owner(app), "transcript-recall.ts", true);
+    app.settings.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 15 } });
+
+    const id = await newSession(app, work);
+
+    await say(app, id, "OMIT_ME_LATER: temporary note.");
+    await say(app, id, `Filler turn 1 ${"x ".repeat(40)}`);
+    assert.ok(entryText(await compactAndWait(app, id)).includes(`[src: e#${String(citedId)}]`));
+
+    await app.harness.commit(async (tx) => {
+        await tx.appendEntry(id, {
+            kind: FROM_PI_ENTRY,
+            data: {},
+            edits: [{ target: citedId as never, action: "omit" }],
+        });
+    }, context);
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { compactionCitations: false });
+    assert.equal(app.transcriptRecall.compactionCitationsEnabled(), false);
+
+    await say(app, id, `Filler turn 2 ${"y ".repeat(40)}`);
+    const second = entryText(await compactAndWait(app, id));
+
+    assert.equal(compactRound, 2);
+    assert.ok(second.includes("- Early fact"), second);
+    assert.deepEqual(extractInlineSourceRefs(second), [], second);
+});
+
+test("with citations off, the summarizer reads an earlier summary without its [src: e#id] and history index", async () => {
+    let compactRound = 0;
+    let citedId = 0;
+    let secondPrompt = "";
+    const faux = fauxProvider({
+        tokensPerSecond: 100_000,
+        models: [{ id: "faux-1", contextWindow: 200_000, maxTokens: 16_384 }],
+    });
+
+    faux.setResponses(
+        Array.from({ length: 100 }, () => (req) => {
+            if (!isCompactionPrompt(req)) {
+                return fauxAssistantMessage([fauxText("ok")]);
+            }
+
+            compactRound++;
+            const prompt = compactionUserPrompt(req);
+
+            if (compactRound === 1) {
+                citedId = Number(/\[User e#(\d+)\]:[^\n]*EARLY_FACT/.exec(prompt)![1]);
+
+                return fauxAssistantMessage([
+                    fauxText(`## Goal\n- Early fact [src: e#${String(citedId)}]`),
+                ]);
+            }
+
+            secondPrompt = prompt;
+
+            return fauxAssistantMessage([fauxText("## Goal\n- Early fact")]);
+        }),
+    );
+
+    const app = await openApp(faux as never, join(root, "citations-off-input"));
+
+    openApps.push(app);
+    await app.setExtensionEnabled(owner(app), "transcript-recall.ts", true);
+    app.settings.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 15 } });
+
+    const id = await newSession(app, work);
+
+    await say(app, id, "EARLY_FACT: a note.");
+    await say(app, id, `Filler turn 1 ${"x ".repeat(40)}`);
+    const first = entryText(await compactAndWait(app, id));
+
+    assert.ok(first.includes(`[src: e#${String(citedId)}]`), first);
+    assert.ok(first.includes("_History index:"), first);
+
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { compactionCitations: false });
+    await say(app, id, `Filler turn 2 ${"y ".repeat(40)}`);
+    await compactAndWait(app, id);
+
+    assert.equal(compactRound, 2);
+    const earlier = /\[Earlier summary\]:[\s\S]*/.exec(secondPrompt)?.[0] ?? "";
+
+    assert.ok(earlier.includes("- Early fact"), secondPrompt);
+    assert.deepEqual(extractInlineSourceRefs(earlier), [], earlier);
+    assert.ok(!earlier.includes("_History index:"), earlier);
 });

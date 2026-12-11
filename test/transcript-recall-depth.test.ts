@@ -17,6 +17,7 @@ import {
     appendTurns,
     assistantTurn,
     compactAndWait,
+    compactionTurn,
     compactionUserPrompt,
     entryText,
     fillerTurns,
@@ -606,7 +607,8 @@ test("compaction carry blocks legacy ID-syntax resurrection, enforces sent-and-v
         "middle ref clipped out of prompt must NOT be in carriedSent",
     );
 
-    let compactStep = 0;
+    // Step 1, the legacy summary, is seeded as an entry below, not summarized.
+    let compactStep = 1;
     let legacyTargetId = 0;
     let omitBetweenId = 0;
     let keepBetweenId = 0;
@@ -622,14 +624,6 @@ test("compaction carry blocks legacy ID-syntax resurrection, enforces sent-and-v
             if (isCompactionPrompt(req)) {
                 compactStep++;
                 const prompt = compactionUserPrompt(req);
-
-                if (compactStep === 1) {
-                    return fauxAssistantMessage([
-                        fauxText(
-                            `## Goal\n- Legacy uncited summary mentioning [src: e#${String(legacyTargetId)}]`,
-                        ),
-                    ]);
-                }
 
                 if (compactStep === 2) {
                     const om = /\[User e#(\d+)\]:[^\n]*OMIT_BETWEEN_COMPACTIONS/.exec(prompt);
@@ -696,9 +690,22 @@ test("compaction carry blocks legacy ID-syntax resurrection, enforces sent-and-v
     );
     await say(app, id, `Legacy filler ${"x ".repeat(40)}`);
 
-    const c1 = await compactAndWait(app, id);
+    // A summary from before compaction anchors: it carries ID syntax, but no anchor epoch vouches for it.
+    const legacyHead = (await allRawEntries(app, id)).at(-1)!.id;
+    const [c1Id] = await appendTurns(app, id, [
+        compactionTurn(
+            Number(legacyHead),
+            `The conversation history before this point was compacted into the following summary:\n\n<summary>\n## Goal\n- Legacy uncited summary mentioning [src: e#${String(legacyTargetId)}]\n</summary>`,
+        ),
+    ]);
+    const c1 = (await allRawEntries(app, id)).find((entry) => Number(entry.id) === c1Id)!;
 
+    assert.equal(c1.kind, "pi.compaction");
     assert.ok(entryText(c1).includes(`[src: e#${String(legacyTargetId)}]`), entryText(c1));
+    assert.equal(
+        (await app.harness.snapshot(CompactionAnchorsDoc, id, context))?.epochs.length ?? 0,
+        0,
+    );
 
     await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
     await say(app, id, "OMIT_BETWEEN_COMPACTIONS: temporary note.");
