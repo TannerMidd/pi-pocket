@@ -12,7 +12,12 @@
  */
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { AssistantMessage, Message, Usage } from "@earendil-works/pi-ai";
+import {
+    type AssistantMessage,
+    clampThinkingLevel,
+    type Message,
+    type Usage,
+} from "@earendil-works/pi-ai";
 import {
     calculateContextTokens,
     estimateMessageTokens,
@@ -415,6 +420,8 @@ export class PipCompaction {
                 ));
             const focus = compaction.instructions?.trim() || undefined;
             const now = this.#app.now();
+            // No thinking where the model can turn it off; else its least, as asking for none gets the most there.
+            const thinking = clampThinkingLevel(model, "off");
             const message = await api.models.completeSimple(
                 model,
                 {
@@ -448,6 +455,7 @@ export class PipCompaction {
                         model.maxTokens > 0 ? model.maxTokens : SUMMARY_TOKENS,
                     ),
                     cacheRetention: "none",
+                    ...(thinking === "off" ? {} : { reasoning: thinking }),
                     ...(hookContext.abortSignal === undefined
                         ? {}
                         : { signal: hookContext.abortSignal }),

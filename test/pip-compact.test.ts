@@ -330,6 +330,41 @@ test("a summary written twice for one compaction, as after a restart, is asked f
     );
 });
 
+test("a model that cannot turn thinking off writes the summary at its least thinking, not its default", async () => {
+    const id = await pip();
+    const asked: (string | undefined)[] = [];
+    const scripted = app.models.getModel("faux", "faux-1")!;
+    // As Claude Sonnet 5.5: thinking that cannot be off, and no minimal level.
+    const alwaysThinks = {
+        ...scripted,
+        reasoning: true,
+        thinkingLevelMap: { off: null, minimal: null },
+    };
+    const api = (model: typeof scripted) =>
+        ({
+            conversationId: id,
+            taskId: 987_655,
+            snapshot: app.harness.snapshot.bind(app.harness),
+            models: {
+                getModel: () => model,
+                completeSimple: (...args: Parameters<typeof app.models.completeSimple>) => {
+                    asked.push(args[2]?.reasoning);
+
+                    return app.models.completeSimple(...args);
+                },
+            },
+            memo: (_name: string, ...rest: unknown[]) =>
+                Promise.resolve(rest.length === 1 ? undefined : rest[0]),
+        }) as unknown as HookApi;
+    const compaction = {
+        messages: [{ role: "user", content: "Hello.", timestamp: 0 }] as Message[],
+    };
+
+    await app.pipCompaction.summarize(compaction, api(alwaysThinks), context);
+    await app.pipCompaction.summarize(compaction, api(scripted), context);
+    assert.deepEqual(asked, ["low", undefined]);
+});
+
 test("a summary that cannot be written fails the compaction; nothing outside is summarized instead", async () => {
     const id = await pip();
     const had = (await placed(id)).length;
