@@ -21,6 +21,7 @@ import {
     lstatSync,
     mkdirSync,
     readFileSync,
+    realpathSync,
     rmSync,
     symlinkSync,
     writeFileSync,
@@ -1026,11 +1027,56 @@ test("a Remove worktree that a restart cut off goes on at the next start", async
     const next = await openApp(scriptedModel(route), dataDir);
 
     try {
-        await until(
-            () => next.sessionMeta(id)?.worktree === undefined,
-            "the session to let the removed worktree go",
-        );
+        // Done before the app opens for work: nothing can start in the folder that is gone.
+        assert.equal(next.sessionMeta(id)?.worktree, undefined, "the removed worktree went");
         assert.equal(next.cwdOf(id), join(repo, "app"), "it works in the original folder again");
+    } finally {
+        await next.close();
+    }
+});
+
+test("a cut-off Remove worktree goes on for a session that reached it through another path", async () => {
+    // The data folder through a symbolic link; the session moved to the same worktree through its real path.
+    const target = join(root, "linked-data-target");
+    const dataDir = join(root, "linked-data");
+
+    mkdirSync(target);
+    symlinkSync(target, dataDir, "dir");
+    const first = await openApp(scriptedModel(route), dataDir);
+
+    first.config.lastModel ??= { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
+    const { id } = await first.commands.createSession(owner(first), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+    const worktree = first.sessionMeta(id)!.worktree!;
+    const realCwd = join(realpathSync(worktree.path), "app");
+
+    assert.notEqual(realCwd, join(worktree.path, "app"), "two spellings of one folder");
+    await first.commands.configure(id, owner(first), { cwd: realCwd });
+
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        const out = await runGit(cwd, args, options);
+
+        if (args[0] === "worktree" && args[1] === "remove") {
+            await first.close();
+        }
+
+        return out;
+    });
+
+    try {
+        await assert.rejects(first.commands.removeWorktree(id, owner(first), true));
+    } finally {
+        setWorktreeGitForTest();
+    }
+
+    const next = await openApp(scriptedModel(route), dataDir);
+
+    try {
+        assert.equal(next.sessionMeta(id)?.worktree, undefined);
+        assert.ok(existsSync(next.cwdOf(id)), `it works in ${next.cwdOf(id)}, which is gone`);
+        assert.equal(next.cwdOf(id), join(repo, "app"));
     } finally {
         await next.close();
     }
