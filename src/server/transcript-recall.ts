@@ -52,6 +52,9 @@ const RECALL_READ_LEAD_CHARS = 200;
 const RECALL_MAX_SEARCH_RESPONSE_CHARS = 4_000;
 
 export const RECALL_DEFAULT_READ_CHARS = 4_000;
+/** Target characters a read page shows at least when the entry goes on past it. */
+const RECALL_MIN_PAGE_CHARS = 80;
+
 export const RECALL_MAX_READ_CHARS = 8_000;
 export const RECALL_MAX_WINDOW = 5;
 export const RECALL_MAX_CALLS_PER_TURN = 6;
@@ -2442,6 +2445,7 @@ export class TranscriptRecall {
         let includedBefore = beforeEntries;
         let includedAfter = afterEntries;
         let nextOffset: number | undefined;
+        let tooSmall = false;
 
         const render = (): string => {
             const shownBefore = includedBefore.map(formatNeighbor);
@@ -2453,6 +2457,7 @@ export class TranscriptRecall {
             let body = rest;
 
             nextOffset = undefined;
+            tooSmall = false;
 
             if (offset >= targetText.length) {
                 body =
@@ -2462,6 +2467,8 @@ export class TranscriptRecall {
             } else if (defang(rest).length > room) {
                 const fitted = fitDefanged(rest, room - moreFooter(targetText.length).length);
                 const end = offset + Math.max(1, fitted.length);
+
+                tooSmall = fitted.length < Math.min(RECALL_MIN_PAGE_CHARS, rest.length);
 
                 body = targetText.slice(offset, end);
                 nextOffset = end < targetText.length ? end : undefined;
@@ -2474,7 +2481,8 @@ export class TranscriptRecall {
 
         let inner = render();
 
-        const starved = () => nextOffset !== undefined && nextOffset - offset < 80;
+        const starved = () =>
+            nextOffset !== undefined && nextOffset - offset < RECALL_MIN_PAGE_CHARS;
 
         if (
             neighborCount > 0 &&
@@ -2497,6 +2505,22 @@ export class TranscriptRecall {
                 inner = withNeighbors.inner;
                 nextOffset = withNeighbors.nextOffset;
             }
+        }
+
+        // A page must hold its footer and some text, so that nextOffset never skips text.
+        if (tooSmall) {
+            if (maxInnerChars + EVIDENCE_OVERHEAD < maxChars) {
+                throw budgetReached();
+            }
+
+            const needed =
+                EVIDENCE_OVERHEAD +
+                defang(`${targetHeader}${moreFooter(targetText.length)}`).length +
+                RECALL_MIN_PAGE_CHARS;
+
+            throw new Error(
+                `maxChars=${String(maxChars)} cannot hold e#${String(finalTarget.entryId)}'s header, ${String(RECALL_MIN_PAGE_CHARS)} characters, and the page footer. Call again with a maxChars of at least ${String(needed)}.`,
+            );
         }
 
         if (defang(inner).length > maxInnerChars) {

@@ -1461,6 +1461,59 @@ test("transcript_read pages a long entry with its neighbors in contiguous, bound
     }
 });
 
+test("a small transcript_read keeps its continuation footer, or says the maxChars it needs", async () => {
+    const { app, id } = await recallSession(openApps, "recall-small-read");
+
+    await say(app, id, "SMALL_READ_SEED");
+
+    const full = Array.from({ length: 300 }, (_, n) => `s${String(n)}`).join(" ");
+    const [plainId, authorId] = await appendTurns(app, id, [
+        userTurn(full),
+        userTurn(`[from: A Rather Long Display Name For Testing]\n${full}`),
+    ]);
+
+    for (const entryId of [plainId!, authorId!]) {
+        for (let maxChars = 200; maxChars <= 600; maxChars += 10) {
+            const turnKey = `small-${String(entryId)}-${String(maxChars)}`;
+            let page;
+
+            try {
+                page = await app.transcriptRecall.read(id, { entryId, maxChars }, { turnKey });
+            } catch (error) {
+                const needed = /maxChars of at least (\d+)/.exec(String(error))?.[1];
+
+                assert.ok(needed !== undefined, String(error));
+                assert.ok(Number(needed) > maxChars, String(error));
+
+                const fits = await app.transcriptRecall.read(
+                    id,
+                    { entryId, maxChars: Number(needed) },
+                    { turnKey: `${turnKey}-fit` },
+                );
+
+                assert.ok(fits.details.nextOffset! >= 80, fits.text);
+                continue;
+            }
+
+            const next = page.details.nextOffset;
+
+            assert.ok(page.text.length <= maxChars, `maxChars=${String(maxChars)}`);
+
+            if (next !== undefined) {
+                assert.ok(next >= 80, `maxChars=${String(maxChars)}: ${page.text}`);
+                assert.ok(
+                    page.text.includes(`offset: ${String(next)} }) ---`),
+                    `maxChars=${String(maxChars)}: ${page.text}`,
+                );
+
+                if (entryId === plainId) {
+                    assert.ok(page.text.includes(full.slice(0, next)), page.text);
+                }
+            }
+        }
+    }
+});
+
 test("a live index that trails the tail by an unpublished commit catches up in the same call", async () => {
     const { app, id } = await recallSession(openApps, "recall-trailing-live");
 
