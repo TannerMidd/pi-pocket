@@ -1023,3 +1023,62 @@ test("with citations off, a summary keeps no [src: e#id] the model carried from 
     assert.ok(second.includes("- Early fact"), second);
     assert.deepEqual(extractInlineSourceRefs(second), [], second);
 });
+
+test("with citations off, the summarizer reads an earlier summary without its [src: e#id] and history index", async () => {
+    let compactRound = 0;
+    let citedId = 0;
+    let secondPrompt = "";
+    const faux = fauxProvider({
+        tokensPerSecond: 100_000,
+        models: [{ id: "faux-1", contextWindow: 200_000, maxTokens: 16_384 }],
+    });
+
+    faux.setResponses(
+        Array.from({ length: 100 }, () => (req) => {
+            if (!isCompactionPrompt(req)) {
+                return fauxAssistantMessage([fauxText("ok")]);
+            }
+
+            compactRound++;
+            const prompt = compactionUserPrompt(req);
+
+            if (compactRound === 1) {
+                citedId = Number(/\[User e#(\d+)\]:[^\n]*EARLY_FACT/.exec(prompt)![1]);
+
+                return fauxAssistantMessage([
+                    fauxText(`## Goal\n- Early fact [src: e#${String(citedId)}]`),
+                ]);
+            }
+
+            secondPrompt = prompt;
+
+            return fauxAssistantMessage([fauxText("## Goal\n- Early fact")]);
+        }),
+    );
+
+    const app = await openApp(faux as never, join(root, "citations-off-input"));
+
+    openApps.push(app);
+    await app.setExtensionEnabled(owner(app), "transcript-recall.ts", true);
+    app.settings.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 15 } });
+
+    const id = await newSession(app, work);
+
+    await say(app, id, "EARLY_FACT: a note.");
+    await say(app, id, `Filler turn 1 ${"x ".repeat(40)}`);
+    const first = entryText(await compactAndWait(app, id));
+
+    assert.ok(first.includes(`[src: e#${String(citedId)}]`), first);
+    assert.ok(first.includes("_History index:"), first);
+
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { compactionCitations: false });
+    await say(app, id, `Filler turn 2 ${"y ".repeat(40)}`);
+    await compactAndWait(app, id);
+
+    assert.equal(compactRound, 2);
+    const earlier = /\[Earlier summary\]:[\s\S]*/.exec(secondPrompt)?.[0] ?? "";
+
+    assert.ok(earlier.includes("- Early fact"), secondPrompt);
+    assert.deepEqual(extractInlineSourceRefs(earlier), [], earlier);
+    assert.ok(!earlier.includes("_History index:"), earlier);
+});

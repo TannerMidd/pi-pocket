@@ -529,10 +529,13 @@ function renderParts(
 
             if (entry?.kind === "pi.compaction" || rawHead.startsWith(SUMMARY_PREFIX)) {
                 const rawSummary = serializeBlocks(message.content, (text) => text);
+                // Without citations, nothing checks an earlier summary's [src: e#id] or history index: both go, so the
+                // model cannot copy them forward.
                 const bounded = clipMiddle(
-                    cite === undefined
-                        ? rawSummary
-                        : cleanPriorSummary(rawSummary, cite.priorValidSources),
+                    cleanPriorSummary(
+                        rawSummary,
+                        cite === undefined ? new Map() : cite.priorValidSources,
+                    ),
                     limits.priorSummary,
                     (omitted) =>
                         `\n\n[... ${String(omitted)} characters omitted from earlier summary]\n\n`,
