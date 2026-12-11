@@ -86,6 +86,8 @@ for (const who of ["allowed", "revoked before commit", "missing"] as const) {
                 allowed && by === person.id ? person : undefined,
             sessionMeta: () => ({}),
             spend: { heldBack: () => undefined },
+            // No Stop under way: the gate lets the message in (`RunQueue.gate`).
+            commands: { gate: async () => {} },
         } as never);
         const items = {
             job: {
