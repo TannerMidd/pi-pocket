@@ -1088,6 +1088,9 @@ export class SessionCleanup {
         },
     ): Promise<CleanupOutcome> {
         const app = this.#app;
+        // The worktree the plan sees: one handed to this session (a removal of the session it shares with) while the
+        // plan ran would go unseen.
+        const seen = app.sessionMeta(id)?.worktree?.path;
         const plan = await this.#plan(id, emptyDocs, { fast: true });
 
         if (plan === undefined) {
@@ -1123,6 +1126,10 @@ export class SessionCleanup {
             const retention = uploadRetention(sessions.items, deleted.items, leaving);
 
             const keepUploads = tree.filter((each) => retention(each) !== undefined);
+            if (meta.worktree?.path !== seen) {
+                throw new HttpError(409, "The session worktree changed during cleanup.");
+            }
+
             const clean = plan.worktree?.state === "clean" ? meta.worktree : undefined;
 
             if (
