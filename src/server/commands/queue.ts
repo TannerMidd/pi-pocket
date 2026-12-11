@@ -187,14 +187,15 @@ export class RunQueue {
             }
         }
 
-        const run = (await tx.doc(LiveDoc, id)).run;
+        // Read here: the document cannot be read once the commit has settled.
+        const run = (await tx.doc(LiveDoc, id)).run?.taskId;
 
-        if (run === undefined || (await tx.task(run.taskId))?.abortRequested !== true) {
+        if (run === undefined || (await tx.task(run))?.abortRequested !== true) {
             return;
         }
 
         if (behindInterrupts || pending.length === 0) {
-            throw new StopUnderway((waiting) => harness.waitForTask(run.taskId, waiting));
+            throw new StopUnderway((waiting) => harness.waitForTask(run, waiting));
         }
     }
 
