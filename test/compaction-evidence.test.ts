@@ -962,7 +962,7 @@ test("reviewer regressions: code spans preserved, prose not falsely clipped, /re
     );
 });
 
-test("with citations off, a summary keeps no [src: e#id] the model carried from an earlier summary", async () => {
+test("with citations off, a summary keeps no [src: e#id] the model writes, also of an omitted entry", async () => {
     let compactRound = 0;
     let citedId = 0;
     const faux = fauxProvider({
@@ -987,10 +987,13 @@ test("with citations off, a summary keeps no [src: e#id] the model carried from 
                 ]);
             }
 
-            // A model keeps the earlier summary's points as they were, citations and all.
-            const carried = /- Early fact[^\n]*/.exec(prompt)?.[0] ?? "- Early fact";
+            // The prompt no longer shows the earlier citation, but a model can still write one: here, the omitted
+            // entry's ID, which nothing checks with citations off.
+            assert.ok(!prompt.includes(`[src: e#${String(citedId)}]`), prompt);
 
-            return fauxAssistantMessage([fauxText(`## Goal\n${carried}`)]);
+            return fauxAssistantMessage([
+                fauxText(`## Goal\n- Early fact [src: e#${String(citedId)}]`),
+            ]);
         }),
     );
 
