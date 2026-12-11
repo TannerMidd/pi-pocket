@@ -16,6 +16,7 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { allRawEntries, entryText } from "./recall-helpers.ts";
 
 const data = join(root, "data");
 const marks = join(root, "marks");
@@ -48,8 +49,21 @@ import { writeFileSync } from "node:fs";
 import { obj, str } from "@earendil-works/pi-schema";
 
 export default (host) => {
-    host.guard.judge = async () => {
+    // Each verdict for a nested call says when it started and when it ended, for the test to wait on.
+    const events = (globalThis.__slowGuard ??= []);
+
+    host.guard.judge = async (tool) => {
+        const nested = tool === "bash" || tool === "mark";
+
+        if (nested) {
+            events.push("start:" + tool);
+        }
+
         await new Promise((resolve) => setTimeout(resolve, 400));
+
+        if (nested) {
+            events.push("end:" + tool);
+        }
 
         return undefined;
     };
@@ -83,6 +97,8 @@ after(async () => {
     cleanUp();
 });
 
+const events = (): string[] => (globalThis as { __slowGuard?: string[] }).__slowGuard ?? [];
+
 for (const tool of ["bash", "mark"]) {
     test(`a ${tool} call still in the guard when its script ends does not run after it`, async () => {
         const id = await newSession(app);
@@ -94,8 +110,24 @@ for (const tool of ["bash", "mark"]) {
         });
 
         await (await app.harness.submission(submissionId, context))!.wait(context);
+        // The nested call went into the guard, and its verdict came after the script had returned.
+        await until(() => events().includes(`start:${tool}`), "the nested call in the guard");
+        await until(() => events().includes(`end:${tool}`), "the guard's verdict", 5_000);
+        const result = (await allRawEntries(app, id)).find(
+            (entry) =>
+                entry.kind === "pi.tool-result" && JSON.stringify(entry).includes("codemode"),
+        );
+
+        assert.ok(result !== undefined, "the script's result");
+        assert.match(entryText(result), /early/, "the script returned");
+        assert.doesNotMatch(
+            JSON.stringify(result),
+            /"isError":true/,
+            "the script returned without error",
+        );
         await until(() => !app.isBusy(id), "the run to end");
-        await new Promise((resolve) => setTimeout(resolve, 1_000));
+        // What would run after the verdict runs at once: a moment is enough to see it.
+        await new Promise((resolve) => setTimeout(resolve, 300));
         assert.equal(
             existsSync(join(marks, `${tool}-late`)),
             false,
