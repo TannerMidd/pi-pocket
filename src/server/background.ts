@@ -38,6 +38,7 @@ import {
     defineTask,
     LiveDoc,
     type Task,
+    type TaskId,
     type TaskRuntime,
     type Tx,
 } from "@earendil-works/pi-durable";
@@ -494,22 +495,27 @@ export class BackgroundTasks {
 
                         if (stored.personStop && stored.notify) {
                             // A person stopped it, and Pi may wait for it: told in this commit, so a restart loses
-                            // no message.
-                            stored.by = "person";
+                            // no message. A quiet limit or runaway output that stopped it first keeps its reason.
+                            if (stored.why === undefined) {
+                                stored.by = "person";
+                            }
+
                             stored.untold = true;
-                            stored.taskId = await tx.createTask(
-                                this.task,
-                                { backgroundId: id },
-                                {
-                                    ownership: { kind: "conversation" },
-                                    background: true,
-                                    conversationId,
-                                },
-                            );
+                            stored.taskId = await this.#tellTask(tx, conversationId, id);
                         } else {
                             // Stopped by Pi, so no message about it is needed.
                             stored.notify = false;
                         }
+                    } else if (
+                        stored !== undefined &&
+                        stored.taskId === task.id &&
+                        stored.notify &&
+                        stored.untold === true &&
+                        stored.toldAt === undefined
+                    ) {
+                        // It ended by itself, and this watch went on to tell Pi, before the stop reached it: another
+                        // task tells Pi now (a batch it saved goes again under its own id, which Pi Durable places once).
+                        stored.taskId = await this.#tellTask(tx, conversationId, id);
                     }
 
                     if (stored !== undefined) {
@@ -524,6 +530,15 @@ export class BackgroundTasks {
                 this.#removeFiles(conversationId, pruned);
             },
         });
+    }
+
+    /** A new watch for task `id` that goes straight to telling Pi that it ended (`#watch` finds it ended). */
+    #tellTask(tx: Tx, conversationId: ConversationId, id: string): Promise<TaskId> {
+        return tx.createTask(
+            this.task,
+            { backgroundId: id },
+            { ownership: { kind: "conversation" }, background: true, conversationId },
+        );
     }
 
     /** Whether background tasks run now: their extension is on. */
@@ -2810,13 +2825,23 @@ export class BackgroundTasks {
 
         authorize?.();
 
-        // Saved before the stop starts, so the watch's stop tells Pi even when a restart cuts this call off.
-        if (by === "person" && item.notify) {
+        // Saved before the stop starts, so the watch's stop tells Pi even when a restart cuts this call off. Any other
+        // stop clears one that a restart left from a person's stop that never began.
+        if ((by === "person" && item.notify) || item.personStop) {
             await this.#app.harness.commit(async (tx) => {
                 const stored = (await tx.doc(BackgroundDoc, conversationId)).items[id];
 
-                if (stored?.status === "running" || stored?.status === "starting") {
+                if (stored === undefined) {
+                    return;
+                }
+
+                if (
+                    by === "person" &&
+                    (stored.status === "running" || stored.status === "starting")
+                ) {
                     stored.personStop = true;
+                } else if (by !== "person") {
+                    delete stored.personStop;
                 }
             }, context);
         }
@@ -2865,6 +2890,20 @@ export class BackgroundTasks {
                     stored.endedAt = this.#app.now();
                     recordObservation(stored, observation);
                     Object.assign(stored, this.#outputEvidence(conversationId, stored));
+
+                    // As the watch's stop does: a person's is told in this commit.
+                    if (
+                        by === "person" &&
+                        stored.personStop &&
+                        stored.notify &&
+                        stored.why === undefined
+                    ) {
+                        stored.by = "person";
+                        stored.untold = true;
+                        stored.taskId = await this.#tellTask(tx, conversationId, id);
+                    }
+
+                    delete stored.personStop;
                 }
             }, context);
             now = await this.#stored(conversationId, id);
@@ -2877,7 +2916,8 @@ export class BackgroundTasks {
                 if (
                     stored?.status !== "stopped" ||
                     stored.toldAt !== undefined ||
-                    stored.by === "person"
+                    stored.by === "person" ||
+                    stored.why !== undefined
                 ) {
                     return;
                 }
