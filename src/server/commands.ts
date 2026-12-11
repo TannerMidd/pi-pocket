@@ -40,7 +40,7 @@ import { isThinkingLevel, THINKING_LEVELS } from "./models.ts";
 import { piGlobalSettings, rememberedLevel } from "./project-model.ts";
 import { expandPromptTemplate, expandSkillCommand } from "./prompts.ts";
 import { clientKey, ownRequest, requestFor } from "./requests.ts";
-import { type CanSteer, type Interrupt, interruptTask, resendTask } from "./resend.ts";
+import { afterStops, type CanSteer, type Interrupt, interruptTask, resendTask } from "./resend.ts";
 import { Automations } from "./commands/automations.ts";
 import { checkModel, Forks } from "./commands/fork.ts";
 import { attachmentLine, MessagePrep } from "./commands/message-prep.ts";
@@ -114,18 +114,22 @@ export class Commands {
         this.resendTask = resendTask(this.#canSteer, (id, resend) =>
             this.#forks.resendGrants(id, resend),
         );
-        this.interruptTask = interruptTask(async (run, context, allowed) => {
-            const harness = this.#app.harness;
-            const task = run as unknown as TaskId;
-            const record = await harness.getTask(task, context);
+        this.interruptTask = interruptTask(
+            async (run, context, allowed) => {
+                const harness = this.#app.harness;
+                const task = run as unknown as TaskId;
+                const record = await harness.getTask(task, context);
 
-            if (record === undefined || record.state.status === "terminal" || !allowed()) {
-                return;
-            }
+                if (record === undefined || record.state.status === "terminal" || !allowed()) {
+                    return;
+                }
 
-            await harness.abortTask(task, context);
-            await harness.waitForTask(task, context);
-        }, this.#canSteer);
+                await harness.abortTask(task, context);
+                await harness.waitForTask(task, context);
+            },
+            this.#canSteer,
+            (tx, id, behindInterrupts) => this.#queue.gate(tx, id, behindInterrupts),
+        );
         this.followTask = followFailureTask(app);
         this.#sessions = new SessionCommands(app);
         this.#prep = new MessagePrep(app);
@@ -311,6 +315,10 @@ export class Commands {
         // A failed subagent's failure as the person writes to it: what their message comes to settles it.
         const failure = await this.#failures.failureOf(id);
 
+        // A message sent while a Stop still ends the run goes in after it, else it waits in the queue of a stopped run. An
+        // Interrupt waits too: else the Stop could stop the run the Interrupt starts. The admission commit checks again.
+        await this.#queue.stopped(id);
+
         // A retry of a request finds its first submission: it is no new message, and no event goes out for it again.
         // Only run a standalone pre-check commit when annotators or Interrupt need `known` before admission; otherwise
         // `#submitInput` checks `submissionByRequest` inside its own admission commit.
@@ -434,36 +442,56 @@ export class Commands {
             );
         };
 
-        check();
-        const noted =
-            !known && app.pip.ownerOf(conversation.id) === undefined
-                ? await app.turnNotes.submit(
-                      conversation,
-                      draft,
-                      { by: user.id, ...(via === undefined ? {} : { via }), text, at: app.now() },
-                      submitContext,
-                      check,
-                      checkPolicy,
-                  )
-                : undefined;
-
-        if (noted !== undefined) {
-            return { submissionId: noted };
-        }
-
-        return app.harness.commit(async (tx) => {
+        // In the commit that admits it, a Stop under way sends the message after it (`RunQueue.gate`).
+        const gated = async (tx: Tx) => {
+            await this.#queue.gate(tx, conversation.id);
             await checkPolicy?.(tx);
-            check();
+        };
 
-            const existed =
+        check();
+
+        return afterStops(async () => {
+            const noted =
                 !known && app.pip.ownerOf(conversation.id) === undefined
-                    ? (await tx.submissionByRequest(conversation.id, draft.requestId)) !== undefined
-                    : known;
-            const id = await conversation.admit(tx, draft);
+                    ? await app.turnNotes.submit(
+                          conversation,
+                          draft,
+                          {
+                              by: user.id,
+                              ...(via === undefined ? {} : { via }),
+                              text,
+                              at: app.now(),
+                          },
+                          submitContext,
+                          check,
+                          gated,
+                      )
+                    : undefined;
 
-            check();
+            if (noted !== undefined) {
+                return { submissionId: noted };
+            }
 
-            return { submissionId: id, known: existed };
+            return app.harness.commit(async (tx) => {
+                const existed =
+                    !known && app.pip.ownerOf(conversation.id) === undefined
+                        ? (await tx.submissionByRequest(conversation.id, draft.requestId)) !==
+                          undefined
+                        : known;
+
+                await checkPolicy?.(tx);
+                check();
+
+                if (!existed) {
+                    await this.#queue.gate(tx, conversation.id);
+                }
+
+                const id = await conversation.admit(tx, draft);
+
+                check();
+
+                return { submissionId: id, known: existed };
+            }, submitContext);
         }, submitContext);
     }
 

@@ -496,7 +496,7 @@ for (const annotated of [false, true]) {
             doc: async (kind: unknown) =>
                 kind === LiveDoc && staged.length > 0
                     ? { run: { inputs: ["submission"] } }
-                    : { items: [] },
+                    : { items: [], pending: {} },
             appendEntry: async () => {
                 staged.push("note");
                 route.abort();
