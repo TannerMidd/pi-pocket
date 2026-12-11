@@ -390,7 +390,26 @@ export async function jumpToHistoricalEntry(entryId) {
         // 3. A window around the entry. Within HISTORY_PAGE entries of the active context, it reaches that
         // context, so the transcript stays continuous; further back it is detached.
         const firstActiveId = store.state.view.order[0];
-        const joined = firstActiveId !== undefined && firstActiveId - entryId <= HISTORY_PAGE;
+
+        // History mounts only above a fully loaded active context.
+        if (firstActiveId !== undefined && loadedFrom(store.state.view) > 0) {
+            await loadEarlier({ from: firstActiveId });
+
+            if (!current()) {
+                return false;
+            }
+
+            const target = resolveTarget(activeEntriesOf(store.state.view), entryId);
+
+            if (target.found) {
+                return finish(target.rowId, target.callId);
+            }
+        }
+
+        const joined =
+            firstActiveId !== undefined &&
+            entryId < firstActiveId &&
+            firstActiveId - entryId <= HISTORY_PAGE;
         let windowEntries = await actions.historyAround(
             entryId,
             joined ? firstActiveId : undefined,
@@ -425,9 +444,8 @@ export async function jumpToHistoricalEntry(entryId) {
                     0,
                     windowEntries.findIndex((each) => each.id === firstId) - 15,
                 );
-                const end = joined
-                    ? windowEntries.length
-                    : windowEntries.findIndex((each) => each.id === lastId) + 25;
+                const lastIndex = windowEntries.findIndex((each) => each.id === lastId);
+                const end = joined || lastIndex === -1 ? windowEntries.length : lastIndex + 25;
                 const history = windowEntries.slice(start, end);
                 const firstRow = firstRowOf(store.state.view);
 

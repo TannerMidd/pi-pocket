@@ -1,6 +1,119 @@
 import { type App, context, owner, until } from "./helpers.ts";
-import type { TranscriptContext } from "@earendil-works/pi-ai";
-import type { ConversationId, Cursor, EntryRecord } from "@earendil-works/pi-durable";
+import type { AssistantMessage, ToolResultMessage, TranscriptContext } from "@earendil-works/pi-ai";
+import type {
+    ConversationId,
+    Cursor,
+    EntryDraft,
+    EntryId,
+    EntryRecord,
+} from "@earendil-works/pi-durable";
+
+const USAGE = {
+    input: 4,
+    output: 4,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 8,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+
+type UserContent =
+    string | ({ type: "text"; text: string } | { type: "image"; data: string; mimeType: string })[];
+
+export function userTurn(content: UserContent, timestamp = Date.now()): EntryDraft {
+    return { kind: "pi.user", model: [{ role: "user", content, timestamp }] };
+}
+
+export function assistantTurn(
+    content: string | AssistantMessage["content"],
+    options: Partial<
+        Pick<AssistantMessage, "provider" | "model" | "stopReason" | "errorMessage" | "timestamp">
+    > = {},
+): EntryDraft {
+    const provider = options.provider ?? "faux";
+
+    return {
+        kind: "pi.assistant",
+        model: [
+            {
+                role: "assistant",
+                content: typeof content === "string" ? [{ type: "text", text: content }] : content,
+                api: provider,
+                provider,
+                model: options.model ?? "faux-1",
+                usage: USAGE,
+                stopReason:
+                    options.stopReason ?? (typeof content === "string" ? "stop" : "toolUse"),
+                ...(options.errorMessage === undefined
+                    ? {}
+                    : { errorMessage: options.errorMessage }),
+                timestamp: options.timestamp ?? Date.now(),
+            },
+        ],
+    };
+}
+
+export function toolResultTurn(
+    toolCallId: string,
+    toolName: string,
+    text: string,
+    options: {
+        readonly isError?: boolean;
+        readonly details?: ToolResultMessage["details"];
+        readonly timestamp?: number;
+    } = {},
+): EntryDraft {
+    return {
+        kind: "pi.tool-result",
+        model: [
+            {
+                role: "toolResult",
+                toolCallId,
+                toolName,
+                content: [{ type: "text", text }],
+                isError: options.isError ?? false,
+                ...(options.details === undefined ? {} : { details: options.details }),
+                timestamp: options.timestamp ?? Date.now(),
+            },
+        ],
+    };
+}
+
+export function compactionTurn(head: number, summary: string): EntryDraft {
+    return {
+        kind: "pi.compaction",
+        head: head as unknown as EntryId,
+        model: [{ role: "user", content: summary, timestamp: Date.now() }],
+    };
+}
+
+/** `count` alternating user and assistant turns: `${prefix}-u-n` and `${prefix}-a-n`. */
+export function fillerTurns(count: number, prefix = "filler", provider = "faux"): EntryDraft[] {
+    return Array.from({ length: count }, (_, at) =>
+        at % 2 === 0
+            ? userTurn(`${prefix}-u-${String(at + 1)}`)
+            : assistantTurn(`${prefix}-a-${String(at + 1)}`, { provider }),
+    );
+}
+
+/** Commit `turns` in order, 1,000 per transaction; returns their entry IDs. */
+export async function appendTurns(
+    app: App,
+    id: ConversationId,
+    turns: readonly EntryDraft[],
+): Promise<number[]> {
+    const ids: number[] = [];
+
+    for (let at = 0; at < turns.length; at += 1_000) {
+        await app.harness.commit(async (tx) => {
+            for (const turn of turns.slice(at, at + 1_000)) {
+                ids.push(Number((await tx.appendEntry(id, turn)).id));
+            }
+        }, context);
+    }
+
+    return ids;
+}
 
 export async function allRawEntries(app: App, id: ConversationId): Promise<EntryRecord[]> {
     const conversation = await app.conversation(id);

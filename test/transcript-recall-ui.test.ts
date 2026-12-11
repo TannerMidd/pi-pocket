@@ -14,6 +14,14 @@ import {
     work,
 } from "./helpers.ts";
 import { clickNavigation } from "./navigation-click.ts";
+import {
+    appendTurns,
+    assistantTurn,
+    compactionTurn,
+    fillerTurns,
+    toolResultTurn,
+    userTurn,
+} from "./recall-helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -1753,5 +1761,76 @@ test(
 
         await assertNoHorizontalOverflow("Mobile 390x844 wide >24 tool-call deep jump");
         assertNoPageErrors("Mobile 390x844 wide >24 tool-call deep jump");
+    },
+);
+
+test(
+    "a recall chip below more active entries than the client loads (TRANSCRIPT_ROWS = 60) jumps to an entry before the compaction",
+    real,
+    async () => {
+        const id = await newSession(app, work);
+        const [originId] = await appendTurns(app, id, [
+            userTurn("NEAR_ORIGIN_REQUIREMENT: keep the audit read-only."),
+            assistantTurn("Noted."),
+        ]);
+        const older = await appendTurns(app, id, fillerTurns(20, "near-old"));
+        const [compactionId] = await appendTurns(app, id, [
+            compactionTurn(
+                older.at(-1)!,
+                `## Goal\n- Keep the audit read-only [src: e#${String(originId)}]`,
+            ),
+        ]);
+
+        await appendTurns(app, id, [
+            ...fillerTurns(140, "near-active"),
+            userTurn("Recall the audit rule."),
+            assistantTurn([
+                {
+                    type: "toolCall",
+                    id: "near-read",
+                    name: "transcript_read",
+                    arguments: { entryId: originId! },
+                },
+            ]),
+            toolResultTurn("near-read", "transcript_read", "NEAR_ORIGIN_REQUIREMENT", {
+                details: {
+                    kind: "transcript_read",
+                    targetEntryId: originId!,
+                    entries: [{ entryId: originId!, role: "user", isTarget: true }],
+                },
+            }),
+            assistantTurn("The audit stays read-only."),
+        ]);
+        await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
+        await page.setViewport(MOBILE_VIEWPORT);
+        page.clearLogs();
+        await page.navigate(`${base}/s/${String(id)}`);
+        await until(
+            async () =>
+                (await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector('.step[data-call-id="near-read"], .activity') !== null)`,
+                )) === true,
+            "recall tool card at the bottom",
+            20_000,
+        );
+        assert.equal(
+            await inPage<boolean>(
+                `return JSON.stringify(document.getElementById("entry-${String(compactionId)}") !== null)`,
+            ),
+            false,
+            "the compaction divider is not loaded yet",
+        );
+
+        const card = await expandAndInspectRecallToolCard("near-read");
+
+        assert.deepEqual(card.chips, [`e#${String(originId)}· user`]);
+        await page.evaluate(`
+            const step = [...document.querySelectorAll(".step.open[data-call-id]")]
+                .find((el) => el.dataset.callId === "near-read");
+
+            step.querySelector(".recall-sources .evidence-chip").click();
+        `);
+        await waitForEntryInView(originId!, `jump to #entry-${String(originId)}`);
+        assertNoPageErrors("recall chip jump past unloaded active rows");
     },
 );
