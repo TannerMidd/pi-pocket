@@ -447,7 +447,7 @@ test("the server's source still holds the words these envelopes rely on", () => 
         ),
     );
     assert.ok(inboxSource.includes("is one the owner marked as trusted."));
-    assert.ok(read("commands/queue.ts").includes(" Held report, delivered late (held at "));
+    assert.ok(read("commands/queue.ts").includes('" Held report, delivered late (held at "'));
     assert.ok(
         read("background.ts").includes(
             "${BACKGROUND_PREFIX}Task ${item.id} ${outcome(item)} after ${took}.",

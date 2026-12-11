@@ -2161,6 +2161,57 @@ test("a held report that goes in after a newer one says it is late, and when it 
     }
 });
 
+test("a report held twice keeps one late label, with the time it was first held", async () => {
+    const isolated = await slowLeadApp("late-twice-data");
+    const heldNow = async (id: ConversationId) =>
+        (await isolated.harness.snapshot(HeldDoc, id, context))?.items ?? [];
+
+    try {
+        const origin = await newSession(isolated);
+
+        await say(isolated, origin, "hello");
+        void isolated.commands.submit(origin, owner(isolated), {
+            text: "LEAD_SLOW 1",
+            requestId: "slow-1",
+        });
+        await until(() => isolated.isBusy(origin), "the lead to work");
+        await isolated.linkedSessions.start(origin, { message: "a task" }, "late-twice-worker");
+        await until(async () => (await queuedIn(isolated, origin)) > 0, "the report queued");
+        await isolated.commands.abort(origin, owner(isolated));
+        await until(() => !isolated.isBusy(origin), "the lead to stop");
+        const [first] = await heldNow(origin);
+
+        assert.ok(first !== undefined, "the first Stop holds the report");
+
+        // Sent while the lead works, and held again by a second Stop before the lead read it.
+        void isolated.commands.submit(origin, owner(isolated), {
+            text: "LEAD_SLOW 2",
+            requestId: "slow-2",
+        });
+        await until(() => isolated.isBusy(origin), "the lead to work again");
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        await isolated.commands.sendHeld(origin, owner(isolated));
+        await until(async () => (await queuedIn(isolated, origin)) > 0, "the held report queued");
+        await isolated.commands.abort(origin, owner(isolated));
+        await until(() => !isolated.isBusy(origin), "the lead to stop again");
+        const [second] = await heldNow(origin);
+
+        assert.ok(second !== undefined && second.heldAt >= first.heldAt, "held again");
+        await isolated.commands.sendHeld(origin, owner(isolated));
+        await until(async () => (await finishedReports(isolated, origin)) === 1, "the report");
+
+        const [report] = (await modelTexts(isolated, origin)).filter((text) =>
+            /Linked session \S+ finished its run/.test(text),
+        );
+        const when = new Date(first.heldAt).toISOString().slice(0, 16).replace("T", " ");
+
+        assert.equal(report!.match(/delivered late/g)?.length, 1, report!);
+        assert.match(report!, new RegExp(`delivered late \\(held at ${when} UTC\\)`));
+    } finally {
+        await isolated.close();
+    }
+});
+
 test("a worker in plan mode still reports its run's end", async () => {
     const id = await source();
     const { session: target, address } = await start(id);
