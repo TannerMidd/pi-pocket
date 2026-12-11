@@ -2101,6 +2101,54 @@ test("a kept report does not start the lead while someone else drives it", async
     }
 });
 
+test("a kept report starts no run in a session archived or removed while the wake waits", async () => {
+    const isolated = await slowLeadApp("kept-archived-data");
+    const conversation = isolated.conversation.bind(isolated);
+
+    try {
+        for (const removed of [false, true]) {
+            const { origin } = await keptPastLimit(isolated);
+            let changed = false;
+
+            // The wake reads the session list, then waits for the conversation: a person archives (and removes) it then.
+            isolated.conversation = async (id: ConversationId) => {
+                if (Number(id) === Number(origin) && !changed) {
+                    changed = true;
+                    await isolated.commands.updateSession(origin, owner(isolated), {
+                        archived: true,
+                    });
+
+                    if (removed) {
+                        await isolated.sessionCleanup.remove(owner(isolated).id, [Number(origin)]);
+                    }
+                }
+
+                return conversation(id);
+            };
+
+            let started = 0;
+            const off = isolated.events.on("run.started", (run) => {
+                if (Number(run.conversationId) === Number(origin)) {
+                    started += 1;
+                }
+            });
+
+            await isolated.spend.setSessionBudget(owner(isolated), origin, null);
+            await until(() => changed, "the wake to reach the session");
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            isolated.conversation = conversation;
+            off();
+            assert.equal(started, 0, `no run (removed: ${String(removed)})`);
+
+            if (!removed) {
+                assert.equal(await finishedReports(isolated, origin), 0, "the report stays queued");
+            }
+        }
+    } finally {
+        await isolated.close();
+    }
+});
+
 test("a held report that goes in after a newer one says it is late, and when it was held", async () => {
     const isolated = await slowLeadApp("late-data");
     const reportsIn = async (id: ConversationId) =>
