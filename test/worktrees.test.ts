@@ -357,6 +357,123 @@ test("a fork from a reply made in a worktree removed since works in the session'
     assert.equal(app.cwdOf(moved), other);
 });
 
+test("a fork into a worktree of its own and Remove worktree of its source's worktree refuse each other", async () => {
+    const { id } = await app.commands.createSession(owner(app), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+
+    await app.commands.configure(id, owner(app), {
+        model: { provider: "faux", modelId: "faux-1" },
+    });
+    await say(app, id, "hello");
+    const worktree = app.sessionMeta(id)!.worktree!;
+    let entered!: () => void;
+    let release!: () => void;
+    let held = "";
+
+    const hold = (verb: string) => {
+        held = verb;
+        const started = new Promise<void>((resolve) => {
+            entered = resolve;
+        });
+        const gate = new Promise<void>((resolve) => {
+            release = resolve;
+        });
+
+        return { started, gate };
+    };
+
+    let gate: Promise<void> = Promise.resolve();
+
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (held !== "" && args.join(" ").startsWith(held)) {
+            held = "";
+            entered();
+            await gate;
+        }
+
+        return runGit(cwd, args, options);
+    });
+
+    try {
+        // A fork into a worktree of its own comes in while Remove worktree runs: it is refused, and runs no git in
+        // the folder that goes.
+        const first = hold("worktree remove");
+
+        gate = first.gate;
+        const removed = app.commands.removeWorktree(id, owner(app), true);
+
+        await first.started;
+        const fork = app.commands.fork(id, owner(app), { worktree: true }).then(
+            () => undefined,
+            (error: unknown) => error as { status?: number; message?: string },
+        );
+
+        // Refused while the removal still runs; without the guard, the fork waits behind it instead.
+        const refused = await Promise.race([
+            fork,
+            new Promise<{ status?: number; message?: string }>((resolve) =>
+                setTimeout(() => resolve({ message: "no answer while the removal ran" }), 5_000),
+            ),
+        ]);
+
+        assert.equal(
+            refused?.message,
+            "This worktree is being removed. Try again in another folder.",
+        );
+        assert.equal(refused.status, 409);
+        release();
+        await removed;
+        await fork;
+        assert.equal(existsSync(worktree.path), false);
+    } finally {
+        release();
+        setWorktreeGitForTest();
+    }
+
+    // The other way round: Remove worktree comes in while a fork's worktree is made from this one.
+    const { id: other } = await app.commands.createSession(owner(app), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+
+    await app.commands.configure(other, owner(app), {
+        model: { provider: "faux", modelId: "faux-1" },
+    });
+    await say(app, other, "hello");
+    const second = hold("worktree add");
+
+    gate = second.gate;
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (held !== "" && args.join(" ").startsWith(held)) {
+            held = "";
+            entered();
+            await gate;
+        }
+
+        return runGit(cwd, args, options);
+    });
+
+    try {
+        const fork = app.commands.fork(other, owner(app), { worktree: true });
+
+        await second.started;
+        await assert.rejects(app.commands.removeWorktree(other, owner(app), true), {
+            status: 409,
+            message: "A session is being made in this worktree. Try again.",
+        });
+        release();
+        const { id: forked } = await fork;
+
+        assert.ok(existsSync(app.cwdOf(forked)));
+        assert.ok(existsSync(app.sessionMeta(other)!.worktree!.path));
+    } finally {
+        release();
+        setWorktreeGitForTest();
+    }
+});
+
 test("Remove worktree waits for no session that is being made in the worktree, and a failed one lets it go", async () => {
     const { id } = await app.commands.createSession(owner(app), {
         cwd: join(repo, "app"),
