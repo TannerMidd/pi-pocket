@@ -102,6 +102,17 @@ test("a final answer without a label has no outcome", () => {
     assert.equal(card.body?.text, "Done.");
 });
 
+test("a held report sent late is the same card, with when it was held", () => {
+    const late = " Held report, delivered late (held at 2026-12-11 14:02 UTC).";
+    const card = only(`${VIA}${FINAL}${late}${fence("Done.")}${LABEL("Completed")}`);
+
+    assert.equal(card.state, "Final answer");
+    assert.equal(card.body?.text, "Done.");
+    assert.deepEqual(card.outcome, { key: "completed", label: "Completed" });
+    assert.deepEqual(card.meta, ["Delivered late (held at 2026-12-11 14:02 UTC)"]);
+    assert.deepEqual(only(`${VIA}${FINAL}${fence("Done.")}`).meta, []);
+});
+
 test("a plain message from a linked session is a Message", () => {
     const card = only(`${VIA}${MESSAGE}${fence("Can you look at web/transcript.js?")}`);
 
@@ -436,6 +447,7 @@ test("the server's source still holds the words these envelopes rely on", () => 
         ),
     );
     assert.ok(inboxSource.includes("is one the owner marked as trusted."));
+    assert.ok(read("commands/queue.ts").includes('" Held report, delivered late (held at "'));
     assert.ok(
         read("background.ts").includes(
             "${BACKGROUND_PREFIX}Task ${item.id} ${outcome(item)} after ${took}.",

@@ -420,7 +420,9 @@ export class RunQueue {
                         if (allowed) {
                             await conversation.admit(tx, {
                                 type: "input",
-                                content: item.content as unknown as UserInput,
+                                content: (item.keep === true
+                                    ? lateReport(item.content, item.heldAt)
+                                    : item.content) as unknown as UserInput,
                                 whenBusy: item.mode,
                                 requestId: item.requestId,
                                 ...(item.keep === true ? { onAbort: "keep" as const } : {}),
@@ -852,4 +854,51 @@ export class RunQueue {
             admissionContext,
         );
     }
+}
+
+/** Where a linked session's report ends its own words, before the report it carries (`LinkedSessions.#deliver`). */
+const REPORT_FENCE = "\n<linked-session-message>";
+
+/** The words of a late report's label (`lateReport`), which the transcript card reads too. */
+const LATE = " Held report, delivered late (held at ";
+
+/**
+ * A held report, sent late: it says so, with when it was held, before the report it carries. Something newer from the
+ * same session may have come in since. Its request id is as it was, and its first words too, so its key and its card
+ * stay the same. Content without the fence goes as it was. A report held again after it was sent keeps its first label:
+ * the time it was first held is when the lead first missed it.
+ */
+export function lateReport(content: JsonValue, heldAt: number): JsonValue {
+    const note = `${LATE}${new Date(heldAt).toISOString().slice(0, 16).replace("T", " ")} UTC).`;
+
+    const label = (text: string) => {
+        const at = text.indexOf(REPORT_FENCE);
+
+        return at === -1 || text.slice(0, at).includes(LATE)
+            ? text
+            : `${text.slice(0, at)}${note}${text.slice(at)}`;
+    };
+
+    if (typeof content === "string") {
+        return label(content);
+    }
+
+    if (!Array.isArray(content)) {
+        return content;
+    }
+
+    let done = false;
+
+    return content.map((part) => {
+        const text = (part as { type?: unknown; text?: unknown } | null) ?? {};
+
+        if (done || text.type !== "text" || typeof text.text !== "string") {
+            return part;
+        }
+
+        // The first part with the fence is the report's: labelled once, already or now.
+        done = text.text.includes(REPORT_FENCE);
+
+        return done ? { ...(part as object), text: label(text.text) } : part;
+    }) as JsonValue;
 }
