@@ -835,7 +835,7 @@ after(async () => {
 });
 
 test(
-    "Owner opt-in & settings UX: Transcript recall starts OFF, describes model re-sending, and exposes both settings when toggled ON",
+    "Owner opt-in & settings UX: Total Recall starts OFF, describes model re-sending, and exposes both settings when toggled ON",
     real,
     async () => {
         const initialModule = app.loader
@@ -843,7 +843,7 @@ test(
             .find((each) => each.file === TRANSCRIPT_RECALL_FILE);
 
         assert.ok(initialModule !== undefined, "transcript-recall.ts module is registered");
-        assert.equal(initialModule.enabled, false, "Transcript recall starts OFF by default");
+        assert.equal(initialModule.enabled, false, "Total Recall starts OFF by default");
 
         await page.setViewport(MOBILE_VIEWPORT);
         page.clearLogs();
@@ -869,7 +869,7 @@ test(
                 (await inPage<boolean>(
                     `return JSON.stringify(document.querySelector(${JSON.stringify(recallRowSelector)}) !== null)`,
                 )) === true,
-            "Transcript recall row in Extensions sheet",
+            "Total Recall row in Extensions sheet",
             15_000,
         );
 
@@ -882,19 +882,19 @@ test(
             });
         `);
 
-        assert.equal(rowInfo.title, "Transcript recall");
-        assert.equal(rowInfo.state, "Off", "Extensions list shows Transcript recall as Off");
+        assert.equal(rowInfo.title, "Total Recall");
+        assert.equal(rowInfo.state, "Off", "Extensions list shows Total Recall as Off");
 
-        await tap(recallRowSelector, "Transcript recall row");
+        await tap(recallRowSelector, "Total Recall row");
 
         await until(
             async () =>
                 (await inPage<boolean>(`
                     const heading = document.querySelector(".ext-inspector h3")?.textContent?.trim();
 
-                    return JSON.stringify(heading === "Transcript recall");
+                    return JSON.stringify(heading === "Total Recall");
                 `)) === true,
-            "Transcript recall inspector",
+            "Total Recall inspector",
             15_000,
         );
 
@@ -920,9 +920,9 @@ test(
         );
         assert.equal(inspectorBefore.checked, "false", "switch starts OFF");
         assert.equal(inspectorBefore.hasSettings, false, "settings hidden while OFF");
-        await assertNoHorizontalOverflow("Extensions sheet before toggling Transcript recall");
+        await assertNoHorizontalOverflow("Extensions sheet before toggling Total Recall");
 
-        await tap('.ext-inspector-toggle [role="switch"]', "Transcript recall enable switch");
+        await tap('.ext-inspector-toggle [role="switch"]', "Total Recall enable switch");
 
         await until(
             async () =>
@@ -937,7 +937,7 @@ test(
                             labels.includes("Allow cross-provider recall"),
                     );
                 `)) === true,
-            "Transcript recall toggled ON with both settings visible",
+            "Total Recall toggled ON with both settings visible",
             15_000,
         );
 
@@ -974,7 +974,7 @@ test(
             .find((each) => each.file === TRANSCRIPT_RECALL_FILE);
 
         assert.equal(enabledModule?.enabled, true, "server enabled transcript-recall.ts");
-        await assertNoHorizontalOverflow("Extensions sheet after toggling Transcript recall ON");
+        await assertNoHorizontalOverflow("Extensions sheet after toggling Total Recall ON");
         assertNoPageErrors("Extensions sheet opt-in & settings UX");
     },
 );

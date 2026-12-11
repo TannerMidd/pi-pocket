@@ -117,7 +117,7 @@ const TITLES: Record<string, string> = {
     "guard.ts": "Lancet Guard",
     "codemode.ts": "Codemode",
     "memory.ts": "Memory",
-    "transcript-recall.ts": "Transcript recall",
+    "transcript-recall.ts": "Total Recall",
     "pip.ts": "PiP",
     "triggers.ts": "Triggers",
     "pocket-relay.ts": "Relay",

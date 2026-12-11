@@ -34,7 +34,7 @@ function recallFrom(host: PocketHost): NonNullable<PocketHost["transcriptRecall"
 
     if (recall === undefined) {
         throw new Error(
-            "Transcript recall is not ready until the server restarts (Menu → Restart server).",
+            "Total Recall is not ready until the server restarts (Menu → Restart server).",
         );
     }
 

@@ -209,7 +209,7 @@ const MIN_RESPONSE_BUDGET = EVIDENCE_OVERHEAD + 64;
 
 const budgetReached = () =>
     new Error(
-        `Per-turn transcript recall character budget (${String(RECALL_MAX_CHARS_PER_TURN)}) reached. Continue with what you already recalled or verify live state directly.`,
+        `Per-turn Total Recall character budget (${String(RECALL_MAX_CHARS_PER_TURN)}) reached. Continue with what you already recalled or verify live state directly.`,
     );
 
 /** The characters a response can hold inside its evidence envelope, within `max` and the turn budget. */
@@ -234,7 +234,7 @@ const MAX_TOOL_CALL_CHARS = 600;
 const MAX_META_VALUE_CHARS = 80;
 
 const PROVIDER_WITHHELD_MESSAGE =
-    "Entry unavailable: recorded under a different model provider while cross-provider recall is off. The owner can allow cross-provider recall in Menu → Extensions → Transcript recall.";
+    "Entry unavailable: recorded under a different model provider while cross-provider recall is off. The owner can allow cross-provider recall in Menu → Extensions → Total Recall.";
 
 function yieldToEventLoop(): Promise<void> {
     return new Promise((resolve) => {
@@ -943,7 +943,7 @@ export class TranscriptRecall {
         const storage = this.#app.durableStorage();
 
         if (storage === undefined) {
-            throw new Error("Transcript recall storage is unavailable.");
+            throw new Error("Total Recall storage is unavailable.");
         }
 
         return storage;
@@ -1473,15 +1473,15 @@ export class TranscriptRecall {
         signal?.throwIfAborted();
 
         if (!this.enabled()) {
-            throw new Error("Transcript recall is turned off.");
+            throw new Error("Total Recall is turned off.");
         }
 
         if (this.#app.pip.ownerOf(id) !== undefined) {
-            throw new Error("Transcript recall is not available in PiP.");
+            throw new Error("Total Recall is not available in PiP.");
         }
 
         if (this.#app.parentOf(id) !== undefined) {
-            throw new Error("Transcript recall is only available in ordinary parent sessions.");
+            throw new Error("Total Recall is only available in ordinary parent sessions.");
         }
 
         const by = this.#app.attribution.requesterOf(id);
@@ -1491,9 +1491,7 @@ export class TranscriptRecall {
             by === undefined ||
             this.#app.steeringUser(id, by) === undefined
         ) {
-            throw new Error(
-                "Transcript recall requires an authorized steering user in this session.",
-            );
+            throw new Error("Total Recall requires an authorized steering user in this session.");
         }
     }
 
@@ -1528,7 +1526,7 @@ export class TranscriptRecall {
 
         if (budget.calls >= RECALL_MAX_CALLS_PER_TURN) {
             throw new Error(
-                `Per-turn transcript recall call limit (${String(RECALL_MAX_CALLS_PER_TURN)}) reached. Continue with what you already recalled or verify live state directly.`,
+                `Per-turn Total Recall call limit (${String(RECALL_MAX_CALLS_PER_TURN)}) reached. Continue with what you already recalled or verify live state directly.`,
             );
         }
 
@@ -1665,7 +1663,7 @@ export class TranscriptRecall {
             ...(continuation ? [`nextBeforeEntryId=${String(beforeEntryId)}`] : []),
         ].join(" | ");
         const body = limited
-            ? `Transcript recall is unavailable for this session epoch because its control metadata reached the supported safety ceiling (${formatLimitReason(limitReason)}). Retrying will not advance indexing; do not loop. Recall resumes automatically after a session reset, or verify live state directly.`
+            ? `Total Recall is unavailable for this session epoch because its control metadata reached the supported safety ceiling (${formatLimitReason(limitReason)}). Retrying will not advance indexing; do not loop. Recall resumes automatically after a session reset, or verify live state directly.`
             : `Historical control metadata is still being indexed across a large unindexed gap (through e#${String(indexResult.indexedThrough)} of e#${String(controlTail)}). Call transcript_search again with the same parameters and snapshotEntryId=${String(pageCeiling)} to continue.`;
         const text = wrapEvidence(`${header}\n\n${body}`);
 
@@ -1709,7 +1707,7 @@ export class TranscriptRecall {
         const limited = indexResult.limitExceeded === true;
         const text = wrapEvidence(
             limited
-                ? `--- e#${String(targetEntryId)} [unsupported control limit] ---\nstatus=limit_exceeded | limitReason=${limitReason} | snapshotEntryId=${String(controlTail)}\nTranscript recall is unavailable for this session epoch because its control metadata reached the supported safety ceiling (${formatLimitReason(limitReason)}). Retrying will not advance verification; do not loop. Recall resumes automatically after a session reset, or verify live state directly.`
+                ? `--- e#${String(targetEntryId)} [unsupported control limit] ---\nstatus=limit_exceeded | limitReason=${limitReason} | snapshotEntryId=${String(controlTail)}\nTotal Recall is unavailable for this session epoch because its control metadata reached the supported safety ceiling (${formatLimitReason(limitReason)}). Retrying will not advance verification; do not loop. Recall resumes automatically after a session reset, or verify live state directly.`
                 : `--- e#${String(targetEntryId)} [indexing in progress] ---\nstatus=incomplete | indexedThrough=e#${String(indexResult.indexedThrough)} | snapshotEntryId=${String(controlTail)}\nHistorical control metadata (resets, edits, provider boundaries) is still being indexed across a large unindexed gap. Call transcript_read({ entryId: ${String(targetEntryId)} }) again to continue verification.`,
         );
 
