@@ -260,6 +260,17 @@ test("a worktree that Remove worktree takes while the session is removed leaves 
         return runGit(cwd, args, options);
     });
 
+    const verifiedFolder = app.managedStorage.verifiedFolder.bind(app.managedStorage);
+    let looks = 0;
+
+    app.managedStorage.verifiedFolder = ((...args: Parameters<typeof verifiedFolder>) => {
+        if (args[0] === "worktrees" && held) {
+            looks++;
+        }
+
+        return verifiedFolder(...args);
+    }) as typeof verifiedFolder;
+
     try {
         const removeTree = app.commands.removeWorktree(id, owner(app), false).then(
             () => undefined,
@@ -269,12 +280,8 @@ test("a worktree that Remove worktree takes while the session is removed leaves 
         await started;
         const removal = app.sessionCleanup.remove(owner(app).id, [id]);
 
-        await until(
-            async () =>
-                (await app.harness.snapshot(DeletedDoc, context))?.items[String(id)] !== undefined,
-            "the removal's commit",
-        );
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        // The removal's second look at the folder's proof is removeWorktree's first check: it then waits at the gate.
+        await until(() => looks >= 2, "the removal at the repository's gate");
         release();
         const [outcome] = await removal;
 
@@ -283,6 +290,7 @@ test("a worktree that Remove worktree takes while the session is removed leaves 
     } finally {
         release();
         setWorktreeGitForTest();
+        app.managedStorage.verifiedFolder = verifiedFolder;
     }
 
     const record = (await app.harness.snapshot(DeletedDoc, context))!.items[String(id)]!;
