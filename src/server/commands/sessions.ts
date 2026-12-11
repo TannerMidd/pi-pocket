@@ -3,25 +3,35 @@
  * its own, one of Pi's terminal sessions continued here, a rename or an archive, and a session's worktree removed. Also
  * the model a new session starts with.
  */
-import { existsSync } from "node:fs";
+import {
+    existsSync,
+    mkdirSync,
+    readdirSync,
+    readFileSync,
+    renameSync,
+    rmSync,
+    writeFileSync,
+} from "node:fs";
 import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ConversationId, ModelRef, Tx } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
-import { SessionsDoc } from "../docs.ts";
+import { DeletedDoc, SessionsDoc } from "../docs.ts";
 import { describe, HttpError, optionalText } from "../errors.ts";
 import { homePath } from "../paths.ts";
 import { writePiSession } from "../pi-sessions.ts";
 import { globalModelSettings, projectModelDefault, rememberedLevel } from "../project-model.ts";
 import {
     createWorktree,
+    discardHalfMade,
     discardWorktree,
     inWorktree,
     removeWorktree,
     sourceFolders,
     type Worktree,
+    worktreeLeftovers,
 } from "../worktrees.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -238,16 +248,36 @@ export class SessionCommands {
         }
 
         const storage = this.#app.managedStorage;
-        const made = await createWorktree(cwd, join(this.#app.dataDir, "worktrees"), label, {
-            root: () => storage.root("worktrees"),
-            created: (worktree) => storage.recordWorktree(basename(worktree.path)),
-            check: (worktree) => this.#checkWorktree(worktree),
-        });
+        let pending: { file: string; tree: Worktree } | undefined;
+        let made: Place & { worktree: Worktree };
 
         try {
-            return await create(made);
+            made = await createWorktree(cwd, join(this.#app.dataDir, "worktrees"), label, {
+                root: () => storage.root("worktrees"),
+                adding: (worktree) => {
+                    pending = { file: this.#pending(worktree), tree: worktree };
+                },
+                created: (worktree) => storage.recordWorktree(basename(worktree.path)),
+                check: (worktree) => this.#checkWorktree(worktree),
+            });
         } catch (error) {
-            await discardWorktree(made.worktree, () => this.#checkWorktree(made.worktree)).catch(
+            // createWorktree undid its work, or tried: the record stays while anything of it is left.
+            const left = pending;
+
+            if (left !== undefined && !(await worktreeLeftovers(left.tree).catch(() => true))) {
+                this.#settled(left.file);
+            }
+
+            throw error;
+        }
+
+        let result: T;
+
+        try {
+            result = await create(made);
+        } catch (error) {
+            await discardWorktree(made.worktree, () => this.#checkWorktree(made.worktree)).then(
+                () => this.#settled(pending?.file),
                 (cleanup: unknown) =>
                     this.#app.log(
                         `worktree ${made.worktree.path} left behind: ${describe(cleanup)}`,
@@ -255,6 +285,132 @@ export class SessionCommands {
             );
 
             throw error;
+        }
+
+        // The session has it: its record goes, and a record that cannot go only costs a look at the next start.
+        this.#settled(pending?.file);
+
+        return result;
+    }
+
+    /** Where a worktree being made is recorded until its session has it, or it is undone. */
+    get #pendingFolder(): string {
+        return join(this.#app.dataDir, "worktree-pending");
+    }
+
+    /** Record a worktree about to be made, whole or not at all (written aside, then renamed). */
+    #pending(worktree: Worktree): string {
+        const name = basename(worktree.path);
+        const file = join(this.#pendingFolder, `${name}.json`);
+        const aside = join(this.#pendingFolder, `.${name}.tmp`);
+
+        mkdirSync(this.#pendingFolder, { recursive: true, mode: 0o700 });
+        writeFileSync(aside, JSON.stringify(worktree), { mode: 0o600, flush: true });
+        renameSync(aside, file);
+
+        return file;
+    }
+
+    #settled(file: string | undefined): void {
+        if (file === undefined) {
+            return;
+        }
+
+        try {
+            rmSync(file, { force: true });
+        } catch (error) {
+            this.#app.log(`worktree record ${file} stays for the next start: ${describe(error)}`);
+        }
+    }
+
+    /** Why a recorded worktree is someone's: a session has it, a removal holds it, or a session works in it. */
+    async #ownerOf(worktree: Worktree): Promise<string | undefined> {
+        const app = this.#app;
+        const name = basename(worktree.path);
+        const same = (other: Worktree | undefined) =>
+            other !== undefined &&
+            (basename(other.path) === name || inWorktree(other, worktree.path));
+
+        for (const session of app.sessions()) {
+            const id = session.id as unknown as ConversationId;
+
+            if (same(app.sessionMeta(id)?.worktree)) {
+                return `session ${String(id)} has it`;
+            }
+
+            for (const each of app.conversationsOf(id)) {
+                const cwd = app.cwdOf(each);
+
+                if (app.workspaceScheme(cwd) === undefined && inWorktree(worktree, cwd)) {
+                    return `session ${String(each)} works in it`;
+                }
+            }
+        }
+
+        const removed = (await app.harness.snapshot(DeletedDoc, context))?.items ?? {};
+
+        for (const [id, record] of Object.entries(removed)) {
+            if (same(record.worktree)) {
+                return `the removal of session ${id} holds it`;
+            }
+        }
+
+        return undefined;
+    }
+
+    /**
+     * At start, before any work: a worktree that a stop left half made, which no session got, goes with its branch, as a
+     * failed start's does. Only one with nothing that can be work goes: its branch is `pocket/<its name>` and still at
+     * the commit it was made from, its folder is clean, no session has it or works in it, and no removal holds it.
+     * Anything else stays as it is, and only its record goes. Each is checked as Remove worktree checks it.
+     */
+    async recoverWorktrees(): Promise<void> {
+        const app = this.#app;
+        let files: string[];
+
+        try {
+            files = readdirSync(this.#pendingFolder).filter(
+                (name) => name.endsWith(".json") && !name.startsWith("."),
+            );
+        } catch {
+            return;
+        }
+
+        for (const name of files) {
+            const file = join(this.#pendingFolder, name);
+
+            try {
+                const tree = JSON.parse(readFileSync(file, "utf8")) as Partial<Worktree>;
+
+                if (
+                    typeof tree.path !== "string" ||
+                    typeof tree.branch !== "string" ||
+                    typeof tree.source !== "string" ||
+                    typeof tree.base !== "string" ||
+                    !/^[0-9a-f]{40,64}$/i.test(tree.base) ||
+                    `${basename(tree.path)}.json` !== name ||
+                    tree.branch !== `pocket/${basename(tree.path)}`
+                ) {
+                    throw new Error("The record is not one Pocket wrote.");
+                }
+
+                const worktree = tree as Worktree;
+
+                this.#checkWorktree(worktree);
+                const owner = await this.#ownerOf(worktree);
+                const stays =
+                    owner ?? (await discardHalfMade(worktree, () => this.#checkWorktree(worktree)));
+
+                if (stays === undefined) {
+                    app.log(`removed worktree ${worktree.path}, left half made by a stop`);
+                } else if (owner === undefined) {
+                    app.log(`worktree ${worktree.path} was left half made, and stays: ${stays}`);
+                }
+
+                rmSync(file, { force: true });
+            } catch (error) {
+                app.log(`worktree record ${name} could not be recovered: ${describe(error)}`);
+            }
         }
     }
 

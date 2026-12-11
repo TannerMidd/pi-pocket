@@ -1360,6 +1360,12 @@ export class PocketApp {
         await this.pip.tuneAll((line) => this.#log(line));
         // A restart must not resume work for a person who no longer has steering access.
         await this.#cancelRevoked(conversations);
+        // A worktree that a stop left half made goes first: a session's removed worktree must not look half made.
+        await this.commands
+            .recoverWorktrees()
+            .catch((error: unknown) =>
+                this.#log(`Worktrees could not be recovered: ${describe(error)}`),
+            );
         // A Remove worktree that a stop cut off goes on before any work can start in the folder that is gone.
         await this.commands
             .finishWorktreeRemovals()

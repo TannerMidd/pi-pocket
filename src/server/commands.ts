@@ -167,6 +167,11 @@ export class Commands {
         return this.#sessions.removeWorktree(id, user, force);
     }
 
+    /** At start: undo the worktrees that a stop left half made (`SessionCommands.recoverWorktrees`). */
+    recoverWorktrees(): Promise<void> {
+        return this.#sessions.recoverWorktrees();
+    }
+
     /** At start: finish the worktree removals that a stop cut off (`SessionCommands.finishWorktreeRemovals`). */
     finishWorktreeRemovals(): Promise<void> {
         return this.#sessions.finishWorktreeRemovals();
