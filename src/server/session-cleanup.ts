@@ -1088,6 +1088,9 @@ export class SessionCleanup {
         },
     ): Promise<CleanupOutcome> {
         const app = this.#app;
+        // The worktree the plan sees: one handed to this session (a removal of the session it shares with) while the
+        // plan ran would go unseen.
+        const seen = app.sessionMeta(id)?.worktree?.path;
         const plan = await this.#plan(id, emptyDocs, { fast: true });
 
         if (plan === undefined) {
@@ -1102,6 +1105,7 @@ export class SessionCleanup {
         const tree = conversations.map(Number);
         const numbers = new Set(tree);
         const watchTasks: TaskId[] = [];
+        const heirs: { id: number; worktree: Worktree }[] = [];
 
         // The plan took a while (sizes): a run that started meanwhile keeps the session.
         if (tree.some((each) => app.isBusy(each as unknown as ConversationId))) {
@@ -1109,6 +1113,7 @@ export class SessionCleanup {
         }
 
         await app.harness.commit(async (tx) => {
+            heirs.length = 0;
             const sessions = await tx.doc(SessionsDoc);
             const meta = sessions.items[String(id)];
 
@@ -1121,6 +1126,11 @@ export class SessionCleanup {
             const retention = uploadRetention(sessions.items, deleted.items, leaving);
 
             const keepUploads = tree.filter((each) => retention(each) !== undefined);
+
+            if (meta.worktree?.path !== seen) {
+                throw new HttpError(409, "The session worktree changed during cleanup.");
+            }
+
             const clean = plan.worktree?.state === "clean" ? meta.worktree : undefined;
 
             if (
@@ -1130,18 +1140,41 @@ export class SessionCleanup {
                 throw new HttpError(409, "The session worktree changed during cleanup.");
             }
 
-            // A session made in the worktree while the plan ran (a fork) works there now: the worktree stays, as it
-            // does for one that shared it before.
-            const shared =
-                clean !== undefined &&
-                Object.entries(sessions.items).some(
-                    ([key, other]) =>
-                        !numbers.has(Number(key)) &&
-                        [other.cwd, app.cwdOf(Number(key) as unknown as ConversationId)].some(
-                            (cwd) => cwd !== undefined && inWorktree(clean, cwd),
-                        ),
-                );
-            const worktree = shared ? undefined : clean;
+            // Sessions that work in its worktree (a fork without one of its own), made before the plan or while it ran:
+            // the worktree stays, and the oldest of them owns it from now on, in this same commit, so a stop never
+            // leaves it with no owner or with two. The last of them to go removes it.
+            const own = meta.worktree;
+            const sharers =
+                own === undefined || (clean === undefined && plan.worktree?.state !== "shared")
+                    ? []
+                    : Object.entries(sessions.items)
+                          .filter(
+                              ([key, other]) =>
+                                  !numbers.has(Number(key)) &&
+                                  other.pip === undefined &&
+                                  [
+                                      other.cwd,
+                                      app.cwdOf(Number(key) as unknown as ConversationId),
+                                  ].some((cwd) => cwd !== undefined && inWorktree(own, cwd)),
+                          )
+                          .sort(
+                              ([a, x], [b, y]) =>
+                                  x.createdAt - y.createdAt || Number(a) - Number(b),
+                          );
+            const heir = sharers.find(([, other]) => other.worktree === undefined);
+
+            if (heir !== undefined && own !== undefined) {
+                heir[1].worktree = { ...own };
+                heirs.push({ id: Number(heir[0]), worktree: { ...own } });
+            }
+
+            // The plan kept the worktree for sessions that work in it, and none is left now (removed meanwhile): the plan
+            // skipped the checks a removal of the worktree needs. It is planned again.
+            if (plan.worktree?.state === "shared" && sharers.length === 0) {
+                throw new HttpError(409, "The session worktree changed during cleanup.");
+            }
+
+            const worktree = sharers.length > 0 ? undefined : clean;
 
             const folders: NonNullable<RemovedSession["folders"]> = { uploads: {}, background: {} };
 
@@ -1213,6 +1246,21 @@ export class SessionCleanup {
 
         for (const task of watchTasks) {
             await app.harness.abortTask(task, context).catch(() => undefined);
+        }
+
+        const by = app.config.userById(userId);
+
+        for (const heir of heirs) {
+            if (by !== undefined) {
+                await app.collab
+                    .activity(
+                        heir.id as unknown as ConversationId,
+                        by,
+                        `now has the worktree on ${heir.worktree.branch}: the session it came from was removed, and this one works in it`,
+                        false,
+                    )
+                    .catch(() => undefined);
+            }
         }
 
         const record = (await app.harness.snapshot(DeletedDoc, context))?.items[String(id)];
