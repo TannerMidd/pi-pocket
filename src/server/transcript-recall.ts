@@ -1405,18 +1405,19 @@ export class TranscriptRecall {
             };
         }
 
+        // Copied with its reset boundary before the await: a reset observed during it clears `state` in place.
+        const result: ControlIndexResult = {
+            complete: true,
+            state: cloneIndexState(state),
+            effectiveResetId,
+            indexedThrough: Math.max(snapshotTail, state.watermark),
+        };
+
         if (persist && state.watermark - control.persisted >= PERSIST_WATERMARK_DELTA) {
             await this.#persist(id, control, callContext, epoch);
         }
 
-        return active()
-            ? {
-                  complete: true,
-                  state: cloneIndexState(state),
-                  effectiveResetId,
-                  indexedThrough: Math.max(snapshotTail, state.watermark),
-              }
-            : unavailable;
+        return active() ? result : unavailable;
     }
 
     async #scanIntoState(

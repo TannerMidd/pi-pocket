@@ -49,6 +49,8 @@ import {
 } from "../src/server/transcript-recall.ts";
 
 const openApps: App[] = [];
+/** More than the 64 entries `#persist` waits for. */
+const PERSIST_DELTA_FILLER = 80;
 
 after(async () => {
     for (const instance of openApps) {
@@ -1902,4 +1904,83 @@ test("pi.system omit edits do not count toward the control edit ceiling", async 
 
     assert.equal(res.details.limitExceeded, undefined);
     assert.equal(res.details.totalHits, 1);
+});
+
+test("a reset committed while search persists the index keeps that call's omit edits and provider spans", async () => {
+    const { app, id } = await recallSession(openApps, "depth-persist-reset-race");
+
+    app.setExtensionSettings(owner(app), "transcript-recall", { crossProviderRecall: false });
+    await say(app, id, "RACE_BOOT");
+
+    const [omitId] = await appendTurns(app, id, [
+        userTurn("RACE_OMITTED_SECRET"),
+        assistantTurn("RACE_OTHER_PROVIDER_TEXT", { provider: "faux-b" }),
+    ]);
+
+    await app.harness.commit(async (tx) => {
+        await tx.appendEntry(id, {
+            kind: FROM_PI_ENTRY,
+            data: {},
+            edits: [{ target: omitId as unknown as EntryId, action: "omit" }],
+        });
+    }, context);
+
+    const search = (query: string, turnKey: string) =>
+        app.transcriptRecall.search(id, { query }, { turnKey });
+
+    await search("RACE_BOOT", "race-0");
+    // Past the persist delta, so the next search writes the index and waits for it.
+    await appendTurns(app, id, fillerTurns(PERSIST_DELTA_FILLER, "race"));
+
+    const commit = app.harness.commit.bind(app.harness);
+    let resets = 0;
+
+    app.harness.commit = (async (...args: Parameters<typeof commit>) => {
+        app.harness.commit = commit;
+        resets += 1;
+        await app.commands.reset(id, owner(app), "RACE_RESET");
+
+        return commit(...args);
+    }) as typeof commit;
+
+    const omitted = await search("RACE_OMITTED_SECRET", "race-1");
+    const hits = (text: string) =>
+        text
+            .split("\n")
+            .filter((line) => !line.startsWith("Search query="))
+            .join("\n");
+
+    app.harness.commit = commit;
+    assert.equal(resets, 1, "the reset ran during the call");
+    assert.ok(!hits(omitted.text).includes("RACE_OMITTED_SECRET"), omitted.text);
+
+    const { app: app2, id: id2 } = await recallSession(openApps, "depth-persist-reset-race-b");
+
+    app2.setExtensionSettings(owner(app2), "transcript-recall", { crossProviderRecall: false });
+    await say(app2, id2, "RACE_BOOT");
+    await appendTurns(app2, id2, [
+        userTurn("RACE_QUESTION_ANSWERED_BY_B"),
+        assistantTurn("RACE_OTHER_PROVIDER_TEXT", { provider: "faux-b" }),
+    ]);
+    await app2.transcriptRecall.search(id2, { query: "RACE_BOOT" }, { turnKey: "rb-0" });
+    await appendTurns(app2, id2, fillerTurns(PERSIST_DELTA_FILLER, "raceb"));
+
+    const commit2 = app2.harness.commit.bind(app2.harness);
+
+    app2.harness.commit = (async (...args: Parameters<typeof commit2>) => {
+        app2.harness.commit = commit2;
+        await app2.commands.reset(id2, owner(app2), "RACE_RESET_B");
+
+        return commit2(...args);
+    }) as typeof commit2;
+
+    const other = await app2.transcriptRecall.search(
+        id2,
+        { query: "RACE_QUESTION_ANSWERED_BY_B" },
+        { turnKey: "rb-1" },
+    );
+
+    app2.harness.commit = commit2;
+    // The user turn takes the provider of the run that answered it.
+    assert.ok(!hits(other.text).includes("RACE_QUESTION_ANSWERED_BY_B"), other.text);
 });
