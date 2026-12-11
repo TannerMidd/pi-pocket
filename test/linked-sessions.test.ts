@@ -1219,7 +1219,8 @@ test("after a restart, the sweep does not report again the first answer of a run
     const second = await openApp(model, dataDir);
 
     try {
-        await new Promise((resolve) => setTimeout(resolve, 500));
+        // `open` starts its sweep without waiting for it: a sweep of our own ends only after any report it owes went in.
+        await second.linkedSessions.sweep();
         await until(() => !second.isBusy(origin!), "the sweep to settle");
         assert.equal((await reported(second, origin!)).length, 1);
     } finally {
