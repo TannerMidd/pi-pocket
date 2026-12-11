@@ -2891,14 +2891,13 @@ export class BackgroundTasks {
                     recordObservation(stored, observation);
                     Object.assign(stored, this.#outputEvidence(conversationId, stored));
 
-                    // As the watch's stop does: a person's is told in this commit.
-                    if (
-                        by === "person" &&
-                        stored.personStop &&
-                        stored.notify &&
-                        stored.why === undefined
-                    ) {
-                        stored.by = "person";
+                    // As the watch's stop does: a person's is told in this commit. A quiet limit or runaway output that
+                    // stopped it first keeps its reason, and is told too: no later step tells a row with a reason.
+                    if (by === "person" && stored.personStop && stored.notify) {
+                        if (stored.why === undefined) {
+                            stored.by = "person";
+                        }
+
                         stored.untold = true;
                         stored.taskId = await this.#tellTask(tx, conversationId, id);
                     }
