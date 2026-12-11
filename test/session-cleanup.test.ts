@@ -181,6 +181,57 @@ test("an archived session leaves the app with Pocket's own files; its SQLite row
     );
 });
 
+test("a fork made in the worktree while its session's removal is planned keeps the worktree", async () => {
+    const id = await worktreeSession("Forked during removal");
+    const worktree = app.sessionMeta(id)!.worktree!;
+
+    await say(app, id, "hello");
+    await archive(id);
+    const page = await (await app.harness.conversation(id, context))!.entries(
+        {},
+        50,
+        undefined,
+        context,
+    );
+    const reply = page.items.find((entry) => entry.kind === "pi.assistant")!;
+    const commit = app.harness.commit.bind(app.harness);
+    let fork: ConversationId | undefined;
+    let armed = true;
+
+    // The plan found the worktree clean and nobody else in it. Before the removal's commit, a person forks the session
+    // without a worktree of its own: the fork works in the worktree.
+    app.harness.commit = (async (...args: Parameters<typeof commit>) => {
+        if (armed) {
+            armed = false;
+            fork = (
+                await app.commands.fork(id, owner(app), {
+                    entryId: Number(reply.id),
+                    worktree: false,
+                })
+            ).id;
+        }
+
+        return commit(...args);
+    }) as typeof app.harness.commit;
+
+    try {
+        const [outcome] = await app.sessionCleanup.remove(owner(app).id, [id]);
+
+        assert.equal(outcome!.done, true);
+    } finally {
+        app.harness.commit = commit;
+    }
+
+    assert.ok(fork !== undefined);
+    assert.ok(app.cwdOf(fork).startsWith(worktree.path), "the fork works in the worktree");
+    assert.equal(existsSync(app.cwdOf(fork)), true, "the worktree stays for the fork");
+    assert.equal(
+        (await app.harness.snapshot(DeletedDoc, context))!.items[String(id)]!.worktree,
+        undefined,
+        "the removal does not hold the worktree",
+    );
+});
+
 test("uncommitted changes in its worktree keep a session; a live fork keeps the uploads it reads", async () => {
     const dirty = await worktreeSession("Dirty");
 

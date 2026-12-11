@@ -1109,14 +1109,27 @@ export class SessionCleanup {
             const retention = uploadRetention(sessions.items, deleted.items, leaving);
 
             const keepUploads = tree.filter((each) => retention(each) !== undefined);
-            const worktree = plan.worktree?.state === "clean" ? meta.worktree : undefined;
+            const clean = plan.worktree?.state === "clean" ? meta.worktree : undefined;
 
             if (
-                worktree !== undefined &&
-                (worktree.path !== plan.worktree?.path || worktree.branch !== plan.worktree.branch)
+                clean !== undefined &&
+                (clean.path !== plan.worktree?.path || clean.branch !== plan.worktree.branch)
             ) {
                 throw new HttpError(409, "The session worktree changed during cleanup.");
             }
+
+            // A session made in the worktree while the plan ran (a fork) works there now: the worktree stays, as it
+            // does for one that shared it before.
+            const shared =
+                clean !== undefined &&
+                Object.entries(sessions.items).some(
+                    ([key, other]) =>
+                        !numbers.has(Number(key)) &&
+                        [other.cwd, app.cwdOf(Number(key) as unknown as ConversationId)].some(
+                            (cwd) => cwd !== undefined && inWorktree(clean, cwd),
+                        ),
+                );
+            const worktree = shared ? undefined : clean;
 
             const folders: NonNullable<RemovedSession["folders"]> = { uploads: {}, background: {} };
 
