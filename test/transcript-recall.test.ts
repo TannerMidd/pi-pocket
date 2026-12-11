@@ -1740,3 +1740,40 @@ test("transcript_read pages a long entry with its neighbors in contiguous, bound
 
     assert.ok(pages >= 5, String(pages));
 });
+
+test("a live index that trails the tail by an unpublished commit catches up in the same call", async () => {
+    const faux = fauxProvider({ tokensPerSecond: 100_000, models: [{ id: "faux-1" }] });
+
+    faux.setResponses([fauxAssistantMessage([fauxText("ok")])]);
+
+    const app = await openApp(faux as never, join(root, "recall-trailing-live"));
+
+    openApps.push(app);
+    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
+
+    const id = await newSession(app, work);
+
+    await say(app, id, "TRAILING_SEED");
+    await app.transcriptRecall.search(id, { query: "TRAILING_SEED" }, { turnKey: "trail-0" });
+
+    const recall = app.transcriptRecall;
+    const observe = recall.observeCommit.bind(recall);
+    const held: Parameters<typeof observe>[0][] = [];
+
+    recall.observeCommit = (publication) => {
+        held.push(publication);
+    };
+
+    const [factId] = await appendTurns(app, id, [userTurn("TRAILING_FACT")]);
+    const found = await recall.search(id, { query: "TRAILING_FACT" }, { turnKey: "trail-1" });
+
+    recall.observeCommit = observe;
+    held.forEach(observe);
+    assert.equal(found.details.indexingInProgress, undefined);
+    assert.equal(found.details.hits[0]?.entryId, factId);
+
+    const [laterId] = await appendTurns(app, id, [userTurn("TRAILING_LATER")]);
+    const later = await recall.search(id, { query: "TRAILING_LATER" }, { turnKey: "trail-2" });
+
+    assert.equal(later.details.hits[0]?.entryId, laterId);
+});

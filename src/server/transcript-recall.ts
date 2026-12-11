@@ -1308,7 +1308,8 @@ export class TranscriptRecall {
         const persist = options?.persistOnComplete !== false;
         let scanned = 0;
 
-        if (control === undefined || !control.live) {
+        // A live index can trail the tail by commits not yet published to `observeCommit`.
+        if (control === undefined || !control.live || control.state.watermark < snapshotTail) {
             const current: Control = control ?? {
                 state: emptyIndexState(Number(id)),
                 live: false,
@@ -1317,6 +1318,7 @@ export class TranscriptRecall {
                 writing: undefined,
             };
 
+            current.live = false;
             current.buffered = [];
             this.#track(id, current);
             control = current;
