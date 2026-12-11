@@ -4546,12 +4546,15 @@ export class PocketApp {
         const stops = [...this.#busy]
             .filter(([, task]) => revoked.has(task))
             .map(async ([id, task]) => {
-                await this.noteStop(
+                // The stop's reason goes first, as it is kept only while the run goes; the abort follows at once, not
+                // after that commit, so a call that the run starts meanwhile does not run for a person who lost access.
+                const noted = this.noteStop(
                     id,
                     { by: "access", ...(who === undefined ? {} : { who }) },
                     task,
                 );
-                await this.harness.abortTask(task, context);
+
+                await Promise.all([noted, this.harness.abortTask(task, context)]);
             });
 
         await Promise.all([queues, this.surfacePending.cancelRevoked(personId), ...stops]);
