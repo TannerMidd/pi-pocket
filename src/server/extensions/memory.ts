@@ -216,6 +216,9 @@ export default function createMemory(host: PocketHost, web?: ExtensionWeb) {
                 );
             }
 
+            // Each change below commits outside this call's context: a stopped call changes nothing.
+            context.abortSignal?.throwIfAborted();
+
             if (args.action === "add") {
                 if (args.text === undefined) {
                     throw new Error("add needs text.");
