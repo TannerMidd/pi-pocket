@@ -463,10 +463,9 @@ export class Forks {
         const source = await app.agentState(id);
         const { at, title, place } = fork;
         const inheritedUploadContent = await this.#forkUploads(id, at, fork.resend);
-        const agent: AgentChange = {
-            ...fork.agent,
-            ...(place.worktree === undefined ? {} : { cwd: place.cwd }),
-        };
+        // The fork works in the folder `inPlace` checked, not the one its source had at the fork point: that one may be
+        // a worktree removed since, or a folder the source left.
+        const agent: AgentChange = { ...fork.agent, cwd: place.cwd };
         const now = Date.now();
         // A new session rather than a fork gets plan mode and the notes by hand.
         const plan =

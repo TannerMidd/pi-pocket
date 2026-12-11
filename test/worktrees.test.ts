@@ -315,6 +315,48 @@ test("a fork made while its worktree is removed does not keep a folder that is g
     }
 });
 
+test("a fork from a reply made in a worktree removed since works in the session's folder now", async () => {
+    const { id } = await app.commands.createSession(owner(app), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+
+    await app.commands.configure(id, owner(app), {
+        model: { provider: "faux", modelId: "faux-1" },
+    });
+    await say(app, id, "hello");
+    const worktree = app.sessionMeta(id)!.worktree!;
+    const page = await (await app.harness.conversation(id, context))!.entries(
+        {},
+        50,
+        undefined,
+        context,
+    );
+    const reply = page.items.find((entry) => entry.kind === "pi.assistant")!;
+
+    // Forced: the folder came with the source's uncommitted files.
+    await app.commands.removeWorktree(id, owner(app), true);
+    assert.equal(existsSync(worktree.path), false);
+    const now = app.cwdOf(id);
+
+    // From that reply, and from the latest one, which is that reply too.
+    for (const request of [{ entryId: Number(reply.id) }, {}]) {
+        const { id: fork } = await app.commands.fork(id, owner(app), request);
+
+        assert.equal(app.cwdOf(fork), now, `the fork works in ${app.cwdOf(fork)}`);
+        assert.equal(app.sessionMeta(fork)!.cwd, now);
+    }
+
+    // A session a person moved to another folder: its fork goes on there, where the session is now.
+    const other = join(root, "moved-here");
+
+    mkdirSync(other);
+    await app.commands.configure(id, owner(app), { cwd: other });
+    const { id: moved } = await app.commands.fork(id, owner(app), { entryId: Number(reply.id) });
+
+    assert.equal(app.cwdOf(moved), other);
+});
+
 test("Remove worktree waits for no session that is being made in the worktree, and a failed one lets it go", async () => {
     const { id } = await app.commands.createSession(owner(app), {
         cwd: join(repo, "app"),
