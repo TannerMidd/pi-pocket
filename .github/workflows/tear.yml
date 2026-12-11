@@ -10,7 +10,7 @@ on:
         inputs:
             runs:
                 description: Plans for each property (RUNS)
-                default: "20"
+                default: "40"
             areas:
                 description: Areas to run, separated by spaces (empty for all)
                 default: ""
@@ -47,7 +47,7 @@ jobs:
 
             - name: Tear
               env:
-                  RUNS: ${{ inputs.runs || '20' }}
+                  RUNS: ${{ inputs.runs || '40' }}
                   AREAS: ${{ inputs.areas }}
                   TEAR_LOG_DIR: ${{ runner.temp }}/tear-logs
               # AREAS is split into words on purpose: each word is one area.

@@ -2,7 +2,7 @@
 
 [Tear](https://github.com/anomalyco/tear) (`@anomaly/tear`) is a property-based test library. Each model in `test/tear/` drives the whole app with random plans: rounds of actions that run at the same time (messages, Stops, restarts, crashes, clock jumps). After each round, the model checks invariants against what the app stored. When an invariant breaks, tear shrinks the plan to a small one that still fails and prints a replay token.
 
-The suite is not part of `npm test`, and its failures block no pull request. A GitHub Actions workflow (`.github/workflows/tear.yml`) runs it every night on Linux and on demand.
+The suite is not part of `npm test`, and its failures block no pull request. A GitHub Actions workflow (`.github/workflows/tear.yml`) runs it every night on Linux and on demand. The nightly run uses `RUNS=40`: at the default of 10, some invariants get no check in a run (the coverage tables show which).
 
 ## The areas
 

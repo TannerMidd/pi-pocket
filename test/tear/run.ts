@@ -138,7 +138,7 @@ const report = [
         "```",
     ]),
     "",
-    `Logs: ${relative(repo, logDir) || logDir}`,
+    `Logs: ${relative(repo, logDir).startsWith("..") ? logDir : relative(repo, logDir)}`,
 ].join("\n");
 
 console.log(`\n${report}`);
