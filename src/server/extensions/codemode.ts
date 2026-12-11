@@ -50,7 +50,7 @@ const MEMORY_LIMIT_BYTES = 256 * 1024 * 1024;
 const MAX_NESTED_IMAGES = 4;
 /** The most tool calls one script makes: one more is refused, and the script goes on. */
 const MAX_SCRIPT_CALLS = 200;
-/** The most approvals (cards for a person) one script's calls ask for: after that, its next call is refused. */
+/** The most approvals (cards for a person) one script's calls ask for: after that, a call that asks is blocked. */
 const MAX_SCRIPT_APPROVALS = 20;
 /** How much of the request the Only listing can take: Pi's default `codemode.inlineBudget`, 3,000 tokens. */
 const INLINE_BUDGET = 3_000 * CHARS_PER_TOKEN;
@@ -291,7 +291,7 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
                     .details({ calls: calls.map((call) => ({ ...call })) }, context)
                     .catch(() => {});
             let next = 0;
-            // The approvals this script's calls asked for: they share its task. Counted while the script runs.
+            // The approvals this script's calls asked for, counted as each asks, while the script runs.
             let asked = 0;
             let stopCounting: (() => unknown) | undefined;
 
@@ -305,12 +305,6 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
                 if (next >= MAX_SCRIPT_CALLS) {
                     throw new Error(
                         `This script made ${String(MAX_SCRIPT_CALLS)} tool calls, the most one script can make. Split the work into more scripts.`,
-                    );
-                }
-
-                if (asked >= MAX_SCRIPT_APPROVALS) {
-                    throw new Error(
-                        `This script's calls asked for ${String(MAX_SCRIPT_APPROVALS)} approvals, the most one script can ask for. Split the work into more scripts.`,
                     );
                 }
 
@@ -503,14 +497,23 @@ export default function createCodemode(host: PocketHost, web?: ExtensionWeb) {
             let result: CodemodeResult;
 
             try {
-                stopCounting = host.approvals?.observe?.((change) => {
+                // Before each card of this script's calls: past the cap, the request fails and its call is blocked.
+                stopCounting = host.approvals?.gate?.((request) => {
                     if (
-                        change.event === "created" &&
-                        change.request.conversationId === api.conversationId &&
-                        change.request.taskId === api.taskId
+                        request.conversationId !== api.conversationId ||
+                        request.taskId !== api.taskId ||
+                        !request.callId?.startsWith(`${api.callId}/`)
                     ) {
-                        asked += 1;
+                        return undefined;
                     }
+
+                    if (asked >= MAX_SCRIPT_APPROVALS) {
+                        return `This script's calls asked for ${String(MAX_SCRIPT_APPROVALS)} approvals, the most one script can ask for. Split the work into more scripts.`;
+                    }
+
+                    asked += 1;
+
+                    return undefined;
                 });
                 result = await sandbox.execute(code, {
                     ...(context.abortSignal === undefined ? {} : { signal: context.abortSignal }),

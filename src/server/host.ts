@@ -469,6 +469,7 @@ export class Approvals {
     >();
     readonly #listeners = new Set<(conversationId: ConversationId) => void>();
     readonly #observers = new Set<(change: ApprovalTransition) => void>();
+    readonly #gates = new Set<(request: ApprovalRequest) => string | undefined>();
     readonly #requesterOf: (conversationId: ConversationId) => string | undefined;
 
     readonly #canSteer: (id: ConversationId, by: string) => boolean;
@@ -487,6 +488,15 @@ export class Approvals {
         const requestedBy = this.#requesterOf(asked.conversationId);
         const request: ApprovalRequest =
             requestedBy === undefined ? rest : { ...rest, requestedBy };
+
+        for (const gate of this.#gates) {
+            const refused = gate(request);
+
+            if (refused !== undefined) {
+                return Promise.reject(new Error(refused));
+            }
+        }
+
         const existing = this.#pending.get(request.id);
 
         if (existing !== undefined) {
@@ -548,6 +558,16 @@ export class Approvals {
         this.#listeners.add(listener);
 
         return () => this.#listeners.delete(listener);
+    }
+
+    /**
+     * Internal: `gate` sees each request before its card is made. A text refuses the request with that error, and no
+     * card shows; undefined lets it ask. Gates run at once, so a gate can count requests made in parallel.
+     */
+    gate(check: (request: ApprovalRequest) => string | undefined): () => void {
+        this.#gates.add(check);
+
+        return () => this.#gates.delete(check);
     }
 
     /** Internal: the public facade filters and redacts these transitions before delivery. */
