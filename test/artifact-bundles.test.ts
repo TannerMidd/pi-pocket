@@ -279,7 +279,8 @@ test("every asset is sandboxed and nosniff; scoped capability serves opaque-orig
     const html = await page.text();
     const signed = /<base href="([^"]+)">/.exec(html)![1]!;
 
-    assert.ok(signed.startsWith(`${base}/a/${session}/bundle/1~`));
+    // No scheme: the page keeps the one it came by.
+    assert.ok(signed.startsWith(`${base.slice("http:".length)}/a/${session}/bundle/1~`));
     assert.match(html, /pocket-bridge/);
     assert.equal((await app.artifactBody(session, "bundle", 1)).content, PAGE);
     assert.equal((await app.artifactBundle(session, "bundle", 1)).content, PAGE);
@@ -362,7 +363,7 @@ test("published bundle routes serve only their share's assets and close them wit
 
     assert.equal(response.status, 200);
     assert.doesNotMatch(html, /pocket-bridge/);
-    assert.ok(html.includes(`<base href="${base}/pub/${share.token}/">`));
+    assert.ok(html.includes(`<base href="${base.slice("http:".length)}/pub/${share.token}/">`));
     const nested = await get(share.path + "/nested/about.html", false);
 
     assert.equal(nested.status, 200);
@@ -384,6 +385,27 @@ test("published bundle routes serve only their share's assets and close them wit
     assert.equal((await get(share.path, false)).status, 404);
     assert.equal((await get(share.path + "/assets/style.css", false)).status, 404);
     assert.equal((await get(share.path + "/nested/about.html", false)).status, 404);
+});
+
+test("behind a proxy that ends TLS and does not say so, a bundle's base keeps the page's scheme", async () => {
+    const share = await app.shares.create(session, owner(app), { id: "bundle", version: 1 });
+    const proxied = { "x-forwarded-host": "pocket.example" };
+    const bases = await Promise.all(
+        [
+            fetch(new URL(`/a/${session}/bundle/1`, base), {
+                headers: { ...proxied, authorization: `Bearer ${app.config.ownerToken}` },
+            }),
+            fetch(new URL(share.path, base), { headers: proxied }),
+        ].map(async (response) => /<base href="([^"]+)">/.exec(await (await response).text())![1]!),
+    );
+
+    assert.ok(bases[0]!.startsWith(`//pocket.example/a/${session}/bundle/1~`));
+    assert.equal(bases[1], `//pocket.example/pub/${share.token}/`);
+    const asset = bases[0]!.replace("//pocket.example", "") + "nested/about.html";
+    const nested = await fetch(new URL(asset, base), { headers: proxied });
+
+    assert.equal(/<base href="([^"]+)">/.exec(await nested.text())![1], `${bases[0]}nested/`);
+    await app.shares.revoke(owner(app), session, share.token);
 });
 
 test("published links select pinned or latest manifests, and expiry closes every asset", async () => {
