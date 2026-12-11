@@ -2753,6 +2753,8 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     void pruneOldSidecars(baseDir, now);
                 }
 
+                // A Stop (or a script that ended) while this call waited for its answer: nothing is written or started.
+                context.abortSignal?.throwIfAborted();
                 await mkdir(dir, { recursive: true, mode: 0o700 });
                 // A task that starts with "-" could read as a flag to agy.
                 await writeFile(taskFile, task.startsWith("-") ? `Task: ${task}` : task, {
@@ -2876,6 +2878,8 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     `${Date.now()}-${createHash("sha256").update(`${api.taskId}:${api.callId}`).digest("hex").slice(0, 12)}.json`,
                     context,
                 );
+
+                context.abortSignal?.throwIfAborted();
 
                 if (!(await queueSteer(inbox.dir, name, PI_FROM, message))) {
                     return reply(`Antigravity run ${item.id} already has this message.`);

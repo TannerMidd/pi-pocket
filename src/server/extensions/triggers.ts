@@ -67,7 +67,7 @@ export default function createTriggers(host: PocketHost) {
         // Safe to run again: a start finds the watch this very call made, status only reads, and stopping twice is
         // stopping once.
         replay: "safe",
-        execute: async (args, api) => {
+        execute: async (args, api, context) => {
             if (args.action === "status") {
                 const watch = await host.watches.get(api.conversationId);
 
@@ -88,6 +88,8 @@ export default function createTriggers(host: PocketHost) {
                 );
             }
 
+            // A stopped call starts no watch.
+            context.abortSignal?.throwIfAborted();
             const watch = await host.watches.start(
                 api.conversationId,
                 host.requesterOf(api.conversationId),
@@ -97,6 +99,7 @@ export default function createTriggers(host: PocketHost) {
                     key: `${String(api.taskId)}:${api.callId}`,
                     ...(args.once === true ? { once: true } : {}),
                 },
+                context,
             );
 
             return reply(
