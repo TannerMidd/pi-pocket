@@ -1,5 +1,7 @@
-import { type App, context, owner, until } from "./helpers.ts";
+import { type App, context, newSession, openApp, owner, root, until, work } from "./helpers.ts";
+import { join } from "node:path";
 import type { AssistantMessage, ToolResultMessage, TranscriptContext } from "@earendil-works/pi-ai";
+import { fauxAssistantMessage, fauxProvider, fauxText } from "@earendil-works/pi-ai/providers/faux";
 import type {
     ConversationId,
     Cursor,
@@ -7,6 +9,7 @@ import type {
     EntryId,
     EntryRecord,
 } from "@earendil-works/pi-durable";
+import { TRANSCRIPT_RECALL_FILE } from "../src/server/transcript-recall.ts";
 
 const USAGE = {
     input: 4,
@@ -221,4 +224,25 @@ export async function compactAndWait(
     );
 
     return afterEntries.at(-1)!;
+}
+
+/** An app with Total Recall on, in `root/name`, and a new session; the model answers `reply` to each turn. */
+export async function recallSession(
+    openApps: App[],
+    name: string,
+    reply = "ok",
+): Promise<{ app: App; id: ConversationId }> {
+    const faux = fauxProvider({
+        tokensPerSecond: 100_000,
+        models: [{ id: "faux-1", contextWindow: 200_000, maxTokens: 16_384 }],
+    });
+
+    faux.setResponses(Array.from({ length: 100 }, () => fauxAssistantMessage([fauxText(reply)])));
+
+    const app = await openApp(faux as never, join(root, name));
+
+    openApps.push(app);
+    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
+
+    return { app, id: await newSession(app, work) };
 }
