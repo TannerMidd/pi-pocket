@@ -197,13 +197,14 @@ export class Transcripts {
             query: Parameters<typeof conversation.entries>[0],
             want: number,
             rawLimit: number,
+            pageSize: number,
         ) => {
             const out: ClientEntry[] = [];
             let cursor: Cursor | undefined;
             let scanned = 0;
 
             do {
-                const page = await conversation.entries(query, 64, cursor, context);
+                const page = await conversation.entries(query, pageSize, cursor, context);
 
                 for (const entry of page.items) {
                     const projected = this.#project(entry, false, authors);
@@ -227,6 +228,7 @@ export class Transcripts {
             { maxEntryId: around as unknown as EntryId, order: "descending" },
             30,
             400,
+            64,
         );
         const after = await scan(
             {
@@ -236,6 +238,7 @@ export class Transcripts {
             },
             joins ? Number.POSITIVE_INFINITY : 15,
             joins ? HISTORY_JOIN : 200,
+            joins ? 64 : 32,
         );
 
         return [...before.reverse(), ...after];
