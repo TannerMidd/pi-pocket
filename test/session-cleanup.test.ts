@@ -26,6 +26,8 @@ import { createHandler } from "../src/server/http.ts";
 import { compactSqliteDatabase, readPendingPurge } from "../src/server/sqlite-purge.ts";
 import { clearPending, writePending } from "../src/server/update-state.ts";
 import { issueUpload } from "../src/server/upload-references.ts";
+import { git as runGit } from "../src/server/git.ts";
+import { setWorktreeGitForTest } from "../src/server/worktrees.ts";
 
 const dataDir = join(root, "data");
 const repo = join(root, "repo");
@@ -230,6 +232,72 @@ test("a fork made in the worktree while its session's removal is planned keeps t
         undefined,
         "the removal does not hold the worktree",
     );
+});
+
+test("a worktree that Remove worktree takes while the session is removed leaves no false note", async () => {
+    const id = await worktreeSession("Removed twice over");
+    const worktree = app.sessionMeta(id)!.worktree!;
+
+    await archive(id);
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+        entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    let held = false;
+
+    // Remove worktree's git command waits, holding the repository's gate; the session's removal queues behind it.
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (!held && args[0] === "worktree" && args[1] === "remove") {
+            held = true;
+            entered();
+            await gate;
+        }
+
+        return runGit(cwd, args, options);
+    });
+
+    const verifiedFolder = app.managedStorage.verifiedFolder.bind(app.managedStorage);
+    let looks = 0;
+
+    app.managedStorage.verifiedFolder = ((...args: Parameters<typeof verifiedFolder>) => {
+        if (args[0] === "worktrees" && held) {
+            looks++;
+        }
+
+        return verifiedFolder(...args);
+    }) as typeof verifiedFolder;
+
+    try {
+        const removeTree = app.commands.removeWorktree(id, owner(app), false).then(
+            () => undefined,
+            (error: unknown) => error,
+        );
+
+        await started;
+        const removal = app.sessionCleanup.remove(owner(app).id, [id]);
+
+        // The removal's second look at the folder's proof is removeWorktree's first check: it then waits at the gate.
+        await until(() => looks >= 2, "the removal at the repository's gate");
+        release();
+        const [outcome] = await removal;
+
+        await removeTree;
+        assert.equal(outcome!.done, true);
+    } finally {
+        release();
+        setWorktreeGitForTest();
+        app.managedStorage.verifiedFolder = verifiedFolder;
+    }
+
+    const record = (await app.harness.snapshot(DeletedDoc, context))!.items[String(id)]!;
+
+    assert.equal(existsSync(worktree.path), false);
+    assert.ok(record.done !== undefined);
+    assert.equal(record.left, undefined, `a false note: ${JSON.stringify(record.left)}`);
 });
 
 test("uncommitted changes in its worktree keep a session; a live fork keeps the uploads it reads", async () => {

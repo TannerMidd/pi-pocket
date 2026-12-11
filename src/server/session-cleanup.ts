@@ -6,7 +6,7 @@
  * never desynchronize Pi Durable's in-memory caches.
  */
 import { randomUUID } from "node:crypto";
-import type { BigIntStats } from "node:fs";
+import { type BigIntStats, lstatSync } from "node:fs";
 import { lstat, opendir, rmdir, unlink } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -143,6 +143,18 @@ export type CleanupJob = {
 const yieldTurn = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
 
 /** Links not followed; 0 when it is not there. */
+/** Whether anything is at `path`: a folder, a file, or a link, even a broken one. */
+function present(path: string): boolean {
+    try {
+        lstatSync(path);
+
+        return true;
+    } catch (error) {
+        // Only a path that is not there is gone; one that cannot be read may still hold something.
+        return (error as NodeJS.ErrnoException).code !== "ENOENT";
+    }
+}
+
 async function sizeOf(path: string): Promise<number> {
     let bytes = 0;
     let counted = 0;
@@ -1266,19 +1278,32 @@ export class SessionCleanup {
                 }
 
                 const size = await sizeOf(folder);
+                let gone = false;
 
                 // As Remove worktree does: never at the same time as a removal of a worktree made from this one.
                 await app.commands.whileRemoving(
                     tree,
                     () =>
                         removeWorktree(tree, false, () => {
-                            if (checkedFolder() !== folder) {
-                                throw new Error("The worktree changed during cleanup.");
+                            if (checkedFolder() === folder) {
+                                return;
                             }
+
+                            // Gone, with nothing in its place: another removal (Remove worktree) took it first.
+                            if (!present(tree.path)) {
+                                gone = true;
+
+                                return;
+                            }
+
+                            throw new Error("The worktree changed during cleanup.");
                         }),
                     { again: true },
                 );
-                bytes += size;
+
+                if (!gone) {
+                    bytes += size;
+                }
             });
         }
 
