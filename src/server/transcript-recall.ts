@@ -2417,7 +2417,9 @@ export class TranscriptRecall {
 
         let inner = render();
 
-        if (defang(inner).length > maxInnerChars && neighborCount > 0) {
+        const starved = () => nextOffset !== undefined && nextOffset - offset < 80;
+
+        if (neighborCount > 0 && (defang(inner).length > maxInnerChars || starved())) {
             includedBefore = [];
             includedAfter = [];
             inner = render();

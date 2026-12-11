@@ -1739,6 +1739,26 @@ test("transcript_read pages a long entry with its neighbors in contiguous, bound
     }
 
     assert.ok(pages >= 5, String(pages));
+
+    const crowdIds = await appendTurns(app, id, [
+        ...Array.from({ length: 5 }, (_, n) =>
+            userTurn(`CROWD_BEFORE_${String(n)} ${"b".repeat(400)}`),
+        ),
+        userTurn(`CROWDED_TARGET ${"t".repeat(5_000)}`),
+        ...Array.from({ length: 5 }, (_, n) =>
+            userTurn(`CROWD_AFTER_${String(n)} ${"a".repeat(400)}`),
+        ),
+    ]);
+
+    for (let maxChars = 1_000; maxChars <= 4_000; maxChars += 10) {
+        const crowded = await app.transcriptRecall.read(
+            id,
+            { entryId: crowdIds[5]!, before: 5, after: 5, maxChars },
+            { turnKey: `crowded-${String(maxChars)}` },
+        );
+
+        assert.ok(crowded.details.nextOffset! >= 80, `maxChars=${String(maxChars)}`);
+    }
 });
 
 test("a live index that trails the tail by an unpublished commit catches up in the same call", async () => {
