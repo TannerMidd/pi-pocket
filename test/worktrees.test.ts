@@ -1255,6 +1255,8 @@ test("start-up recovery deletes no branch that a record names but Pocket did not
     const next = await openApp(scriptedModel(route), dataDir);
 
     try {
+        // Long enough for start-up work that runs on its own.
+        await new Promise((resolve) => setTimeout(resolve, 1500));
         assert.match(gitIn(cleanRepo(), "branch", "--list", "kept-feature"), /kept-feature/);
         assert.equal(existsSync(worktree.path), true, "a record that does not fit touches nothing");
     } finally {
