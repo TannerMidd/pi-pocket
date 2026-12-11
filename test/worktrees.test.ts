@@ -368,15 +368,22 @@ test("a fork into a worktree of its own and Remove worktree of its source's work
             (error: unknown) => error as { status?: number; message?: string },
         );
 
-        release();
-        await removed;
-        const refused = await fork;
+        // Refused while the removal still runs; without the guard, the fork waits behind it instead.
+        const refused = await Promise.race([
+            fork,
+            new Promise<{ status?: number; message?: string }>((resolve) =>
+                setTimeout(() => resolve({ message: "no answer while the removal ran" }), 5_000),
+            ),
+        ]);
 
         assert.equal(
             refused?.message,
             "This worktree is being removed. Try again in another folder.",
         );
         assert.equal(refused.status, 409);
+        release();
+        await removed;
+        await fork;
         assert.equal(existsSync(worktree.path), false);
     } finally {
         release();
