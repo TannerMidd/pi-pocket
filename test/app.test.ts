@@ -2023,30 +2023,40 @@ test("a restart between an Interrupt's stop and send keeps the handoff and every
 });
 
 test("a message sent while Stop still winds the run down is answered once the run stopped", async () => {
-    const id = await newSession();
+    // Each mode against a Stop of its own: one that waited must not let the next one through.
+    for (const mode of ["followUp", "steer"] as const) {
+        const id = await newSession();
 
-    await app.commands.submit(id, owner(), { text: "stream a long answer", requestId: "sw-1" });
-    await until(() => app.isBusy(id), "the run to start");
-    await app.commands.abort(id, owner());
+        await app.commands.submit(id, owner(), {
+            text: "stream a long answer",
+            requestId: `sw-run-${mode}`,
+        });
+        await until(() => app.isBusy(id), "the run to start");
+        // Held at its last step: the abort has gone out, and the run still winds down.
+        const told = holdNext(app.collab, "activity");
+        const stopping = app.commands.abort(id, owner());
 
-    // Sent at once after Stop, before the stopped run ends: no Stop holds it, so it must not wait in the queue.
-    for (const [mode, text] of [
-        ["followUp", "sent after the stop"],
-        ["steer", "steered after the stop"],
-    ] as const) {
-        await app.commands.submit(id, owner(), { text, mode, requestId: `sw-${mode}` });
+        await told.reached;
+        // Sent before the stopped run ends: no Stop holds it, so it must not wait in the queue.
+        const sending = app.commands.submit(id, owner(), {
+            text: `sent after the stop, ${mode}`,
+            mode,
+            requestId: `sw-${mode}`,
+        });
+
+        told.release();
+        await stopping;
+        const sent = await sending;
+
+        assert.equal(await answered(sent.submissionId), "done", mode);
+        assert.equal(
+            (await modelTexts(app, id)).join("\n").match(/echo: sent after the stop/g)?.length,
+            1,
+            mode,
+        );
+        assert.equal((await app.harness.snapshot(InboxDoc, id, context))!.items.length, 0);
+        assert.deepEqual((await app.harness.snapshot(HeldDoc, id, context))?.items ?? [], []);
     }
-
-    await until(
-        async () => /echo: steered after the stop/.test((await modelTexts(app, id)).join("\n")),
-        "the messages sent after the stop to be answered",
-    );
-    await until(() => !app.isBusy(id), "their run to end");
-    const texts = (await modelTexts(app, id)).join("\n");
-
-    assert.equal(texts.match(/echo: sent after the stop/g)?.length, 1);
-    assert.equal((await app.harness.snapshot(InboxDoc, id, context))!.items.length, 0);
-    assert.deepEqual((await app.harness.snapshot(HeldDoc, id, context))?.items ?? [], []);
 });
 
 test("a message sent in the same moment as Stop is answered after it, not withdrawn by it", async () => {
