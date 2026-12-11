@@ -1258,6 +1258,13 @@ export class LinkedSessions implements LinkedSessionsApi {
                 const conversation = await app.conversation(id);
 
                 await app.harness.commit(async (tx) => {
+                    // Read again in the commit that starts the run: archived or removed while the wake waited, it starts none.
+                    const meta = (await tx.doc(SessionsDoc)).items[String(id)];
+
+                    if (meta === undefined || meta.archived === true) {
+                        return;
+                    }
+
                     const live = await tx.doc(LiveDoc, id);
                     const items = (await tx.doc(InboxDoc, id)).items.filter(
                         (item) => item.mode !== "write",
