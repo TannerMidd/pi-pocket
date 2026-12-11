@@ -456,6 +456,8 @@ export interface OpenOptions {
     usageFetch?: typeof fetch;
     /** The clock durable work runs by, such as scheduled messages. Tests move it ahead. */
     now?: () => number;
+    /** How often to look whether the clock jumped ahead, in milliseconds (`watchClock`). Tests make it short. */
+    clockCheckMs?: number;
     /** The browser to run for the Browser panel and tool; null for none. Undefined finds one on this machine. */
     browser?: string | null;
     /** The home folder, whose `.agents/skills/` every session has. Undefined is Pi's: `$HOME`. Tests use their own. */
@@ -649,6 +651,8 @@ export class PocketApp {
     #usageTimer: NodeJS.Timeout | undefined;
     #pipTuneTimer: NodeJS.Timeout | undefined;
     #seenPruneTimer: NodeJS.Timeout | undefined;
+    #clockTimer: NodeJS.Timeout | undefined;
+    readonly #clockCheckMs: number;
     #moveUpTimer: NodeJS.Timeout | undefined;
     readonly #pendingMoveUp = new Map<ConversationId, number>();
     /** The extensions installed now: every conversation runs with them, except PiP's own, which PiP alone selects. */
@@ -696,6 +700,7 @@ export class PocketApp {
         this.#bootHead = readGitHeadSync(this.#appRoot);
         this.#home = options.home ?? (process.env.HOME || homedir());
         this.now = options.now ?? Date.now;
+        this.#clockCheckMs = options.clockCheckMs ?? 30_000;
         this.dataDir = options.dataDir;
         this.defaultCwd = options.defaultCwd;
         this.supervised = options.supervised;
@@ -1364,6 +1369,7 @@ export class PocketApp {
         this.surfacePending.resume();
         this.#seenPruneTimer = setInterval(() => this.seen.prune(), 3_600_000);
         this.#seenPruneTimer.unref();
+        this.#watchClock();
         void this.linkedSessions
             .sweep()
             .catch((error: unknown) =>
@@ -4878,6 +4884,29 @@ export class PocketApp {
         return { conversationId: Number(conversationId), ...state };
     }
 
+    /**
+     * Wake durable work whose time came while the machine slept. Timers run on the monotonic clock, which stops during
+     * a suspend, so a sleep's timer fires that much later than its wall-clock time: a scheduled message due during a
+     * night's suspend would wait for hours after the machine wakes. When the clock moved further than the timers did,
+     * the harness looks again for sleeps that are due.
+     */
+    #watchClock(): void {
+        let wall = this.now();
+        let monotonic = performance.now();
+
+        this.#clockTimer = setInterval(() => {
+            const jumped = this.now() - wall - (performance.now() - monotonic) > 1_000;
+
+            wall = this.now();
+            monotonic = performance.now();
+
+            if (jumped && this.#closing === undefined) {
+                this.harness.resume();
+            }
+        }, this.#clockCheckMs);
+        this.#clockTimer.unref();
+    }
+
     // ─── Shutdown ───────────────────────────────────────────────────────────
 
     close(): Promise<void> {
@@ -4888,6 +4917,7 @@ export class PocketApp {
             clearTimeout(this.#moveUpTimer);
             this.#pendingMoveUp.clear();
             clearInterval(this.#seenPruneTimer);
+            clearInterval(this.#clockTimer);
             this.#stopWebWatch?.();
             this.alerts.close();
             this.assistantTurns.close();
