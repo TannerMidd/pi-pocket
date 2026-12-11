@@ -35,6 +35,10 @@ export type Place = { cwd: string; worktree?: Worktree; skipped: string[] };
 
 export class SessionCommands {
     readonly #app: PocketApp;
+    /** Worktrees that Remove worktree takes away now. */
+    readonly #removing: Worktree[] = [];
+    /** Folders that a session without a worktree of its own is being made in now (`inPlace`). */
+    readonly #placing: string[] = [];
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -207,7 +211,21 @@ export class SessionCommands {
         create: (place: Place) => Promise<T>,
     ): Promise<T> {
         if (!isolated) {
-            return create({ cwd, skipped: [] });
+            // A session made in a worktree while it is removed would work in a folder that is gone.
+            if (this.#removing.some((tree) => inWorktree(tree, cwd))) {
+                throw new HttpError(
+                    409,
+                    "This worktree is being removed. Try again in another folder.",
+                );
+            }
+
+            this.#placing.push(cwd);
+
+            try {
+                return await create({ cwd, skipped: [] });
+            } finally {
+                this.#placing.splice(this.#placing.indexOf(cwd), 1);
+            }
         }
 
         const storage = this.#app.managedStorage;
@@ -270,17 +288,28 @@ export class SessionCommands {
             );
         }
 
-        const back = await sourceFolders(worktree);
-        const moves = app
-            .conversationsOf(id)
-            .filter((each) => inside(app.cwdOf(each)))
-            .map((each) => ({ id: each, cwd: back(app.cwdOf(each)) }));
+        // A session made there now (a fork, a linked session) is not listed yet: its folder would go.
+        if (this.#placing.some(inside)) {
+            throw new HttpError(409, "A session is being made in this worktree. Try again.");
+        }
 
-        await removeWorktree(worktree, force === true, () => this.#checkWorktree(worktree));
+        this.#removing.push(worktree);
 
-        // The session and its subagents go back to the folders the worktree came from.
-        for (const move of moves) {
-            await (await app.conversation(move.id)).configure({ cwd: move.cwd }, context);
+        try {
+            const back = await sourceFolders(worktree);
+            const moves = app
+                .conversationsOf(id)
+                .filter((each) => inside(app.cwdOf(each)))
+                .map((each) => ({ id: each, cwd: back(app.cwdOf(each)) }));
+
+            await removeWorktree(worktree, force === true, () => this.#checkWorktree(worktree));
+
+            // The session and its subagents go back to the folders the worktree came from.
+            for (const move of moves) {
+                await (await app.conversation(move.id)).configure({ cwd: move.cwd }, context);
+            }
+        } finally {
+            this.#removing.splice(this.#removing.indexOf(worktree), 1);
         }
 
         const cwd = app.cwdOf(id);

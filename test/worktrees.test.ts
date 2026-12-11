@@ -240,6 +240,76 @@ test("a worktree another session works in stays, and a session's subagents leave
     assert.equal(app.cwdOf(helper), join(repo, "app"), "the helper went back with it");
 });
 
+test("a fork made while its worktree is removed does not keep a folder that is gone", async () => {
+    const { id } = await app.commands.createSession(owner(app), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+
+    await app.commands.configure(id, owner(app), {
+        model: { provider: "faux", modelId: "faux-1" },
+    });
+    await say(app, id, "hello");
+    const worktree = app.sessionMeta(id)!.worktree!;
+    const page = await (await app.harness.conversation(id, context))!.entries(
+        {},
+        50,
+        undefined,
+        context,
+    );
+    const reply = page.items.find((entry) => entry.kind === "pi.assistant")!;
+    let removing!: () => void;
+    const started = new Promise<void>((resolve) => {
+        removing = resolve;
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+
+    // `git worktree remove` takes a moment: a fork comes in while it runs.
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (args[0] === "worktree" && args[1] === "remove") {
+            removing();
+            await held;
+        }
+
+        return runGit(cwd, args, options);
+    });
+
+    try {
+        const removed = app.commands.removeWorktree(id, owner(app), true);
+
+        await started;
+        const fork = app.commands
+            .fork(id, owner(app), { entryId: Number(reply.id) })
+            .then(({ id: forked }) => forked);
+        const forked = await Promise.race([
+            fork.catch(() => undefined),
+            new Promise<undefined>((resolve) => setTimeout(resolve, 500)),
+        ]);
+
+        release();
+        await removed;
+        assert.equal(existsSync(worktree.path), false);
+
+        // The fork is refused, or (with no fix) it works in the removed folder.
+        const made = forked ?? (await fork.catch(() => undefined));
+
+        if (made !== undefined) {
+            assert.ok(
+                existsSync(app.cwdOf(made)),
+                `the fork works in ${app.cwdOf(made)}, which is gone`,
+            );
+        }
+
+        await assert.rejects(fork, { status: 409, message: /being removed/ });
+    } finally {
+        release();
+        setWorktreeGitForTest();
+    }
+});
+
 test("parallel worktree creation serializes per repo without index.lock races, honors .worktreeinclude safely, and reports diff/merge preflight", async () => {
     const parallelRepo = join(root, "parallel-repo");
     const outside = join(root, "outside-secret.txt");
