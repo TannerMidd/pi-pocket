@@ -4981,6 +4981,17 @@ export class PocketApp {
 
     close(): Promise<void> {
         this.#closing ??= (async () => {
+            // First, while everything still works: a worktree removal that git runs ends with its commit. Not for long:
+            // the rest must close too, and the next start finishes a removal that a stop cut off after git.
+            let removalsLimit: NodeJS.Timeout | undefined;
+
+            await Promise.race([
+                this.commands.removalsSettled(),
+                new Promise<void>((resolve) => {
+                    removalsLimit = setTimeout(resolve, CLEANUP_LIMIT_MS);
+                }),
+            ]);
+            clearTimeout(removalsLimit);
             clearTimeout(this.#sessionsTimer);
             clearTimeout(this.#usageTimer);
             clearTimeout(this.#pipTuneTimer);
