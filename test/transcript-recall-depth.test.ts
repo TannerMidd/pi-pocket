@@ -21,6 +21,7 @@ import {
     entryText,
     fillerTurns,
     isCompactionPrompt,
+    recallSession,
     toolResultTurn,
     userTurn,
 } from "./recall-helpers.ts";
@@ -101,12 +102,7 @@ async function appendSyntheticFiller(
 
 test("transcript_read reopens target + neighbors >5,500 entries back in O(1) work (with base64 blobs) and survives restart", async () => {
     const dataDir = join(root, "depth-read-5500");
-    const app = await openApp(makeSimpleProvider() as never, dataDir);
-
-    openApps.push(app);
-    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
-
-    const id = await newSession(app, work);
+    const { app, id } = await recallSession(openApps, "depth-read-5500");
 
     await say(app, id, "BOOTSTRAP_TURN");
 
@@ -188,13 +184,7 @@ test("transcript_read reopens target + neighbors >5,500 entries back in O(1) wor
 });
 
 test("later omit/replace edit, pi.reset, and fork isolation hold across >11,000-entry gaps for read and verifyCompactionSources", async () => {
-    const dataDir = join(root, "depth-gap-11k");
-    const app = await openApp(makeSimpleProvider() as never, dataDir);
-
-    openApps.push(app);
-    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
-
-    const id = await newSession(app, work);
+    const { app, id } = await recallSession(openApps, "depth-gap-11k");
 
     await say(app, id, "BOOTSTRAP_11K");
 
@@ -322,13 +312,7 @@ test("later omit/replace edit, pi.reset, and fork isolation hold across >11,000-
 });
 
 test("transcript_search paginates strictly forward past 22,500 entries anchored to the same snapshot without head-restart", async () => {
-    const dataDir = join(root, "depth-search-22k");
-    const app = await openApp(makeSimpleProvider() as never, dataDir);
-
-    openApps.push(app);
-    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
-
-    const id = await newSession(app, work);
+    const { app, id } = await recallSession(openApps, "depth-search-22k");
 
     await say(app, id, "DEEP_SEARCH_NEEDLE_22K: Must remain reachable via bounded pagination.");
 
@@ -391,13 +375,7 @@ test("transcript_search paginates strictly forward past 22,500 entries anchored 
 });
 
 test("cold unindexed legacy gap returns explicit bounded continuation (never false Entry not found) and fails closed on verify until indexed", async () => {
-    const dataDir = join(root, "depth-legacy-cold");
-    const app = await openApp(makeSimpleProvider() as never, dataDir);
-
-    openApps.push(app);
-    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
-
-    const id = await newSession(app, work);
+    const { app, id } = await recallSession(openApps, "depth-legacy-cold");
 
     await say(app, id, "BOOTSTRAP_LEGACY");
 
@@ -1549,13 +1527,7 @@ test("saved snapshotEntryId and verifyCompactionSources({ at }) enforce later om
 });
 
 test("dense-match transcript_search pagination visits every eligible hit once across >12 hits and scan-cap boundaries", async () => {
-    const dataDir = join(root, "dense-match-paging");
-    const app = await openApp(makeSimpleProvider() as never, dataDir);
-
-    openApps.push(app);
-    await app.setExtensionEnabled(owner(app), TRANSCRIPT_RECALL_FILE, true);
-
-    const id = await newSession(app, work);
+    const { app, id } = await recallSession(openApps, "dense-match-paging");
 
     await say(app, id, "seed dense-match paging");
 
