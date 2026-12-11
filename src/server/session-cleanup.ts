@@ -1168,6 +1168,12 @@ export class SessionCleanup {
                 heirs.push({ id: Number(heir[0]), worktree: { ...own } });
             }
 
+            // The plan kept the worktree for sessions that work in it, and none is left now (removed meanwhile): the plan
+            // skipped the checks a removal of the worktree needs. It is planned again.
+            if (plan.worktree?.state === "shared" && sharers.length === 0) {
+                throw new HttpError(409, "The session worktree changed during cleanup.");
+            }
+
             const worktree = sharers.length > 0 ? undefined : clean;
 
             const folders: NonNullable<RemovedSession["folders"]> = { uploads: {}, background: {} };

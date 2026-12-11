@@ -408,6 +408,63 @@ test("a worktree handed to a session while its own removal is planned refuses th
     assert.equal(existsSync(worktree.path), false);
 });
 
+test("a removal planned with a shared worktree whose last sharer goes meanwhile is refused, and keeps its worktree", async () => {
+    const id = await worktreeSession("Sharer leaves");
+    const worktree = app.sessionMeta(id)!.worktree!;
+
+    await say(app, id, "hello");
+    const page = await (await app.harness.conversation(id, context))!.entries(
+        {},
+        50,
+        undefined,
+        context,
+    );
+    const reply = page.items.find((entry) => entry.kind === "pi.assistant")!;
+    const { id: fork } = await app.commands.fork(id, owner(app), {
+        entryId: Number(reply.id),
+        worktree: false,
+    });
+
+    await archive(id);
+    await archive(fork);
+    const commit = app.harness.commit.bind(app.harness);
+    let armed = true;
+
+    // The session's plan finds the fork in its worktree ("shared"). Before its commit, the fork is removed.
+    app.harness.commit = (async (...args: Parameters<typeof commit>) => {
+        if (armed) {
+            armed = false;
+            const [gone] = await app.sessionCleanup.remove(owner(app).id, [fork]);
+
+            assert.equal(gone!.done, true);
+        }
+
+        return commit(...args);
+    }) as typeof app.harness.commit;
+
+    let outcome;
+
+    try {
+        [outcome] = await app.sessionCleanup.remove(owner(app).id, [id]);
+    } finally {
+        app.harness.commit = commit;
+    }
+
+    assert.equal(
+        outcome!.done,
+        false,
+        "a removal on the stale plan leaves the worktree with no owner",
+    );
+    assert.equal(outcome!.why, "The session worktree changed during cleanup.");
+    assert.deepEqual(app.sessionMeta(id)!.worktree, worktree);
+
+    // Planned again, with nobody else in it: the worktree goes with the session.
+    const [again] = await app.sessionCleanup.remove(owner(app).id, [id]);
+
+    assert.equal(again!.done, true);
+    assert.equal(existsSync(worktree.path), false);
+});
+
 test("uncommitted changes in its worktree keep a session; a live fork keeps the uploads it reads", async () => {
     const dirty = await worktreeSession("Dirty");
 
