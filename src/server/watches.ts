@@ -327,6 +327,8 @@ export class Watches {
         asking: ConversationId,
         personId: string | undefined,
         request: WatchRequest = {},
+        // A tool call's own: stopped while the GitHub checks ran, it saves no watch.
+        callContext: Context = context,
     ): Promise<PrWatch> {
         const app = this.#app;
 
@@ -555,7 +557,7 @@ export class Watches {
             doc.watch = watch;
 
             return watch;
-        }, context);
+        }, callContext);
     }
 
     /** Stop a session's watch, or clear one that ended (a subagent's session's). Returns it; undefined for none. */

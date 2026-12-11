@@ -6,6 +6,7 @@ import { BACKGROUND_CONTEXT, withAbortSignal } from "@earendil-works/chord/conte
 import createMemory from "../src/server/extensions/memory.ts";
 import createTriggers from "../src/server/extensions/triggers.ts";
 import type { PocketHost } from "../src/server/host.ts";
+import { cleanUp, newSession, openApp, owner, scriptedModel } from "./helpers.ts";
 
 const stopped = withAbortSignal(AbortSignal.abort(), BACKGROUND_CONTEXT);
 const api = {
@@ -70,4 +71,37 @@ test("a stopped watch_pr call starts no watch", async () => {
         name: "AbortError",
     });
     assert.deepEqual(started, []);
+});
+
+test("a lesson change commits with the call's context: a Stop during its lookups saves nothing", async () => {
+    const app = await openApp(scriptedModel());
+
+    try {
+        const id = await newSession(app);
+        const writer = { userId: owner(app).id, byPi: true, name: "Pi" };
+
+        await assert.rejects(
+            app.memory.add(id, undefined, writer, {
+                text: "Run npm test.",
+                scope: "everywhere",
+                context: stopped,
+            }),
+        );
+        const kept = await app.memory.add(id, undefined, writer, {
+            text: "Run npm test.",
+            scope: "everywhere",
+        });
+
+        await assert.rejects(
+            app.memory.change(id, undefined, writer, kept.id, "remove", undefined, false, stopped),
+        );
+        assert.deepEqual(
+            (await app.memory.applying(undefined, id)).map((lesson) => lesson.text),
+            ["Run npm test."],
+            "one lesson, saved once and not removed",
+        );
+    } finally {
+        await app.close();
+        cleanUp();
+    }
 });

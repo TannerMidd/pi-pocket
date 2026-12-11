@@ -99,6 +99,7 @@ export default function createTriggers(host: PocketHost) {
                     key: `${String(api.taskId)}:${api.callId}`,
                     ...(args.once === true ? { once: true } : {}),
                 },
+                context,
             );
 
             return reply(

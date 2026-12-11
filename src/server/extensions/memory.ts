@@ -241,6 +241,7 @@ export default function createMemory(host: PocketHost, web?: ExtensionWeb) {
                     text: args.text,
                     scope,
                     key: `${api.taskId}:${api.callId}`,
+                    context,
                 });
 
                 return reply(
@@ -261,6 +262,9 @@ export default function createMemory(host: PocketHost, web?: ExtensionWeb) {
                         writer,
                         args.id,
                         "remove",
+                        undefined,
+                        false,
+                        context,
                     );
 
                     return gone.proposal?.forget === true
@@ -283,9 +287,16 @@ export default function createMemory(host: PocketHost, web?: ExtensionWeb) {
                 throw new Error("update needs text.");
             }
 
-            const lesson = await memory.change(api.conversationId, cwd, writer, args.id, {
-                text: args.text,
-            });
+            const lesson = await memory.change(
+                api.conversationId,
+                cwd,
+                writer,
+                args.id,
+                { text: args.text },
+                undefined,
+                false,
+                context,
+            );
 
             // Someone else's proposal may still wait: "proposed" only when it is this text.
             return reply(
