@@ -1165,6 +1165,28 @@ function defangSummaryTags(message: AssistantMessage): AssistantMessage {
     return changed ? { ...message, content } : message;
 }
 
+/**
+ * A summary that cites nothing: the `[src: e#id]` it carries go. With citations off, nothing verifies them, and a model
+ * copies them from an earlier summary in its source, also those of entries since omitted.
+ */
+function withoutCitations(message: AssistantMessage): AssistantMessage {
+    if (
+        message.stopReason !== "stop" ||
+        message.content.some((block) => block.type === "toolCall")
+    ) {
+        return message;
+    }
+
+    return {
+        ...message,
+        content: message.content.map((block) =>
+            block.type === "text"
+                ? { ...block, text: validateAndNormalizeSummary(block.text, new Map()).summary }
+                : block,
+        ),
+    };
+}
+
 type CompleteSimple = (
     model: Model<Api>,
     context: TranscriptContext,
@@ -1372,7 +1394,7 @@ export class SessionCompaction {
                 sessionSummaryPrompt(sourceMessages, instructions, maxChars),
             );
 
-            return defangSummaryTags(message);
+            return defangSummaryTags(withoutCitations(message));
         }
 
         // Gather candidate source IDs carried from anchored prior compaction summaries being folded.

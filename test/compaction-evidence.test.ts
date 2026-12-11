@@ -45,6 +45,8 @@ import {
     type VerifiedSourceInfo,
 } from "../src/server/compaction-evidence.ts";
 import { CompactionAnchorsDoc, type CompactionEpochAnchor } from "../src/server/docs.ts";
+import { FROM_PI_ENTRY } from "../src/server/entry-format.ts";
+import { TRANSCRIPT_RECALL_MODULE } from "../src/server/transcript-recall.ts";
 
 const openApps: App[] = [];
 
@@ -958,4 +960,66 @@ test("reviewer regressions: code spans preserved, prose not falsely clipped, /re
         !round4Text.includes(`e#${String(resetEntryId)}`),
         `pi.reset handoff e#${String(resetEntryId)} must never be cited: ${round4Text}`,
     );
+});
+
+test("with citations off, a summary keeps no [src: e#id] the model carried from an earlier summary", async () => {
+    let compactRound = 0;
+    let citedId = 0;
+    const faux = fauxProvider({
+        tokensPerSecond: 100_000,
+        models: [{ id: "faux-1", contextWindow: 200_000, maxTokens: 16_384 }],
+    });
+
+    faux.setResponses(
+        Array.from({ length: 100 }, () => (req) => {
+            if (!isCompactionPrompt(req)) {
+                return fauxAssistantMessage([fauxText("ok")]);
+            }
+
+            compactRound++;
+            const prompt = compactionUserPrompt(req);
+
+            if (compactRound === 1) {
+                citedId = Number(/\[User e#(\d+)\]:[^\n]*OMIT_ME_LATER/.exec(prompt)![1]);
+
+                return fauxAssistantMessage([
+                    fauxText(`## Goal\n- Early fact [src: e#${String(citedId)}]`),
+                ]);
+            }
+
+            // A model keeps the earlier summary's points as they were, citations and all.
+            const carried = /- Early fact[^\n]*/.exec(prompt)?.[0] ?? "- Early fact";
+
+            return fauxAssistantMessage([fauxText(`## Goal\n${carried}`)]);
+        }),
+    );
+
+    const app = await openApp(faux as never, join(root, "citations-off-carried"));
+
+    openApps.push(app);
+    await app.setExtensionEnabled(owner(app), "transcript-recall.ts", true);
+    app.settings.applyOverrides({ compaction: { enabled: true, keepRecentTokens: 15 } });
+
+    const id = await newSession(app, work);
+
+    await say(app, id, "OMIT_ME_LATER: temporary note.");
+    await say(app, id, `Filler turn 1 ${"x ".repeat(40)}`);
+    assert.ok(entryText(await compactAndWait(app, id)).includes(`[src: e#${String(citedId)}]`));
+
+    await app.harness.commit(async (tx) => {
+        await tx.appendEntry(id, {
+            kind: FROM_PI_ENTRY,
+            data: {},
+            edits: [{ target: citedId as never, action: "omit" }],
+        });
+    }, context);
+    app.setExtensionSettings(owner(app), TRANSCRIPT_RECALL_MODULE, { compactionCitations: false });
+    assert.equal(app.transcriptRecall.compactionCitationsEnabled(), false);
+
+    await say(app, id, `Filler turn 2 ${"y ".repeat(40)}`);
+    const second = entryText(await compactAndWait(app, id));
+
+    assert.equal(compactRound, 2);
+    assert.ok(second.includes("- Early fact"), second);
+    assert.deepEqual(extractInlineSourceRefs(second), [], second);
 });
