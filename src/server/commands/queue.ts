@@ -779,6 +779,7 @@ export class RunQueue {
                             ...(other.entry === undefined
                                 ? {}
                                 : { entry: copyJson(other.entry) as InputEntry }),
+                            ...(other.onAbort === "keep" ? { keep: true as const } : {}),
                         });
                     }
 

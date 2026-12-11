@@ -45,7 +45,8 @@ import { UPLOAD_INPUT } from "./entry-format.ts";
 import { defang, INVISIBLE_CLASS, quoted } from "./fence.ts";
 import { isThinkingLevel, levelFor, resolveModel, THINKING_LEVELS } from "./models.ts";
 import { snippet } from "./projection.ts";
-import { requestFor } from "./requests.ts";
+import { requestFor, requestPerson } from "./requests.ts";
+import { afterStops } from "./resend.ts";
 import { callTimeoutMs, progressOf, recentWork, waitingOn } from "./stall-facts.ts";
 import { worktreeReportFacts } from "./worktrees.ts";
 
@@ -1227,66 +1228,80 @@ export class LinkedSessions implements LinkedSessionsApi {
                         }
                     });
                 }
-            } while (this.#again);
 
-            await this.#wakeKept();
+                // In the loop: a limit raised while it wakes the sessions goes round again.
+                await this.#wakeKept();
+            } while (this.#again);
         } finally {
             this.#retrying = false;
         }
     }
 
     /**
-     * Start a run in each lead whose reports wait in its queue after a stop that kept them (its spend limit's), once it
-     * can take them: idle after a stopped run, not past a limit. The run takes the reports, as a message would.
+     * Start a run in each session whose reports wait in its queue after a stop that kept them (its spend limit's), once
+     * it can take them: idle after a stopped run, its worker there or not. The run takes the reports, as a message would,
+     * so it passes the checks a message passes: after a Stop or an Interrupt under way, each report's person still
+     * steers, drives, and is not past a limit, nor is the session.
      */
     async #wakeKept(): Promise<void> {
         const app = this.#app;
-        const leads = new Set<ConversationId>();
 
         for (const session of app.sessions()) {
-            const lead =
-                session.linkedFrom === undefined
-                    ? undefined
-                    : this.#reportsTo(session.id as unknown as ConversationId);
+            const id = session.id as unknown as ConversationId;
 
-            if (lead !== undefined) {
-                leads.add(lead);
-            }
-        }
-
-        for (const lead of leads) {
-            if (app.isBusy(lead) || app.spend.heldBack(lead) !== undefined) {
+            // The in-memory queue count first: most sessions have nothing queued.
+            if (session.archived === true || app.isBusy(id) || app.inboxCount(id) === 0) {
                 continue;
             }
 
-            const conversation = await app.conversation(lead).catch(() => undefined);
+            await afterStops(async () => {
+                const conversation = await app.conversation(id);
 
-            await app.harness
-                .commit(async (tx) => {
-                    const live = await tx.doc(LiveDoc, lead);
-                    const kept = (await tx.doc(InboxDoc, lead)).items.some(
-                        (item) => item.mode !== "write" && item.onAbort === "keep",
+                await app.harness.commit(async (tx) => {
+                    const live = await tx.doc(LiveDoc, id);
+                    const items = (await tx.doc(InboxDoc, id)).items.filter(
+                        (item) => item.mode !== "write",
                     );
 
                     // A failed run keeps its whole queue for the person's next message: only a stopped run's is woken.
                     if (
-                        conversation === undefined ||
-                        !kept ||
+                        !items.some((item) => item.onAbort === "keep") ||
                         live.run !== undefined ||
-                        (live.runFailure !== undefined && live.runFailure.reason !== "aborted")
+                        (live.runFailure !== undefined && live.runFailure.reason !== "aborted") ||
+                        app.spend.heldBack(id) !== undefined
                     ) {
                         return;
                     }
 
-                    await conversation.admit(tx, { type: "continue" });
-                }, context)
-                .catch((error: unknown) => {
-                    if (!app.isClosingError?.(error)) {
-                        app.log(
-                            `could not take the reports that wait in ${String(lead)}: ${describe(error)}`,
-                        );
+                    // The run takes every queued message: each one's person must be able to send it now.
+                    for (const item of items) {
+                        const userId = requestPerson(
+                            (await tx.submission(item.id))?.requestId,
+                        )?.userId;
+                        const user =
+                            userId === undefined ? undefined : app.steeringUser(id, userId);
+
+                        if (user === undefined || app.spend.heldBack(id, user.id) !== undefined) {
+                            return;
+                        }
+
+                        try {
+                            await app.requireDriver(id, user, tx);
+                        } catch {
+                            return;
+                        }
                     }
-                });
+
+                    await app.commands.gate(tx, id);
+                    await conversation.admit(tx, { type: "continue" });
+                }, context);
+            }, context).catch((error: unknown) => {
+                if (!app.isClosingError?.(error)) {
+                    app.log(
+                        `could not take the reports that wait in ${String(id)}: ${describe(error)}`,
+                    );
+                }
+            });
         }
     }
 

@@ -187,6 +187,8 @@ export type Requeue = {
     mode: "steer" | "followUp";
     requestId: string;
     entry?: InputEntry;
+    /** It was queued with `onAbort: "keep"` (a linked session's report), and goes back so. */
+    keep?: true;
 };
 
 /**
@@ -290,6 +292,9 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer, gate: StopGa
                                             content: other.content,
                                             whenBusy: other.mode,
                                             requestId: other.requestId,
+                                            ...(other.keep === true
+                                                ? { onAbort: "keep" as const }
+                                                : {}),
                                             ...(other.entry === undefined
                                                 ? {}
                                                 : { entry: other.entry }),
