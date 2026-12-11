@@ -1984,3 +1984,42 @@ test("a reset committed while search persists the index keeps that call's omit e
     // The user turn takes the provider of the run that answered it.
     assert.ok(!hits(other.text).includes("RACE_QUESTION_ANSWERED_BY_B"), other.text);
 });
+
+test("an empty page that stops at the scan budget says older entries were not searched, and its next call finds the match", async () => {
+    const { app, id } = await recallSession(openApps, "depth-empty-truncated");
+
+    await say(app, id, "EMPTY_PAGE_BOOT");
+
+    const [oldId] = await appendTurns(app, id, [userTurn("ASTRA_OLD_USER_FACT")]);
+
+    await appendSyntheticFiller(app, id, RECALL_MAX_SCAN_ENTRIES + 100, { prefix: "astra-gap" });
+
+    const first = await app.transcriptRecall.search(
+        id,
+        { query: "ASTRA_OLD_USER_FACT", role: "user" },
+        { turnKey: "empty-1" },
+    );
+    const { nextBeforeEntryId, snapshotEntryId } = first.details;
+
+    assert.equal(first.details.hits.length, 0);
+    assert.ok(nextBeforeEntryId !== undefined && snapshotEntryId !== undefined);
+    assert.ok(!first.text.includes("No matching entries found."), first.text);
+    assert.match(first.text, /not searched yet/);
+
+    const call = `transcript_search({"query":"ASTRA_OLD_USER_FACT","role":"user","beforeEntryId":${String(nextBeforeEntryId)},"snapshotEntryId":${String(snapshotEntryId)}})`;
+
+    assert.ok(first.text.includes(call), first.text);
+
+    const next = await app.transcriptRecall.search(
+        id,
+        {
+            query: "ASTRA_OLD_USER_FACT",
+            role: "user",
+            beforeEntryId: nextBeforeEntryId,
+            snapshotEntryId,
+        },
+        { turnKey: "empty-2" },
+    );
+
+    assert.equal(next.details.hits[0]?.entryId, oldId);
+});

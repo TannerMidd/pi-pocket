@@ -2083,9 +2083,23 @@ export class TranscriptRecall {
         const truncated = hasMoreInScan || scanContinuation !== undefined;
 
         const finalHeader = buildHeader(included.length, truncated, nextBeforeEntryId);
+        const nextCall = () =>
+            `transcript_search(${JSON.stringify({
+                query,
+                ...(mode === "keywords" ? {} : { mode }),
+                ...(role === "all" ? {} : { role }),
+                ...(afterEntryId === undefined ? {} : { afterEntryId }),
+                ...(request.limit === undefined ? {} : { limit }),
+                beforeEntryId: nextBeforeEntryId,
+                snapshotEntryId: pageCeiling,
+            })})`;
+        const empty =
+            nextBeforeEntryId === undefined
+                ? "No matching entries found."
+                : `No matches in e#${String(nextBeforeEntryId)}–e#${String(maxId)}. Entries before e#${String(nextBeforeEntryId)} were not searched yet, so this is not evidence that they do not match. Continue with ${nextCall()}.`;
         let inner =
             hitLines.length === 0
-                ? `${finalHeader}\n\nNo matching entries found.`
+                ? `${finalHeader}\n\n${empty}`
                 : `${finalHeader}\n\n${hitLines.join("\n")}`;
 
         if (defang(inner).length > maxInnerChars) {
