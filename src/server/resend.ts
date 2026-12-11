@@ -250,8 +250,6 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer, gate: StopGa
                         await afterStops(
                             () =>
                                 runtime.commit(async (tx) => {
-                                    const interrupts = await tx.doc(InterruptsDoc, id);
-
                                     if (!allowed()) {
                                         return;
                                     }
@@ -263,7 +261,6 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer, gate: StopGa
                                         requestId,
                                         ...(entry === undefined ? {} : { entry }),
                                     });
-                                    delete interrupts.pending[requestId];
                                 }, context),
                             context,
                         );
@@ -312,7 +309,8 @@ export const interruptTask = (stopRun: StopRun, canSteer: CanSteer, gate: StopGa
                     }
                 }
 
-                // A message that was not sent leaves no receipt: a retry of its request makes a new handoff.
+                // Kept until the messages are back: a message sent meanwhile waits for them (`RunQueue.gate`). A message that
+                // was not sent leaves no receipt: a retry of its request makes a new handoff.
                 await runtime.commit(async (tx) => {
                     delete (await tx.doc(InterruptsDoc, id)).pending[requestId];
 

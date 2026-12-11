@@ -211,6 +211,38 @@ test("an interrupt's message waits for a Stop under way, then goes first, before
     assert.deepEqual(interrupts.pending, {});
 });
 
+test("an interrupt stays pending until the inputs it restores are back, so a new message waits behind them", async () => {
+    const sent: string[] = [];
+    const interrupts = { pending: { [ids[0]!]: 10 } as Record<string, number> };
+    const tx = { submissionByRequest: () => undefined, doc: () => interrupts };
+    const runtime = {
+        conversationId: id,
+        report: (error: unknown) => assert.fail(String(error)),
+        commit: (fn: (t: typeof tx) => unknown) => fn(tx),
+        conversation: () => ({
+            admit: (_tx: unknown, draft: { requestId: string }) => sent.push(draft.requestId),
+        }),
+    };
+    const input = { content: "interrupt", requestId: ids[0], run: 10, others: [held(ids[2]!)] };
+    // What a message sent at each admission would find: `RunQueue.gate` waits for each pending Interrupt.
+    const seen: string[][] = [];
+
+    await interruptTask(
+        async () => {},
+        canSteer,
+        async () => {
+            seen.push(Object.keys(interrupts.pending));
+        },
+    ).definition.phases.send({ input } as never, runtime as never, BACKGROUND_CONTEXT);
+    assert.deepEqual(sent, [ids[0], ids[2]]);
+    assert.deepEqual(
+        seen,
+        [[ids[0]], [ids[0]]],
+        "pending while its message and the restored one go in",
+    );
+    assert.deepEqual(interrupts.pending, {});
+});
+
 test("turn notes cannot admit a message after its requester loses access during annotation", async () => {
     let allowed = true;
     const tx = { submissionByRequest: () => undefined, doc: () => ({ items: [] }) };
