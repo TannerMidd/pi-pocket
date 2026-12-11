@@ -23,6 +23,7 @@ import { defang } from "../fence.ts";
 import type { ExtensionWeb, LinkedSession, PocketHost } from "../host.ts";
 import { modelLine } from "../model-facts.ts";
 import { requestFor } from "../requests.ts";
+import { afterStops } from "../resend.ts";
 import {
     ACTIVE_LOOP_QUESTIONS,
     advanceLoopWatch,
@@ -614,50 +615,61 @@ function stallWatchFor(
 
                 lines.push(...said, ...loopSaid);
 
-                if (lines.length > 0) {
-                    const conversation = await runtime.conversation(
-                        runtime.conversationId,
-                        context,
-                    );
+                const conversation =
+                    lines.length > 0
+                        ? await runtime.conversation(runtime.conversationId, context)
+                        : undefined;
+                // A lead past a spend limit is not woken: a request there would only spend more. Asked again after a
+                // Stop it waited for.
+                const warning = () =>
+                    conversation !== undefined &&
+                    mayAct() &&
+                    host.heldBack?.(runtime.conversationId) === undefined
+                        ? {
+                              type: "input" as const,
+                              content: `[linked sessions] ${lines.join(" ")} Their final answers still come by themselves.`,
+                              whenBusy: "steer" as const,
+                              // As the lead's person's work, so a spend limit there holds it back.
+                              requestId: requestFor(
+                                  by,
+                                  `linked-stalls-${String(runtime.taskId)}-${checkpoint.at}`,
+                              ),
+                          }
+                        : undefined;
 
-                    // A lead past a spend limit is not woken: a request there would only spend more.
-                    if (mayAct() && host.heldBack?.(runtime.conversationId) === undefined) {
-                        await conversation?.submit(
-                            {
-                                type: "input",
-                                content: `[linked sessions] ${lines.join(" ")} Their final answers still come by themselves.`,
-                                whenBusy: "steer",
-                                // As the lead's person's work, so a spend limit there holds it back.
-                                requestId: requestFor(
-                                    by,
-                                    `linked-stalls-${String(runtime.taskId)}-${checkpoint.at}`,
-                                ),
-                            },
-                            context,
-                        );
-                    }
-                }
+                // The warning goes in with the marks that it was told, in one commit. A Stop of the lead under way would
+                // withdraw it while the stall counts as told: it waits for the Stop (`RunQueue.gate`), and goes in after.
+                await afterStops(
+                    () =>
+                        runtime.commit(async (tx) => {
+                            const state =
+                                sent.length === 0
+                                    ? undefined
+                                    : await tx.doc(Stalls, runtime.conversationId);
 
-                await runtime.commit(async (tx) => {
-                    const state =
-                        sent.length === 0
-                            ? undefined
-                            : await tx.doc(Stalls, runtime.conversationId);
+                            const message = warning();
 
-                    for (const held of sent) {
-                        const spell = state?.spells[held.address];
+                            if (message !== undefined) {
+                                await host.stopGate?.(tx, runtime.conversationId);
+                                await conversation!.admit(tx, message);
+                            }
 
-                        if (spell?.since === held.since) {
-                            spell.told = true;
-                        }
-                    }
+                            for (const held of sent) {
+                                const spell = state?.spells[held.address];
 
-                    return {
-                        status: "sleeping",
-                        until: runtime.now() + STALL_LOOK.ms,
-                        checkpoint: { phase: "look", seen: checkpoint.seen, loops },
-                    };
-                }, context);
+                                if (spell?.since === held.since) {
+                                    spell.told = true;
+                                }
+                            }
+
+                            return {
+                                status: "sleeping",
+                                until: runtime.now() + STALL_LOOK.ms,
+                                checkpoint: { phase: "look", seen: checkpoint.seen, loops },
+                            };
+                        }, context),
+                    context,
+                );
             },
         },
         abort: (_watch, runtime, context) =>
