@@ -629,6 +629,87 @@ test("a fork's worktree made from a removed worktree: a cut-off removal goes on,
     assert.ok(existsSync(app.cwdOf(held.fork)), `the fork works in ${app.cwdOf(held.fork)}`);
 });
 
+test("a stop while a session's removal waits for a fork's Remove worktree leaves the removal to the next start", async () => {
+    const dataDir = join(root, "stop-while-waiting-data");
+    const first = await openApp(scriptedModel(route), dataDir);
+
+    first.config.lastModel ??= { provider: "faux", modelId: "faux-1", thinkingLevel: "off" };
+    const { id } = await first.commands.createSession(owner(first), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+
+    await first.commands.configure(id, owner(first), {
+        model: { provider: "faux", modelId: "faux-1" },
+    });
+    await say(first, id, "hello");
+    const { id: fork } = await first.commands.fork(id, owner(first), { worktree: true });
+    const parent = first.sessionMeta(id)!.worktree!;
+
+    gitIn(parent.path, "add", "-A");
+    gitIn(parent.path, "commit", "-qm", "clean for removal");
+    await first.commands.updateSession(id, owner(first), { archived: true });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+        entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (args[0] === "worktree" && args[1] === "remove") {
+            setWorktreeGitForTest();
+            entered();
+            await gate;
+        }
+
+        return runGit(cwd, args, options);
+    });
+    const whileRemoving = first.commands.whileRemoving.bind(first.commands);
+    let waiting = false;
+
+    first.commands.whileRemoving = ((...args: Parameters<typeof whileRemoving>) => {
+        if (args[0].path === parent.path) {
+            waiting = true;
+        }
+
+        return whileRemoving(...args);
+    }) as typeof whileRemoving;
+    let next: Awaited<ReturnType<typeof openApp>> | undefined;
+
+    try {
+        const forkRemoved = first.commands.removeWorktree(fork, owner(first), true);
+
+        await started;
+        const removal = first.sessionCleanup.remove(owner(first).id, [id]);
+
+        await until(() => waiting, "the session's removal to wait for the fork's");
+        // The stop begins while both wait; the fork's removal then ends, and the session's wakes into the stop.
+        const closing = first.close();
+
+        release();
+        await forkRemoved;
+        await removal;
+        await closing;
+        next = await openApp(scriptedModel(route), dataDir);
+        const opened = next;
+
+        // The next start goes on with it: the fork, back in the session's worktree, gets it.
+        await until(
+            () => opened.sessionMeta(fork)?.worktree?.path === parent.path,
+            "the fork to get the session's worktree",
+        );
+        assert.ok(existsSync(parent.path));
+        assert.ok(existsSync(next.cwdOf(fork)), `the fork works in ${next.cwdOf(fork)}`);
+    } finally {
+        release();
+        setWorktreeGitForTest();
+        await next?.close();
+    }
+});
+
 test("Remove worktree waits for no session that is being made in the worktree, and a failed one lets it go", async () => {
     const { id } = await app.commands.createSession(owner(app), {
         cwd: join(repo, "app"),
