@@ -395,6 +395,76 @@ test("a linked session that fails or is stopped says so to the session that star
     }
 });
 
+test("a lead's message queued behind a worker's failed run does not wait there: the failure report says to send it again", async () => {
+    const failing = scriptedModel(async (request) => {
+        const { text } = lastText(request as never);
+
+        if (text.includes("FAIL_SLOWLY")) {
+            await new Promise((resolve) => setTimeout(resolve, 300));
+
+            return {
+                role: "assistant",
+                content: [],
+                stopReason: "error",
+                errorMessage: "the model fell over",
+            } as never;
+        }
+
+        return fauxAssistantMessage([fauxText(`Done: ${text.slice(-40)}`)]);
+    });
+    const isolated = await openApp(failing, join(root, "failed-queue-data"));
+    const reportsIn = async (id: ConversationId, ended: RegExp) =>
+        (await modelTexts(isolated, id)).filter((text) => text.startsWith('"') && ended.test(text));
+
+    try {
+        const origin = await newSession(isolated);
+
+        await say(isolated, origin, "hello");
+        const { session, address: to } = await isolated.linkedSessions.start(
+            origin,
+            { message: "FAIL_SLOWLY" },
+            "fail-slowly",
+        );
+
+        await until(() => isolated.isBusy(session), "the run to start");
+        assert.equal(
+            (await isolated.linkedSessions.send(origin, { to, message: "QUEUED_WORK" }, "queued"))
+                .busy,
+            true,
+        );
+
+        const failed = /Linked session \S+ failed/;
+
+        await until(
+            async () => (await reportsIn(origin, failed)).length === 1,
+            "the failure report",
+        );
+        assert.match((await reportsIn(origin, failed))[0]!, /fell over/);
+        await until(() => !isolated.isBusy(session), "the worker to stop");
+        // Nothing waits in the idle worker's queue for an input that may never come.
+        assert.deepEqual(
+            (await isolated.harness.snapshot(InboxDoc, session, context))?.items ?? [],
+            [],
+        );
+        assert.match((await reportsIn(origin, failed))[0]!, /did not take 1 message/);
+
+        // Sent again, it is answered once, and the withdrawn copy does not come back with it.
+        await isolated.linkedSessions.send(origin, { to, message: "QUEUED_WORK again" }, "again");
+        await until(
+            async () =>
+                (await reportsIn(origin, /Linked session \S+ finished its run/)).length === 1,
+            "the answer",
+        );
+        const delivered = (await modelTexts(isolated, session)).filter(
+            (text) => text.includes("QUEUED_WORK") && !text.includes("Done:"),
+        );
+
+        assert.equal(delivered.length, 1);
+    } finally {
+        await isolated.close();
+    }
+});
+
 test("a message to a linked session lands at its next pause unless told to wait for its run", async () => {
     const streaming = scriptedModel((request) => {
         const { text } = lastText(request as never);

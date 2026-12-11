@@ -18,6 +18,7 @@ import {
     LiveDoc,
     type LiveRun,
     type ModelRef,
+    type SubmissionId,
     type Tx,
 } from "@earendil-works/pi-durable";
 import type { PocketApp } from "./app.ts";
@@ -735,8 +736,12 @@ export class LinkedSessions implements LinkedSessionsApi {
             return this.#ended(id, lead, run.outcome, run.failure, run.stop, settled)
                 .then(async (found) => {
                     if (found !== undefined) {
-                        await this.#report(id, lead, found.end, found).catch((error: unknown) =>
-                            this.#refused(id, lead, run.outcome, error, found.end),
+                        const stranded =
+                            found.end.outcome === "failed" ? await this.#unstrand(id, lead) : 0;
+
+                        await this.#report(id, lead, found.end, found, stranded).catch(
+                            (error: unknown) =>
+                                this.#refused(id, lead, run.outcome, error, found.end),
                         );
                     }
                 })
@@ -952,12 +957,50 @@ export class LinkedSessions implements LinkedSessionsApi {
         return false;
     }
 
+    /**
+     * Withdraw `lead`'s messages that wait in the queue of `id`, idle after a failed run. Pi Durable keeps a failed run's
+     * queue until the next input, so they would wait there, and come back with the work the lead sends again. How many.
+     */
+    async #unstrand(id: ConversationId, lead: ConversationId): Promise<number> {
+        return this.#app.harness.commit(async (tx) => {
+            const live = await tx.doc(LiveDoc, id);
+            const inbox = await tx.doc(InboxDoc, id);
+            const calls = (await tx.doc(LinkedSessionCallsDoc, lead)).items;
+            const taken = new Set<SubmissionId>();
+
+            if (live.run !== undefined) {
+                return 0;
+            }
+
+            for (const item of inbox.items) {
+                const requestId =
+                    item.mode === "write" ? undefined : (await tx.submission(item.id))?.requestId;
+                const token = /^p:[^:]+:(.+)$/.exec(requestId ?? "")?.[1];
+
+                if (token !== undefined && calls[token]?.conversationId === Number(id)) {
+                    taken.add(item.id);
+                }
+            }
+
+            if (taken.size > 0) {
+                inbox.items = inbox.items.filter((item) => !taken.has(item.id));
+
+                for (const item of taken) {
+                    tx.settleSubmission(item, { status: "unanswered", reason: "aborted" });
+                }
+            }
+
+            return taken.size;
+        }, context);
+    }
+
     /** The report of `id`'s run to `lead`, keyed by the entry that names the run, so a run reports once. */
     async #report(
         id: ConversationId,
         lead: ConversationId,
         end: RunEnd,
         loaded?: { sent: boolean; answer: AssistantMessage | undefined },
+        stranded = 0,
     ): Promise<void> {
         const app = this.#app;
         const user = this.#person(id);
@@ -1033,6 +1076,14 @@ export class LinkedSessions implements LinkedSessionsApi {
                     worktreeNote = `${worktreeNote} ${facts.mergeNote}`;
                 }
             }
+        }
+
+        if (stranded > 0) {
+            const what = stranded === 1 ? "1 message" : `${String(stranded)} messages`;
+            const strandedNote = `It did not take ${what} from you that waited in its queue: they were withdrawn, so send that work again too.`;
+
+            worktreeNote =
+                worktreeNote === undefined ? strandedNote : `${worktreeNote} ${strandedNote}`;
         }
 
         const label =
