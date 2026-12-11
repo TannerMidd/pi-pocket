@@ -95,3 +95,58 @@ test("a one-time scheduled message due while a Stop ends the run goes out after 
         );
     }
 });
+
+test("a scheduled message of PiP's that waited for a Stop waits on while PiP is turned off meanwhile", async () => {
+    await app?.close();
+    let clock = Date.UTC(2026, 5, 4, 12, 50);
+
+    app = await openApp(scriptedModel(), join(root, "data-pip"), () => clock);
+    const pipId = await app.pip.ensure(owner(app));
+
+    await app.commands.configure(pipId, owner(app), {
+        model: { provider: "faux", modelId: "faux-1" },
+        thinkingLevel: "off",
+    });
+    const made = await app.commands.schedule(pipId, owner(app), {
+        when: "in 10m pip job",
+        zone: "UTC",
+    });
+    const sent = async () =>
+        [
+            ...(await allRawEntries(app!, pipId))
+                .filter((entry) => entry.kind === "pi.user")
+                .map(entryText),
+            ...((await app!.harness.snapshot(InboxDoc, pipId, context))?.items ?? []).map((item) =>
+                JSON.stringify(item),
+            ),
+        ].some((text) => text.includes("[scheduled] pip job"));
+
+    // PiP's Stop is under way when the time comes; the owner turns PiP off before the Stop ends.
+    const conversation = app.conversation.bind(app);
+
+    app.conversation = async (which) => {
+        const handle = await conversation(which);
+        const abort = handle.abort.bind(handle);
+
+        handle.abort = async (...args: Parameters<typeof abort>) => {
+            clock += 10 * 60_000;
+            app!.harness.resume();
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            await app!.setExtensionEnabled(owner(app!), "pip.ts", false);
+
+            return abort(...args);
+        };
+
+        return handle;
+    };
+
+    await app.commands.abort(pipId, owner(app));
+    app.conversation = conversation;
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    assert.equal(await sent(), false, "nothing goes to PiP while it is off");
+    assert.ok(
+        (await app.harness.snapshot(ScheduleDoc, pipId, context))?.items[made.id] !== undefined,
+        "the schedule waits",
+    );
+    await app.setExtensionEnabled(owner(app), "pip.ts", true);
+});

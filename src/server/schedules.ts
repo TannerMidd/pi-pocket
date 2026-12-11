@@ -359,6 +359,13 @@ export class Schedules {
                 return { status: "running", checkpoint: { phase: "wait" } };
             }
 
+            // Asked again here: PiP can be turned off while this sending waited for a Stop or a compaction.
+            if (this.#waitsForPip(conversationId)) {
+                item.next = runtime.now() + this.holdMs;
+
+                return { status: "running", checkpoint: { phase: "wait" } };
+            }
+
             const refusal = this.#stopped(conversationId, item);
 
             if (refusal === undefined) {
