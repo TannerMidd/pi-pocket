@@ -330,16 +330,16 @@ test("a summary written twice for one compaction, as after a restart, is asked f
     );
 });
 
-test("a model that cannot turn thinking off writes the summary at its least thinking, not its default", async () => {
+test("a model that cannot turn thinking off writes the summary at its least thinking, with room for it", async () => {
     const id = await pip();
-    const asked: (string | undefined)[] = [];
+    const asked: { reasoning?: string; maxTokens?: number }[] = [];
     const scripted = app.models.getModel("faux", "faux-1")!;
-    // As Claude Sonnet 5.5: thinking that cannot be off, and no minimal level.
-    const alwaysThinks = {
+    const thinks = (thinkingLevelMap: Record<string, string | null>, maxTokens = 128_000) => ({
         ...scripted,
         reasoning: true,
-        thinkingLevelMap: { off: null, minimal: null },
-    };
+        maxTokens,
+        thinkingLevelMap,
+    });
     const api = (model: typeof scripted) =>
         ({
             conversationId: id,
@@ -348,7 +348,7 @@ test("a model that cannot turn thinking off writes the summary at its least thin
             models: {
                 getModel: () => model,
                 completeSimple: (...args: Parameters<typeof app.models.completeSimple>) => {
-                    asked.push(args[2]?.reasoning);
+                    asked.push({ reasoning: args[2]?.reasoning, maxTokens: args[2]?.maxTokens });
 
                     return app.models.completeSimple(...args);
                 },
@@ -359,10 +359,32 @@ test("a model that cannot turn thinking off writes the summary at its least thin
     const compaction = {
         messages: [{ role: "user", content: "Hello.", timestamp: 0 }] as Message[],
     };
+    const models = [
+        // Thinking can be off: none asked for, and the summary's cap alone.
+        scripted,
+        thinks({}),
+        // As Claude Sonnet 5.5: no off, and no minimal.
+        thinks({ off: null, minimal: null }),
+        // As GPT-5 Pro: high at the least.
+        thinks({ off: null, minimal: null, low: null, medium: null }),
+        // Never past what the model can write.
+        thinks({ off: null, minimal: null, low: null, medium: null }, 12_000),
+    ];
 
-    await app.pipCompaction.summarize(compaction, api(alwaysThinks), context);
-    await app.pipCompaction.summarize(compaction, api(scripted), context);
-    assert.deepEqual(asked, ["low", undefined]);
+    for (const model of models) {
+        await app.pipCompaction.summarize(compaction, api(model), context);
+    }
+
+    const summary = asked[0]!.maxTokens!;
+
+    assert.ok(summary > 0);
+    assert.deepEqual(asked, [
+        { reasoning: undefined, maxTokens: summary },
+        { reasoning: undefined, maxTokens: summary },
+        { reasoning: "low", maxTokens: summary + 2048 },
+        { reasoning: "high", maxTokens: summary + 16_384 },
+        { reasoning: "high", maxTokens: 12_000 },
+    ]);
 });
 
 test("a summary that cannot be written fails the compaction; nothing outside is summarized instead", async () => {

@@ -18,6 +18,7 @@ import {
     type Message,
     type Usage,
 } from "@earendil-works/pi-ai";
+import { thinkingBudgetForLevel } from "@earendil-works/pi-ai/api/simple-options";
 import {
     calculateContextTokens,
     estimateMessageTokens,
@@ -422,6 +423,17 @@ export class PipCompaction {
             const now = this.#app.now();
             // No thinking where the model can turn it off; else its least, as asking for none gets the most there.
             const thinking = clampThinkingLevel(model, "off");
+            const ceiling = model.maxTokens > 0 ? model.maxTokens : Number.POSITIVE_INFINITY;
+            const summaryTokens = Math.min(
+                SUMMARY_TOKENS,
+                Math.floor(0.8 * this.#policy(model).reserveTokens),
+                ceiling,
+            );
+            // Thinking shares the cap: it gets its level's budget on top, so the summary keeps its own room.
+            const maxTokens =
+                thinking === "off"
+                    ? summaryTokens
+                    : Math.min(summaryTokens + thinkingBudgetForLevel(thinking), ceiling);
             const message = await api.models.completeSimple(
                 model,
                 {
@@ -446,14 +458,10 @@ export class PipCompaction {
                 // A summary is never worth a wait for a limit.
                 noWait({
                     // As Pi Durable's summaries: Pi's timeout and retries, the conversation's provider identity, and
-                    // within what Pi's settings keep free for an answer.
+                    // the summary within what Pi's settings keep free for an answer.
                     ...this.#app.streamSettings(),
                     sessionId,
-                    maxTokens: Math.min(
-                        SUMMARY_TOKENS,
-                        Math.floor(0.8 * this.#policy(model).reserveTokens),
-                        model.maxTokens > 0 ? model.maxTokens : SUMMARY_TOKENS,
-                    ),
+                    maxTokens,
                     cacheRetention: "none",
                     ...(thinking === "off" ? {} : { reasoning: thinking }),
                     ...(hookContext.abortSignal === undefined
