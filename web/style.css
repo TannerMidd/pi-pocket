@@ -1721,9 +1721,12 @@ kbd {
     display: none;
 }
 
+/* With room, it names its source. It gives way only when the line is full: a share of the line shrink-wrapped to its
+   own words would cut it with room to spare. */
 @container session-title (min-width: 540px) {
     .title-sub > .title-worktree {
-        max-width: 30%;
+        flex: 0 1 auto;
+        min-width: 4.5em;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
@@ -9754,7 +9757,7 @@ div.group-head {
     }
     /* Pending memories (PiP's strip): as tall as a full Memory sheet (its 86dvh, inside the overlay's 7vh and 16px), not
        a short card high on the screen. */
-    .sheet.pending-memories {
+    .sheet.pending-memories:not(.none-waiting) {
         min-height: min(86dvh, 100%);
     }
     .leaving .sheet {
@@ -13990,6 +13993,43 @@ textarea.notes {
     flex: 1;
 }
 
+.sched-actions[hidden] {
+    display: none;
+}
+
+/* Delete asks first, on a row of its own: Save and Cancel go away until the answer. */
+.sched-confirm {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--err-line);
+    border-radius: var(--r-control);
+    background: var(--err-soft);
+}
+
+.sched-confirm-ask {
+    flex: 1 1 14rem;
+    color: var(--text);
+}
+
+/* Solid, so the words keep their contrast on the tinted row. */
+.sched-confirm .button.danger {
+    background: var(--err);
+    border-color: var(--err);
+    color: var(--bg);
+}
+
+.sched-editor:focus-visible {
+    outline-offset: 2px;
+}
+
+.sched-editor textarea::placeholder {
+    color: var(--faint);
+    font-style: italic;
+}
+
 .sched-actions .button.danger {
     color: var(--err);
 }
@@ -14101,6 +14141,27 @@ textarea.notes {
 }
 
 /* Under a folded group's line, a long lesson keeps to two lines: the group opened shows it whole at its step. */
+/* New text for a lesson, under the text it replaces. */
+.lesson-change {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 2px 8px;
+    margin: 2px 0 0;
+}
+
+.lesson-change dt {
+    color: var(--muted);
+}
+
+.lesson-change dd {
+    margin: 0;
+}
+
+.lesson-change dt:first-of-type,
+.lesson-change dd:first-of-type {
+    color: var(--muted);
+}
+
 .lesson-call .lesson-text.clamped {
     display: -webkit-box;
     -webkit-box-orient: vertical;
@@ -14195,6 +14256,25 @@ textarea.notes {
 .lesson-actions .button.danger {
     border-color: var(--err);
     color: var(--err);
+}
+
+/* A memory error: the words, then Retry on its own button. */
+.memory-error {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+}
+
+.memory-stale-tag {
+    color: var(--warn);
+}
+
+/* A scope at its limit: said where the next lesson would go. */
+.lesson-add-for.full {
+    color: var(--warn);
+    white-space: normal;
 }
 
 .lesson-add {

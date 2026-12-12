@@ -2,6 +2,7 @@
 // sidebar, the drawer, and a phone's home screen; and the order and archiving of sessions.
 import { Component } from "preact";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { isNetworkError, NETWORK_ERROR_MESSAGE } from "./api-client.js";
 import { useTouchHoldToTalk } from "./assistant-hold.js";
 import { assistantEnabled, openAssistant } from "./assistant-mode.js";
 import { Avatar, folderColor, initials } from "./avatar.js";
@@ -148,10 +149,17 @@ export async function setArchived(ids, archived, { undo = true } = {}) {
         ids.filter((id) => !done.includes(id)),
         archived,
     );
-    const failed = results.find((result) => result.status === "rejected");
+    const failures = results.filter((result) => result.status === "rejected");
 
-    if (failed) {
-        notify("error", failed.reason?.message ?? String(failed.reason));
+    // The server's words alone do not say what failed: the notice leads with it.
+    if (failures.length > 0) {
+        const reason = failures[0].reason;
+        const verb = `${archived ? "archive" : "unarchive"}${failures.length > 1 ? ` ${failures.length} sessions` : ""}`;
+
+        notify(
+            "error",
+            `Could not ${verb}: ${isNetworkError(reason) ? NETWORK_ERROR_MESSAGE : (reason?.message ?? String(reason))}`,
+        );
     }
 
     const open = store.state.conversationId;

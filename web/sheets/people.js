@@ -297,7 +297,7 @@ export function InviteSheet({ session = null }) {
                     }
                 </div>`
                 : failed
-                  ? html`<p class="muted small">No invite yet. Tap New invite to try again.</p>`
+                  ? html`<p class="muted small">No invite was made. Try again with New invite.</p>`
                   : html`<${Loader} label="Making an invite" />`
         }
         <button

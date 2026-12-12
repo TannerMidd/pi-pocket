@@ -361,7 +361,11 @@ function Topbar() {
                               conversation?.worktree &&
                               html`<button
                                   class="title-worktree"
-                                  title="Inspect or remove this git worktree"
+                                  title=${
+                                      source
+                                          ? `Inspect or remove this git worktree of ${shortPath(source, server?.home)}`
+                                          : "Inspect or remove this git worktree"
+                                  }
                                   onClick=${() => openSheet({ type: "worktree" })}
                               >
                                   worktree${
