@@ -228,5 +228,59 @@ test(
             remote: [expected, true],
             sent: [end, false],
         });
+
+        // The reader scrolls while the restored place still holds for what draws late. A view that comes before the
+        // scroll event redraws the rows first: the page stays where the reader sent it, and the hold does not pull it back.
+        hold = false;
+        // First the server's own rows, without the two written into the store above.
+        await page.navigate(`${base}/s/${id}`);
+        await until(
+            async () =>
+                (await page.evaluate(`
+                    const { viewSynced } = await import("/store.js");
+                    return viewSynced(${id});
+                `)) === "true",
+            "the server's rows",
+        );
+        await page.evaluate(`
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            document.querySelector(".scroller").scrollTop -= 600;
+            await new Promise(requestAnimationFrame);
+            await new Promise(requestAnimationFrame);
+            (await import("/view-cache.js")).saveShown();
+        `);
+        await until(async () => {
+            const keep = await page.evaluate(`
+                const { readDevice } = await import("/view-cache.js");
+                return (await readDevice(${Number(id)}))?.record.place?.keep ?? 0;
+            `);
+
+            return Number(keep) >= 600;
+        }, "the place saved again");
+        await page.navigate(`${base}/s/${id}`);
+        const scrolled = await page.evaluate(`
+            const frame = () => new Promise(requestAnimationFrame);
+            const { store, viewSynced } = await import("/store.js");
+            const until = performance.now() + 5000;
+            const holding = () =>
+                viewSynced(${id}) && document.querySelector(".scroller")?.style.overflowAnchor === "none";
+
+            while (!holding() && performance.now() < until) {
+                await frame();
+            }
+
+            const scroller = document.querySelector(".scroller");
+            const top = scroller.scrollTop;
+            const held = holding();
+            const { view } = store.state;
+
+            scroller.scrollTop -= 400;
+            store.set({ view: { ...view, entries: new Map(view.entries) } });
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+
+            return JSON.stringify({ held, moved: top - scroller.scrollTop });
+        `);
+
+        assert.deepEqual(JSON.parse(scrolled), { held: true, moved: 400 });
     },
 );
