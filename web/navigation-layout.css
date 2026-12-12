@@ -67,6 +67,15 @@
         border-left: 0;
         border-right: 1px solid var(--line);
     }
+    /* Only floating navigation reaches the cutout. The rail owns the left inset from 960px. */
+    .sheet-host[data-navigation="over"][data-navigation-side="left"] .sheet {
+        width: calc(var(--navigation-width) + var(--inset-l));
+        padding-left: var(--inset-l);
+    }
+    .sheet-host[data-navigation="over"][data-navigation-side="right"] .sheet {
+        width: calc(var(--navigation-width) + env(safe-area-inset-right));
+        padding-right: env(safe-area-inset-right);
+    }
     .sheet-host[data-navigation] .sheet-body {
         flex: 1;
     }

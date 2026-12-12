@@ -1276,11 +1276,19 @@ kbd {
     transition: color var(--t-hover) var(--ease-out);
 }
 
-/* The bar is thin, the finger is not: the tap reaches up over the strip's edge, where nothing else is. */
-.tabstrip-tab::before {
-    content: "";
-    position: absolute;
-    inset: -12px 0 0;
+/* The strip clips its children. Keep the tap inside it, but keep the compact height above a keyboard. */
+@media (pointer: coarse) {
+    .tabstrip-tab {
+        min-height: clamp(24px, calc(min(100dvh, var(--keyboard-viewport, 100dvh)) - 320px), 40px);
+        justify-content: center;
+    }
+    .tabstrip-tab:active {
+        background: var(--pressed);
+    }
+}
+
+.tabstrip-tab:focus-visible {
+    outline-offset: -2px;
 }
 
 .tabstrip-tab.on {
@@ -1321,8 +1329,9 @@ kbd {
     }
 }
 
-/* Working: the track breathes; waiting for you: the warning color, as the rail's numbers show it. */
+/* Keep a visible working track even when reduced motion stops the pulse. */
 .tabstrip-tab[data-state="working"]:not(.on) .tabstrip-bar {
+    background: var(--accent-line);
     animation: pulse 1.4s var(--ease-out) infinite;
 }
 
@@ -6431,10 +6440,22 @@ pre.diff .del {
     .search-launcher {
         display: grid;
     }
-    .search-launcher::before {
-        content: "";
-        position: absolute;
-        inset: -9px;
+    .sessions .search {
+        height: 40px;
+        padding-right: 0;
+        gap: 0;
+    }
+    .sessions .search > .icon {
+        margin-right: 8px;
+    }
+    .sessions .search :is(.search-launcher, .search-clear, .search-filter) {
+        width: 40px;
+        height: 100%;
+        border-radius: var(--r-control);
+    }
+    .sessions .search .search-filter .badge {
+        top: 0;
+        right: 0;
     }
 }
 
@@ -6460,6 +6481,19 @@ pre.diff .del {
     font-size: 12.5px;
     color: var(--muted);
     transition: color var(--t-hover) var(--ease-out);
+}
+
+/* Even at the sidebar's minimum width the archive tab must remain reachable. */
+@container sessions (max-width: 240px) {
+    .session-tabs {
+        grid-template-columns: 1.35fr 1fr 1fr minmax(24px, 0.55fr);
+    }
+    .session-tabs button {
+        padding-inline: 0;
+    }
+    .session-tabs .tab-label {
+        font-size: 12px;
+    }
 }
 
 @media (hover: hover) {
@@ -6587,9 +6621,13 @@ pre.diff .del {
 
 /* How many, in mono, beside the name; the fold's chevron at the end. */
 .group-count {
-    flex: 1;
-    font: 11px var(--mono);
-    color: var(--faint);
+    flex: none;
+    margin-right: auto;
+    padding: 0 4px;
+    border-radius: var(--r-tag);
+    background: var(--hover);
+    font: 11px/1.4 var(--mono);
+    color: var(--muted);
 }
 
 /* A dot on a folded group: a session inside needs you, or failed. */
@@ -6875,7 +6913,8 @@ pre.diff .del {
 
 /* A finger held on a row, before its actions open: after the open and selected rows' fills, so it shows on them too. */
 .session-row.pressing .session {
-    background: var(--hover);
+    background: var(--pressed);
+    transition: none;
 }
 
 .session-mark {
@@ -7042,15 +7081,19 @@ pre.diff .del {
     transition: color var(--t-hover) var(--ease-out);
 }
 
-/* A search that matched the folder or model, not the title: it shows after the title, which keeps its room first. */
+/* A search that matched the folder or model: keep both lines legible in the same 44px row. */
 .session-title.with-hit {
-    display: flex;
-    gap: 8px;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+}
+
+.session-title.with-crumb .session-name {
+    flex: none;
+    max-width: 65%;
 }
 
 .session-name {
-    flex: none;
-    max-width: 65%;
     overflow: hidden;
     text-overflow: ellipsis;
 }
@@ -7167,9 +7210,10 @@ pre.diff .del {
 }
 
 .session-side .unread-dot {
-    width: 6px;
-    height: 6px;
+    width: 7px;
+    height: 7px;
     border-radius: 50%;
+    box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 /* A call waiting says more than how long ago: the title keeps the room. */
@@ -7426,14 +7470,6 @@ button.session-chip {
     font-size: 0.6rem;
 }
 
-@media (pointer: coarse) {
-    .search-filter::before {
-        content: "";
-        position: absolute;
-        inset: -9px -4px;
-    }
-}
-
 .tab-count {
     min-width: 16px;
     padding: 0 4px;
@@ -7448,7 +7484,7 @@ button.session-chip {
     display: flex;
     align-items: center;
     justify-content: center;
-    gap: 5px;
+    gap: clamp(2px, 1.5cqi, 5px);
 }
 
 .rail-count.attn {
@@ -7537,13 +7573,13 @@ div.group-head {
 
 /* A parent that needs you: its count at the right edge, Review beside it. */
 .session-row.needs-you.with-fold .session {
-    padding-right: calc(74px + var(--fold-w) - 4px);
+    padding-right: calc(74px + max(44px, var(--fold-w)));
 }
 .session-row.needs-you.with-fold:has(.icon-only) .session {
-    padding-right: calc(42px + var(--fold-w) - 4px);
+    padding-right: calc(42px + max(44px, var(--fold-w)));
 }
 .session-row.needs-you.with-fold .session-quick {
-    right: calc(var(--fold-w) + 2px);
+    right: calc(max(44px, var(--fold-w)) + 6px);
 }
 .session-row.needs-you.with-fold .fold-gap {
     display: none;
@@ -7560,12 +7596,6 @@ div.group-head {
     display: flex;
     align-items: center;
     height: calc(24px + 12px * var(--space-y));
-}
-
-@media (pointer: coarse) {
-    .session-quick {
-        height: calc(30px + 10px * var(--space-y));
-    }
 }
 
 .quick-pill {
@@ -7810,9 +7840,9 @@ div.group-head {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     min-width: 0;
-    padding: 4px 4px 4px 9px;
+    padding: 4px 4px 4px 8px;
     border: 1px solid var(--accent-line);
     border-radius: var(--r-control);
     background: var(--accent-soft);
@@ -7820,9 +7850,7 @@ div.group-head {
 }
 
 .select-count {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
+    flex: 1 0 auto;
     font-size: 0.76rem;
     color: var(--muted);
     white-space: nowrap;
@@ -7834,7 +7862,7 @@ div.group-head {
 }
 
 /* A narrow bar (a narrow list, or larger text) shows just the count, so the buttons fit. */
-@container (max-width: 14rem) {
+@container (max-width: 22rem) {
     .select-word {
         display: none;
     }
@@ -7868,12 +7896,14 @@ div.group-head {
 /* A thumb's size on a touch screen, where a long press starts a selection. */
 @media (pointer: coarse) {
     .select-bar .button {
-        min-height: 36px;
-        padding-inline: 0.8rem;
+        min-height: 40px;
+        min-width: 40px;
+        max-width: 100%;
+        padding-inline: 6px;
     }
     .select-clear {
-        width: 36px;
-        height: 36px;
+        width: 40px;
+        height: 40px;
     }
 }
 
@@ -18511,27 +18541,63 @@ button.ft-row:active {
     .launcher-input input {
         font-size: 16px;
     }
-    /* Rows a thumb can take, and that answer the press: 40px, 37px, and 34px. */
-    .session {
-        height: calc(30px + 10px * var(--space-y));
+    /* Keep a full tap even at Tight density. Review and the family count share the title's center. */
+    .session-items .session-row {
+        --row-line: max(40px, calc(36px + 8px * var(--space-y)));
     }
     .session-row {
-        --row-line: calc(30px + 10px * var(--space-y));
-        contain-intrinsic-size: auto calc(30px + 10px * var(--space-y));
+        contain-intrinsic-size: auto var(--row-line);
     }
-    .session:active {
+    .session,
+    .session-quick,
+    .session-fold {
+        height: var(--row-line);
+    }
+    .session-quick,
+    .session-fold {
+        top: 0;
+        min-height: 0;
+        align-items: center;
+    }
+    .family-browse-label {
+        margin-top: 0;
+    }
+    .quick-pill {
+        position: static;
+    }
+    .quick-pill::before {
+        inset: 0 -6px;
+    }
+    .quick-pill.icon-only::before {
+        left: -10px;
+    }
+    /* Keep the row height stable. Short titles stay centered; longer ones use the second line. */
+    :root[data-density="comfortable"]
+        .session-row:not(.with-chips)
+        .session-title:not(.with-hit, .with-crumb) {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        line-height: 1.3;
+    }
+    .session:active,
+    .session-tabs button:active,
+    .sessions button.group-head:active,
+    .sessions .search button:active,
+    .select-clear:active {
         background: var(--pressed);
+        transition: none;
     }
-    /* The session list keeps its look; its tabs, folds, and clear button take a taller tap. */
-    .session-tabs button::after,
-    .search-clear::before {
+    /* Extend only vertically. Extending sideways lets the next tab steal this one's right edge. */
+    .session-tabs button {
+        height: 34px;
+    }
+    .session-tabs button::after {
         content: "";
         position: absolute;
-        inset: -10px -8px -4px;
-    }
-    /* 40px square, as 0.11 made the search's buttons. */
-    .search-clear::before {
-        inset: -9px;
+        inset: -5px 0;
     }
     /* New and the board's filters keep their look and take a thumb-tall tap. */
     .new-button,
@@ -18558,13 +18624,9 @@ button.ft-row:active {
     .board-filter::before {
         inset: -8px -4px;
     }
-    .group-head {
-        position: relative;
-    }
-    .group-head::after {
-        content: "";
-        position: absolute;
-        inset: -4px 0 -2px;
+    button.group-head {
+        min-height: 40px;
+        border-radius: var(--r-row);
     }
     .search .icon-button.small {
         width: 40px;

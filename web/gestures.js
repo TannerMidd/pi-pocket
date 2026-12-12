@@ -308,6 +308,21 @@ function hideMark() {
 const EDGE = 22;
 const ARM = 72;
 
+/** A rotation, a different window or Back can interrupt a swipe without a touchcancel.
+ * A change of height alone can just be a phone browser hiding its bars. */
+function onSwipeInterrupted(cancel) {
+    let width = innerWidth;
+
+    addEventListener("resize", () => {
+        if (width !== innerWidth) {
+            width = innerWidth;
+            cancel();
+        }
+    });
+    addEventListener("blur", cancel);
+    addEventListener("popstate", cancel);
+}
+
 /** An iPhone or iPad home screen app: no browser around it, and no back gesture of the system's. */
 const edgeBackWanted = () => navigator.standalone === true;
 
@@ -325,24 +340,34 @@ export function startEdgeBack() {
     let dragging = false;
     let offset = 0;
 
+    const reset = () => {
+        if (dragging) {
+            hideMark();
+        }
+
+        start = null;
+        dragging = false;
+        offset = 0;
+    };
+
+    onSwipeInterrupted(reset);
     document.addEventListener(
         "touchstart",
         (event) => {
             const touch = event.touches[0];
 
-            if (dragging) {
-                hideMark();
-            }
+            reset();
 
-            start =
+            if (
                 event.touches.length === 1 &&
                 touch.clientX <= EDGE &&
                 canGoBack() &&
-                !event.target.closest?.("[data-no-swipe]")
-                    ? { x: touch.clientX, y: touch.clientY, id: touch.identifier }
-                    : null;
-            dragging = false;
-            offset = 0;
+                !ownDrag(event.target) &&
+                !event.target.closest?.("[data-no-swipe]") &&
+                !getSelection()?.toString()
+            ) {
+                start = { x: touch.clientX, y: touch.clientY, id: touch.identifier };
+            }
         },
         { passive: true, capture: true },
     );
@@ -387,12 +412,7 @@ export function startEdgeBack() {
             goBack();
         }
 
-        if (dragging) {
-            hideMark();
-        }
-
-        start = null;
-        dragging = false;
+        reset();
     };
 
     document.addEventListener("touchend", (event) => end(event, true), { capture: true });
@@ -454,7 +474,7 @@ export function startSwipes(swipes) {
             hideMark();
             lean(0);
 
-            if (act && swipe.armed) {
+            if (act && swipe.armed && swipe.root.isConnected && !getSelection()?.toString()) {
                 swipe.acts[swipe.dir].run();
             }
         }
@@ -462,6 +482,7 @@ export function startSwipes(swipes) {
         swipe = null;
     };
 
+    onSwipeInterrupted(() => stop(false));
     document.addEventListener(
         "touchstart",
         (event) => {
