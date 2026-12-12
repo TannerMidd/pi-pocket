@@ -27624,6 +27624,12 @@ pre.gallery-code {
     overflow-wrap: anywhere;
 }
 
+/* Body text shares its class name with the card's body: it takes none of that box's padding or layout. */
+.surf-text.surf-body {
+    display: block;
+    padding: 0;
+}
+
 .surf-title {
     color: var(--text);
     font-size: 16px;
