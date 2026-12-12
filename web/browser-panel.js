@@ -930,10 +930,22 @@ export function BrowserPanel({ leaving = false }) {
     >
         <${ResizeEdge} />
         <header class="browser-bar">
+            ${
+                !beside &&
+                html`<button
+                    class="button small browser-leave"
+                    type="button"
+                    aria-label="Done: back to the conversation"
+                    title="Back to the conversation (Alt+B)"
+                    onClick=${() => setBrowserOpen(false)}
+                >
+                    Done
+                </button>`
+            }
             <button
                 class="icon-button"
-                aria-label="Back"
-                title="Back"
+                aria-label="Page back"
+                title="Page back"
                 disabled=${!steer || !state?.canGoBack}
                 onClick=${() => run("back")}
             >
@@ -941,8 +953,8 @@ export function BrowserPanel({ leaving = false }) {
             </button>
             <button
                 class="icon-button browser-forward"
-                aria-label="Forward"
-                title="Forward"
+                aria-label="Page forward"
+                title="Page forward"
                 disabled=${!steer || !state?.canGoForward}
                 onClick=${() => run("forward")}
             >
@@ -1040,14 +1052,17 @@ export function BrowserPanel({ leaving = false }) {
                     <${Icon} name="keyboard" size=${18} />
                 </button>`
             }
-            <button
-                class="icon-button browser-close"
-                aria-label="Close the browser"
-                title="Close the browser (Alt+B)"
-                onClick=${() => setBrowserOpen(false)}
-            >
-                <${Icon} name="close" size=${18} />
-            </button>
+            ${
+                beside &&
+                html`<button
+                    class="icon-button browser-close"
+                    aria-label="Close the browser"
+                    title="Close the browser (Alt+B)"
+                    onClick=${() => setBrowserOpen(false)}
+                >
+                    <${Icon} name="close" size=${18} />
+                </button>`
+            }
         </header>
         <div class=${`browser-progress ${state?.loading ? "on" : ""}`}></div>
         <div class="browser-stage" ref=${stageRef}>${stage}</div>

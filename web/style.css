@@ -17728,12 +17728,6 @@ textarea.notes {
         center / 9px no-repeat;
 }
 
-@container (max-width: 520px) {
-    .dv-viewed span {
-        display: none;
-    }
-}
-
 .dv-scroll {
     overflow-x: auto;
     padding: 4px 0 8px;
@@ -18010,6 +18004,7 @@ textarea.notes {
 /* ─── Review ─────────────────────────────────────────────── */
 
 .dr {
+    container: review / inline-size;
     display: flex;
     flex-direction: column;
     outline: none;
@@ -18113,6 +18108,25 @@ textarea.notes {
     align-items: center;
     gap: 6px;
     padding: 0 12px 10px;
+}
+
+/* A narrow review (a phone, a small dock): the branch shares its row with the layout, and the totals go under them,
+ * so the first diff starts higher. */
+@container review (max-width: 520px) {
+    .dr-summary {
+        gap: 6px 8px;
+        padding: 8px 12px 6px;
+    }
+    .dr-where {
+        flex: 1 1 0;
+    }
+    .dr-stats {
+        order: 1;
+        flex-basis: 100%;
+    }
+    .dr-tools {
+        padding-bottom: 8px;
+    }
 }
 
 .dr-filter,
@@ -18365,6 +18379,28 @@ button.ft-row:active {
         left: 0;
         right: auto;
     }
+}
+
+/* A picture shows at its own size, up to the viewer's width: a tiny one is not blown up into a block. */
+.ft-view .file-image,
+.file-viewer > .file-image {
+    align-self: flex-start;
+    width: auto;
+    height: auto;
+}
+
+/* A folder that is still being read, or that could not be read: a line that says so, wrapped, never cut off. */
+.ft-row.ft-status {
+    width: calc(100% - 18px);
+    margin-inline-start: 18px;
+    gap: 8px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-family: var(--sans);
+}
+
+.ft-row.ft-status .spinner {
+    flex: none;
 }
 
 /* ─── Extension panels ─────────────────────────────────────── */
@@ -19449,6 +19485,65 @@ button.ft-row:active {
     padding: 0.3rem 0.8rem calc(env(safe-area-inset-bottom) + 0.3rem);
     border-top: 1px solid var(--line);
     text-align: center;
+}
+
+/* Where the panel covers the conversation: Done goes back to it, apart from the page's own Back. */
+.browser-bar > .browser-leave {
+    flex: none;
+    margin-right: 4px;
+}
+
+/* The console's error count sits beside its icon, never over it. */
+.browser-bar .icon-button.badge-host:has(.badge) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: auto;
+    min-width: 30px;
+    gap: 4px;
+    padding-inline: 6px;
+}
+
+.browser-bar .badge-host .badge {
+    position: static;
+    min-width: 0;
+    height: 16px;
+    padding: 0 5px;
+    animation: none;
+}
+
+@media (pointer: coarse) {
+    .browser-bar .icon-button.badge-host:has(.badge) {
+        min-width: 40px;
+    }
+}
+
+/* Phones: Done leads the first row, beside the address. */
+@media (max-width: 700px) {
+    .browser-bar > .browser-leave {
+        order: -2;
+        min-height: 40px;
+    }
+    .browser-bar:has(> .browser-leave) > .browser-address {
+        flex-basis: calc(100% - 80px);
+    }
+}
+
+/* Phones: the field to type into the page takes the whole width, its keys under it; the console has room to read. */
+@media (max-width: 700px) {
+    .browser-type {
+        flex-wrap: wrap;
+    }
+    .browser-type input {
+        flex: 1 1 100%;
+        min-height: 40px;
+    }
+    .browser-type .button {
+        margin-right: auto;
+    }
+    .browser-console {
+        height: min(45%, 320px);
+    }
 }
 
 /* ─── Files, commands, and find ──────────────────────────────── */
@@ -20589,7 +20684,6 @@ button.ft-row:active {
     }
     .dv-viewed {
         min-height: 36px;
-        /* Its label hides on a phone: the checkbox alone, centered in a thumb's width. */
         min-width: 42px;
         justify-content: center;
         padding-inline: 10px;

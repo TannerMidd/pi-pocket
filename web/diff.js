@@ -1610,7 +1610,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                                         class="dr-branch"
                                         type="button"
                                         title="Switch or make a branch"
-                                        onClick=${() => openSheet({ type: "branch" })}
+                                        onClick=${() => openSheet({ type: "branch", from: ".dr .dr-branch" })}
                                     >
                                         <${Icon} name="fork" size=${12} />
                                         <span title=${changes.repo.branch}>${changes.repo.branch}</span>
