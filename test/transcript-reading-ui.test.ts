@@ -13,12 +13,15 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
+
+// The tests share the folders of `helpers.ts`: remove them after the last one.
+after(cleanUp);
 
 test(
     "tool steps hold position, and a two-finger release restores follow for the next reply",
@@ -53,7 +56,6 @@ test(
             server.closeAllConnections();
             server.close();
             await app.close();
-            cleanUp();
         });
         writeFileSync(join(work, path), "Central,1,level access\n".repeat(80));
         const id = await newSession(app);
@@ -343,5 +345,129 @@ test(
             small.left >= 300 && small.way && small.moved === 0,
             `a 20 px scroll up stays: ${JSON.stringify(small)}`,
         );
+
+        // End with the focus on the page, not in the transcript: it goes to the end at once, not at the next word.
+        await page.evaluate(`
+            document.querySelector(".scroller").scrollTop -= 700;
+            document.activeElement?.blur();
+            await new Promise((resolve) => setTimeout(resolve, 300));
+        `);
+        await page.press("End");
+        const fromBody = await page.evaluate(`
+            const scroller = document.querySelector(".scroller");
+
+            await new Promise((resolve) => setTimeout(resolve, 300));
+
+            // The rows' end is in view: the room held below them for the way to the bottom (\`holdJumpRow\`) is no row.
+            const hold = document.querySelector(".transcript").style.getPropertyValue("--jump-hold");
+            const left = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+
+            return Math.max(0, Math.round(left - (parseFloat(hold) || 0)));
+        `);
+
+        assert.equal(Number(fromBody), 0, `End from the page goes to the end: ${fromBody}`);
+    },
+);
+
+test(
+    "Show earlier messages keeps the place after a restored place's hold and a new row, and its own hold ends",
+    { skip: findBrowser() === undefined ? "Chromium not installed" : false },
+    async (t) => {
+        const model = scriptedModel(() => fauxAssistantMessage([fauxText("Noted.")]));
+        const app = await openApp(model);
+        const host = "127.0.0.1";
+        const handle = createHandler({ app, listen: { host, port: 0 }, restart: () => {} });
+        const server = createServer((request, response) => handle(request, response));
+        const browsers = new Browsers({
+            dataDir: join(root, "earlier"),
+            load: async () => undefined,
+            save: () => {},
+        });
+
+        t.after(async () => {
+            await browsers.closeAll({ final: true });
+            server.closeAllConnections();
+            server.close();
+            await app.close();
+        });
+        const id = await newSession(app);
+
+        // More rows than a transcript shows at first, so "Show earlier messages" has rows to add above.
+        for (let stop = 1; stop <= 36; stop++) {
+            await say(app, id, `Stop ${stop}: check the ramp, the lift and the timetable board.`);
+        }
+
+        await new Promise<void>((resolve) => server.listen(0, host, resolve));
+        const base = `http://${host}:${(server.address() as { port: number }).port}`;
+        const page = await browsers.open(1);
+
+        await page.setViewport(VIEWPORTS.desktop);
+        await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+        assert.ok(await page.waitFor({ selector: ".session-row" }));
+        await page.evaluate(`
+            (await import("/theme.js")).setPrefs({ motion: "reduced" });
+            (await import("/store.js")).navigate(${Number(id)});
+        `);
+        assert.ok(await page.waitFor({ text: "Show earlier messages" }));
+        await page.evaluate(`
+            const scroller = document.querySelector(".scroller");
+
+            scroller.scrollTop = 0;
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            (await import("/view-cache.js")).saveShown();
+        `);
+        await until(async () => {
+            const keep = await page.evaluate(`
+                const { readDevice } = await import("/view-cache.js");
+                return (await readDevice(${Number(id)}))?.record.place?.keep ?? 0;
+            `);
+
+            return Number(keep) > 1000;
+        }, "the saved place");
+        await page.navigate(`${base}/s/${id}`);
+        const moved = await page.evaluate(`
+            const { store, viewSynced } = await import("/store.js");
+            const frame = () => new Promise(requestAnimationFrame);
+            const until = performance.now() + 5000;
+            const scroller = () => document.querySelector(".scroller");
+            const holding = () => viewSynced(${id}) && scroller()?.style.overflowAnchor === "none";
+
+            while (!holding() && performance.now() < until) {
+                await frame();
+            }
+
+            const held = holding();
+
+            // The hold ends by itself. Then a row comes at the end (a reply, the live line, a question).
+            await new Promise((resolve) => setTimeout(resolve, 2000));
+            const { view } = store.state;
+            const entries = new Map(view.entries);
+            const row = view.order.at(-1) + 1;
+
+            entries.set(row, { ...entries.get(row - 1), id: row });
+            store.set({ view: { ...view, entries, order: [...view.order, row] } });
+            await frame();
+            await frame();
+            const first = document.querySelector(".transcript > [id^=entry-]");
+            const before = first.getBoundingClientRect().top;
+            const button = Array.from(document.querySelectorAll("button")).find((each) =>
+                each.textContent.includes("Show earlier messages"),
+            );
+
+            // The hold's timer can fire a little before its end by the page's clock: the hold must still end.
+            const real = window.setTimeout;
+
+            window.setTimeout = (run, ms, ...rest) => real(run, ms === 1200 ? ms - 2 : ms, ...rest);
+            button.click();
+            await new Promise((resolve) => real(resolve, 1000));
+            const moved = Math.round(first.getBoundingClientRect().top - before);
+
+            await new Promise((resolve) => real(resolve, 1500));
+            window.setTimeout = real;
+
+            return JSON.stringify({ held, moved, anchor: scroller().style.overflowAnchor });
+        `);
+
+        assert.deepEqual(JSON.parse(moved), { held: true, moved: 0, anchor: "" });
     },
 );

@@ -944,6 +944,15 @@ export function Transcript() {
         }
     }
 
+    // The hold of a restored place ends: a place kept later (`keepPlace`) is no part of it.
+    function endSettle() {
+        clearTimeout(settling.current?.timer);
+        settling.current = null;
+    }
+
+    // Only as the transcript goes: a session that replaces another has its hold started already.
+    useEffect(() => endSettle, []);
+
     // A session from the device can draw while #app is hidden. Leave its position for the
     // ResizeObserver until the scroller has a height, including when a pane stays hidden.
     function restore(element) {
@@ -959,7 +968,7 @@ export function Transcript() {
         const moved = previewTop.current !== null && element.scrollTop !== previewTop.current;
 
         if (moved || (settling.current !== null && settling.current.last !== last)) {
-            settling.current = null;
+            endSettle();
             keep.current = null;
             readPosition(element);
 
@@ -987,8 +996,13 @@ export function Transcript() {
         // Pictures, diagrams and code draw after the view: hold the place while they settle, or each moves the reader
         // by what it adds below them. A scroll of the reader's own ends the hold (`readPosition`).
         if (settling.current === null) {
-            settling.current = { until: performance.now() + SETTLE_MS, last };
-            setTimeout(() => {
+            const hold = { until: performance.now() + SETTLE_MS, last, timer: 0 };
+
+            settling.current = hold;
+            hold.timer = setTimeout(() => {
+                // A timer can fire a little before the page's clock reaches its end: it is the end all the same.
+                hold.until = -Infinity;
+
                 if (keep.current !== null && previewTop.current === element.scrollTop) {
                     restore(element);
                 }
@@ -1001,6 +1015,7 @@ export function Transcript() {
             return;
         }
 
+        endSettle();
         keep.current = null;
         // Restoring to the very top fires no scroll event to show the way back down.
         readPosition(element);
@@ -1363,7 +1378,7 @@ export function Transcript() {
                 event.type === "touchstart" ||
                 (event.type === "pointerdown" && event.target === element) ||
                 (event.type === "keydown" &&
-                    SCROLL_KEYS.has(event.key) &&
+                    UP_KEYS.has(event.key) &&
                     !event.target.closest?.(EDITABLE))
             ) {
                 ownAt.current = performance.now();
@@ -1398,6 +1413,13 @@ export function Transcript() {
                 jumping.current = false;
                 stick.current = true;
                 endTop.current = element.scrollTop;
+
+                // With the focus on the page, the key scrolls nothing here: go to the end now, not at the next word.
+                // As the way to the bottom does (`toBottom`).
+                if (!element.contains(event.target)) {
+                    toBottom(element);
+                    endTop.current = element.scrollTop;
+                }
 
                 return;
             }
@@ -1619,6 +1641,7 @@ export function Transcript() {
             return;
         }
 
+        endSettle();
         keep.current = rowsHeight(element) - element.scrollTop;
         stick.current = false;
     };
