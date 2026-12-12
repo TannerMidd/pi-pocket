@@ -1488,11 +1488,12 @@ kbd {
     }
 }
 
-/* The title and its line under it open the menu, all but the branch, which opens the branch picker. */
+/* The title opens the menu. The buttons on its second line take their own taps. */
 .title {
+    container: session-title / inline-size;
     position: relative;
-    flex: 1;
-    min-width: 120px;
+    flex: 1 1 120px;
+    min-width: 68px;
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -1503,7 +1504,7 @@ kbd {
 }
 
 @media (hover: hover) {
-    .title:has(> .title-open:hover) {
+    .title:has(> .title-open:enabled:hover) {
         background: var(--hover);
     }
 }
@@ -1553,9 +1554,9 @@ kbd {
     background: var(--folder, var(--accent));
 }
 
-/* The folder's name stays whole (up to a share of the line); the branch gives way first. */
+/* Share the remaining space with the branch, even for a long folder in a worktree. */
 .title-sub > .title-folder {
-    flex: none;
+    flex: 0 1 auto;
     max-width: 55%;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1593,7 +1594,7 @@ kbd {
     align-items: center;
     gap: 5px;
     flex: 0 1 auto;
-    min-width: 0;
+    min-width: 40px;
     height: 20px;
     padding: 0 7px;
     border-radius: calc(var(--r-tag) + 1px);
@@ -1605,8 +1606,9 @@ kbd {
         background-color var(--t-hover) var(--ease-out);
 }
 
-.title-branch-name {
-    min-width: 2ch;
+.title-branch-name,
+.title-model-name {
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
 }
@@ -1625,8 +1627,9 @@ kbd {
 }
 
 .title-sub > .title-worktree {
+    flex: none;
     font-size: 11.5px;
-    color: var(--faint);
+    color: var(--muted);
 }
 
 .title-sub > button.title-worktree {
@@ -1643,11 +1646,9 @@ kbd {
     }
 }
 
-@media (pointer: coarse) {
-    .title-sub > button.title-branch {
-        padding-block: 4px;
-        margin-block: -4px;
-    }
+.title-sub > button {
+    min-height: 24px;
+    margin-block: -2px;
 }
 
 /* The composer hides the model on a phone while Pi works, so a subagent's line names it. */
@@ -1669,12 +1670,6 @@ kbd {
         background-color var(--t-hover) var(--ease-out);
 }
 
-.title-model-name {
-    min-width: 2ch;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
 @media (hover: hover) {
     .title-sub > button.title-model:hover {
         color: var(--accent);
@@ -1682,12 +1677,44 @@ kbd {
     }
 }
 
-/* A phone shows the branch as plain mono text, as the design's phone board does. */
-@media (max-width: 699px) {
+/* The title's own width accounts for counts, avatars and extension buttons beside it. */
+@container session-title (max-width: 215px) {
+    .title-sub {
+        gap: 5px;
+    }
+    .title-sub > button.title-worktree {
+        padding-inline: 2px;
+        margin-inline: -2px;
+    }
+}
+
+/* Keep both actions when space runs out. The title still gives the full folder path. */
+@container session-title (max-width: 150px) {
+    .title-sub:has(.title-worktree) .title-folder {
+        display: none;
+    }
+}
+
+@container session-title (max-width: 103px) {
+    .title-sub > .folder-mark {
+        display: none;
+    }
+    .title-sub > :is(.title-branch, .title-worktree) {
+        min-width: 0;
+        max-width: calc(50% - 2.5px);
+    }
+    .title-sub > .title-worktree {
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+}
+
+/* In a narrow title, show the branch as plain mono text. */
+@container topbar (max-width: 699px) {
     .title-sub > .title-branch {
         padding: 0;
         background: none;
-        color: var(--faint);
+        color: var(--body);
     }
     .title-branch .icon {
         display: none;
@@ -1711,11 +1738,17 @@ kbd {
     .title-sub {
         min-height: 24px;
     }
+    .title-sub > button.title-parent,
+    .title-sub > button.title-worktree {
+        min-height: 36px;
+        margin-block: -8px;
+        outline-offset: -2px;
+    }
     .title-sub > button.title-branch::after,
     .title-sub > button.title-model::after {
         content: "";
         position: absolute;
-        inset: -10px -8px -9px;
+        inset: -8px -2px calc(-3px - 4px * var(--space-y));
     }
 }
 
@@ -1761,12 +1794,18 @@ kbd {
     }
 }
 
-/* A phone: the counts alone, in a slimmer pill. */
-@media (max-width: 699px) {
+/* Stack large counts inside their button before they can push the menu off the edge. */
+@container topbar (max-width: 557px) {
     .changes-button {
-        height: 28px;
-        padding: 0 10px;
+        flex-shrink: 4;
+        flex-wrap: wrap;
+        justify-content: center;
+        row-gap: 0;
+        height: auto;
+        min-height: 28px;
+        padding-inline: 6px;
         font-size: 11.5px;
+        line-height: 16px;
     }
 }
 
@@ -3441,6 +3480,7 @@ pre.diff .del {
     border: 1px solid var(--warn-line);
     border-radius: calc(var(--r-window) + 2px);
     background: var(--warn-soft);
+    overflow-wrap: anywhere;
     animation: pop 0.35s var(--ease-out);
 }
 
@@ -3465,6 +3505,8 @@ pre.diff .del {
     display: flex;
     flex: 1;
     flex-direction: column;
+    align-self: stretch;
+    justify-content: center;
     gap: 1px;
     min-width: 0;
 }
@@ -3646,9 +3688,9 @@ pre.diff .del {
     min-width: 0;
     height: 38px;
     padding: 0 12px;
-    border: 1px solid var(--hair-2);
+    border: 1px solid var(--faint);
     border-radius: var(--r-control);
-    background: transparent;
+    background: var(--bg);
     color: var(--text);
     font: inherit;
     font-size: 14px;
@@ -3702,21 +3744,22 @@ pre.diff .del {
     gap: 8px;
 }
 
+/* An extension can supply a long submit label. Wrap it rather than push Decline off screen. */
 .approval-actions .button {
-    height: 36px;
-    padding: 0 16px;
+    padding: 6px 16px;
     border-radius: var(--r-control);
     font-size: 13.5px;
+    line-height: 1.3;
+    white-space: normal;
 }
 
 .approval-actions .button.primary {
-    padding: 0 18px;
+    padding-inline: 18px;
 }
 
-/* The shared button's least height is 38px; touch screens keep their thumb height. */
 @media not (pointer: coarse) {
     .approval-actions .button {
-        min-height: 0;
+        min-height: 36px;
     }
 }
 
@@ -3727,7 +3770,7 @@ pre.diff .del {
 }
 
 @media (hover: hover) {
-    .approval-actions .button.deny:hover {
+    .approval-actions .button.deny:enabled:hover {
         color: var(--err);
     }
 }
@@ -3753,9 +3796,13 @@ pre.diff .del {
     }
 
     .approval-actions .button {
-        height: 42px;
+        min-height: 44px;
         border-radius: calc(var(--r-control) + 1px);
         font-size: 14px;
+    }
+
+    .approval-actions .button.primary {
+        padding-inline: 12px;
     }
 }
 
@@ -5195,14 +5242,25 @@ pre.diff .del {
 }
 
 .status-line .num {
-    font: 11px var(--mono);
+    font: 500 11px var(--mono);
     font-variant-numeric: tabular-nums;
+}
+
+/* Keep the meter and its neighbours still when a percentage gains a second digit. */
+.status-line:not([data-short~="context"]) :is(.context, .cache) .num {
+    display: inline-block;
+    min-width: 3ch;
+    text-align: right;
 }
 
 .status-line .context {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+}
+
+.status-line .context .num {
+    line-height: inherit;
 }
 
 .status-line .meter {
@@ -24882,17 +24940,21 @@ textarea.surf-input {
     border-radius: var(--r-mark);
 }
 
-@media (pointer: coarse) {
-    .status-line button.context {
-        position: relative;
-    }
+/* Keep the row in place. Only the last shortening step can have another row beside it. */
+.status-line:not([data-short~="bare"]) button.context {
+    --above: 4px;
+    --below: 4px;
+    padding-block: var(--above) var(--below);
+    margin-block: calc(-1 * var(--above)) calc(-1 * var(--below));
+}
 
-    /* Use the space above and below this line, not a neighbouring control's tap area.
-     * Only the last shortening step can have another row beside it. */
-    .status-line:not([data-short~="bare"]) button.context::before {
-        content: "";
-        position: absolute;
-        inset: max(-8px, var(--status-inset, -8px)) 0;
+@media (pointer: coarse) {
+    /* More room above than below. Stay clear of the toolbar's tap extensions as its padding
+     * shrinks in denser layouts, and of both neighbours when the keyboard leaves little room. */
+    .status-line:not([data-short~="bare"]) button.context {
+        --above: calc(3px + min(11px * var(--space-y), var(--spare, 5px)));
+        --below: min(10px, 3px + var(--spare, 5px));
+        outline-offset: -2px;
     }
 }
 
