@@ -272,6 +272,27 @@ function ModuleSettings({ module, onChanged }) {
                   ? "Set: type to replace"
                   : (field.placeholder ?? "");
 
+            // Put back the default, or keep the saved value: before a switch, so every switch keeps the right edge.
+            const reset =
+                shown.set.includes(field.name) &&
+                (cleared
+                    ? html`<button
+                          class="button small"
+                          title="Keep the saved value"
+                          disabled=${busy}
+                          onClick=${() => undo(field.name)}
+                      >
+                          Undo
+                      </button>`
+                    : html`<button
+                          class="button small"
+                          title="Put its default back"
+                          disabled=${busy}
+                          onClick=${() => set(field.name, null)}
+                      >
+                          ${secret ? "Clear" : "Default"}
+                      </button>`);
+
             return html`<div class="setting wrap" key=${field.name}>
                 <div class="grow">
                     <label for=${id}>${field.label}</label>
@@ -280,6 +301,7 @@ function ModuleSettings({ module, onChanged }) {
                         html`<div class="muted small">${field.description}</div>`
                     }
                 </div>
+                ${field.type === "boolean" && reset}
                 ${
                     field.type === "boolean"
                         ? html`<${Switch}
@@ -313,26 +335,7 @@ function ModuleSettings({ module, onChanged }) {
                                 onInput=${(event) => set(field.name, event.currentTarget.value)}
                             />`
                 }
-                ${
-                    shown.set.includes(field.name) &&
-                    (cleared
-                        ? html`<button
-                              class="button small"
-                              title="Keep the saved value"
-                              disabled=${busy}
-                              onClick=${() => undo(field.name)}
-                          >
-                              Undo
-                          </button>`
-                        : html`<button
-                              class="button small"
-                              title="Put its default back"
-                              disabled=${busy}
-                              onClick=${() => set(field.name, null)}
-                          >
-                              ${secret ? "Clear" : "Default"}
-                          </button>`)
-                }
+                ${field.type !== "boolean" && reset}
             </div>`;
         })}
         ${error && html`<div class="error-box small" id=${errorId} role="alert">${error}</div>`}

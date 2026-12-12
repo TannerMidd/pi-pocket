@@ -37,6 +37,10 @@ function IndexAddress({ address, onChanged }) {
     const [fallback, setFallback] = useState(null);
     const [busy, setBusy] = useState(false);
     const [problem, setProblem] = useState(null);
+    const input = useRef(null);
+    const change = useRef(null);
+    // Where focus goes once the form closes or says what is wrong.
+    const after = useRef(null);
 
     useEffect(() => {
         if (editing && fallback === null) {
@@ -47,7 +51,28 @@ function IndexAddress({ address, onChanged }) {
         }
     }, [editing]);
 
+    useEffect(() => {
+        const to =
+            after.current === "input"
+                ? input.current
+                : after.current === "change"
+                  ? change.current
+                  : null;
+
+        after.current = null;
+        to?.focus();
+    }, [editing, problem]);
+
+    const close = () => {
+        after.current = "change";
+        setEditing(false);
+    };
+
     const save = async (index) => {
+        if (busy) {
+            return;
+        }
+
         setBusy(true);
         setProblem(null);
 
@@ -55,9 +80,10 @@ function IndexAddress({ address, onChanged }) {
             const result = await galleryApi("settings", { index });
 
             setValue(result.index);
-            setEditing(false);
+            close();
             onChanged();
         } catch (error) {
+            after.current = "input";
             setProblem(error.message);
         } finally {
             setBusy(false);
@@ -71,9 +97,11 @@ function IndexAddress({ address, onChanged }) {
                 <div class="mono gallery-address">${address}</div>
             </div>
             <button
+                ref=${change}
                 class="button small"
                 onClick=${() => {
                     setValue(address);
+                    setProblem(null);
                     setEditing(true);
                 }}
             >
@@ -93,25 +121,38 @@ function IndexAddress({ address, onChanged }) {
             Index (GitHub owner/name or https URL to index.json)
         </label>
         <input
+            ref=${input}
             id="gallery-index"
             class="mono"
             value=${value}
             autofocus
             spellcheck=${false}
             autocapitalize="off"
+            aria-invalid=${problem ? "true" : undefined}
+            aria-describedby=${problem ? "gallery-index-problem" : undefined}
             onInput=${(event) => setValue(event.currentTarget.value)}
         />
-        ${problem && html`<div class="error-box small">${problem}</div>`}
+        ${
+            problem &&
+            html`<div class="error-box small" id="gallery-index-problem" role="alert">${problem}</div>`
+        }
         <div class="sheet-actions gallery-wrap">
             ${
                 fallback !== null &&
                 fallback !== address &&
-                html`<button type="button" class="button small ghost" disabled=${busy} onClick=${() => save("")}>
+                html`<button
+                    type="button"
+                    class="button small ghost"
+                    aria-disabled=${busy ? "true" : undefined}
+                    onClick=${() => save("")}
+                >
                     Use the default (${fallback})
                 </button>`
             }
-            <button type="button" class="button small" onClick=${() => setEditing(false)}>Cancel</button>
-            <button class="button small primary" disabled=${busy}>Save</button>
+            <button type="button" class="button small" onClick=${close}>Cancel</button>
+            <button class="button small primary" aria-disabled=${busy ? "true" : undefined}>
+                ${busy ? "Saving…" : "Save"}
+            </button>
         </div>
     </form>`;
 }
