@@ -674,7 +674,8 @@ function FilesTab({ changes, covering }) {
                 ? html`<span>${name.slice(0, dot)}</span><span>${name.slice(dot)}</span>`
                 : name;
 
-        return html`<div class=${`ft-view-head ${controls ? "docked" : ""}`}>
+        // A header, so notices keep clear of it where the file covers the tree (notices.js).
+        return html`<header class=${`ft-view-head ${controls ? "docked" : ""}`}>
             ${
                 !side &&
                 html`<button
@@ -715,7 +716,7 @@ function FilesTab({ changes, covering }) {
                 </button>`
             }
             ${controls && html`<div class="file-tools">${controls}</div>`}
-        </div>`;
+        </header>`;
     };
 
     return html`<div class=${`ft ${side ? "side" : ""}`} ref=${ref}>

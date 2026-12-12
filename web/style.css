@@ -18671,9 +18671,21 @@ textarea.notes {
     color: inherit;
 }
 
-/* A renamed file's old path, before its new one. */
+/* A renamed file's old path, before its new one: it gives up its room first, so the new name keeps one line. */
 .dv-was {
+    flex: 0 1 auto;
     margin-right: 0.5ch;
+}
+
+.dv-to {
+    flex: none;
+    margin-right: 0.5ch;
+    color: var(--faint);
+}
+
+.dv-to + .dv-path {
+    flex: none;
+    max-width: calc(100% - 2ch);
 }
 
 /* A long path gives up its folders before its name. */
@@ -20491,9 +20503,10 @@ button.ft-row:active {
     background: var(--pressed);
 }
 
+/* The console takes room enough to read a stack trace; the page keeps the most of the panel. */
 .browser-console {
     flex: none;
-    height: min(42%, 150px);
+    height: min(42%, 320px);
     display: flex;
     flex-direction: column;
     border-top: 1px solid var(--line);

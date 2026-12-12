@@ -733,7 +733,7 @@ function FileHead({ file, tools, viewed, onViewed, open, onToggle, note }) {
     const kind = file.kind;
     const title =
         kind === "renamed" && file.oldPath && file.oldPath !== file.path
-            ? html`<span class="dv-dir dv-was">${file.oldPath} →</span><${PathLabel} path=${file.path} />`
+            ? html`<span class="dv-dir dv-was">${file.oldPath}</span><span class="dv-to">→</span><${PathLabel} path=${file.path} />`
             : html`<${PathLabel} path=${file.path} />`;
 
     return html`<header class="dv-head">
@@ -1596,7 +1596,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                 : null;
         }}
     >
-        <div class="dr-summary">
+        <header class="dr-summary">
             ${
                 changes.repo
                     ? html`<span class="dr-where mono">
@@ -1643,7 +1643,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                     <${Icon} name="reload" size=${15} />
                 </button>
             </span>
-        </div>
+        </header>
         ${
             all.length > 0 &&
             html`<div class="dr-tools">
