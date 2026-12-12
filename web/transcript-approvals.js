@@ -1,5 +1,5 @@
 // The cards that wait on a person: Pi asks (its picks and typed answers kept until sent) and a tool's approval.
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useState } from "preact/hooks";
 import { personStorage } from "./person-storage.js";
 import { actions, attempt, canSteer, store, viewSynced } from "./store.js";
 import { html, Icon } from "./ui.js";
@@ -170,8 +170,18 @@ function keptAsk(form, saved) {
     return values;
 }
 
-function savedAsk(form, approval) {
-    return keptAsk(form, keptAsks(approval)[askEntry(approval)] ?? null) ?? null;
+const emptyAnswers = (form) =>
+    Object.fromEntries(form.fields.map((field) => [field.name, emptyAsk(field)]));
+
+function initialAnswers(approval) {
+    const saved = keptAsk(approval.form, keptAsks(approval)[askEntry(approval)]);
+
+    // One that does not fit goes, or it would come back if the form fit it again.
+    if (saved === null) {
+        keptAsks(approval, null);
+    }
+
+    return saved ?? emptyAnswers(approval.form);
 }
 
 /** Sent only by that person, and declined by anyone who can steer. Only the `ask` tool passes what is typed on to Pi. */
@@ -179,19 +189,11 @@ function AskCard({ approval }) {
     const { me, users } = store.state;
     const form = approval.form;
     const owner = users?.find?.((each) => each.role === "owner")?.id;
-    const mine = (approval.requestedBy ?? owner) === me?.id;
-    const [values, setValues] = useState(() => {
-        const saved = mine ? savedAsk(form, approval) : null;
-
-        // One that does not fit goes, or it would come back if the form fit it again.
-        if (mine && saved === null) {
-            keptAsks(approval, null);
-        }
-
-        return (
-            saved ?? Object.fromEntries(form.fields.map((field) => [field.name, emptyAsk(field)]))
-        );
-    });
+    const mine = me != null && (approval.requestedBy ?? owner) === me.id;
+    // A device copy can draw before /api/me unlocks this person's drafts. Only an untouched
+    // card stays null: even clearing a field by hand counts as a newer edit.
+    const [draft, setValues] = useState(() => (mine ? initialAnswers(approval) : null));
+    const values = draft ?? emptyAnswers(form);
     const [busy, setBusy] = useState(false);
     const who =
         users?.find?.((each) => each.id === approval.requestedBy)?.name ??
@@ -223,11 +225,17 @@ function AskCard({ approval }) {
     // As the server's view of its session comes (also after one this tab kept), asks that ended there go.
     const synced = viewSynced(approval.conversationId);
 
-    useEffect(() => {
-        if (mine && synced) {
-            keptAsks(approval);
+    useLayoutEffect(() => {
+        if (mine && synced && !busy) {
+            if (draft === null) {
+                const restored = initialAnswers(approval);
+
+                setValues((current) => current ?? restored);
+            } else {
+                keptAsks(approval);
+            }
         }
-    }, [mine, synced]);
+    }, [mine, synced, busy]);
     // The card is shown only while its approval waits. It leaving the server's view of its session (answered elsewhere,
     // cancelled, or the run stopped) drops what was typed. A switch to another session keeps it.
     useEffect(
@@ -310,6 +318,7 @@ function AskCard({ approval }) {
                 : html`<div class="muted small">Waiting for ${who} to answer.</div>`
         }
         ${
+            me &&
             canSteer() &&
             html`<div class="approval-actions">
                 <button type="button" class="button deny" disabled=${busy} onClick=${() => answer(false)}>
@@ -352,7 +361,9 @@ export function decided(decision) {
 export function ApprovalCard({ approval }) {
     if (approval.form) {
         // One card for each ask: a later one with the same id starts anew.
-        return html`<${AskCard} key=${askEntry(approval)} approval=${approval} />`;
+        const key = `${approval.conversationId}:${askEntry(approval)}`;
+
+        return html`<${AskCard} key=${key} approval=${approval} />`;
     }
 
     const { me, server } = store.state;
