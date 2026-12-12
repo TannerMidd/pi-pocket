@@ -117,6 +117,8 @@ function fakePocket(api: (path: string, body?: unknown, options?: unknown) => Pr
     const opened: unknown[][] = [];
     // The launcher's actions that the module offers now, by id.
     const launched = new Map<string, Record<string, unknown>>();
+    // The session list's chips and filter that the module added, as it updates them.
+    const added: Record<string, Record<string, unknown>> = {};
     const handle = { update: () => {}, remove: () => {} };
     const listeners: { conversation?: (id: number | null) => void } = {};
     const pocket = {
@@ -160,9 +162,17 @@ function fakePocket(api: (path: string, body?: unknown, options?: unknown) => Pr
         replyAction: () => {},
         toolCall: () => {},
         insertText: () => {},
-        sessionChips: () => handle,
+        sessionChips: (spec: Record<string, unknown>) => {
+            added.chips = spec;
+
+            return { update: (patch: object) => Object.assign(spec, patch), remove: () => {} };
+        },
         sessionSearch: () => handle,
-        sessionFilter: () => handle,
+        sessionFilter: (spec: Record<string, unknown>) => {
+            added.filter = spec;
+
+            return { update: (patch: object) => Object.assign(spec, patch), remove: () => {} };
+        },
         sessionAction: () => {},
         topbar: () => {},
         me: () => ({ role: "owner" }),
@@ -186,7 +196,7 @@ function fakePocket(api: (path: string, body?: unknown, options?: unknown) => Pr
         return once();
     };
 
-    return { pocket, sheets, opened, listeners, launched, show };
+    return { pocket, sheets, opened, listeners, launched, added, show };
 }
 
 /** The text of a drawn tree, and each of its elements with its own text. */
@@ -614,6 +624,46 @@ test("the launcher offers a session's tags and questions only while a session is
         if (name === "session-tags") {
             assert.ok(launched.has("filter"), "the tag filter stays on Home");
         }
+    }
+});
+
+test("the session list's filter note names the chosen tags", async () => {
+    const saved = { sessionStorage: globalThis.sessionStorage };
+
+    globalThis.sessionStorage = {
+        getItem: () => null,
+        setItem: () => {},
+    } as unknown as Storage;
+
+    try {
+        const { pocket, added } = fakePocket(async () => ({
+            tags: { 3: ["access", "ferry", "revised", "rush", "south"] },
+        }));
+        const tags = await import(join(extensions, "session-tags", "index.js"));
+
+        tags.default(pocket);
+        await settle();
+        assert.equal(added.filter!.title, "Filter by tag");
+
+        const chips = () =>
+            (added.chips!.chips as (session: object) => { label: string; run: () => void }[])({
+                id: 3,
+            });
+        const tap = (name: string) =>
+            chips()
+                .find((chip) => chip.label === name)!
+                .run();
+
+        tap("ferry");
+        assert.equal(added.filter!.title, "Tag: ferry");
+
+        for (const name of ["access", "rush", "south"]) {
+            tap(name);
+        }
+
+        assert.equal(added.filter!.title, "Tags: ferry, access, rush and 1 more");
+    } finally {
+        globalThis.sessionStorage = saved.sessionStorage;
     }
 });
 

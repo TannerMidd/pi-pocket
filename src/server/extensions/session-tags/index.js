@@ -111,11 +111,27 @@ export default function setup(pocket) {
                   return [...chosen].every((name) => own.includes(name));
               };
 
+    // The list's "Filtered by" note says which tags: the first 3, and how many more.
+    const titleOf = () => {
+        if (chosen.size === 0) {
+            return "Filter by tag";
+        }
+
+        const names = [...chosen];
+        const shown = names.slice(0, 3).join(", ");
+
+        if (names.length === 1) {
+            return `Tag: ${shown}`;
+        }
+
+        return names.length > 3 ? `Tags: ${shown} and ${names.length - 3} more` : `Tags: ${shown}`;
+    };
+
     const chips = pocket.sessionChips({ id: "tags", chips: chipsOf() });
     const words = pocket.sessionSearch({ id: "tags", words: wordsOf() });
     const filter = pocket.sessionFilter({
         id: "filter",
-        title: "Filter by tag",
+        title: titleOf(),
         iconPath: FILTER_PATH,
         sheet: "filter",
         badge: chosen.size,
@@ -131,7 +147,7 @@ export default function setup(pocket) {
     function changed() {
         chips.update({ chips: chipsOf() });
         words.update({ words: wordsOf() });
-        filter.update({ match: matchOf(), badge: chosen.size });
+        filter.update({ match: matchOf(), badge: chosen.size, title: titleOf() });
 
         for (const listener of [...listeners]) {
             listener();
