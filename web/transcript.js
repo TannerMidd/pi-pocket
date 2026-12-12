@@ -6,6 +6,7 @@ import { isAssistantOpen } from "./assistant-state.js";
 import { routeSliding } from "./back.js";
 import { markdownRevision } from "./markdown-ext.js";
 import { slotKey } from "./slots.js";
+import { cardWaiting } from "./surfaces-model.js";
 import {
     actions,
     attempt,
@@ -1559,6 +1560,7 @@ export function Transcript() {
                 html`<${LiveLine}
                     live=${view.live}
                     approvals=${approvals}
+                    cardWaiting=${cardWaiting(view.surfaces)}
                     start=${started}
                     entries=${entries}
                     conversationId=${conversation.id}
