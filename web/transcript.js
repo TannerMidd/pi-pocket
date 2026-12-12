@@ -648,6 +648,9 @@ function placeOf(scroller, column, anchor) {
 }
 
 const FOLLOW_DISTANCE = 60;
+// The keys that scroll the transcript, and where they edit text instead.
+const SCROLL_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
+const EDITABLE = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
 // How long a restored place holds while what draws late (pictures, diagrams, code) settles.
 const SETTLE_MS = 1200;
 const DESKTOP = matchMedia("(min-width: 960px) and (pointer: fine) and (hover: hover)");
@@ -918,10 +921,12 @@ export function Transcript() {
             return;
         }
 
-        // A new row ends the hold: the reader stays where they are, as for any row that comes while they read.
+        // A new row ends the hold: the reader stays where they are, as for any row that comes while they read. So does a
+        // scroll of the reader's own that its scroll event has not told yet (a smooth scroll in progress, say).
         const last = column.current?.lastElementChild?.id;
+        const moved = previewTop.current !== null && element.scrollTop !== previewTop.current;
 
-        if (settling.current !== null && settling.current.last !== last) {
+        if (moved || (settling.current !== null && settling.current.last !== last)) {
             settling.current = null;
             keep.current = null;
             readPosition(element);
@@ -1313,6 +1318,22 @@ export function Transcript() {
             pressed = performance.now();
         };
 
+        // The reader's own wheel, touch, press, or scroll key ends a restored place's hold before its scroll shows: a
+        // smooth scroll moves only in the next frame, and a hold that set the place again then would stop it.
+        const own = (event) => {
+            if (
+                keep.current === null ||
+                (event.type === "keydown" &&
+                    (!SCROLL_KEYS.has(event.key) || event.target.closest?.(EDITABLE)))
+            ) {
+                return;
+            }
+
+            keep.current = null;
+            previewTop.current = null;
+            element.style.removeProperty("overflow-anchor");
+        };
+
         const opened = (changes) =>
             performance.now() - pressed < OPENED_MS &&
             changes.every((change) => change.target !== element);
@@ -1338,6 +1359,10 @@ export function Transcript() {
         element.addEventListener("scroll", scrolled, { passive: true });
         element.addEventListener("pointerdown", press, { capture: true, passive: true });
         element.addEventListener("keydown", press, { capture: true, passive: true });
+        element.addEventListener("wheel", own, { capture: true, passive: true });
+        element.addEventListener("touchstart", own, { capture: true, passive: true });
+        element.addEventListener("pointerdown", own, { capture: true, passive: true });
+        document.addEventListener("keydown", own, { capture: true, passive: true });
         observer.observe(element);
 
         if (column.current) {
@@ -1355,6 +1380,10 @@ export function Transcript() {
             element.removeEventListener("scroll", scrolled);
             element.removeEventListener("pointerdown", press, { capture: true });
             element.removeEventListener("keydown", press, { capture: true });
+            element.removeEventListener("wheel", own, { capture: true });
+            element.removeEventListener("touchstart", own, { capture: true });
+            element.removeEventListener("pointerdown", own, { capture: true });
+            document.removeEventListener("keydown", own, { capture: true });
         };
     }, [view.conversation?.id]);
 
