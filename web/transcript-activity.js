@@ -30,7 +30,7 @@ import { copyText, formatDuration, html, Icon, openFile, Spinner } from "./ui.js
 import { FoldedLessons, LessonCall, memoryAvailable } from "./sheets/memory.js";
 import { agentsKey, keep, Memo, settledFor, unrolling } from "./transcript-shared.js";
 import { EntryImages } from "./transcript-messages.js";
-import { AskAnswers, decided } from "./transcript-approvals.js";
+import { AskAnswers, decided, pendingLabel } from "./transcript-approvals.js";
 
 // ─── What Pi did: its thinking and tool calls, a line each on a timeline ───────────────
 
@@ -125,9 +125,9 @@ const DIFF_CLIPPED = /\n\n… \d+ characters not shown …\n\n/;
  * What a call came to, on the right of its line: `{ text, tone }`, or null while it runs or when there is nothing to
  * say.
  */
-function outcome({ call, result, details, status }) {
+function outcome({ call, result, details, status, approval }) {
     if (status === "approval") {
-        return { text: "needs approval", tone: "warn" };
+        return { text: approval.form ? "needs an answer" : "needs approval", tone: "warn" };
     }
 
     if (status === "denied" || status === "stopped") {
@@ -826,6 +826,7 @@ function ToolStep({
         result: full?.result ?? result,
         details,
         status,
+        approval,
     });
     const watch = call.name === "browser" && browserAvailable() && !store.state.browserOpen;
     // What a call made shows under its line, as on today's cards: what it returned as images, an artifact, the browser.
@@ -1259,7 +1260,7 @@ export function ActivityGroup({
             }}
         >
             <${Icon} name="chevron" size=${14} class="chev" part="activity-chevron" />
-            <span class="activity-summary">${summarize(all, thinking)}</span>
+            <span class="activity-summary">${activitySummary(all, thinking, slots, approvals)}</span>
             ${failed > 0 && html`<span class="activity-failed">${failed} failed</span>`}
             ${
                 lessons.length > 0 &&
@@ -1319,10 +1320,7 @@ export function ActivityGroup({
                     }
 
                     const slot = slots.get(block.id);
-                    const approval =
-                        slot?.taskId === undefined
-                            ? undefined
-                            : approvals.find((each) => each.taskId === slot.taskId);
+                    const approval = waitingCall(slot, approvals);
                     let key = `c:${block.id || `#${index}`}`;
 
                     // A provider can use an id twice, or none.
@@ -1377,10 +1375,7 @@ export function InlineRow({ item, results, slots, approvals, busy, conversationI
     const result = results.get(block.id);
     const details = result?.details;
     const slot = slots.get(block.id);
-    const approval =
-        slot?.taskId === undefined
-            ? undefined
-            : approvals.find((each) => each.taskId === slot.taskId);
+    const approval = waitingCall(slot, approvals);
     const published =
         result !== undefined &&
         !result.isError &&
@@ -1435,10 +1430,7 @@ export function stepLive(step, results, slots, approvals, busy) {
     }
 
     const slot = slots.get(step.block.id);
-    const approval =
-        slot?.taskId === undefined
-            ? undefined
-            : approvals.find((each) => each.taskId === slot.taskId);
+    const approval = waitingCall(slot, approvals);
     const status = callStatus({
         result: results.get(step.block.id),
         slot,
@@ -1450,6 +1442,33 @@ export function stepLive(step, results, slots, approvals, busy) {
     });
 
     return status === "running" || status === "approval";
+}
+
+function waitingCall(slot, approvals) {
+    return slot?.taskId === undefined
+        ? undefined
+        : approvals.find((each) => each.taskId === slot.taskId);
+}
+
+/** A call still waiting for approval must not count as work done, even when the group is folded. */
+function activitySummary(steps, thinking, slots, approvals) {
+    if (!approvals.length) {
+        return summarize(steps, thinking);
+    }
+
+    const pending = [];
+    const rest = steps.filter(({ block }) => {
+        const ask = block.type === "toolCall" && waitingCall(slots.get(block.id), approvals);
+
+        if (ask) {
+            pending.push(ask);
+        }
+
+        return !ask;
+    });
+    const summary = summarize(rest, thinking);
+
+    return pending.length ? [pendingLabel(pending), summary].filter(Boolean).join(" · ") : summary;
 }
 
 /** What a tool call's line shows besides the call: its result, its live slot, who decided on it, what it made. */

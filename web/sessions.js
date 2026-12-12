@@ -53,6 +53,7 @@ import {
     openFamily,
     openId as markedOpen,
     toggleNavigation,
+    viewSynced,
 } from "./store.js";
 import { dismiss as dismissSubagent } from "./subagents.js";
 import { finishedUnseen, fromServer, markSeen, restoreSeen, seenSnapshot } from "./seen.js";
@@ -1469,6 +1470,7 @@ function SessionRow({
                 steers=${steers}
                 ownCall=${ownCall}
                 answering=${answering}
+                onReview=${onReview}
                 onAnswer=${onAnswer}
             />`
         }
@@ -1479,14 +1481,57 @@ function SessionRow({
  * A command that does not show whole is not allowed from here, and a question from an extension (a form)
  * is declined or opened.
  */
-function NeedAsk({ session, ask, steers, ownCall, answering, onAnswer }) {
+function NeedAsk({ session, ask, steers, ownCall, answering, onReview, onAnswer }) {
+    const panel = useRef(null);
+    const inTranscript = () =>
+        !store.state.board &&
+        !store.state.page &&
+        viewSynced(ask.conversationId) &&
+        store.state.view.approvals?.some((each) => each.id === ask.id);
+
+    const fold = () => {
+        if (panel.current?.contains(document.activeElement)) {
+            panel.current.parentElement
+                .querySelector("[data-review]")
+                ?.focus({ preventScroll: true });
+        }
+
+        onReview(session.id);
+    };
+
+    // Open or the session title can lead to the card. Keep Review until that same call arrives,
+    // and let the person open Review again while the card is already there.
+    useLayoutEffect(() => {
+        let shown = inTranscript();
+
+        return store.subscribe(() => {
+            const previous = shown;
+
+            shown = inTranscript();
+
+            if (!previous && shown) {
+                fold();
+            }
+        });
+    }, [ask.id, ask.conversationId]);
+
+    const open = () => {
+        const alreadyHere = inTranscript();
+
+        navigate(ask.conversationId);
+
+        if (alreadyHere) {
+            fold();
+        }
+    };
+
     const whole = wholeOnTile(ask);
     const ago = timeAgo(fromServer(ask.at));
     const more = ask.count > 1 ? ` · +${ask.count - 1}` : "";
     const tooLong =
         ask.form || whole ? "" : `${ask.reason ? " · " : ""}too long to allow from here`;
 
-    return html`<div class="need-ask" data-part="session-ask">
+    return html`<div class="need-ask" data-part="session-ask" ref=${panel}>
         <div
             class=${`need-command ${whole ? "" : "long"}`}
             data-part="session-ask-command"
@@ -1541,8 +1586,8 @@ function NeedAsk({ session, ask, steers, ownCall, answering, onAnswer }) {
                     : html`<button
                           class=${`need-button ${steers && !ask.form ? "" : "primary"}`}
                           data-part="session-ask-open"
-                          title="See the whole call where it waits"
-                          onClick=${() => navigate(ask.conversationId)}
+                          title=${ask.form ? "See the question" : "See the whole call where it waits"}
+                          onClick=${open}
                       >
                           Open
                       </button>`

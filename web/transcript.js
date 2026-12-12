@@ -22,7 +22,7 @@ import { motionLevel, prefs } from "./theme.js";
 import { itemsOf, rowsBefore, says, STOPPED } from "./turns.js";
 import { Boot, html, Icon, Spinner } from "./ui.js";
 import { agentsKey, COARSE, Memo, settle } from "./transcript-shared.js";
-import { ApprovalCard } from "./transcript-approvals.js";
+import { ApprovalCard, pendingLabel } from "./transcript-approvals.js";
 import {
     ActivityGroup,
     callDeps,
@@ -206,7 +206,7 @@ function toBottom(element) {
 
 // The approval shortcut normally floats over the conversation. Beside an approval it needs
 // its own row: on a short screen any corner can hold a field, Allow or Send.
-function ApprovalJump({ scroller, column, touching, onJump }) {
+function ApprovalJump({ scroller, column, touching, onJump, label }) {
     const ref = useRef(null);
 
     useLayoutEffect(() => {
@@ -281,10 +281,10 @@ function ApprovalJump({ scroller, column, touching, onJump }) {
     return html`<div ref=${ref} class="jump-row">
         <button
             class="jump jump-pill jump-approval"
-            aria-label="Approval needed, jump to bottom"
+            aria-label=${`${label}, jump to bottom`}
             onClick=${onJump}
         >
-            <span>Approval needed ↓</span>
+            <span>${label} ↓</span>
         </button>
     </div>`;
 }
@@ -1467,6 +1467,7 @@ export function Transcript() {
         showJump &&
         approvals.length > 0 &&
         html`<${ApprovalJump}
+            label=${pendingLabel(approvals)}
             scroller=${scroller}
             column=${column}
             touching=${touching}
