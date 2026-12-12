@@ -13294,6 +13294,10 @@ textarea.notes {
 /* Running now: a board in the conversation's place, as the subagents board is (`running-board.js`). A timeline of each
    session's scheduled messages over a matrix of sessions, what runs there now beside what is scheduled, and at the side
    what needs you, what goes out next, and the schedule selected. */
+.running-board .board-sub {
+    text-wrap: balance;
+}
+
 .running-board .board-sub b {
     font: 500 11px var(--mono);
     color: var(--text);
@@ -13711,31 +13715,6 @@ textarea.notes {
 /* The filters, as the subagents board's legend. */
 .rb-filters {
     padding: 16px calc(22px + var(--inset-r)) 0 calc(22px + var(--inset-l));
-}
-
-.rb-mark {
-    flex: none;
-    width: 8px;
-    height: 8px;
-    border-radius: calc(var(--r-mark) - 0.5px);
-    background: var(--muted);
-}
-
-.rb-mark-running {
-    background: var(--ok);
-}
-
-.rb-mark-scheduled {
-    background: var(--accent);
-}
-
-.rb-mark-approval {
-    background: var(--warn);
-}
-
-.rb-mark-held {
-    border-radius: 50%;
-    background: var(--warn);
 }
 
 /* The matrix, and the side beside it. */
@@ -19671,9 +19650,6 @@ button.ft-row:active {
     .board-filter::before {
         inset: -8px 0;
     }
-    .board.phone .board-filter::before {
-        inset: -5px 0;
-    }
     .agents-top .agents-summary {
         min-height: 40px;
         gap: 6px;
@@ -20635,6 +20611,7 @@ button.ft-row:active {
 
 /* How many are in each state, as one bar, and a legend that filters by one. */
 .board-summary-bar {
+    container-type: inline-size;
     flex: none;
     display: flex;
     flex-direction: column;
@@ -20692,15 +20669,14 @@ button.ft-row:active {
     gap: 7px;
     height: 30px;
     padding: 0 11px;
-    border: 1px solid var(--hair);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-control);
     font-size: 12.5px;
     font-weight: 500;
     color: var(--text);
     transition: background-color var(--t-hover) var(--ease-out);
 }
 
-/* Both boards keep one row of filters on a phone. Leave the full hit area inside the scroller. */
+/* Put counts under their labels so all six filters fit in one thumb-tall row. */
 .board.phone .board-summary-bar {
     gap: 0;
     padding: 12px 0 0;
@@ -20711,27 +20687,43 @@ button.ft-row:active {
 }
 
 .board.phone .board-legend {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    padding: 10px calc(12px + var(--inset-r)) 4px calc(12px + var(--inset-l));
-    scroll-padding-inline: calc(12px + var(--inset-l)) calc(12px + var(--inset-r));
-    scrollbar-width: none;
+    padding: 6px calc(12px + var(--inset-r)) 0 calc(12px + var(--inset-l));
 }
 
-.board.phone .board-filter {
-    flex: none;
-    height: 36px;
+@container (max-width: 699px) {
+    .board .board-legend {
+        gap: 0;
+    }
+
+    .board .board-filter {
+        flex: auto;
+        flex-direction: column;
+        justify-content: center;
+        gap: 0;
+        min-width: 44px;
+        height: auto;
+        min-height: 44px;
+        padding: 0;
+        font-size: 12px;
+    }
+
+    .board-filter::before {
+        content: none;
+    }
+
+    .board .board-filter-count {
+        font-size: 12px;
+    }
 }
 
 .board-filter.on {
     background: var(--card-2);
-    border-color: var(--hair-2);
+    box-shadow: inset 0 -2px var(--accent);
 }
 
 @media (hover: hover) {
-    .board-filter:hover {
-        background: var(--card-2);
-        border-color: var(--hair-2);
+    .board-filter:hover:not(.on) {
+        background: var(--card);
     }
 }
 
@@ -20742,6 +20734,9 @@ button.ft-row:active {
 }
 
 .board-filter-count {
+    display: flex;
+    align-items: center;
+    gap: 5px;
     font: 400 11px var(--mono);
     font-variant-numeric: tabular-nums;
     color: var(--muted);

@@ -72,6 +72,41 @@ function visibleTask(task) {
     );
 }
 
+/** A running task in the graph can be waiting at the guard. Only the oldest request identifies its conversation. */
+function boardTask(run, task) {
+    if (task.kind === "pocket.background" && task.status === "queued") {
+        return {
+            ...task,
+            label: task.label.replace(/^running in the background: /, "Background: "),
+        };
+    }
+
+    const answer = task.kind === "pi.generation";
+
+    if (!answer && task.kind !== "pi.tool") {
+        return task;
+    }
+
+    const waiting =
+        task.conversationId === run.approval?.approvalConversationId ||
+        task.conversationId === run.card?.conversationId;
+    const unknown = run.approvals > (run.approval ? 1 : 0);
+
+    if (task.status === "running" && !waiting && !unknown && !task.stalled) {
+        return task;
+    }
+
+    if (answer && waiting) {
+        return { ...task, label: "Waiting for input", status: "" };
+    }
+
+    return {
+        ...task,
+        label: answer ? "Response" : task.label.replace(/^running /, "Tool: "),
+        status: task.status === "running" ? "" : task.status,
+    };
+}
+
 const pad = (n) => String(n).padStart(2, "0");
 
 /**
@@ -312,16 +347,15 @@ function useBoard() {
     return { board, error, reload: load };
 }
 
-/** The filters, most general first: what each keeps of a session row. */
+const active = (row) => row.run !== undefined;
+const waiting = (row) => row.run?.approvals > 0 || Boolean(row.run?.card);
+
+/** The filters count sessions. A session can be active and waiting, or have several schedules. */
 const FILTERS = [
     { key: "all", label: "All", keep: () => true },
-    { key: "running", label: "Running", keep: (row) => row.run !== undefined },
+    { key: "running", label: "Active", keep: active },
     { key: "scheduled", label: "Scheduled", keep: (row) => row.schedules.length > 0 },
-    {
-        key: "approval",
-        label: "Waiting",
-        keep: (row) => row.run?.approvals > 0 || Boolean(row.run?.card),
-    },
+    { key: "approval", label: "Waiting", keep: waiting },
     { key: "held", label: "Held", keep: (row) => row.schedules.some((each) => each.held) },
     {
         key: "paused",
@@ -434,7 +468,7 @@ export function RunningBoard() {
 
         for (const run of board.sessions) {
             // The board draws schedules separately. Healthy internal watchers stay out of the way.
-            const tasks = run.tasks.filter(visibleTask);
+            const tasks = run.tasks.filter(visibleTask).map((task) => boardTask(run, task));
 
             if (tasks.length > 0 || run.busy || run.approvals > 0 || run.card !== undefined) {
                 entry(run.id, run.title).run = { ...run, tasks };
@@ -464,12 +498,15 @@ export function RunningBoard() {
             each.cwd = session?.cwd;
 
             // The board has only the form title. Use the question if the streamed request still matches.
+            each.request = call && call.tool !== "ask" ? "Approval" : "Waiting";
+
             if (
-                call &&
+                call?.tool === "ask" &&
                 ask?.form &&
                 ask.at === call.since &&
                 ask.conversationId === call.approvalConversationId
             ) {
+                each.request = "Question";
                 each.question = ask.reason;
             }
 
@@ -588,7 +625,8 @@ export function RunningBoard() {
             await reload();
         });
 
-    const activeSessions = rows.filter((row) => row.run !== undefined).length;
+    const activeSessions = rows.filter(active).length;
+    const waitingSessions = rows.filter(waiting).length;
     const tasks = rows.reduce((sum, row) => sum + (row.run?.tasks.length ?? 0), 0);
     const visible = new Map(shown.map((each) => [each.id, each]));
     const upcoming = schedules.filter((each) => visible.has(each.session));
@@ -598,18 +636,17 @@ export function RunningBoard() {
             .filter((each) => visible.has(each.id) && each.approvals > 0)
             .map((each) => {
                 const call = each.approval;
-                const reply = call?.tool === "ask";
-                const question = visible.get(each.id).question;
+                const { request, question } = visible.get(each.id);
 
                 return {
                     key: `a${each.id}`,
                     session: each.id,
                     approvalConversationId: call?.approvalConversationId,
                     title: call?.subagent ? `${call.subagent} · ${each.title}` : each.title,
-                    status: !call ? "Waiting" : reply ? "Reply" : "Approval",
+                    status: request,
                     what: !call
                         ? `${each.approvals} waiting`
-                        : reply
+                        : call.tool === "ask"
                           ? question || call.subject
                           : `${call.tool}: ${call.subject}`,
                     more: each.approvals - 1,
@@ -623,7 +660,7 @@ export function RunningBoard() {
                 session: each.id,
                 approvalConversationId: each.card.conversationId,
                 title: each.title,
-                status: "Reply",
+                status: "Waiting",
                 what: each.card.title,
             })),
         ...upcoming
@@ -653,11 +690,14 @@ export function RunningBoard() {
                         board
                             ? html`
                                   <b>${activeSessions}</b>
-                                  ${activeSessions === 1 ? " active session · " : " active sessions · "}
-                                  <b>${tasks}</b>
-                                  ${tasks === 1 ? " task · " : " tasks · "}
-                                  <b>${schedules.filter((each) => each.paused === undefined).length}</b>
-                                  ${" scheduled"}
+                                  ${activeSessions === 1 ? " active session" : " active sessions"}
+                                  ${waitingSessions > 0 && ` (${waitingSessions} waiting)`}
+                                  ${" · "}<b>${tasks}</b>${tasks === 1 ? " task" : " tasks"}
+                                  ${
+                                      schedules.length > 0 &&
+                                      html`${" · "}<b>${schedules.length}</b>
+                                          ${schedules.length === 1 ? " schedule" : " schedules"}`
+                                  }
                               `
                             : "Looking"
                     }
@@ -690,17 +730,13 @@ export function RunningBoard() {
                           }
                       </div>`
                     : html`
-                      <div class="board-legend rb-filters" role="group" aria-label="Show only">
+                      <div class="board-legend rb-filters" role="group" aria-label="Filter sessions">
                           ${FILTERS.map(
                               (each) => html`<button
                                   class=${`board-filter ${filter === each.key ? "on" : ""}`}
                                   aria-pressed=${filter === each.key}
                                   onClick=${() => setFilter(filter === each.key ? "all" : each.key)}
                               >
-                                  ${
-                                      each.key !== "all" &&
-                                      html`<span class=${`rb-mark rb-mark-${each.key}`}></span>`
-                                  }
                                   ${each.label}
                                   <span class="board-filter-count">
                                       ${rows.filter(each.keep).length}
@@ -1047,7 +1083,7 @@ function Timeline({
                 <${Icon} name="chevron" size=${14} />
                 <span>${next ? "Coming up" : "Timeline"}</span>
                 <span class="rb-tl-next" title=${next?.text}>
-                    ${next ? `${relative(next.next, now)} · ${next.text}` : "Nothing scheduled"}
+                    ${next ? `${relative(next.next, now)} · ${next.text}` : "No upcoming runs"}
                 </span>
             </button>
             ${
@@ -1225,16 +1261,9 @@ function Row({
     const held = row.schedules.some((each) => each.held);
     // Its folder from its run, or, idle, from its schedules or the session list.
     const cwd = run?.cwd ?? row.schedules.find((each) => each.sessionCwd)?.sessionCwd ?? row.cwd;
-    const approval =
-        run?.approvals > 1
-            ? `${run.approvals} waiting`
-            : !run?.approval
-              ? "Waiting"
-              : run.approval.tool === "ask"
-                ? "Reply"
-                : "Approval";
+    const requests = (run?.approvals ?? 0) + (run?.card ? 1 : 0);
     const stalled = tasks.some((task) => task.stalled);
-    const working = run?.busy || tasks.some((task) => task.status === "running");
+    const working = tasks.some((task) => task.status === "running");
     const scheduled = row.schedules.some((each) => each.paused === undefined);
 
     return html`<div
@@ -1257,14 +1286,17 @@ function Row({
             }
         </div>
         <div class="rb-who-meta" role="cell">
-            ${run?.approvals > 0 && html`<span class="rb-wait">${approval}</span>`}
-            ${run?.card && html`<span class="rb-wait">${run.approvals ? "Card" : "Reply"}</span>`}
+            ${
+                requests > 0 &&
+                html`<span class="rb-wait">
+                    ${requests > 1 ? `${requests} waiting` : row.request}
+                </span>`
+            }
             ${held && html`<span class="rb-wait">Held</span>`}
             ${stalled && html`<span class="rb-wait">Stalled</span>`}
             ${
                 run &&
-                !run.approvals &&
-                !run.card &&
+                requests === 0 &&
                 !stalled &&
                 html`<span>${working ? "Working" : "Pending"}</span>`
             }
@@ -1297,14 +1329,7 @@ function Row({
             ${
                 run && run.tasks.length > 0
                     ? html`${shownTasks.map((task) => {
-                          // The tool task runs even while its command waits at the guard.
-                          const call = run.approval;
-                          const pending =
-                              call &&
-                              task.kind === "pi.tool" &&
-                              task.conversationId === call.approvalConversationId &&
-                              task.label === `running ${call.tool}`;
-                          const label = pending ? `Tool: ${call.tool}` : task.label;
+                          const label = task.label;
                           const stoppable =
                               steer &&
                               (STOPPABLE[task.kind] !== undefined ||
@@ -1313,7 +1338,7 @@ function Row({
 
                           return html`<div class="rb-task" key=${task.id} title=${label}>
                               ${
-                                  !pending && task.status === "running"
+                                  task.status === "running"
                                       ? html`<${Spinner} hidden=${true} />`
                                       : html`<span class="rb-dot" aria-hidden="true">·</span>`
                               }
@@ -1338,7 +1363,7 @@ function Row({
                                           : undefined
                                   }
                               >
-                                  ${task.stalled ? "stalled" : pending ? "" : task.status}
+                                  ${task.stalled ? "stalled" : task.status}
                               </span>
                               <span class="rb-elapsed">
                                   ${task.since ? elapsed(now - task.since) : ""}
