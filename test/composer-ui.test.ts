@@ -1,4 +1,4 @@
-// The session message box in Chromium, with a phone's touch input.
+// The session message box in Chromium, on a desktop and with a phone's touch input.
 import { cleanUp, newSession, openApp, root, scriptedModel, until, work } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -183,6 +183,55 @@ test("a long landscape draft keeps Back, the conversation and Send in view", rea
             editing: true,
             lastLine: true,
         });
+    });
+});
+
+test("a desktop Peek strip leaves the session title above a long draft", real, async () => {
+    await withComposer(async (page) => {
+        await page.setViewport({ width: 1280, height: 720, scale: 1, mobile: false });
+        await page.type({ selector: ".composer textarea" }, "Please check this line.\n".repeat(30));
+        const result = await page.evaluate(`
+            const pane = document.querySelector(".pane");
+            const box = pane.querySelector(".composer textarea");
+            const chat = pane.querySelector(":scope > .scroller");
+            const title = pane.querySelector(".title-open");
+            const send = pane.querySelector(".send-button");
+            const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+            const visible = node => {
+                const r = node.getBoundingClientRect();
+
+                return [1, r.height - 1].every(dy =>
+                    node.contains(document.elementFromPoint(r.x + r.width / 2, r.top + dy)));
+            };
+
+            // Wait for the pane to finish tiling before we measure or scroll the draft.
+            await Promise.allSettled(pane.getAnimations().map(animation => animation.finished));
+            await frame();
+            // Reserve the height of a strip with an approval, without making a tool call.
+            const strip = document.createElement("div");
+
+            strip.className = "peek-strip";
+            strip.style.height = "233px";
+            chat.before(strip);
+            await Promise.allSettled(strip.getAnimations().map(animation => animation.finished));
+            await frame();
+            await frame();
+            const height = box.clientHeight;
+            const fits = visible(title) && visible(send) && chat.clientHeight >= 6 *
+                parseFloat(getComputedStyle(document.documentElement).fontSize);
+            const editing = document.activeElement === box && box.selectionStart === box.value.length &&
+                box.scrollHeight - box.scrollTop - height <= 8;
+
+            box.scrollTop = 0;
+            await frame();
+            await frame();
+            strip.remove();
+            await frame();
+            await frame();
+            return JSON.stringify({ fits, editing, restored: box.clientHeight > height && box.scrollTop === 0 });
+        `);
+
+        assert.deepEqual(JSON.parse(result), { fits: true, editing: true, restored: true });
     });
 });
 

@@ -4667,7 +4667,7 @@ pre.diff .del {
     max-height: clamp(
         var(--minimum-box) + var(--option-row, 0px) + var(--hint-row, 0px),
         var(--compose-height) - 192px - env(safe-area-inset-top) - env(safe-area-inset-bottom),
-        var(--compose-height) * 0.66
+        min(var(--compose-height) * 0.66, var(--peek-limit, var(--compose-height)))
     );
 }
 
@@ -4794,6 +4794,14 @@ pre.diff .del {
     overflow-y: auto;
     overflow-anchor: none;
     overscroll-behavior: contain;
+}
+
+/* Tiled windows clip their corners with overflow: hidden. A very short desktop pane must
+ * still let the reader scroll from the message box back to the session title. */
+@media not (pointer: coarse) {
+    :root[data-tiling="on"] .pane[data-short-dock] {
+        overflow-y: auto;
+    }
 }
 
 .pane[data-short-dock] > .composer-wrap {
