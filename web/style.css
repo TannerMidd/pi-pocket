@@ -22363,6 +22363,20 @@ button.ft-row:active {
     text-overflow: ellipsis;
 }
 
+/* On a phone, who waits takes a line of its own under the counts, whole, rather than a cut tail beside them. */
+@media (max-width: 699px) {
+    .agents-summary:has(.agents-lead) {
+        flex-wrap: wrap;
+        row-gap: 2px;
+        padding-block: 6px;
+    }
+
+    .agents-lead {
+        order: 1;
+        flex-basis: 100%;
+    }
+}
+
 .agents-chevron {
     display: inline-flex;
     flex: none;
@@ -22571,7 +22585,9 @@ button.ft-row:active {
 }
 
 @media (pointer: coarse) {
-    .agent-stop {
+    .agent-stop,
+    .team-bar .button.small,
+    .team-bar .team-link {
         min-height: 44px;
     }
 }
