@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { agyViewer, isAgyTask, openAgyRun } from "../agy-links.js";
 import { api, attempt, canSteer, closeSheet, notify } from "../store.js";
-import { formatDuration, html, Icon, Loader, Sheet, Spinner } from "../ui.js";
+import { focusLost, formatDuration, html, Icon, Loader, Sheet, Spinner } from "../ui.js";
 
 /** How often the sheet asks again what the session's tasks are, and what the open one printed. */
 const LIST_EVERY_MS = 3000;
@@ -91,9 +91,7 @@ function JobStatus({ conversationId }) {
         moved.current = false;
         heading.scrollIntoView({ block: "start" });
 
-        const active = document.activeElement;
-
-        if (active === null || active === document.body || !active.isConnected) {
+        if (focusLost()) {
             heading.focus({ preventScroll: true });
         }
     }, [page]);

@@ -1,7 +1,7 @@
 // Memory: the lessons Pi keeps, for this session's project, for everywhere, and for this session alone.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, attempt, closeSheet, navigate, notify, openSheet, store } from "../store.js";
-import { html, Loader, Sheet, timeAgo } from "../ui.js";
+import { focusLost, html, Loader, Sheet, timeAgo } from "../ui.js";
 
 /** Memory needs its extension, and a conversation to say which project: `id`, or the one open. */
 export const memoryAvailable = (id) =>
@@ -286,18 +286,14 @@ function Lesson({ lesson, data, conversationId, pendingOnly = false }) {
     const editing = draft !== null;
     const wasEditing = useRef(false);
 
-    // The field takes focus when the edit opens, and stays in view above a phone's keyboard; Edit gets it back after.
+    // The field takes focus when the edit opens; Edit gets it back after.
     useEffect(() => {
         const element = root.current;
 
         if (editing) {
             element?.querySelector("textarea")?.focus({ preventScroll: true });
-        } else if (wasEditing.current) {
-            const active = document.activeElement;
-
-            if (active === null || active === document.body || !active.isConnected) {
-                element?.querySelector("[data-edit]")?.focus({ preventScroll: true });
-            }
+        } else if (wasEditing.current && focusLost()) {
+            element?.querySelector("[data-edit]")?.focus({ preventScroll: true });
         }
 
         wasEditing.current = editing;

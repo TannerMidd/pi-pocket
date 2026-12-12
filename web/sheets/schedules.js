@@ -11,6 +11,7 @@ import {
 } from "../store.js";
 import {
     countdown,
+    focusLost,
     formatClock,
     formatWhen,
     html,
@@ -339,14 +340,6 @@ function ScheduleEditor({ schedule, onDone }) {
 
         field?.focus({ preventScroll: true });
     }, []);
-    // An edit made elsewhere is said at the top of the editor, and brought into view when it comes.
-    const staleNote = useRef(null);
-
-    useEffect(() => {
-        if (changed) {
-            staleNote.current?.scrollIntoView({ block: "nearest" });
-        }
-    }, [changed]);
 
     // Esc closes the editor, not the sheet: at once when nothing changed, after asking when something did.
     const onKeyDown = (event) => {
@@ -591,7 +584,7 @@ function ScheduleEditor({ schedule, onDone }) {
     >
         ${
             changed &&
-            html`<p class="sched-changed" role="alert" ref=${staleNote}>
+            html`<p class="sched-changed" role="alert">
                 <${Icon} name="reload" size=${13} />
                 <span>Someone else edited this schedule while you did. Cancel and open it again to see it.</span>
             </p>`
@@ -825,26 +818,18 @@ export function SchedulesSheet() {
 
     useEffect(() => {
         const was = lastEditing.current;
-        const active = document.activeElement;
 
         lastEditing.current = editing;
 
-        if (editing !== null || was === null) {
-            return;
+        if (editing === null && was !== null && focusLost()) {
+            document
+                .querySelector(
+                    was === "new"
+                        ? '.sched-sheet [data-part="schedule-new"]'
+                        : `.sched-sheet [data-schedule="${CSS.escape(was)}"] .sched-card`,
+                )
+                ?.focus({ preventScroll: true });
         }
-
-        if (active !== null && active !== document.body && active.isConnected) {
-            return;
-        }
-
-        const target =
-            was === "new"
-                ? document.querySelector('.sched-sheet [data-part="schedule-new"]')
-                : document.querySelector(
-                      `.sched-sheet [data-schedule="${CSS.escape(was)}"] .sched-card`,
-                  );
-
-        target?.focus({ preventScroll: true });
     }, [editing]);
 
     // One that went away while open (sent, or cancelled elsewhere) closes the editor.

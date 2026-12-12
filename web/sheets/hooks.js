@@ -230,6 +230,12 @@ export function HooksSheet() {
     const steer = me?.role !== "viewer";
     // Where focus goes once a removed row is gone: the list's heading, not the page behind the sheet.
     const heading = useRef(null);
+    const toHeading = () =>
+        requestAnimationFrame(() => {
+            if (focusLost()) {
+                heading.current?.focus();
+            }
+        });
     const load = () => attempt(async () => setList(await api("hooks")));
     const targets = [here && ["here", "This session"], pipAvailable() && ["pip", "PiP"]].filter(
         Boolean,
@@ -277,13 +283,7 @@ export function HooksSheet() {
 
             await api(`hooks/${encodeURIComponent(hook.id)}/remove`, {});
             await load();
-
-            // Once the row is gone, and only if focus went with it.
-            requestAnimationFrame(() => {
-                if (focusLost()) {
-                    heading.current?.focus();
-                }
-            });
+            toHeading();
         });
     const rotate = (hook) =>
         attempt(async () => {
@@ -312,13 +312,7 @@ export function HooksSheet() {
 
             await api(`repo-watches/${encodeURIComponent(watch.id)}/remove`, {});
             await load();
-
-            // Once the row is gone, and only if focus went with it.
-            requestAnimationFrame(() => {
-                if (focusLost()) {
-                    heading.current?.focus();
-                }
-            });
+            toHeading();
         });
 
     const setWatchAnyone = (watch, event) => {
