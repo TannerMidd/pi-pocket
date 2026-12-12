@@ -91,8 +91,9 @@ test(
             await frame();
             const toolbar = scroller.querySelector(".step-toolbar");
             const held = step.getBoundingClientRect().top;
-            const open = bottom();
-            const jump = scroller.querySelector(".jump");
+            // The way to the bottom takes a row under the conversation: measure the content, not its window.
+            const open = scroller.scrollHeight;
+            const jump = document.querySelector(".jump");
 
             jump?.click();
             await frame();
@@ -101,7 +102,7 @@ test(
                 drift: held - before,
                 clipped: toolbar.scrollWidth > toolbar.clientWidth,
                 offered: !!jump,
-                movedBottom: bottom() - open,
+                movedBottom: scroller.scrollHeight - open,
                 remaining: bottom() - scroller.scrollTop,
             });
         `);
@@ -191,11 +192,13 @@ test(
         const positions = await page.evaluate(`
             const { store } = await import("/store.js");
             const scroller = document.querySelector(".scroller");
-            const position = () => [scroller.scrollTop, !!scroller.querySelector(".jump")];
+            const position = () => [scroller.scrollTop, !!document.querySelector(".jump")];
             const frame = () => new Promise(requestAnimationFrame);
             await document.fonts.ready;
             await frame();
-            const expected = scroller.scrollHeight - scroller.clientHeight - 240;
+            // 240 above the bottom as it was saved, before the way to the bottom took its row.
+            const row = document.querySelector(".jump-row")?.offsetHeight ?? 0;
+            const expected = scroller.scrollHeight - scroller.clientHeight - row - 240;
             const restored = position();
 
             // Deliver a user row and its short answer together, first for someone else and then for us.

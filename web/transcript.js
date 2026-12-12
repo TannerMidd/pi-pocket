@@ -205,8 +205,8 @@ function toBottom(element) {
     );
 }
 
-// The approval shortcut normally floats over the conversation. Beside an approval it needs
-// its own row: on a short screen any corner can hold a field, Allow or Send.
+// The approval shortcut has a row of its own under the conversation, as the way to the bottom
+// does: floating, it would cover a field, Allow or Send.
 function ApprovalJump({ scroller, column, touching, onJump, label }) {
     const ref = useRef(null);
 
@@ -241,9 +241,7 @@ function ApprovalJump({ scroller, column, touching, onJump, label }) {
             const place =
                 end.getBoundingClientRect().bottom <= edge && document.activeElement !== button
                     ? "reached"
-                    : cards[0].getBoundingClientRect().top < edge
-                      ? "below"
-                      : "over";
+                    : "below";
 
             if (row.dataset.place !== place) {
                 row.dataset.place = place;
@@ -1567,10 +1565,12 @@ export function Transcript() {
                 />`
             }
         </div>
-        ${
-            showJump &&
-            approvals.length === 0 &&
-            html`<button
+    </main>
+    ${
+        showJump &&
+        approvals.length === 0 &&
+        html`<div class="jump-row" data-place="below">
+            <button
                 class=${`jump ${busy ? "jump-busy" : ""} ${newWhileAway ? "jump-new" : ""}`}
                 aria-label=${newWhileAway ? "New messages, jump to bottom" : "To the bottom"}
                 onClick=${jumpToBottom}
@@ -1580,9 +1580,9 @@ export function Transcript() {
                     (busy || newWhileAway) &&
                     html`<span class=${`jump-dot ${busy ? "pulse" : ""}`} aria-hidden="true"></span>`
                 }
-            </button>`
-        }
-    </main>
+            </button>
+        </div>`
+    }
     ${
         showJump &&
         approvals.length > 0 &&
