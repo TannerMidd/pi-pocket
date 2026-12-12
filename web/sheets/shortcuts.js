@@ -72,7 +72,7 @@ const SHORTCUTS = [
     [
         "Anywhere",
         [
-            ["?", "This list"],
+            ["?", "This list, outside a text field"],
             ["Esc", "Close what is open"],
             ["Mod Click", "Reveal file path in server file manager (owner)"],
         ],
