@@ -1371,6 +1371,21 @@ button.dsn-chip {
     .dsn-slide {
         height: 36px;
     }
+
+    /* Toolbar and token tabs: 44 px for a finger. A narrow bar shows inactive tabs as icons only. */
+    .dsn-tab {
+        justify-content: center;
+        min-width: 44px;
+        height: 44px;
+    }
+
+    .dsn[data-size="narrow"] .dsn-tabs {
+        gap: 0;
+    }
+
+    .dsn[data-size="narrow"] .dsn-tab {
+        padding: 0 8px;
+    }
 }
 
 html[data-dsn-focus] .layout.paneling:has(.ext-panel[data-module="design"]) > .pane {

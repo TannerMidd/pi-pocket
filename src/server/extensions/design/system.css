@@ -2083,3 +2083,17 @@
         opacity: 1;
     }
 }
+
+/* The mode buttons stay as tall as the bar around them; on a finger they take 44 px across, and 44 px down unseen. */
+@media (pointer: coarse) {
+    .dsn[data-size] .dsy-modes button {
+        position: relative;
+        min-width: 44px;
+    }
+
+    .dsn[data-size] .dsy-modes button::before {
+        position: absolute;
+        inset: -4px 0;
+        content: "";
+    }
+}
