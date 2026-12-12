@@ -27979,9 +27979,23 @@ textarea.surf-input {
         font-size: 11.5px;
     }
 
-    .surf-table td.surf-pick {
+    /* A row that can be picked keeps its box at the left of its values, not on a line alone. */
+    .surf-table tr:has(> td.surf-pick) {
+        display: grid;
+        grid-template-columns: 44px minmax(0, 1fr);
+    }
+
+    .surf-table tr:has(> td.surf-pick) > td {
+        grid-column: 2;
         width: auto;
-        padding-bottom: 0;
+    }
+
+    .surf-table tr:has(> td.surf-pick) > td.surf-pick {
+        grid-column: 1;
+        grid-row: 1 / span 20;
+        align-self: start;
+        width: auto;
+        padding: 0;
     }
 }
 
