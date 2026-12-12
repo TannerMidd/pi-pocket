@@ -282,5 +282,44 @@ test(
         `);
 
         assert.deepEqual(JSON.parse(scrolled), { held: true, moved: 400 });
+
+        // At the end, what draws late keeps coming: also in the time between the scroll to the end and its scroll
+        // event. The reader stays at the end, as when End is pressed while it draws; their own scroll up ends that.
+        await page.evaluate(`
+            const scroller = document.querySelector(".scroller");
+
+            scroller.scrollTop = scroller.scrollHeight;
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            scroller.tabIndex = -1;
+            scroller.focus({ preventScroll: true });
+            window.late = document.createElement("div");
+            document.querySelector(".transcript > :last-child").append(window.late);
+            // Grow after the transcript has scrolled for the last growth, and before its scroll event.
+            window.draw = async (times) => {
+                for (let grown = 0; grown < times; grown++) {
+                    window.late.style.height = window.late.offsetHeight + 150 + "px";
+                    await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+                }
+
+                await new Promise((resolve) => setTimeout(resolve, 300));
+                const left = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+
+                return { left: Math.round(left), way: !!document.querySelector(".jump") };
+            };
+        `);
+        const atEnd = await page.evaluate("return JSON.stringify(await window.draw(8))");
+
+        await page.evaluate(`document.querySelector(".scroller").scrollTop -= 700`);
+        await page.press("End");
+        const ended = await page.evaluate("return JSON.stringify(await window.draw(8))");
+
+        await page.scroll(undefined, -300);
+        const away = await page.evaluate("return JSON.stringify(await window.draw(4))");
+
+        assert.deepEqual(
+            [JSON.parse(atEnd), JSON.parse(ended), JSON.parse(away).way],
+            [{ left: 0, way: false }, { left: 0, way: false }, true],
+        );
+        assert.ok(JSON.parse(away).left >= 300, `the reader's scroll up stays: ${away}`);
     },
 );
