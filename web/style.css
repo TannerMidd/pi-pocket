@@ -1378,14 +1378,38 @@ kbd {
 
 @media (max-width: 699px) {
     .tabstrip {
+        --fade-start: 0px;
+        --fade-end: 0px;
         gap: 6px;
         padding-inline: calc(var(--inset-l) + 12px) calc(var(--inset-r) + 12px);
+        scroll-padding-inline: calc(var(--inset-l) + 12px) calc(var(--inset-r) + 12px);
+        scroll-snap-type: x mandatory;
     }
 
+    /* A label cut at the strip's edge fades out there, where more tabs are. */
+    .tabstrip[data-more] {
+        mask-image: linear-gradient(
+            to right,
+            transparent,
+            #000 var(--fade-start),
+            #000 calc(100% - var(--fade-end)),
+            transparent
+        );
+    }
+
+    .tabstrip[data-more~="start"] {
+        --fade-start: 32px;
+    }
+
+    .tabstrip[data-more~="end"] {
+        --fade-end: 32px;
+    }
+
+    /* Three whole tabs to a screen, which the strip snaps to: a label is cut only by its own ellipsis. */
     .tabstrip-tab {
-        flex: 0 0 auto;
-        min-width: 72px;
-        max-width: 140px;
+        flex: 1 0 calc((100% - 12px) / 3);
+        min-width: 0;
+        scroll-snap-align: start;
     }
 
     .tabstrip-name {
