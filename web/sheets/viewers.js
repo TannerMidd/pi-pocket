@@ -168,40 +168,42 @@ export function ArtifactViewer({ id, version }) {
             <button class="icon-button" title="Reload" onClick=${() => setNonce(nonce + 1)}>
                 ↻
             </button>
-            ${
-                designable &&
-                html`<button
-                    class="button small"
-                    title="Open it in the Design canvas"
-                    onClick=${openInDesign}
-                >
-                    Open in Design
-                </button>`
-            }
-            ${
-                artifact &&
-                me?.role !== undefined &&
-                html`<button
-                    class="button small"
-                    title=${shareable ? "Download or publish a link" : "Download this artifact"}
-                    onClick=${() => openSheet({ type: "artifact-share", id, version: shown })}
-                >
-                    Share
-                </button>`
-            }
-            <a class="button small" href=${src} target="_blank" rel="noopener">Open tab</a>
-            ${
-                mayDelete(me) &&
-                artifact &&
-                html`<button
-                    class="icon-button danger"
-                    title="Delete this artifact"
-                    aria-label="Delete this artifact"
-                    onClick=${remove}
-                >
-                    <${Icon} name="trash" />
-                </button>`
-            }
+            <div class="viewer-actions">
+                ${
+                    designable &&
+                    html`<button
+                        class="button small"
+                        title="Open it in the Design canvas"
+                        onClick=${openInDesign}
+                    >
+                        Open in Design
+                    </button>`
+                }
+                ${
+                    artifact &&
+                    me?.role !== undefined &&
+                    html`<button
+                        class="button small"
+                        title=${shareable ? "Download or publish a link" : "Download this artifact"}
+                        onClick=${() => openSheet({ type: "artifact-share", id, version: shown })}
+                    >
+                        Share
+                    </button>`
+                }
+                <a class="button small" href=${src} target="_blank" rel="noopener">Open tab</a>
+                ${
+                    mayDelete(me) &&
+                    artifact &&
+                    html`<button
+                        class="icon-button danger"
+                        title="Delete this artifact"
+                        aria-label="Delete this artifact"
+                        onClick=${remove}
+                    >
+                        <${Icon} name="trash" />
+                    </button>`
+                }
+            </div>
             <button class="icon-button viewer-close" onClick=${closeSheet} aria-label="Close">
                 <${Icon} name="close" />
             </button>
