@@ -761,6 +761,20 @@ kbd {
     line-height: 1.5;
 }
 
+/* A start that failed is what the person must read and act on: plain text at reading size, and a long error scrolls. */
+.boot.failed .boot-caption {
+    color: var(--text);
+    font-size: 0.875rem;
+}
+
+.boot.failed .boot-detail {
+    max-width: min(100%, 44ch);
+    max-height: 40dvh;
+    overflow-y: auto;
+    color: var(--body);
+    font: 0.9375rem / 1.55 var(--sans);
+}
+
 /* The inline spinner: one lit quadrant stepping around a square (▖▘▝▗), from the accent toward the spark. */
 .spinner {
     position: relative;
