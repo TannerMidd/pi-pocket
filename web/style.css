@@ -4152,11 +4152,17 @@ pre.diff .del {
     }
 }
 
-/* The answers end above a hairline; Decline and Send sit apart below it. */
+/* The answers end above a hairline; Decline and Send sit apart below it. A card taller than the window keeps them at
+ * its bottom edge while its questions scroll by, so Send is always in reach (it never sends by itself). */
 .ask .approval-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
     margin-top: 4px;
     padding-top: 12px;
+    padding-bottom: 4px;
     border-top: 1px solid var(--hair);
+    background: linear-gradient(var(--warn-soft), var(--warn-soft)), var(--bg);
 }
 
 .ask-answers {
