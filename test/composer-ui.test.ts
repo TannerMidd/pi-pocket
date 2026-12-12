@@ -78,8 +78,19 @@ test("the landscape keyboard leaves commands and Send reachable", real, async ()
                 `)) === "true",
             "the active command in the named list",
         );
-        await page.press("Escape");
         await page.setViewport(landscape(170));
+        await until(
+            async () =>
+                (await page.evaluate(`
+                    const option = document.querySelector(".command.on");
+                    const r = option.getBoundingClientRect();
+
+                    return String([1, r.height / 2, r.height - 1].every(dy =>
+                        document.elementFromPoint(r.x + r.width / 2, r.y + dy)?.closest("button") === option));
+                `)) === "true",
+            "the selected command remains fully tappable after the keyboard opens",
+        );
+        await page.press("Escape");
         const hits = await page.evaluate(`
             const box = document.activeElement;
             const send = document.querySelector(".send-button");
@@ -91,6 +102,21 @@ test("the landscape keyboard leaves commands and Send reachable", real, async ()
         `);
 
         assert.equal(hits, "true", "a tap on Send must not hit Account in the rail");
+        // The padding returns before the editor can grow. It must not push the row
+        // under the status line, which takes a tap to show a notice.
+        await page.setViewport(landscape(270));
+        const covered = await page.evaluate(`
+            const buttons = document.querySelectorAll(".composer-row button");
+
+            return JSON.stringify([...buttons].filter(button => {
+                const r = button.getBoundingClientRect();
+
+                return r.width && document.elementFromPoint(r.x + r.width / 2, r.bottom - 1)
+                    ?.closest("button") !== button;
+            }).map(button => button.className));
+        `);
+
+        assert.deepEqual(JSON.parse(covered), []);
     });
 });
 

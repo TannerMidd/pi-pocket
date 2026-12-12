@@ -4191,9 +4191,10 @@ pre.diff .del {
  * lines of conversation. On the shortest screens, keep one row per list and one line of
  * text above the toolbar. Let the lists and the text scroll, not the whole footer. */
 .composer-edit {
+    /* As the field top and both toolbar edges regain padding, reserve it here too.
+     * Otherwise the buttons can stick out below the box, under the status line. */
     --minimum-box: calc(
-        clamp(76px, var(--compose-height) - 220px, 96px) + var(--file-row, 0px) +
-            var(--quote-row, 0px)
+        76px + min(20px, 3 * var(--spare, 20px)) + var(--file-row, 0px) + var(--quote-row, 0px)
     );
     display: flex;
     flex-direction: column;
@@ -4249,12 +4250,44 @@ pre.diff .del {
         --file-row: clamp(36px, var(--compose-height) - 199px, 50px);
     }
 
+    /* A full option cannot fit above the field. Keep the field and Send on the right,
+     * and give the list the left of the same row until the keyboard goes away. */
+    .composer-edit[data-side-options]:focus-within:has(> .commands:first-child + .composer) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) max(310px, 60%);
+        grid-template-rows: var(--minimum-box);
+        gap: 6px;
+    }
+
+    .composer-edit[data-side-options]:focus-within > .commands:first-child:has(+ .composer) {
+        margin-bottom: 0;
+        max-height: none;
+    }
+
+    .composer-edit[data-side-options]:focus-within .command:has(.command-name) {
+        display: grid;
+        grid-template-columns: minmax(0, max-content) minmax(0, 1fr);
+        gap: 0 5px;
+        padding-block: 2px;
+        line-height: 1.35;
+        align-content: center;
+    }
+
+    .composer-edit[data-side-options]:focus-within .command :is(.command-name, .command-args) {
+        max-width: 100%;
+    }
+
+    .composer-edit[data-side-options]:focus-within .command-description {
+        grid-column: 1 / -1;
+    }
+
     .composer-edit .composer-row {
         padding-top: min(6px * var(--space-y), 4px + var(--spare));
         padding-bottom: min(4px + 6px * var(--space-y), 4px + var(--spare));
     }
 
     .composer-edit + .status-line {
+        --status-inset: calc(-3px - var(--spare));
         padding-top: min(3px + 5px * var(--space-y), 3px + var(--spare));
         padding-bottom: min(0.6rem, 3px + var(--spare));
     }
@@ -5441,7 +5474,7 @@ pre.diff .del {
     .status-line .usage-now::after {
         content: "";
         position: absolute;
-        inset: -10px -6px;
+        inset: max(-10px, var(--status-inset, -10px)) -6px;
     }
 }
 
@@ -18600,7 +18633,7 @@ textarea.notes {
     .dr-branch::after {
         content: "";
         position: absolute;
-        inset: -9px -6px;
+        inset: max(-9px, var(--status-inset, -9px)) -6px;
     }
     .answer-actions .reaction.add {
         min-width: 40px;
@@ -24281,7 +24314,7 @@ textarea.surf-input {
     .status-line:not([data-short~="bare"]) button.context::before {
         content: "";
         position: absolute;
-        inset: max(-8px, -3px - var(--spare, 8px)) 0;
+        inset: max(-8px, var(--status-inset, -8px)) 0;
     }
 }
 

@@ -195,6 +195,10 @@ export function Composer() {
     const [searching, setSearching] = useState(false);
     const [inlineFiles, setInlineFiles] = useState(() => localStorage.getItem(INLINE_KEY) === "1");
     const box = useRef(null);
+    const list = useRef(null);
+    const showPick = () =>
+        list.current?.querySelector(".command.on")?.scrollIntoView({ block: "nearest" });
+
     // While the box makes an edit of its own (`rewrite`), its `beforeinput` is not checked again.
     const rewriting = useRef(false);
     // The box as it comes and goes (taking the wheel shows it, with the draft in it): fitted to its text at once, and
@@ -221,8 +225,25 @@ export function Composer() {
 
             if (entry.contentRect.width !== width) {
                 width = entry.contentRect.width;
-                requestAnimationFrame(() => fitBox(box.current));
+                requestAnimationFrame(() => {
+                    fitBox(box.current);
+
+                    if (coarse && document.activeElement === box.current) {
+                        showPick();
+                    }
+                });
             }
+        });
+
+        // A landscape keyboard can leave room for only the box and status (about 100px),
+        // not another 46px row. Measure the pane after the rail, not the layout viewport.
+        const room = new ResizeObserver(([{ contentRect }]) => {
+            box.current
+                ?.closest(".composer-edit")
+                ?.toggleAttribute(
+                    "data-side-options",
+                    contentRect.height < 146 && contentRect.width >= 640,
+                );
         });
 
         return (element) => {
@@ -231,11 +252,18 @@ export function Composer() {
             // the frame, which on a phone made opening a session freeze longer. Still before the frame is painted.
             requestAnimationFrame(() => fitBox(element));
             observer.disconnect();
+            room.disconnect();
             width = -1;
             height = 0;
 
             if (element) {
                 observer.observe(element);
+
+                const pane = coarse && element.closest(".pane");
+
+                if (pane) {
+                    room.observe(pane);
+                }
             }
         };
     });
@@ -254,7 +282,6 @@ export function Composer() {
     // What is above the message box, and how it shares the room with the conversation (`dock.js`).
     const dock = useRef(null);
     const picker = useRef(null);
-    const list = useRef(null);
     const busy = view.live.busy;
     const agent = view.agent;
     // The message on its way from here (`onTheWay`): the box holds it, read only, until it went.
@@ -627,10 +654,7 @@ export function Composer() {
         }
     }, [typed === null]);
     // Arrowing through a long list keeps the highlighted one in view.
-    useEffect(
-        () => list.current?.querySelector(".command.on")?.scrollIntoView({ block: "nearest" }),
-        [pick],
-    );
+    useEffect(showPick, [pick]);
 
     const focusEnd = () =>
         requestAnimationFrame(() => {
