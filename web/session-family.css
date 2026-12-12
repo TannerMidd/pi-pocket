@@ -93,6 +93,9 @@
     font: 12px var(--mono);
 }
 .family-heading {
+    /* As wide as its words: its focus box (it takes the focus as the index opens) is not the page's width. */
+    width: fit-content;
+    max-width: 100%;
     margin: 0;
     color: var(--text);
     font-weight: 600;
