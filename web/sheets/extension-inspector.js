@@ -8,7 +8,7 @@ import {
 } from "../extension-ui.js";
 import { useBack } from "../back.js";
 import { api, attempt, openSheet, store } from "../store.js";
-import { html, Icon, Loader, shortPath, Switch } from "../ui.js";
+import { focusLost, html, Icon, Loader, shortPath, Switch } from "../ui.js";
 import { ACCESS_WORDS, galleryAvailable } from "./gallery.js";
 import { iconOf, stateOf, summaryOf } from "./extension-library-model.js";
 
@@ -146,8 +146,11 @@ function ModuleSettings({ module, onChanged }) {
     const errorId = `ext-settings-error-${module}`;
     const fieldId = (name) => `ext-setting-${module}-${name}`;
 
+    const saveButton = useRef(null);
+
+    // Not when the person moved on while it saved: they keep their place, and the field stays marked.
     useEffect(() => {
-        if (invalid !== null) {
+        if (invalid !== null && (focusLost() || document.activeElement === saveButton.current)) {
             document.getElementById(fieldId(invalid))?.focus();
         }
     }, [invalid, error]);
@@ -341,6 +344,7 @@ function ModuleSettings({ module, onChanged }) {
         ${error && html`<div class="error-box small" id=${errorId} role="alert">${error}</div>`}
         <div class="ext-step-actions">
             <button
+                ref=${saveButton}
                 class="button small primary"
                 aria-disabled=${busy || Object.keys(draft).length === 0 ? "true" : undefined}
                 onClick=${save}
@@ -499,7 +503,11 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
         if (showConfirm) {
             cancel.current?.focus();
         } else if (!busy) {
-            trigger.current?.focus({ preventScroll: true });
+            // Only when focus fell to the page: a person who moved on while it ran keeps their place.
+            if (focusLost()) {
+                trigger.current?.focus({ preventScroll: true });
+            }
+
             trigger.current = null;
         }
     }, [showConfirm, busy]);

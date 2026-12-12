@@ -7,7 +7,7 @@
 // Everything the index says is untrusted: it shows as text only, and links go only to addresses the server built.
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { closeSheet, openSheet, store } from "../store.js";
-import { html, Icon, Loader, Sheet, SheetBack, timeAgo } from "../ui.js";
+import { focusLost, html, Icon, Loader, Sheet, SheetBack, timeAgo } from "../ui.js";
 import {
     EntryRow,
     foundFor,
@@ -39,6 +39,7 @@ function IndexAddress({ address, onChanged }) {
     const [problem, setProblem] = useState(null);
     const input = useRef(null);
     const change = useRef(null);
+    const saveButton = useRef(null);
     // Where focus goes once the form closes or says what is wrong.
     const after = useRef(null);
 
@@ -52,10 +53,12 @@ function IndexAddress({ address, onChanged }) {
     }, [editing]);
 
     useEffect(() => {
+        // Only from where the person left it (Save, or the form that closed): one who moved on keeps their place.
         const to =
-            after.current === "input"
+            after.current === "input" &&
+            (focusLost() || document.activeElement === saveButton.current)
                 ? input.current
-                : after.current === "change"
+                : after.current === "change" && focusLost()
                   ? change.current
                   : null;
 
@@ -150,7 +153,11 @@ function IndexAddress({ address, onChanged }) {
                 </button>`
             }
             <button type="button" class="button small" onClick=${close}>Cancel</button>
-            <button class="button small primary" aria-disabled=${busy ? "true" : undefined}>
+            <button
+                ref=${saveButton}
+                class="button small primary"
+                aria-disabled=${busy ? "true" : undefined}
+            >
                 ${busy ? "Saving…" : "Save"}
             </button>
         </div>
