@@ -952,17 +952,25 @@ export function Transcript() {
         let moved = -Infinity;
 
         const down = () => {
-            touching.current = true;
-            pendingFollow.current = false;
-            moved = -Infinity;
+            if (!touching.current) {
+                touching.current = true;
+                pendingFollow.current = false;
+                moved = -Infinity;
+            }
         };
 
         const up = (event) => {
-            touching.current = event.touches.length > 0;
+            // A finger on another row still holds the transcript. One on the composer does not:
+            // its release never reaches this scroller.
+            if (Array.from(event.touches).some((touch) => element.contains(touch.target))) {
+                return;
+            }
+
+            touching.current = false;
             released = performance.now();
 
             // After a hold with no scroll, catch the updates that arrived under the finger, even the last one.
-            if (!touching.current && stick.current && pendingFollow.current) {
+            if (stick.current && pendingFollow.current) {
                 cancelAnimationFrame(frame);
                 frame = requestAnimationFrame(() => {
                     if (stick.current && !gliding()) {
