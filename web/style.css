@@ -8398,19 +8398,28 @@ button.session-chip {
     }
 }
 
-/* A taller target for a finger, past the chip's own edges: half the gap on each side, so the targets of wrapped lines do
-   not overlap. */
+/* A finger's target of 40px each way: a larger chip, and past its edges half the gap on each side, so the targets of
+   wrapped lines and of chips side by side do not overlap. The chips' lines leave the title's line its own height. */
 @media (pointer: coarse) {
     .session-chips {
-        row-gap: 8px;
+        gap: 16px 4px;
+        margin-top: 6px;
+        margin-bottom: calc(10px + 2px * var(--space-y));
+    }
+    .session-chip {
+        height: 24px;
+        line-height: 22px;
+        font-size: 12px;
     }
     button.session-chip {
         position: relative;
+        min-width: 36px;
     }
+    /* From the padding box, inside the 1px border: 8px past the chip's edge above and below, 2px at the sides. */
     button.session-chip::before {
         content: "";
         position: absolute;
-        inset: -4px -2px;
+        inset: -9px -3px;
     }
 }
 
