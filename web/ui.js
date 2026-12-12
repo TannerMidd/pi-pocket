@@ -2448,6 +2448,13 @@ export const shortModelName = (name) =>
         .toLowerCase();
 
 /** An on and off switch, named for screen readers by `label`. */
+/** Whether focus fell to the page (nothing, the body, or an element now gone), so a control may take it back. */
+export function focusLost() {
+    const active = document.activeElement;
+
+    return active === null || active === document.body || !active.isConnected;
+}
+
 export function Switch({ on, disabled, label, onChange }) {
     const ref = useRef(null);
     // Turned off while it has focus (busy after a tap): it stays focusable, so focus does not fall to the page.

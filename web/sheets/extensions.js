@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { browserModuleState } from "../extension-ui.js";
 import { api, closeSheet, store } from "../store.js";
-import { html, Icon, Loader, Sheet, shortPath } from "../ui.js";
+import { focusLost, html, Icon, Loader, Sheet, shortPath } from "../ui.js";
 import { ModuleInspector, SafeMode } from "./extension-inspector.js";
 import { groupOrder, iconOf, libraryRows, matchesRow } from "./extension-library-model.js";
 
@@ -217,7 +217,7 @@ export function ExtensionsContent({
     const gone = Boolean(selected && data && !row && !item);
 
     useLayoutEffect(() => {
-        if (gone && !detail.current.contains(document.activeElement)) {
+        if (gone && focusLost()) {
             detail.current.focus({ preventScroll: true });
         }
     }, [gone]);

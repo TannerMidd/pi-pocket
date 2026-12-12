@@ -924,8 +924,9 @@ test("a module switch keeps focus while its change runs", real, async () => {
         await until(() => has(`${on}[aria-disabled="true"]:focus`), "busy, and still focused");
         assert.equal(await has(`${on}:disabled`), false);
         await page.press("Space");
-        // Tabbed away while busy: it is off for good until the change ends, out of the Tab order.
-        await page.press("Tab");
+        // Moved away while busy: it is off for good until the change ends, out of the Tab order. Backwards, as the
+        // control after it (Open fresh) goes with the module, and focus that falls to the page comes back here.
+        await page.press("Shift+Tab");
         await until(
             () => has(`${on}:disabled:not([aria-disabled]):not(:focus)`),
             "natively off once focus leaves",
@@ -937,8 +938,10 @@ test("a module switch keeps focus while its change runs", real, async () => {
             () => has(`${off}:not(:disabled):not([aria-disabled])`),
             "off, and usable again",
         );
-        await inPage(`document.querySelector('${off}').focus(); return "null";`);
-        await until(() => has(`${off}:focus`), "focusable again");
+        await settled();
+        assert.equal(await has(`${off}:focus`), false, "focus stays where the person moved it");
+        await page.press("Tab");
+        await until(() => has(`${off}:focus`), "Tab goes back to the switch");
         assert.equal(
             await inPage<number>(`return JSON.stringify(window.changes)`),
             1,
@@ -1017,6 +1020,30 @@ test(
             ),
             "true",
         );
+
+        // Moved on while it saves: the error that comes back marks the field, and leaves focus where the person went.
+        await type("99999");
+        await inPage(`
+            window.held = new Promise((go) => { window.release = go; });
+            const real = window.fetch;
+            window.fetch = async (url, init) => {
+                if (init?.method === "PUT" && String(url).includes("/api/extension-settings/schedules")) {
+                    window.fetch = real;
+                    await window.held;
+                }
+
+                return real(url, init);
+            };
+            return "null";
+        `);
+        await page.click({ selector: save });
+        await inPage(
+            `[...document.querySelectorAll(".ext-inspector-details > summary")].at(-1).focus(); return "null";`,
+        );
+        await inPage(`window.release(); return "null";`);
+        await until(async () => (await state()).invalid === "true", "the field marked again");
+        assert.notEqual((await state()).focus, "ext-setting-schedules-perSession");
+        assert.match((await state()).focus, /Technical details/);
         await inPage(
             `await (await import("/api-client.js")).api("extension-settings/schedules", { perSession: null }, { method: "PUT" }); return "null";`,
         );

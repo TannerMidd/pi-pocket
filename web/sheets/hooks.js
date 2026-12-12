@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { pipAvailable } from "../pip.js";
 import { api, attempt, closeSheet, navigate, notify, store } from "../store.js";
-import { copyText, formatWhen, html, Sheet } from "../ui.js";
+import { copyText, focusLost, formatWhen, html, Sheet } from "../ui.js";
 
 /** A hook's full address: the server's public one when it has one, else the one this browser uses. */
 const addressOf = (base, hook) => `${(base ?? location.origin).replace(/\/$/, "")}${hook.path}`;
@@ -277,7 +277,13 @@ export function HooksSheet() {
 
             await api(`hooks/${encodeURIComponent(hook.id)}/remove`, {});
             await load();
-            heading.current?.focus();
+
+            // Once the row is gone, and only if focus went with it.
+            requestAnimationFrame(() => {
+                if (focusLost()) {
+                    heading.current?.focus();
+                }
+            });
         });
     const rotate = (hook) =>
         attempt(async () => {
@@ -306,7 +312,13 @@ export function HooksSheet() {
 
             await api(`repo-watches/${encodeURIComponent(watch.id)}/remove`, {});
             await load();
-            heading.current?.focus();
+
+            // Once the row is gone, and only if focus went with it.
+            requestAnimationFrame(() => {
+                if (focusLost()) {
+                    heading.current?.focus();
+                }
+            });
         });
 
     const setWatchAnyone = (watch, event) => {
