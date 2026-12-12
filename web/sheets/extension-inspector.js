@@ -50,7 +50,7 @@ function GuardModel({ owner, model, onStart }) {
 
     return html`<div class="setting">
         <div class="grow">
-            <div class="small">${needsInstall ? "LANCET Guard setup" : "LANCET model"}</div>
+            <div>${needsInstall ? "LANCET Guard setup" : "LANCET model"}</div>
             <div class=${`small ${model.state === "failed" ? "warn" : "muted"}`}>
                 ${
                     model.state === "missing" && !needsInstall
@@ -82,7 +82,7 @@ function ApprovalRule({ owner, onChanged }) {
 
     return html`<div class="setting">
         <div class="grow">
-            <div class="small">Approvals need someone else</div>
+            <div>Approvals need someone else</div>
             <div class="muted small">
                 A guest cannot allow a call that their own message led to. You always can.
             </div>
@@ -93,6 +93,21 @@ function ApprovalRule({ owner, onChanged }) {
             label=${`Approvals need someone else: ${others ? "on" : "off"}`}
             onChange=${change}
         />
+    </div>`;
+}
+
+// A native select clips a long value to one line. Let the label wrap beneath the native control.
+function SettingChoice({ id, field, value, disabled, onChange }) {
+    const selected = field.choices.find((choice) => choice.value === value);
+
+    return html`<div class="ext-setting-choice">
+        <span aria-hidden="true">${selected?.label ?? value}</span>
+        <${Icon} name="down" size=${16} />
+        <select id=${id} disabled=${disabled} value=${value} onChange=${onChange}>
+            ${field.choices.map(
+                (choice) => html`<option value=${choice.value}>${choice.label}</option>`,
+            )}
+        </select>
     </div>`;
 }
 
@@ -210,7 +225,7 @@ function ModuleSettings({ module, onChanged }) {
 
             return html`<div class="setting wrap" key=${field.name}>
                 <div class="grow">
-                    <label class="small" for=${id}>${field.label}</label>
+                    <label for=${id}>${field.label}</label>
                     ${
                         field.description &&
                         html`<div class="muted small">${field.description}</div>`
@@ -225,17 +240,13 @@ function ModuleSettings({ module, onChanged }) {
                               onChange=${() => set(field.name, value(field) !== true)}
                           />`
                         : field.type === "choice"
-                          ? html`<select
+                          ? html`<${SettingChoice}
                                 id=${id}
+                                field=${field}
                                 disabled=${busy}
                                 value=${value(field)}
                                 onChange=${(event) => set(field.name, event.currentTarget.value)}
-                            >
-                                ${field.choices.map(
-                                    (choice) =>
-                                        html`<option value=${choice.value}>${choice.label}</option>`,
-                                )}
-                            </select>`
+                            />`
                           : html`<input
                                 id=${id}
                                 class="ext-setting-input"
@@ -271,7 +282,7 @@ function ModuleSettings({ module, onChanged }) {
                 }
             </div>`;
         })}
-        ${error && html`<div class="error-box small">${error}</div>`}
+        ${error && html`<div class="error-box small" role="alert">${error}</div>`}
         <div class="ext-step-actions">
             <button
                 class="button small primary"
@@ -293,14 +304,17 @@ function WebPart({ module }) {
     }
 
     const parts = [
-        web.routes.length > 0 && `routes: ${web.routes.join(", ")}`,
+        web.routes.length > 0 && `routes:\n${web.routes.join("\n")}`,
         web.commands?.length > 0 && `commands: ${web.commands.join(", ")}`,
         web.client && `browser module for ${ACCESS_WORDS[web.client] ?? web.client}`,
         web.publicPage && "pages for anyone with a link, no sign-in",
         web.service && "a service for other modules",
     ].filter(Boolean);
 
-    return parts.length > 0 && html`<div class="muted small mono">${parts.join(" · ")}</div>`;
+    return (
+        parts.length > 0 &&
+        html`<div class="ext-web-part muted small mono">${parts.join("\n")}</div>`
+    );
 }
 
 /**
@@ -336,7 +350,7 @@ function PipCompactAt({ owner, onChanged }) {
 
     return html`<div class="setting wrap">
         <div class="grow">
-            <div class="small">Compact PiP's context</div>
+            <div>Compact PiP's context</div>
             <div class="muted small">
                 Summarize older PiP messages once idle above this limit to reduce reply cost.
             </div>
@@ -365,13 +379,20 @@ const CLAUDE_ON =
 
 const NEW_PROFILE_NOTES = {
     "agent-teams.ts": "Enabling does not start sessions or call models.",
-    "pocket-relay.ts":
-        "No connections or credentials are used until you add a connector in Menu → Relay.",
+    "pocket-relay.ts": "No connections or credentials are used until you add a connector in Relay.",
     "relay-triage.ts":
         "Inactive until you pick a classifier here or in Providers. Once active, unmarked messages and replies (including any secrets) go to that provider. Best-effort screening, not a security boundary.",
     "run-outcomes.ts":
         "Inactive until you pick a classifier here or in Providers. Once active, final-answer excerpts (including unwatched subagents) go to that provider. Labels are not proof of success.",
 };
+
+// A module's description is plain text, even inside a code span. Never parse it as Markdown.
+function description(module) {
+    const summary = summaryOf(module);
+    const text = module.source === "built-in" ? summary.replaceAll("in Menu → ", "in ") : summary;
+
+    return text.split(/`([^`\n]+)`/).map((part, i) => (i % 2 ? html`<code>${part}</code>` : part));
+}
 
 export function ModuleInspector(props) {
     return html`<${Inspector} key=${props.module.file} ...${props} />`;
@@ -452,10 +473,12 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
         module.enabled && module.web?.commands?.length > 0
             ? module.web.commands.map((name) => (name.startsWith("/") ? name : `/${name}`))
             : [];
-    const foundIn = [
-        ...entryPoints.map((each) => each.where),
-        ...(commands.length > 0 ? [`Slash commands: ${commands.join(", ")}`] : []),
-    ];
+    // A settings sheet already has a button below. A hidden panel is not a usable route.
+    const locations = entryPoints
+        .filter(
+            (point) => !point.open && !["menu", "rail", "panel", "launcher"].includes(point.kind),
+        )
+        .map((point) => point.where);
 
     return html`<div class="ext-inspector">
         ${
@@ -480,12 +503,11 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
                 </g>
             </svg>`
             }
-            <h3>${module.title}</h3>
-            <div class="ext-inspector-pills">
-                <span class="pi-tag">${source}</span>
-                <span class="pi-tag">${state}</span>
+            <div class="ext-inspector-title">
+                <h3>${module.title}</h3>
+                <span class="muted small">${source}</span>
             </div>
-            ${module.summary && html`<p>${summaryOf(module)}</p>`}
+            ${module.summary && html`<p>${description(module)}</p>`}
         </header>`
         }
         ${
@@ -509,7 +531,7 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
         }
         ${
             module.enabled &&
-            (openable.length > 0 || foundIn.length > 0) &&
+            (openable.length > 0 || locations.length > 0 || commands.length > 0) &&
             html`<div class="ext-inspector-open">
                 ${openable.map(
                     (point) => html`<button
@@ -522,8 +544,12 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
                     </button>`,
                 )}
                 ${
-                    foundIn.length > 0 &&
-                    html`<span class="small muted">Found in ${foundIn.join(" · ")}</span>`
+                    locations.length > 0 &&
+                    html`<span class="small muted">Available in ${locations.join(" · ")}</span>`
+                }
+                ${
+                    commands.length > 0 &&
+                    html`<span class="small muted">Slash commands: ${commands.join(", ")}</span>`
                 }
             </div>`
         }
@@ -599,29 +625,25 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
         ${
             settings &&
             html`<details class="ext-inspector-details" open>
-            <summary><${Icon} name="sliders" size=${15} /> Settings</summary>
+            <summary>
+                <${Icon} name="sliders" size=${15} />
+                ${customSettings ? "Owner-wide settings" : "Settings"}
+            </summary>
             ${guard && html`<${ApprovalRule} owner=${owner} onChanged=${onChanged} />`}
             ${pip && html`<${PipCompactAt} owner=${owner} onChanged=${onChanged} />`}
             ${
                 owner &&
                 module.web?.settings &&
                 (customSettings !== null
-                    ? html`<div class="setting wrap">
-                          <div class="grow">
-                              <div class="small">${customSettings.title}</div>
-                              <div class="muted small">
-                                  ${"Configured in this extension's own owner-wide settings view."}
-                              </div>
-                          </div>
-                          <button
-                              type="button"
-                              class="button small"
-                              data-part="ext-open-settings"
-                              onClick=${customSettings.open}
-                          >
-                              Open ${customSettings.title}
-                          </button>
-                      </div>`
+                    ? html`<button
+                          type="button"
+                          class="button wide"
+                          data-part="ext-open-settings"
+                          onClick=${customSettings.open}
+                      >
+                          <span>Open ${customSettings.title}</span>
+                          <${Icon} name="chevron" size=${16} />
+                      </button>`
                     : html`<${ModuleSettings} module=${slug} onChanged=${onChanged} />`)
             }
         </details>`
