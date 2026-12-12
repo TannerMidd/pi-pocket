@@ -40,10 +40,14 @@ test(
             const css = readFileSync(join(web, "style.css"), "utf8");
             const taps = readFileSync(join(web, "taps.js")).toString("base64");
 
-            const [first, second] = await run(`(async () => {
+            const [first, second, ...controls] = await run(`(async () => {
                 document.head.appendChild(document.createElement('style')).textContent = ${JSON.stringify(css)};
                 document.body.innerHTML = '<button class="icon-button"><span>+</span></button>' +
-                    '<button class="icon-button" disabled>−</button>';
+                    '<button class="send-button" disabled>Send</button>' +
+                    '<button class="send-button ready">Send</button>' +
+                    '<button class="model-chip"><span class="model-name">Model</span></button>' +
+                    '<div class="answer-actions"><button class="answer-tool">Pin</button></div>' +
+                    '<button class="rail-button rail-place">Tools</button>';
                 window.buttons = document.querySelectorAll('button');
                 window.taps = await import('data:text/javascript;base64,${taps}');
                 window.clicks = 0;
@@ -86,6 +90,17 @@ test(
             await touch("touchStart", second);
             assert.equal(await run("getComputedStyle(buttons[1]).boxShadow"), "none");
             await touch("touchCancel");
+
+            for (const [index, point] of controls.entries()) {
+                await touch("touchStart", point);
+                assert.notEqual(
+                    await run(`getComputedStyle(buttons[${index + 2}]).boxShadow`),
+                    "none",
+                );
+                await touch("touchCancel");
+                assert.equal(await run("document.querySelector('[data-touch-press]')"), null);
+            }
+
             await touch("touchStart", first);
             await touch("touchEnd");
             assert.equal(await run("document.querySelector('[data-touch-press]')"), null);

@@ -1387,7 +1387,7 @@ kbd {
 }
 
 @media (hover: hover) {
-    .topbar .icon-button:hover {
+    .topbar .icon-button:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])) {
         color: var(--text);
     }
 }
@@ -1494,7 +1494,7 @@ kbd {
 }
 
 @media (hover: hover) {
-    .title:has(> .title-open:hover) {
+    .title:has(> .title-open:hover:where(:not([data-touch-hover]))) {
         background: var(--hover);
     }
 }
@@ -1609,7 +1609,7 @@ kbd {
 }
 
 @media (hover: hover) {
-    .title-sub > button.title-branch:hover {
+    .title-sub > button.title-branch:hover:where(:not([data-touch-hover])) {
         color: var(--accent);
         background: var(--card-2);
     }
@@ -1684,7 +1684,7 @@ kbd {
         display: none;
     }
     @media (hover: hover) {
-        .title-sub > button.title-branch:hover {
+        .title-sub > button.title-branch:hover:where(:not([data-touch-hover])) {
             background: none;
         }
     }
@@ -1786,12 +1786,29 @@ kbd {
 
 /* An inset tint keeps the selected fill and the entire hit area, even at the very edge.
  * A large spread keeps the tint even as the shadow fades to none. Touch can precede :active. */
-:where(button, a[href]):is(.icon-button, .button, .list-item, .segmented button):is(
-        :active,
-        [data-touch-press]
-    ):not(:disabled, [aria-disabled="true"]) {
-    box-shadow: inset 0 0 0 100vmax var(--press-tint, var(--pressed));
+:where(button, a[href]):is(
+        .icon-button,
+        .button,
+        .list-item,
+        .segmented button,
+        .send-button,
+        .stop-button
+    ):active:not(:disabled, [aria-disabled="true"]),
+:where(button, a[href])[data-touch-press]:not(.switch, .notice, :disabled, [aria-disabled="true"]) {
+    --press-shadow: inset 0 0 0 100vmax var(--press-tint, var(--pressed));
+    box-shadow: var(--press-shadow);
     transition: none;
+}
+
+/* Keep small muted labels clear on the tint, and the selected menu row's inset marker intact. */
+.answer-actions button:is(.answer-tool, .reaction)[data-touch-press],
+.status-line button.context[data-touch-press] {
+    color: var(--text);
+    transition: none;
+}
+
+button.pop-menu-row.on[data-touch-press] {
+    background-color: var(--pressed);
 }
 
 .icon-button.small {
@@ -2909,7 +2926,7 @@ kbd {
 }
 
 @media (hover: hover) {
-    .reaction:hover {
+    .reaction:hover:where(:not([data-touch-hover])) {
         border-color: var(--edge);
     }
 }
@@ -2938,8 +2955,8 @@ kbd {
 }
 
 @media (hover: hover) {
-    .answer-actions > button.answer-tool:hover,
-    .reaction.add:hover {
+    .answer-actions > button.answer-tool:hover:where(:not([data-touch-hover])),
+    .reaction.add:hover:where(:not([data-touch-hover])) {
         color: var(--text);
         background: var(--hover);
     }
@@ -3035,7 +3052,7 @@ kbd {
 }
 
 @media (hover: hover) {
-    .activity-head:hover {
+    .activity-head:hover:where(:not([data-touch-hover])) {
         color: var(--text);
         background: var(--hover);
     }
@@ -3133,7 +3150,7 @@ kbd {
 }
 
 @media (hover: hover) {
-    .step-head:hover {
+    .step-head:hover:where(:not([data-touch-hover])) {
         background: var(--hover);
     }
 }
@@ -4507,7 +4524,7 @@ pre.diff .del {
 }
 
 @media (hover: hover) {
-    .model-chip:hover {
+    .model-chip:hover:where(:not([data-touch-hover])) {
         background: var(--card-2);
     }
 }
@@ -4648,7 +4665,7 @@ pre.diff .del {
 }
 
 @media (hover: hover) {
-    .composer-row .plan-chip:hover {
+    .composer-row .plan-chip:hover:where(:not([data-touch-hover])) {
         color: var(--text);
     }
 }
@@ -4681,7 +4698,7 @@ pre.diff .del {
 }
 
 @media (hover: hover) {
-    .mode-switch button:hover {
+    .mode-switch button:hover:where(:not([data-touch-hover])) {
         color: var(--text);
     }
 }
@@ -4771,12 +4788,7 @@ pre.diff .del {
     transition:
         background-color var(--t-hover) var(--ease-out),
         color var(--t-hover) var(--ease-out),
-        transform 90ms var(--ease-out);
-}
-
-.stop-button:active,
-.send-button:active:not(:disabled) {
-    transform: scale(0.92);
+        box-shadow var(--t-hover) var(--ease-out);
 }
 
 /* Stop: a square in the failure color, on its soft tint. */
@@ -4785,7 +4797,7 @@ pre.diff .del {
 }
 
 @media (hover: hover) {
-    .stop-button:hover {
+    .stop-button:hover:where(:not([data-touch-hover])) {
         background: color-mix(in srgb, var(--o-red) 22%, transparent);
     }
 }
@@ -4815,7 +4827,7 @@ pre.diff .del {
 }
 
 @media (hover: hover) {
-    .send-button.ready:hover {
+    .send-button.ready:hover:where(:not([data-touch-hover])) {
         background: color-mix(in oklab, var(--accent-fill) 85%, var(--text));
     }
 }
@@ -4825,7 +4837,7 @@ pre.diff .del {
 }
 
 @media (hover: hover) {
-    .send-button.ready:hover .icon {
+    .send-button.ready:hover:where(:not([data-touch-hover])) .icon {
         transform: translateY(-2px);
     }
 }
@@ -5217,7 +5229,7 @@ pre.diff .del {
 }
 
 @media (hover: hover) {
-    .status-line .usage-now:hover {
+    .status-line .usage-now:hover:where(:not([data-touch-hover])) {
         background: var(--hover);
         color: var(--text);
     }
@@ -5985,7 +5997,7 @@ pre.diff .del {
 }
 
 @media (hover: hover) {
-    .rail-button:hover {
+    .rail-button:hover:where(:not([data-touch-hover])) {
         background: var(--hover);
         color: var(--text);
     }
@@ -5998,6 +6010,11 @@ pre.diff .del {
 
 .rail-fill {
     flex: 1;
+}
+
+/* The accent label on the current place needs less tint behind it. */
+.rail-place.on {
+    --press-tint: var(--hover);
 }
 
 /* The sessions, while the list shows. */
@@ -6231,7 +6248,7 @@ pre.diff .del {
 }
 
 @media (hover: hover) {
-    .new-button:hover {
+    .new-button:hover:where(:not([data-touch-hover])) {
         background: color-mix(in oklab, var(--accent-fill) 85%, var(--text));
     }
 }
@@ -8982,8 +8999,13 @@ div.group-head {
     }
 }
 
-.button.primary {
+.button.primary,
+.send-button.ready,
+.new-button {
     --press-tint: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+.button.primary {
     background: var(--accent-fill);
     border-color: var(--accent-fill);
     color: var(--accent-ink);
@@ -20080,7 +20102,7 @@ textarea.notes {
 }
 
 @media (hover: hover) {
-    .pip-head .pip-model:not(:disabled):hover {
+    .pip-head .pip-model:not(:disabled):hover:where(:not([data-touch-hover])) {
         background: transparent;
         color: var(--text);
     }
@@ -22867,33 +22889,25 @@ pre.gallery-code {
 }
 
 /* The icon springs back, not the button's hit area or its keyboard ring. */
-:root[data-motion="fluid"] :is(.button, .icon-button) > .icon {
+:root[data-motion="fluid"] :is(.button, .icon-button, .stop-button) > :is(.icon, .stop-square) {
     transition: scale var(--t-spring) var(--ease-spring);
 }
 
-:root[data-motion="fluid"] :is(.stop-button, .send-button) {
-    transition:
-        background-color var(--t-hover) var(--ease-out),
-        color var(--t-hover) var(--ease-out),
-        transform var(--t-spring) var(--ease-spring);
-}
-
 :root[data-motion="fluid"]
-    :is(.button, .icon-button):is(:active, [data-touch-press]):not(
+    :is(.button, .icon-button, .stop-button, .send-button):is(:active, [data-touch-press]):not(
         :disabled,
         [aria-disabled="true"]
     )
-    > .icon {
+    > :is(.icon, .stop-square) {
     scale: 0.92;
     transition-duration: 0s;
 }
 
-:root[data-motion="fluid"] :is(.stop-button, .send-button):active {
-    transition-duration: var(--t-hover), var(--t-hover), 70ms;
-}
-
 /* Send lights up: its arrow pops in on the spring. */
 :root[data-motion="fluid"] .send-button.ready .icon {
+    transition:
+        transform var(--t-in) var(--ease-out),
+        scale var(--t-spring) var(--ease-spring);
     animation: fluid-arrow var(--t-spring) var(--ease-spring);
 }
 
@@ -24054,7 +24068,7 @@ textarea.surf-input {
 }
 
 @media (hover: hover) {
-    .send-button.ready.interrupt:hover {
+    .send-button.ready.interrupt:hover:where(:not([data-touch-hover])) {
         background: color-mix(in oklab, var(--err) 86%, var(--text));
     }
 }
@@ -24109,7 +24123,7 @@ textarea.surf-input {
 }
 
 @media (hover: hover) {
-    .status-line button.context:hover {
+    .status-line button.context:hover:where(:not([data-touch-hover])) {
         color: var(--text);
         background: var(--hover);
     }
