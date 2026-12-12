@@ -129,6 +129,10 @@ test("People panel: keyboard actions, focus after Close, tabs, driver wording, a
     // The driver reads their own wording.
     await app.collab.turns(id, owner(app), { action: "on" });
     await ready(`document.querySelector(".people-content").textContent.includes("You're driving")`);
+    await app.collab.turns(id, mara, { action: "ask" });
+    await ready(
+        `document.querySelector(".people-turns-ask")?.textContent === "Mara asks to drive" && !!document.querySelector('[aria-label="Hand over to Mara"]')`,
+    );
     await app.collab.turns(id, owner(app), { action: "off" });
 
     // Allow steering asks first: a No changes nothing.
