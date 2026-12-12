@@ -843,7 +843,7 @@ test(
                 "guest signed in",
             );
             await inspect(other);
-            assert.equal(await has('.library-detail button[role="switch"]:disabled', other), true);
+            assert.equal(await has('.library-detail button[role="switch"][aria-disabled="true"]', other), true);
             const detail = await inPage<string>(
                 `return JSON.stringify(document.querySelector('.library-detail').textContent)`,
                 other,
