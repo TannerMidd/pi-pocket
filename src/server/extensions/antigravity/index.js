@@ -950,7 +950,9 @@ export default function setup(pocket) {
                                 <p>${empty[0]}</p>
                                 <p class="muted">${empty[1]}</p>
                             </div>`
-                          : html`${group("Running", active)}${group("Finished", finished)}`
+                          : html`<div class="agy-runs-list">
+                                ${group("Running", active)}${group("Finished", finished)}
+                            </div>`
                 }
             </div>
             <footer class="agy-runs-foot">

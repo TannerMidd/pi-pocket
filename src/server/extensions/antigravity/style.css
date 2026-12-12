@@ -151,7 +151,7 @@
 @media (min-width: 960px) {
     .sheet:has(> .sheet-body > .agy-runs-sheet) {
         max-width: 880px;
-        min-height: 420px;
+        min-height: min(480px, 80dvh);
         max-height: 80dvh;
     }
 }
@@ -170,6 +170,8 @@
 }
 
 .agy-runs-scroll {
+    display: flex;
+    flex-direction: column;
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
@@ -179,6 +181,7 @@
 
 .agy-runs-label {
     display: flex;
+    grid-column: 1 / -1;
     align-items: center;
     gap: 6px;
     margin: 0;
@@ -317,7 +320,9 @@
 }
 
 .agy-runs-empty {
+    margin-block: auto;
     padding: 20px 10px;
+    text-align: center;
 }
 
 .agy-runs-foot {
@@ -345,8 +350,18 @@
 
 /* A dialog wide enough for columns: one line a run, its model, time, and age aligned. */
 @container agy-runs (min-width: 640px) {
+    /* One grid for both sections, so their columns line up. */
+    .agy-runs-list {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) repeat(4, auto);
+        column-gap: 11px;
+    }
+
+    .agy-runs-group,
     .agy-runs {
-        grid-template-columns: auto minmax(0, 1fr) 104px 64px 64px 72px;
+        display: grid;
+        grid-column: 1 / -1;
+        grid-template-columns: subgrid;
     }
 
     .agy-run-open {
@@ -355,13 +370,19 @@
     }
 
     .agy-run.live > .agy-run-open {
-        grid-column: 1 / 6;
+        grid-column: 1 / 5;
     }
 
     .agy-run-model,
     .agy-run-took,
     .agy-run-chev {
         display: block;
+    }
+
+    .agy-run-model,
+    .agy-run-took,
+    .agy-run-when {
+        padding-inline-start: 12px;
     }
 
     .agy-run-model {
@@ -381,9 +402,18 @@
         grid-column: 5;
     }
 
+    /* A running run's time sits under the others' durations; Stop takes the age and chevron columns. */
+    .agy-run.live .agy-run-when {
+        grid-column: 4;
+    }
+
+    .agy-run.live .agy-run-took {
+        display: none;
+    }
+
     .agy-run-note {
         grid-row: 2;
-        grid-column: 2 / 6;
+        grid-column: 2 / 5;
     }
 
     .agy-run-note.meta {
@@ -403,7 +433,7 @@
     }
 
     .agy-run-stop {
-        grid-column: 6;
+        grid-column: 5 / -1;
         justify-self: end;
     }
 
