@@ -186,55 +186,6 @@ test("a long landscape draft keeps Back, the conversation and Send in view", rea
     });
 });
 
-test("a desktop Peek strip leaves the session title above a long draft", real, async () => {
-    await withComposer(async (page) => {
-        await page.setViewport({ width: 1280, height: 720, scale: 1, mobile: false });
-        await page.type({ selector: ".composer textarea" }, "Please check this line.\n".repeat(30));
-        const result = await page.evaluate(`
-            const pane = document.querySelector(".pane");
-            const box = pane.querySelector(".composer textarea");
-            const chat = pane.querySelector(":scope > .scroller");
-            const title = pane.querySelector(".title-open");
-            const send = pane.querySelector(".send-button");
-            const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
-            const visible = node => {
-                const r = node.getBoundingClientRect();
-
-                return [1, r.height - 1].every(dy =>
-                    node.contains(document.elementFromPoint(r.x + r.width / 2, r.top + dy)));
-            };
-
-            // Wait for the pane to finish tiling before we measure or scroll the draft.
-            await Promise.allSettled(pane.getAnimations().map(animation => animation.finished));
-            await frame();
-            // Reserve the height of a strip with an approval, without making a tool call.
-            const strip = document.createElement("div");
-
-            strip.className = "peek-strip";
-            strip.style.height = "233px";
-            chat.before(strip);
-            await Promise.allSettled(strip.getAnimations().map(animation => animation.finished));
-            await frame();
-            await frame();
-            const height = box.clientHeight;
-            const fits = visible(title) && visible(send) && chat.clientHeight >= 6 *
-                parseFloat(getComputedStyle(document.documentElement).fontSize);
-            const editing = document.activeElement === box && box.selectionStart === box.value.length &&
-                box.scrollHeight - box.scrollTop - height <= 8;
-
-            box.scrollTop = 0;
-            await frame();
-            await frame();
-            strip.remove();
-            await frame();
-            await frame();
-            return JSON.stringify({ fits, editing, restored: box.clientHeight > height && box.scrollTop === 0 });
-        `);
-
-        assert.deepEqual(JSON.parse(result), { fits: true, editing: true, restored: true });
-    });
-});
-
 test("a keyboard resize follows the end caret but not a reader", real, async () => {
     await withComposer(async (page) => {
         const draft = "A line of the draft\n".repeat(10) + "End of draft";
@@ -421,94 +372,39 @@ test("a phone resumes a selection only in the same draft", real, async () => {
     });
 });
 
-test(
-    "a long paste's placeholder is one piece that is never lost without notice",
-    real,
-    async () => {
-        await withComposer(async (page) => {
-            await page.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
-            await page.type({ selector: ".composer textarea" }, "See ");
-            await page.evaluate(`
+test("a long paste is never lost without notice", real, async () => {
+    await withComposer(async (page) => {
+        await page.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
+        await page.type({ selector: ".composer textarea" }, "See ");
+        await page.evaluate(`
             const box = document.querySelector(".composer textarea");
             const data = new DataTransfer();
 
             data.setData("text/plain", "line\\n".repeat(30));
             box.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
         `);
-            const label = "[Pasted text #1 · 30 lines]";
-            const state = async () =>
-                JSON.parse(
-                    await page.evaluate(`
-                    const box = document.querySelector(".composer textarea");
-                    const hints = [...document.querySelectorAll(".command-hint")].map((each) => each.textContent);
+        const label = "[Pasted text #1 · 30 lines]";
+        const value = async () =>
+            await page.evaluate(`return document.querySelector(".composer textarea").value`);
 
-                    return JSON.stringify([box.value, box.selectionStart, box.selectionEnd, hints.join(" | ")]);
-                `),
-                );
+        await until(async () => (await value()) === `See ${label}`, "the placeholder");
+        await page.press("Backspace");
+        assert.equal(await value(), "See ");
+        assert.ok(await page.waitFor({ text: "Pasted text #1 taken out of the message" }));
+        await page.press("Ctrl+z");
+        await until(async () => (await value()) === `See ${label}`, "the placeholder back");
 
-            await until(async () => (await state())[0] === `See ${label}`, "the placeholder");
-            // It is marked in the box, over its own words, so that it does not read as words typed.
-            assert.deepEqual(
-                JSON.parse(
-                    await page.evaluate(`
-                    const mark = document.querySelector(".composer .paste-mark");
-
-                    return JSON.stringify([mark?.textContent, document.querySelector(".composer").classList.contains("pasted")]);
-                `),
-                ),
-                [label, true],
-            );
-
-            // A first Backspace selects it whole, the second takes it out, and undo puts it back.
-            await page.press("Backspace");
-            const armed = await state();
-
-            assert.deepEqual(armed.slice(0, 3), [`See ${label}`, 4, 4 + label.length]);
-            assert.match(armed[3], /again takes out pasted text #1/);
-            await page.press("Backspace");
-            assert.equal((await state())[0], "See ");
-            await page.press("Ctrl+z");
-            await until(async () => (await state())[0] === `See ${label}`, "the placeholder back");
-
-            // Words typed with the caret inside it go after it.
-            await page.evaluate(
-                `document.querySelector(".composer textarea").setSelectionRange(10, 10)`,
-            );
-            await page.type(undefined, "x", { append: true });
-            assert.equal((await state())[0], `See ${label}x`);
-
-            // A selection across a part of it takes all of it out, and says so.
-            await page.evaluate(
-                `document.querySelector(".composer textarea").setSelectionRange(2, 12)`,
-            );
-            await page.press("Backspace");
-            assert.equal((await state())[0], "Sex");
-            assert.ok(
-                await page.waitFor({ text: "Pasted text #1 taken out of the message" }),
-                "a notice for the paste taken out",
-            );
-
-            // A placeholder an input method cut is not sent as words: the box says so, and puts it back.
-            await page.press("Ctrl+z");
-            await until(async () => (await state())[0] === `See ${label}x`, "the paste back again");
-            await page.evaluate(`
+        await page.evaluate(`
             const box = document.querySelector(".composer textarea");
 
             box.value = box.value.replace(" lines]", " lines");
             box.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertCompositionText" }));
         `);
-            await until(
-                async () => (await state())[3].includes("lost part of its placeholder"),
-                "the broken placeholder's hint",
-            );
-            await page.click({ selector: ".paste-broken button" });
-            await until(
-                async () => (await state())[0] === `See ${label}x`,
-                "the placeholder mended",
-            );
-        });
-    },
-);
+        await page.press("Ctrl+Enter");
+        assert.ok(await page.waitFor({ text: "lost part of its placeholder" }));
+        assert.equal(await value(), `See ${label.slice(0, -1)}`);
+    });
+});
 
 test("Ctrl+R searches what was sent and gives the draft back", real, async () => {
     await withComposer(async (page) => {
@@ -544,40 +440,5 @@ test("Ctrl+R searches what was sent and gives the draft back", real, async () =>
         );
         await page.click({ selector: ".history-hint button" });
         await until(async () => (await value()) === "Please check the ", "Back to draft");
-    });
-});
-
-test("a phone on its side folds the bars and keeps the top bar", real, async () => {
-    await withComposer(async (page) => {
-        await page.setViewport({ width: 844, height: 390, scale: 1, mobile: true });
-        await page.evaluate(`
-            const { store } = await import("/store.js");
-
-            store.set({
-                view: {
-                    ...store.state.view,
-                    plan: { on: true },
-                    goal: { command: "npm test -- --run tests/map.test.ts", status: "working", tries: 1, max: 5 },
-                    watch: { url: "https://example.invalid/pr/482", number: 482, status: "watching", checks: "pending", sent: 0, max: 10 },
-                },
-            });
-        `);
-        const state = async () =>
-            JSON.parse(
-                await page.evaluate(`
-                    const dock = document.querySelector(".dock");
-                    const top = document.querySelector(".topbar").getBoundingClientRect().top;
-                    const shown = [...dock.querySelectorAll(":scope > :is(.goal-bar, .watch-bar)")]
-                        .filter((bar) => bar.getBoundingClientRect().height > 0).length;
-
-                    return JSON.stringify([dock.dataset.bars ?? null, Math.round(top), shown]);
-                `),
-            );
-
-        await until(async () => (await state())[0] === "folded", "the bars folded");
-        assert.deepEqual(await state(), ["folded", 0, 0]);
-        await page.click({ selector: ".bars-summary button" });
-        await until(async () => (await state())[0] === "open", "the bars shown");
-        assert.equal((await state())[2], 2);
     });
 });

@@ -51,64 +51,21 @@ const COPIED = [
     "wordBreak",
 ];
 
-/**
- * One line of the box as the drawing shows it, from `from` in the text; an empty one still takes a line's height, as in
- * the box. A long paste's placeholder in it (`pastes`, each `{ start, end }` in the text) is marked.
- */
-function Line({ line, from = 0, pastes = [] }) {
-    const parts = [];
-    let at = 0;
-
-    for (const paste of pastes) {
-        const start = paste.start - from;
-        const end = paste.end - from;
-
-        if (start >= at && end <= line.length) {
-            parts.push(
-                line.slice(at, start),
-                html`<span class="paste-mark">${line.slice(start, end)}</span>`,
-            );
-            at = end;
-        }
-    }
-
-    parts.push(line.slice(at));
-
-    return html`<span class="quote-box-line">${line ? parts : "\u200b"}</span>`;
-}
-
-/** The lines of `text` from `from` to `to`, each with where it starts. */
-function plainLines(text, from, to) {
-    let start = from;
-
-    return text
-        .slice(from, to)
-        .split("\n")
-        .map((line) => {
-            const each = { line, from: start };
-
-            start += line.length + 1;
-
-            return each;
-        });
-}
+/** One line of the box as the drawing shows it; an empty one still takes a line's height, as in the box. */
+const Line = ({ line }) => html`<span class="quote-box-line">${line || "\u200b"}</span>`;
 
 /**
- * `text` as the drawing shows it: the words as they are, each long paste's placeholder of `pastes` marked, and each
- * quote of `blocks` as one block (its lines, empty ones too, inside it), its marks drawn.
+ * `text` as the drawing shows it: the words as they are, and each quote of `blocks` as one block (its lines, empty
+ * ones too, inside it), its marks drawn.
  */
-function Lines({ text, blocks, marked, pastes }) {
+function Lines({ text, blocks, marked }) {
     const parts = [];
     let at = 0;
 
     for (const block of blocks) {
-        if (block.start > at) {
-            const before = text.slice(at, block.start).endsWith("\n")
-                ? block.start - 1
-                : block.start;
-
-            for (const { line, from } of plainLines(text, at, before)) {
-                parts.push(html`<${Line} line=${line} from=${from} pastes=${pastes} />`);
+        for (const line of text.slice(at, block.start).replace(/\n$/, "").split("\n")) {
+            if (block.start > at) {
+                parts.push(html`<${Line} line=${line} />`);
             }
         }
 
@@ -129,8 +86,8 @@ function Lines({ text, blocks, marked, pastes }) {
     }
 
     if (at <= text.length) {
-        for (const { line, from } of plainLines(text, at, text.length)) {
-            parts.push(html`<${Line} line=${line} from=${from} pastes=${pastes} />`);
+        for (const line of text.slice(at).split("\n")) {
+            parts.push(html`<${Line} line=${line} />`);
         }
     }
 
@@ -139,10 +96,9 @@ function Lines({ text, blocks, marked, pastes }) {
 
 /**
  * The drawing under the box (`box`, its textarea) and the ×s over it, for the quotes `blocks` of `text`: `marked`, the
- * start of the quote a first Backspace marked. `locked` while the message is on its way. `pastes`: the long pastes'
- * placeholders to mark. With no quote, the box keeps its own words and the drawing shows only those marks.
+ * start of the quote a first Backspace marked. `locked` while the message is on its way.
  */
-export function QuoteLayer({ box, text, blocks, marked, locked, onRemove, pastes = [] }) {
+export function QuoteLayer({ box, text, blocks, marked, locked, onRemove }) {
     const under = useRef(null);
     const over = useRef(null);
     const [tops, setTops] = useState([]);
@@ -210,7 +166,7 @@ export function QuoteLayer({ box, text, blocks, marked, locked, onRemove, pastes
 
     return html`<div class="quote-box-drawing" ref=${under} aria-hidden="true">
             <div class="quote-box-scroll">
-                <${Lines} text=${text} blocks=${blocks} marked=${marked} pastes=${pastes} />
+                <${Lines} text=${text} blocks=${blocks} marked=${marked} />
             </div>
         </div>
         <div class="quote-box-over" ref=${over}>

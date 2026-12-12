@@ -27,48 +27,17 @@ export function pasteTokens(text, pastes) {
         .map((match) => ({ start: match.index, end: match.index + match[0].length, n: match[1] }));
 }
 
-/**
- * The pastes whose placeholder an edit broke (an input method's, or a phone keyboard's, which the box cannot hold back):
- * a part of it is in `text`, not the whole. Each `{ n, from, to }`, `from`..`to` being what is left of it.
- */
+/** The numbers of the pastes whose placeholder an edit broke: a part of it is in `text`, not the whole. */
 export function brokenPastes(text, pastes) {
     const whole = pasteTokens(text, pastes);
-    const broken = [];
 
-    for (const match of text.matchAll(/Pasted text #(\d+)/g)) {
-        const n = match[1];
-
-        if (
-            pastes[n] === undefined ||
-            whole.some((token) => match.index >= token.start && match.index < token.end) ||
-            broken.some((each) => each.n === n)
-        ) {
-            continue;
-        }
-
-        const from = text[match.index - 1] === "[" ? match.index - 1 : match.index;
-        const label = pasteLabel(n, pastes[n]).slice(from === match.index ? 1 : 0);
-        let to = from;
-
-        while (to - from < label.length && text[to] === label[to - from]) {
-            to += 1;
-        }
-
-        // The rest of the label after a change in its middle, up to its "]".
-        const close = text.indexOf("]", to);
-
-        if (
-            close !== -1 &&
-            close - from <= label.length + 2 &&
-            !text.slice(to, close).includes("\n")
-        ) {
-            to = close + 1;
-        }
-
-        broken.push({ n, from, to });
-    }
-
-    return broken;
+    return [...text.matchAll(/Pasted text #(\d+)/g)]
+        .filter(
+            (match) =>
+                pastes[match[1]] !== undefined &&
+                !whole.some((token) => match.index > token.start && match.index < token.end),
+        )
+        .map((match) => match[1]);
 }
 
 const pasteKey = (id) => `pastes.${id ?? "home"}`;
