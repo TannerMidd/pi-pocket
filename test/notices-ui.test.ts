@@ -291,7 +291,71 @@ test(
         assert.ok(middle > sheet.left && middle < sheet.right, "the notice is not over the sheet");
         assert.equal(overlaps(notices[0]!, head), false, "a notice over the sheet's title");
 
-        await clear();
+        // More of them: only the room above the sheet, one notice (the Undo first) with "+N more" beside it, and Tab
+        // reaches both from the sheet. At the widest and at a short laptop screen, where that room is the smallest.
+        for (const viewport of [
+            VIEWPORTS.desktop,
+            { width: 1280, height: 720, scale: 1, mobile: false },
+        ]) {
+            await page.setViewport(viewport);
+            await page.evaluate(`
+                const { notify } = await import("/notices.js");
+
+                notify("error", "Read-only trial.");
+                notify("info", "Forked the session.");
+                notify("info", "Archived the session. Click to undo.", () => {});
+            `);
+            await new Promise((resolve) => setTimeout(resolve, 600));
+
+            const seen = await boxes([".sheet", ".notices-more"]);
+            const [box, more] = seen.controls;
+            const shown = await inPage<string[]>(
+                `return JSON.stringify([...document.querySelectorAll(".notice:not([hidden], .leaving)")].map((each) => each.textContent))`,
+            );
+
+            assert.equal(seen.notices.length, 1, `${viewport.width}: one notice`);
+            assert.match(shown[0]!, /undo/, `${viewport.width}: the Undo shows first`);
+            assert.ok(box && more);
+            assert.match(seen.more ?? "", /^\+[23] more$/);
+            assert.equal(
+                overlaps(seen.notices[0]!, box),
+                false,
+                `${viewport.width}: notice over sheet`,
+            );
+            assert.equal(overlaps(more, box), false, `${viewport.width}: "+N more" over the sheet`);
+            assert.ok(
+                more.left >= seen.notices[0]!.right,
+                `${viewport.width}: "+N more" beside it`,
+            );
+
+            const reached = await inPage<string[]>(`
+                const stops = [...document.querySelectorAll(".sheet button:not(:disabled)")];
+
+                stops.at(-1).focus();
+
+                const tab = () => {
+                    const event = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+
+                    document.activeElement.dispatchEvent(event);
+
+                    return document.activeElement.className;
+                };
+
+                return JSON.stringify([tab(), tab(), tab()]);
+            `);
+
+            assert.match(reached[0]!, /\bnotice\b/, `${viewport.width}: Tab reaches the notice`);
+            assert.match(reached[1]!, /notices-more/, `${viewport.width}: Tab reaches "+N more"`);
+            assert.doesNotMatch(
+                reached[2]!,
+                /notice/,
+                `${viewport.width}: Tab goes back into the sheet`,
+            );
+
+            await clear();
+            await new Promise((resolve) => setTimeout(resolve, 300));
+        }
+
         await page.evaluate(`(await import("/store.js")).closeSheet()`);
     },
 );

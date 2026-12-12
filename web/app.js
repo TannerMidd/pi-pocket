@@ -464,6 +464,8 @@ function Notices() {
     const [gone, setGone] = useState([]);
     const [fit, setFit] = useState(NOTICES_SHOWN);
     const [open, setOpen] = useState(false);
+    // Above a modal sheet there is room for one notice: "+N more" goes beside it, not below it over the sheet.
+    const [tight, setTight] = useState(false);
     const [, remeasure] = useState(0);
     const before = useRef(notices);
     const stack = useRef(null);
@@ -507,15 +509,24 @@ function Notices() {
             heights.current.set(Number(element.dataset.notice), element.offsetHeight);
         }
 
-        const next = noticesThatFit(
-            order,
-            heights.current,
-            room,
-            BOTTOM_SHEETS.matches ? NOTICES_SHOWN_PHONE : NOTICES_SHOWN,
-        );
+        const overSheet = stack.current.dataset.over === "sheet";
+        const next = overSheet
+            ? 1
+            : noticesThatFit(
+                  order,
+                  heights.current,
+                  room,
+                  BOTTOM_SHEETS.matches ? NOTICES_SHOWN_PHONE : NOTICES_SHOWN,
+              );
 
         if (next !== fit) {
             setFit(next);
+        }
+
+        const narrow = overSheet && order.length > 1;
+
+        if (narrow !== tight) {
+            setTight(narrow);
         }
 
         if (open && notices.length <= 1) {
@@ -553,7 +564,7 @@ function Notices() {
     }
 
     return html`<div
-        class=${`notices ${expanded ? "expanded" : ""}`}
+        class=${`notices ${expanded ? "expanded" : ""} ${tight ? (expanded ? "tall" : "beside") : ""}`}
         data-part="notices"
         role="status"
         aria-live="polite"

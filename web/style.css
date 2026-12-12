@@ -12832,6 +12832,32 @@ div.group-head {
     }
 }
 
+/* Above a modal sheet: the room between the window's top and the sheet, with "+N more" beside the one notice. */
+.notices[data-over="sheet"] {
+    top: max(env(safe-area-inset-top), var(--notice-top, 0px));
+}
+
+/* "+N more" stands beside the notice, as tall as it. */
+.notices.beside {
+    flex-direction: row;
+    align-items: stretch;
+    max-height: none;
+}
+
+.notices.beside > .notice {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.notices.beside > .notices-more {
+    align-self: stretch;
+}
+
+/* Asked for there, all of them may cover what is under that room. */
+.notices.tall {
+    max-height: 40dvh;
+}
+
 /* All of them, after "+N more": the stack scrolls in its room. */
 .notices.expanded {
     overflow-y: auto;
