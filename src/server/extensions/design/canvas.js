@@ -13,6 +13,10 @@ export const SANDBOX =
     "allow-scripts allow-forms allow-modals allow-popups allow-pointer-lock allow-downloads";
 export const ALLOW = "fullscreen; clipboard-write; accelerometer; gyroscope";
 
+/** Below these heights (px) the canvas shows no zoom bar: alone, and above a dock or a sheet. */
+const SHORT_ROOM = 200;
+const SHORT_DOCKED = 360;
+
 export const frameUrl = (conversation, id, version) =>
     `/a/${conversation}/${encodeURIComponent(id)}/${version}`;
 
@@ -413,7 +417,13 @@ export function createCanvas(env) {
                     ${supported ? "Tap text to change it" : "Editing needs the frame's inspector"}
                 </div>`
             }
-            <${ZoomBar} s=${s} size=${size} scale=${scale} />
+            ${
+                // In a short strip of page the bar would cover the page and its pins.
+                (roomSize.h === 0 ||
+                    (roomSize.h >= SHORT_ROOM &&
+                        (s.dock === null || roomSize.h >= SHORT_DOCKED))) &&
+                html`<${ZoomBar} s=${s} size=${size} scale=${scale} />`
+            }
         </div>`;
     }
 

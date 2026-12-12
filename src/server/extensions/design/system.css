@@ -1855,7 +1855,7 @@
 
 .dsy-part {
     display: grid;
-    grid-template-columns: 74px minmax(0, 1fr);
+    grid-template-columns: 74px minmax(0, 1fr) auto;
     align-items: center;
     gap: 2px 8px;
     min-width: 0;
@@ -1870,6 +1870,25 @@
 .dsy-part > :not(.dsy-part-name) {
     grid-column: 2;
     min-width: 0;
+}
+
+.dsy-part > .dsy-part-pick {
+    grid-row: 1;
+    grid-column: 3;
+    color: var(--muted);
+}
+
+.dsn[data-size="narrow"] .dsy-part {
+    grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.dsn[data-size="narrow"] .dsy-part > :not(.dsy-part-name) {
+    grid-column: 1 / -1;
+}
+
+.dsn[data-size="narrow"] .dsy-part > .dsy-part-pick {
+    grid-row: 1;
+    grid-column: 2;
 }
 
 .dsy-part-link {
