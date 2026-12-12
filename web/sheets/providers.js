@@ -427,11 +427,24 @@ function RowPanel({ open, children }) {
 /** The endpoint form's value while it adds one: no endpoint id has a colon. */
 const ADDING = ":add";
 
+/** Wide enough for the owner's settings beside the providers: the same query as `.providers-sheet.with-side` in style.css. */
+const SPLIT = matchMedia("(min-width: 1000px)");
+
+/** Bring one of the owner's settings under the providers into view, and focus it, so keys and readers go on from there. */
+function jumpTo(id) {
+    const target = document.getElementById(id);
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+    target?.scrollIntoView({ block: "start", behavior: still ? "auto" : "smooth" });
+    target?.focus({ preventScroll: true });
+}
+
 export function ProvidersSheet() {
     const { me, auth } = store.state;
     const [providers, setProviders] = useState(null);
     const [loadError, setLoadError] = useState(null);
     const [query, setQuery] = useState("");
+    const [split, setSplit] = useState(SPLIT.matches);
     const loginButton = useRef(null);
 
     const load = async () => {
@@ -447,6 +460,13 @@ export function ProvidersSheet() {
     useEffect(() => {
         load();
     }, [store.state.models]);
+    useEffect(() => {
+        const change = () => setSplit(SPLIT.matches);
+
+        SPLIT.addEventListener("change", change);
+
+        return () => SPLIT.removeEventListener("change", change);
+    }, []);
     useLayoutEffect(() => {
         if (!auth) {
             loginButton.current?.focus();
@@ -646,6 +666,29 @@ export function ProvidersSheet() {
         }
     </div>`;
 
+    const names = Object.fromEntries((providers ?? []).map((each) => [each.id, each.name]));
+    // On a narrow screen the providers come first, and the owner's settings follow them, with a way to each at the top.
+    const settings = owner
+        ? [
+              Array.isArray(store.state.server?.subagentModels) && [
+                  "providers-subagents",
+                  "Subagent models",
+                  html`<${SubagentModels} names=${names} />`,
+              ],
+              store.state.server?.classifierModel !== undefined && [
+                  "providers-classifier",
+                  "Classifier model",
+                  html`<${ClassifierModel} providers=${providers} />`,
+              ],
+              typeof store.state.server?.limitWaitHours === "number" && [
+                  "providers-limit-wait",
+                  "Wait for a limit",
+                  html`<${LimitWait} />`,
+              ],
+          ].filter(Boolean)
+        : [];
+    const below = !split && settings.length > 0;
+
     return html`<${Sheet}
         title="Providers"
         onClose=${closeSheet}
@@ -654,18 +697,31 @@ export function ProvidersSheet() {
         <div class="providers-layout">
             ${
                 owner &&
+                split &&
                 html`<aside class="providers-side" aria-label="Subagent models">
-                    <${SubagentModels}
-                        names=${Object.fromEntries(
-                            (providers ?? []).map((each) => [each.id, each.name]),
-                        )}
-                    />
+                    <${SubagentModels} names=${names} />
                 </aside>`
             }
             <div class="providers-main">
+                ${
+                    below &&
+                    html`<nav class="providers-jumps" aria-label="Provider settings">
+                        <span class="small muted">Settings below</span>
+                        ${settings.map(
+                            ([id, label]) => html`<button
+                                type="button"
+                                class="button small"
+                                key=${id}
+                                onClick=${() => jumpTo(id)}
+                            >
+                                ${label}
+                            </button>`,
+                        )}
+                    </nav>`
+                }
                 ${auth && !authInList && html`<${AuthDialog} inline=${true} />`}
-                ${owner && html`<${ClassifierModel} providers=${providers} />`}
-                ${owner && html`<${LimitWait} />`}
+                ${owner && split && html`<${ClassifierModel} providers=${providers} />`}
+                ${owner && split && html`<${LimitWait} />`}
                 <label class="search">
                     <${Icon} name="search" size=${16} />
                     <input
@@ -704,6 +760,23 @@ export function ProvidersSheet() {
                     </section>`,
                 )}
             </div>
+            ${
+                below &&
+                html`<section class="providers-settings" aria-label="Provider settings">
+                    ${settings.map(
+                        ([id, label, body]) => html`<div
+                            class="providers-setting"
+                            id=${id}
+                            key=${id}
+                            tabindex="-1"
+                            aria-label=${label}
+                            role="group"
+                        >
+                            ${body}
+                        </div>`,
+                    )}
+                </section>`
+            }
         </div>
     <//>`;
 }
