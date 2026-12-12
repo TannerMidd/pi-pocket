@@ -1530,19 +1530,19 @@ a,
     }
 }
 
-/* Anchor the readings to the text and the guard to the far end as jobs come and go. */
+/* Anchor the readings to the text and the guard to the far end as jobs come and go, with the box or without it. */
 @media (min-width: 700px) {
-    .composer-edit + .status-line {
+    .composer-wrap > .status-line {
         padding-inline: clamp(0px, 50% - 300px, 1px + 16px * var(--space-x));
         justify-content: flex-start;
         font-size: 12px;
     }
 
-    .composer-edit + .status-line .num {
+    .composer-wrap > .status-line .num {
         font-size: inherit;
     }
 
-    .composer-edit + .status-line .guard {
+    .composer-wrap > .status-line .guard {
         margin-inline-start: auto;
     }
 }

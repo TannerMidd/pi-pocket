@@ -133,6 +133,10 @@ test("People panel: keyboard actions, focus after Close, tabs, driver wording, a
     await ready(
         `document.querySelector(".people-turns-ask")?.textContent === "Mara asks to drive" && !!document.querySelector('[aria-label="Hand over to Mara"]')`,
     );
+    // The bar above the message box says the same, with one Hand over.
+    await ready(
+        `document.querySelector(".driver-ask")?.textContent.trim() === "Mara asks to drive" && [...document.querySelectorAll(".driver-bar button")].filter((b) => b.textContent.trim().startsWith("Hand over")).length === 1 && !!document.querySelector('.driver-bar [aria-label="Hand over to Mara"]')`,
+    );
     await app.collab.turns(id, owner(app), { action: "off" });
 
     // Allow steering asks first: a No changes nothing.

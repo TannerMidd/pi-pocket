@@ -2272,6 +2272,13 @@ export function Composer({ focusOnOpen = true }) {
                     </div>`
                 }
                 ${
+                    dictation.listening &&
+                    html`<div class="command-hint wraps muted dictation-hint" role="status">
+                        <span class="listening-dot" aria-hidden="true"></span>
+                        Listening. The last words can still change. The mic stops it.
+                    </div>`
+                }
+                ${
                     pasted &&
                     !shell &&
                     armedPaste === null &&
@@ -2476,7 +2483,9 @@ export function Composer({ focusOnOpen = true }) {
                                                   >
                                                       Retry
                                                   </button>`
-                                            : html`<span class="muted">${formatBytes(file.size)}</span>`
+                                            : file.state === "uploading"
+                                              ? html`<span class="muted chip-uploading">Uploading…</span>`
+                                              : html`<span class="muted">${formatBytes(file.size)}</span>`
                                     }
                                     <button
                                         class="icon-button small"
