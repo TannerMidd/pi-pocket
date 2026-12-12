@@ -8224,8 +8224,8 @@ pre.diff .del {
 
 /*
  * Extensions' buttons on a row (`pocket.sessionAction` with `row`), on its title's line at the right, left of a family's
- * count. They show while a mouse is over the row or the keyboard's focus is in it, in the place of the row's right side,
- * and the title ends before them. Touch screens have them in a long press's sheet: a button not seen would take taps.
+ * count. They show while a mouse is over the row or the keyboard's focus is in it, in the place of the row's age: its
+ * state word stays, moved left with the title's end. Touch screens have them in a long press's sheet: a button not seen would take taps.
  */
 .session-actions {
     position: absolute;
@@ -8286,7 +8286,10 @@ pre.diff .del {
     :root:not(.selecting) .session-row.with-acts:hover > .session {
         padding-right: calc(var(--fold-w, 4px) + var(--acts) * 30px + 6px);
     }
-    :root:not(.selecting) .session-row.with-acts:hover .session-side {
+    :root:not(.selecting)
+        .session-row.with-acts:hover
+        .session-side
+        :is(.session-time, .session-num) {
         display: none;
     }
     /* Keyboard focus in the row shows them too, not the focus a click leaves on the open session's row. Kept apart from
@@ -8300,7 +8303,7 @@ pre.diff .del {
     .session-row.with-acts:has(:focus-visible) > .session {
         padding-right: calc(var(--fold-w, 4px) + var(--acts) * 30px + 6px);
     }
-    .session-row.with-acts:has(:focus-visible) .session-side {
+    .session-row.with-acts:has(:focus-visible) .session-side :is(.session-time, .session-num) {
         display: none;
     }
 }
