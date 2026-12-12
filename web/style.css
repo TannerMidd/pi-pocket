@@ -5309,6 +5309,51 @@ pre.diff .del {
     pointer-events: none;
 }
 
+/* And a line that sweeps along the box's top edge: the box is busy sending, not stuck. */
+.composer.sending::after {
+    content: "";
+    position: absolute;
+    top: -1px;
+    left: 14px;
+    right: 14px;
+    height: 2px;
+    border-radius: 1px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent) no-repeat;
+    background-size: 40% 100%;
+    animation: sending-sweep 1.2s linear infinite;
+    pointer-events: none;
+}
+
+@keyframes sending-sweep {
+    from {
+        background-position: -70% 0;
+    }
+
+    to {
+        background-position: 170% 0;
+    }
+}
+
+:root[data-motion="reduced"] .composer.sending::after {
+    background: var(--accent-line);
+}
+
+/* While the mic listens: a line that says so, with a dot that breathes. */
+.dictation-hint {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.listening-dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    animation: pulse 1.6s var(--ease-out) infinite;
+}
+
 /* Touch screens keep 16px, below which iOS zooms into the field. */
 @media (pointer: coarse) {
     .composer textarea {
