@@ -115,6 +115,7 @@ function AskChoices({ field, chosen, busy, onChange, target }) {
 
     return html`<fieldset
         class="ask-choices"
+        data-multiple=${field.multiple ? "" : undefined}
         tabindex="-1"
         ref=${field.other ? null : target}
         disabled=${busy}

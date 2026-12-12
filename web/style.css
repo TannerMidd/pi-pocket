@@ -4109,10 +4109,52 @@ pre.diff .del {
     box-shadow: inset 0 0 0 1px var(--accent);
 }
 
-/* Chosen shows in a mark too, not by color alone. */
-.ask-option[aria-pressed="true"] .ask-option-label::after {
-    content: " ✓";
-    color: var(--accent);
+/* Each option has a mark before its label: a ring where one answer is asked for, a box where several can be. Chosen
+ * shows in the mark too, not by color alone. */
+.ask-option-label {
+    position: relative;
+    padding-left: 24px;
+}
+
+.ask-option-label::before {
+    content: "";
+    position: absolute;
+    top: 0.15em;
+    left: 0;
+    box-sizing: border-box;
+    width: 15px;
+    height: 15px;
+    border: 1.5px solid var(--muted);
+    border-radius: 50%;
+}
+
+.ask-choices[data-multiple] .ask-option-label::before {
+    border-radius: 3px;
+}
+
+.ask-option-text {
+    padding-left: 24px;
+}
+
+.ask-option[aria-pressed="true"] .ask-option-label::before {
+    border-color: var(--accent);
+    background: radial-gradient(circle, var(--accent) 0 3.5px, transparent 4px);
+}
+
+.ask-choices[data-multiple] .ask-option[aria-pressed="true"] .ask-option-label::before {
+    background: var(--accent);
+}
+
+.ask-choices[data-multiple] .ask-option[aria-pressed="true"] .ask-option-label::after {
+    content: "";
+    position: absolute;
+    top: calc(0.15em + 3px);
+    left: 5px;
+    width: 4px;
+    height: 7px;
+    border: solid var(--bg);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
 }
 
 .ask-option:focus-visible,
@@ -4216,6 +4258,14 @@ pre.diff .del {
     .approval-actions .button {
         min-height: 36px;
     }
+}
+
+/* Send before an answer is chosen: plainly off, not a second Decline. */
+.approval-actions .button.primary:disabled {
+    border-color: var(--line);
+    border-style: dashed;
+    background: transparent;
+    color: var(--muted);
 }
 
 .approval-actions .button.deny {
