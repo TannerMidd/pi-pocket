@@ -3637,7 +3637,6 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                     key=${filter.key}
                     class=${`search-filter badge-host ${filter.on ? "on" : ""}`}
                     data-part="session-filter"
-                    data-filter=${filter.key}
                     data-state=${filter.on ? "on" : "off"}
                     title=${[filter.title, filter.badge].filter(Boolean).join(", ")}
                     aria-label=${[filter.title, filter.badge, filter.on ? "on" : ""].filter(Boolean).join(", ")}
@@ -3744,22 +3743,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                         class="filter-note-item"
                         title=${`Change or clear: ${filter.title}`}
                         aria-label=${`Filtered by ${filter.title}. Change or clear it`}
-                        onClick=${(event) => {
-                            const note = event.currentTarget;
-                            const field = note
-                                .closest(".sessions")
-                                ?.querySelector(
-                                    `.search-filter[data-filter="${CSS.escape(filter.key)}"]`,
-                                );
-
-                            filter.run();
-                            // Cleared, the note goes: the focus goes to the filter's own button, not the page.
-                            requestAnimationFrame(() => {
-                                if (!note.isConnected) {
-                                    field?.focus({ focusVisible: false });
-                                }
-                            });
-                        }}
+                        onClick=${() => filter.run()}
                     >
                         <b>${filter.title}</b>
                         <span class="filter-note-change">Change</span>
