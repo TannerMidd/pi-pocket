@@ -151,7 +151,13 @@ const Changed = ({ installed }) =>
 /** Removing it, kept apart at the end and quiet, with what it does. */
 const Remove = ({ label, text, busy, onClick }) =>
     html`<div class="ext-remove">
-        <button class="button small ghost" disabled=${busy} onClick=${onClick}>${label}</button>
+        <button
+            class="button small ghost"
+            aria-disabled=${busy ? "true" : undefined}
+            onClick=${() => !busy && onClick()}
+        >
+            ${label}
+        </button>
         ${text && html`<span class="muted small">${text}</span>`}
     </div>`;
 
@@ -383,7 +389,11 @@ function TurnOnDialog({ title, declares, found, installed, busy, onCancel, onOff
                           )}
                       </ul>
                       <p class="ext-quiet">
-                          The scan reads text, so the code can still reach more.
+                          ${
+                              found
+                                  ? "The scan reads text, so the code can still reach more."
+                                  : "Its code is not scanned yet: this is only what it declares. Read it with View source first."
+                          }
                       </p>`
                     : found
                       ? html`<p class="ext-quiet">
@@ -399,8 +409,12 @@ function TurnOnDialog({ title, declares, found, installed, busy, onCancel, onOff
                         Install turned off
                     </button>`
                 }
-                <button class="button small primary" disabled=${busy} onClick=${onOn}>
-                    ${installed ? "Turn on" : "Install and turn on"}
+                <button
+                    class="button small primary"
+                    aria-disabled=${busy ? "true" : undefined}
+                    onClick=${() => !busy && onOn()}
+                >
+                    ${busy ? (installed ? "Turning on…" : "Installing…") : installed ? "Turn on" : "Install and turn on"}
                 </button>
             </div>
         </div>
@@ -448,6 +462,9 @@ export function GalleryEntrySheet({
             return;
         }
 
+        // Its button is off while it runs: focus goes back to it after, if it is still there.
+        const from = document.activeElement;
+
         going.current = true;
         setBusy(true);
         attempt(work).finally(() => {
@@ -457,6 +474,12 @@ export function GalleryEntrySheet({
             if (reload) {
                 load();
             }
+
+            requestAnimationFrame(() => {
+                if (from?.isConnected && document.activeElement === document.body) {
+                    from.focus({ preventScroll: true });
+                }
+            });
         });
     };
 

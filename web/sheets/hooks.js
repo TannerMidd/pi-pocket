@@ -114,7 +114,11 @@ function HookRow({ hook, base, fresh, editable, onSaved, onRemove, onRotate }) {
                         >
                             Cancel
                         </button>
-                        <button class="button small primary" disabled=${saving} onClick=${save}>
+                        <button
+                            class="button small primary"
+                            aria-disabled=${saving ? "true" : undefined}
+                            onClick=${save}
+                        >
                             ${saving ? "Saving…" : "Save"}
                         </button>
                     </div>
@@ -224,6 +228,8 @@ export function HooksSheet() {
     const makingNow = useRef(false);
     const [fresh, setFresh] = useState(null);
     const steer = me?.role !== "viewer";
+    // Where focus goes once a removed row is gone: the list's heading, not the page behind the sheet.
+    const heading = useRef(null);
     const load = () => attempt(async () => setList(await api("hooks")));
     const targets = [here && ["here", "This session"], pipAvailable() && ["pip", "PiP"]].filter(
         Boolean,
@@ -271,6 +277,7 @@ export function HooksSheet() {
 
             await api(`hooks/${encodeURIComponent(hook.id)}/remove`, {});
             await load();
+            heading.current?.focus();
         });
     const rotate = (hook) =>
         attempt(async () => {
@@ -299,6 +306,7 @@ export function HooksSheet() {
 
             await api(`repo-watches/${encodeURIComponent(watch.id)}/remove`, {});
             await load();
+            heading.current?.focus();
         });
 
     const setWatchAnyone = (watch, event) => {
@@ -422,7 +430,7 @@ export function HooksSheet() {
                 )}
             </div>`
         }
-        ${list && html`<div class="group-title">Webhooks</div>`}
+        ${list && html`<div class="group-title" tabindex="-1" ref=${heading}>Webhooks</div>`}
         ${list?.hooks.length === 0 && html`<p class="muted">No webhooks yet.</p>`}
         ${list?.hooks.map(
             (hook) => html`<${HookRow}
