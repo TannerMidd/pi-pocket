@@ -486,11 +486,21 @@ function sheetBody(sheet) {
         case "spend":
             body = html`<${SpendSheet} />`;
             break;
-        case "background":
-            body = view.conversation
-                ? html`<${BackgroundSheet} key=${`${view.conversation.id}:${sheet.task ?? ""}`} task=${sheet.task} />`
+
+        case "background": {
+            const id = sheet.job?.conversationId ?? view.conversation?.id;
+
+            body = id
+                ? html`<${BackgroundSheet}
+                      key=${`${id}:${sheet.job?.id ?? sheet.task ?? ""}`}
+                      conversationId=${id}
+                      job=${sheet.job}
+                      task=${sheet.task}
+                  />`
                 : null;
             break;
+        }
+
         case "schedules":
             body = view.conversation ? html`<${SchedulesSheet} />` : null;
             break;

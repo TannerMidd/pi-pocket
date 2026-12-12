@@ -1,7 +1,7 @@
 // Background: what the session's commands print as they run, one task at a time.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { agyViewer, isAgyTask, openAgyRun } from "../agy-links.js";
-import { api, attempt, canSteer, closeSheet, notify, store } from "../store.js";
+import { api, attempt, canSteer, closeSheet, notify } from "../store.js";
 import { formatDuration, html, Icon, Loader, Sheet, Spinner } from "../ui.js";
 
 /** How often the sheet asks again what the session's tasks are, and what the open one printed. */
@@ -155,10 +155,9 @@ function JobStatus({ conversationId }) {
 }
 
 /** One command and what it prints, or a row to pick one of the session's commands. */
-export function BackgroundSheet({ task: opened }) {
-    const { view } = store.state;
-    const conversationId = view.conversation?.id;
+export function BackgroundSheet({ conversationId, task: opened, job }) {
     const steer = canSteer();
+    const [error, setError] = useState("");
     const [tasks, setTasks] = useState(null);
     const [selected, setSelected] = useState(opened ?? null);
     const [received, setLog] = useState(null);
@@ -167,6 +166,7 @@ export function BackgroundSheet({ task: opened }) {
     const box = useRef(null);
     const row = useRef(null);
     const from = useRef(undefined);
+    const fail = (failure) => (job ? setError(failure.message) : notify("error", failure.message));
 
     useEffect(() => {
         let open = true;
@@ -177,6 +177,21 @@ export function BackgroundSheet({ task: opened }) {
                         return;
                     }
 
+                    // Running now knows a durable task, not the attempt ID used by output.
+                    // Resolve it once. Never fall back to another command if this one is gone.
+                    if (job) {
+                        const matches = data.tasks.filter((item) => item.taskId === job.id);
+
+                        if (matches.length === 1) {
+                            setTasks(matches);
+                            setSelected(matches[0].id);
+                        } else {
+                            setError("This job log is no longer available.");
+                        }
+
+                        return;
+                    }
+
                     setTasks(data.tasks);
                     setSelected((now) =>
                         now !== null && data.tasks.some((task) => task.id === now)
@@ -184,17 +199,17 @@ export function BackgroundSheet({ task: opened }) {
                             : (data.tasks[0]?.id ?? null),
                     );
                 },
-                (error) => open && notify("error", error.message),
+                (failure) => open && fail(failure),
             );
 
         load();
-        const timer = setInterval(load, LIST_EVERY_MS);
+        const timer = job ? undefined : setInterval(load, LIST_EVERY_MS);
 
         return () => {
             open = false;
             clearInterval(timer);
         };
-    }, [conversationId]);
+    }, [conversationId, job]);
 
     // What the open task printed: what came since the last look, while it runs; once it ends, its end.
     useEffect(() => {
@@ -239,7 +254,12 @@ export function BackgroundSheet({ task: opened }) {
                             item: data.item,
                         }));
                     },
-                    (error) => open && notify("error", error.message),
+                    (failure) => {
+                        if (open) {
+                            ended = Boolean(job);
+                            fail(failure);
+                        }
+                    },
                 );
         };
 
@@ -250,7 +270,7 @@ export function BackgroundSheet({ task: opened }) {
             open = false;
             clearInterval(timer);
         };
-    }, [conversationId, selected]);
+    }, [conversationId, selected, job]);
 
     // The task the sheet shows is in sight, in a row of chips that scrolls when it is long.
     useEffect(() => {
@@ -293,15 +313,21 @@ export function BackgroundSheet({ task: opened }) {
         });
 
     return html`<${Sheet}
-        title="Background"
+        title=${job ? "Background log" : "Background"}
         wide=${true}
         onClose=${closeSheet}
-        actions=${live && steer ? html`<button class="button small" onClick=${stop}>Stop</button>` : null}
+        actions=${
+            !job && live && steer
+                ? html`<button class="button small" onClick=${stop}>Stop</button>`
+                : null
+        }
     >
-        <${JobStatus} conversationId=${conversationId} />
-        ${tasks === null && html`<${Loader} label="Looking" />`}
+        ${!job && html`<${JobStatus} conversationId=${conversationId} />`}
+        ${error && html`<p role="alert">${error}</p>`}
+        ${!error && tasks === null && html`<${Loader} label="Looking" />`}
         ${tasks?.length === 0 && html`<p class="muted">No background commands in this session.</p>`}
         ${
+            !job &&
             (tasks?.length ?? 0) > 0 &&
             html`<div class="background-tasks" role="tablist" aria-label="Background commands" ref=${row}>
                 ${tasks.map((each) => {
@@ -334,6 +360,7 @@ export function BackgroundSheet({ task: opened }) {
             </div>`
         }
         ${
+            !error &&
             task !== null &&
             html`<div class="background-view">
                 <div class="background-head">
@@ -341,6 +368,7 @@ export function BackgroundSheet({ task: opened }) {
                     <span class="mono grow">${task.command}</span>
                 </div>
                 ${
+                    !job &&
                     isAgyTask(task) &&
                     agyViewer() &&
                     html`<div class="background-agy">
