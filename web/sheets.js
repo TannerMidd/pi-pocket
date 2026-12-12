@@ -236,10 +236,13 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
     const activeSheet =
         sidebarOpen && isRailNavigation(store.state.sheet) ? null : store.state.sheet;
     const [sheet, leaving] = usePresence(activeSheet, 200);
+    const shown = useRef(null);
     const lastNavSide = useRef(undefined);
     const auth = store.state.auth && sheet?.type !== "providers" ? html`<${AuthDialog} />` : null;
 
     if (!sheet) {
+        shown.current = null;
+
         return auth;
     }
 
@@ -261,12 +264,18 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
               : "right"
         : undefined;
 
+    // Keep the entrance decision for this mounted body. Back to the first step is a swap too.
+    if (shown.current?.key !== key) {
+        shown.current = { key, opening, swapped: shown.current?.opening === opening };
+    }
+
     if (navigationSide !== undefined && !leaving) {
         lastNavSide.current = navigationSide;
     }
 
     return html`<div
         class=${`sheet-host ${leaving ? "leaving" : ""}`}
+        data-swapped=${shown.current.swapped || undefined}
         data-navigation=${navigation}
         data-navigation-side=${navigationSide}
         data-navigation-trail=${navigationTrail || undefined}

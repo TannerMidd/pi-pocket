@@ -8471,6 +8471,12 @@ div.group-head {
     }
 }
 
+/* A new level replaces the sheet in place. Only the first sheet and the final exit move the surface and scrim. */
+.sheet-host[data-swapped]:not(.leaving) .overlay[data-for="sheet"],
+.sheet-host[data-swapped]:not(.leaving) .overlay[data-for="sheet"] > .sheet {
+    animation: none;
+}
+
 /* The drawer: the session list sliding in from the left on narrow screens. Over `.overlay`'s place for sheets. */
 .overlay.drawer-overlay {
     align-items: stretch;
@@ -23396,8 +23402,8 @@ pre.gallery-code {
 }
 
 /* What a sheet holds rises behind it, the first eight parts a step apart. */
-:root[data-motion="fluid"] .sheet-body > :nth-child(-n + 8),
-:root[data-motion="fluid"] .nav-menu .places > :nth-child(-n + 9) {
+:root[data-motion="fluid"] .sheet-body:not(.sheet-host[data-swapped] *) > :nth-child(-n + 8),
+:root[data-motion="fluid"] .nav-menu .places:not(.sheet-host[data-swapped] *) > :nth-child(-n + 9) {
     animation: fluid-rise var(--t-glide) var(--ease-glide) backwards;
     animation-delay: calc(50ms + var(--fluid-i, 0) * var(--stagger));
 }

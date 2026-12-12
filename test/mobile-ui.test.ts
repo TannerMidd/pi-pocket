@@ -184,6 +184,46 @@ test("the served SVG icon decodes as an image", real, async () => {
     assert.ok(width > 0 && height > 0, "the icon has image dimensions");
 });
 
+test("a sheet enters once per opening, not on a new level or Back", real, async () => {
+    // Read the CSS names even if a slow browser has already finished the animations.
+    const entrance = () =>
+        inPage<string[]>(`
+            const sheet = document.querySelector('.sheet-host .sheet');
+            const scrim = sheet.closest('.overlay');
+
+            return JSON.stringify([getComputedStyle(scrim).animationName, getComputedStyle(sheet).animationName]);
+        `);
+
+    await fresh();
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await tap('.topbar [aria-label="Menu"]');
+    await reach({ sheet: "menu", layers: 1 }, "the menu");
+    const initial = await entrance();
+
+    assert.ok(initial.every((name) => name !== "none"));
+    await clickNavigation(page, { row: "Appearance" });
+    await reach({ sheet: "appearance", layers: 2 }, "Appearance over the menu");
+    assert.deepEqual(await entrance(), ["none", "none"]);
+    await back();
+    await reach({ sheet: "menu", layers: 1 }, "back to the menu");
+    assert.deepEqual(await entrance(), ["none", "none"]);
+    assert.equal(
+        await page.evaluate("return document.activeElement.textContent.trim()"),
+        "Appearance",
+    );
+
+    await page.evaluate(`
+        const { closeSheet, openSheet } = await import('/store.js');
+
+        closeSheet();
+        openSheet({ type: 'menu' });
+    `);
+    assert.deepEqual(await entrance(), initial);
+    await back();
+    await reach({ sheet: null, layers: 0, path: `/s/${first}` }, "back to the conversation");
+});
+
 test("back closes the open file, then the Files tile, then leaves the session", real, async () => {
     await fresh();
     await tap(row(first));
