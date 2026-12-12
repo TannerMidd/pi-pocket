@@ -3088,13 +3088,6 @@ button.pop-menu-row.on[data-touch-press] {
     margin-inline-end: 4px;
 }
 
-/* In a wide pane put Copy and More opposite the conversation tools when they end the row together. */
-@container (min-width: 600px) {
-    .answer-actions > .answer-copy:nth-last-child(2) {
-        margin-inline-start: auto;
-    }
-}
-
 .reaction {
     display: inline-flex;
     align-items: center;
@@ -3138,15 +3131,17 @@ button.pop-menu-row.on[data-touch-press] {
     padding: 0 6px;
     border: 0;
     border-radius: var(--r-seg);
-    color: var(--muted);
+    color: color-mix(in oklab, var(--muted) 60%, var(--body));
+    font-weight: 500;
     overflow-wrap: anywhere;
     transition:
         color var(--t-hover) var(--ease-out),
         background-color var(--t-hover) var(--ease-out);
 }
 
-.answer-actions > button:is(.answer-copy, [aria-pressed="true"]) {
+.answer-actions > button.answer-pin[aria-pressed="true"] {
     color: var(--body);
+    font-weight: 600;
 }
 
 .answer-actions button:focus-visible {
@@ -3259,6 +3254,30 @@ button.pop-menu-row.on[data-touch-press] {
 
     .reply .code-head .copy::after {
         content: none;
+    }
+}
+
+/* Leave room for Pinned so that Copy and More stay put when the pin changes. */
+.answer-actions > button.answer-pin {
+    min-width: 6em;
+}
+
+/* Keep a 12-hour time and all five controls on one row at 320px, including Pinned. */
+@container (width < 360px) {
+    .answer-actions > time {
+        margin-inline-end: 0;
+    }
+
+    .answer-actions > button.answer-tool {
+        padding-inline: 3px;
+    }
+
+    .answer-actions > button.answer-pin {
+        min-width: 4em;
+    }
+
+    .answer-actions > .answer-pin .icon {
+        display: none;
     }
 }
 

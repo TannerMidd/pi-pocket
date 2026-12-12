@@ -85,13 +85,13 @@ defineItem("reply", {
     order: 300,
     render: ({ entry, pinned }) =>
         html`<button
-            class=${pinned ? "answer-tool" : "answer-tool answer-secondary"}
+            class=${`answer-tool answer-pin ${pinned ? "" : "answer-secondary"}`}
             aria-label="Pin"
             aria-pressed=${pinned}
             title=${pinned ? "Unpin" : "Pin"}
             onClick=${() => attempt(() => actions.pin({ entryId: entry.id }))}
         >
-            <${Icon} name="pin" size=${18} />${pinned && "Pinned"}
+            <${Icon} name="pin" size=${15} />${pinned ? "Pinned" : "Pin"}
         </button>`,
 });
 defineItem("reply", {
@@ -109,7 +109,7 @@ defineItem("reply", {
                     () => notify("error", "Could not copy."),
                 )}
         >
-            <${Icon} name="copy" size=${16} />
+            Copy
         </button>`,
 });
 defineItem("reply", {
@@ -124,7 +124,7 @@ defineItem("reply", {
             title="Fork, retry"
             onClick=${() => openSheet({ type: "message", entryId: entry.id })}
         >
-            <${Icon} name="more" size=${18} stroke=${2.6} />
+            More
         </button>`,
 });
 
