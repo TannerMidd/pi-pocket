@@ -1980,7 +1980,8 @@ button.pop-menu-row.on[data-touch-press] {
 .transcript {
     max-width: var(--transcript-width);
     margin: 0 auto;
-    padding: calc(28px * var(--space-y)) calc(28px * var(--space-x)) calc(24px * var(--space-y));
+    padding: calc(28px * var(--space-y) + var(--exchange-inset, 0px)) calc(28px * var(--space-x))
+        calc(24px * var(--space-y));
     padding-inline-start: calc(28px * var(--space-x) + var(--transcript-gutter));
     display: flex;
     flex-direction: column;
@@ -2769,6 +2770,17 @@ button.pop-menu-row.on[data-touch-press] {
 
 .reply > .md p {
     text-wrap: pretty;
+}
+
+/* Comfortable keeps a shorter reading line inside the desktop column. Leave the full
+ * column to code, tables and cards. Apply the same measure while the answer streams. */
+@media (min-width: 960px) and (pointer: fine) and (hover: hover) {
+    :root[data-theme="pocket"][data-width="comfortable"]
+        .transcript
+        :is(.reply > .md, .reply > .md > .md-part)
+        > :is(p, blockquote, ul, ol) {
+        max-inline-size: 45em;
+    }
 }
 
 .md {
