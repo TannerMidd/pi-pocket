@@ -1386,6 +1386,11 @@ button.dsn-chip {
     .dsn[data-size="narrow"] .dsn-tab {
         padding: 0 8px;
     }
+
+    /* The open dock's head shows the count: the active tab drops it so the row fits. */
+    .dsn[data-size="narrow"] .dsn-tab.on .dsn-count {
+        display: none;
+    }
 }
 
 html[data-dsn-focus] .layout.paneling:has(.ext-panel[data-module="design"]) > .pane {
