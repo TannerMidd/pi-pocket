@@ -33,10 +33,14 @@ import { EntryView, PENDING_MS, PendingShells, Reply, TurnRecovery } from "./tra
 import { LiveLine, runStart } from "./transcript-live.js";
 export { LESSON_CARDS } from "./transcript-activity.js";
 
+const HISTORY_PAGE = 400;
+
 function History({ firstId, results, keepPlace, conversationId }) {
     const history = store.state.history;
+    const historyMeta = store.state.historyMeta;
     const { entries } = store.state.view;
     const talk = collab();
+    const [loadingMore, setLoadingMore] = useState(false);
     // Built again only when the history or the entries change, not on each draw of the transcript.
     const items = useMemo(
         () =>
@@ -54,29 +58,98 @@ function History({ firstId, results, keepPlace, conversationId }) {
         return html`<div class="divider">
             <button
                 class="link"
+                disabled=${loadingMore}
                 onClick=${() =>
                     attempt(async () => {
-                        const earlier = await actions.history(firstId);
-                        const current = store.state;
+                        setLoadingMore(true);
 
-                        // A response belongs to the conversation and context that asked for it, not the one now open.
-                        if (
-                            current.conversationId !== conversationId ||
-                            current.view.order[0] !== firstId
-                        ) {
-                            return;
+                        try {
+                            const earlier = await actions.history(firstId);
+                            const current = store.state;
+
+                            // A response belongs to the conversation and context that asked for it, not the one now open.
+                            if (
+                                current.conversationId !== conversationId ||
+                                current.view.order[0] !== firstId
+                            ) {
+                                return;
+                            }
+
+                            keepPlace();
+                            store.set({
+                                history: earlier,
+                                historyMeta: {
+                                    detached: false,
+                                    hasOlder: earlier.length >= HISTORY_PAGE,
+                                },
+                            });
+                        } finally {
+                            setLoadingMore(false);
                         }
-
-                        keepPlace();
-                        store.set({ history: earlier });
                     })}
             >
-                Show earlier messages
+                ${loadingMore ? "Loading earlier messages…" : "Show earlier messages"}
             </button>
         </div>`;
     }
 
+    const oldestId = history.length > 0 ? history[0].id : null;
+    const showLoadEarlier = oldestId !== null && historyMeta?.hasOlder !== false;
+
+    const loadOlderPage = () =>
+        attempt(async () => {
+            if (loadingMore || oldestId === null) {
+                return;
+            }
+
+            setLoadingMore(true);
+
+            try {
+                const batch = await actions.history(oldestId);
+                const current = store.state;
+
+                if (
+                    current.conversationId !== conversationId ||
+                    current.history === null ||
+                    current.history[0]?.id !== oldestId
+                ) {
+                    return;
+                }
+
+                if (!Array.isArray(batch) || batch.length === 0) {
+                    store.set({
+                        historyMeta: { ...(current.historyMeta ?? {}), hasOlder: false },
+                    });
+
+                    return;
+                }
+
+                keepPlace();
+                store.set({
+                    history: [...batch, ...current.history],
+                    historyMeta: {
+                        ...(current.historyMeta ?? {}),
+                        hasOlder: batch.length >= HISTORY_PAGE && batch[0].id < oldestId,
+                    },
+                });
+            } finally {
+                setLoadingMore(false);
+            }
+        });
+
+    const backToCurrent = () => {
+        store.set({ history: null, historyMeta: null, transcriptFrom: null });
+    };
+
     return html`<div class="history">
+        ${
+            showLoadEarlier &&
+            html`<div class="divider history-controls">
+            <button class="link" disabled=${loadingMore} onClick=${loadOlderPage}>
+                ${loadingMore ? "Loading earlier messages…" : "Load earlier messages"}
+            </button>
+        </div>`
+        }
         <${Items}
             items=${items}
             results=${results}
@@ -86,6 +159,19 @@ function History({ firstId, results, keepPlace, conversationId }) {
             past=${true}
             conversationId=${conversationId}
         />
+        ${
+            historyMeta?.detached === true &&
+            html`<div class="divider history-gap">
+            <span class="history-gap-label">
+                ${
+                    historyMeta.aroundEntryId
+                        ? `Archived context around e#${historyMeta.aroundEntryId} — later archived turns omitted`
+                        : "Archived context — later archived turns omitted"
+                }
+            </span>
+            <button class="link" onClick=${backToCurrent}>Back to current context</button>
+        </div>`
+        }
     </div>`;
 }
 
@@ -293,7 +379,7 @@ function Items({ items, results, slots, approvals, busy, past = false, conversat
             busy,
             conversationId,
             after,
-            prefs().showThinking === true,
+            prefs().showThinking,
             // Keep activity folded: a group drawn before the switch moved opens or folds with it.
             prefs().foldActivity === true,
             // Lessons in folded activity: cards under the line, or a badge on it.

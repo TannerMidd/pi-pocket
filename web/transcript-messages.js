@@ -435,9 +435,16 @@ function AgentMessage({ entry, view, cards, attachments, fresh }) {
                 }
               : card.agyRun && agyViewer()
                 ? {
-                      label: `Open the report of Antigravity run ${card.agyRun}`,
-                      text: "Open report",
-                      run: () => openAgyRun(view.conversation?.id, card.agyRun, "report"),
+                      label: card.agyHasReport
+                          ? `Open the report of Antigravity run ${card.agyRun}`
+                          : `Open Antigravity run ${card.agyRun}`,
+                      text: card.agyHasReport ? "Open report" : "Open run",
+                      run: () =>
+                          openAgyRun(
+                              view.conversation?.id,
+                              card.agyRun,
+                              card.agyHasReport ? "report" : undefined,
+                          ),
                   }
                 : undefined;
 

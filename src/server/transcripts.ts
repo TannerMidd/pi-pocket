@@ -19,6 +19,8 @@ import { homePath } from "./paths.ts";
 import { type ClientEntry, projectEntry } from "./projection.ts";
 
 const context = BACKGROUND_CONTEXT;
+/** How far before the transcript a jump window may start and still join it; the client's history page size. */
+const HISTORY_JOIN = 400;
 
 type AuthorMap = Readonly<Record<string, string>>;
 
@@ -163,6 +165,83 @@ export class Transcripts {
         } while (cursor !== undefined && out.length < limit);
 
         return out.slice(0, limit).reverse();
+    }
+
+    /**
+     * A bounded archived window around one visible entry (`<= around` plus a few following entries so assistant tool
+     * calls and their results stay paired), oldest first; empty when `around` is not visible here. With `until` at most
+     * `HISTORY_JOIN` entries after `around`, the window runs on to the entry before `until`, so it joins the transcript.
+     */
+    async historyAround(
+        id: ConversationId,
+        around: number,
+        until?: number,
+    ): Promise<ClientEntry[]> {
+        if (
+            !Number.isSafeInteger(around) ||
+            around < 1 ||
+            (await this.visibleEntry(id, around)) === undefined
+        ) {
+            return [];
+        }
+
+        const conversation = await this.#app.conversation(id);
+        const authors = await this.#authors(id);
+        const joins =
+            until !== undefined &&
+            Number.isSafeInteger(until) &&
+            until > around &&
+            until - around <= HISTORY_JOIN;
+
+        const scan = async (
+            query: Parameters<typeof conversation.entries>[0],
+            want: number,
+            rawLimit: number,
+            pageSize: number,
+        ) => {
+            const out: ClientEntry[] = [];
+            let cursor: Cursor | undefined;
+            let scanned = 0;
+
+            do {
+                const page = await conversation.entries(query, pageSize, cursor, context);
+
+                for (const entry of page.items) {
+                    const projected = this.#project(entry, false, authors);
+
+                    if (projected !== undefined) {
+                        out.push(projected);
+                    }
+
+                    if (++scanned >= rawLimit || out.length >= want) {
+                        return out;
+                    }
+                }
+
+                cursor = page.next;
+            } while (cursor !== undefined);
+
+            return out;
+        };
+
+        const before = await scan(
+            { maxEntryId: around as unknown as EntryId, order: "descending" },
+            30,
+            400,
+            64,
+        );
+        const after = await scan(
+            {
+                minEntryId: (around + 1) as unknown as EntryId,
+                ...(joins ? { maxEntryId: (until! - 1) as unknown as EntryId } : {}),
+                order: "ascending",
+            },
+            joins ? Number.POSITIVE_INFINITY : 15,
+            joins ? HISTORY_JOIN : 200,
+            joins ? 64 : 32,
+        );
+
+        return [...before.reverse(), ...after];
     }
 
     /** A conversation's whole history, oldest first, as browsers get it (`full`: nothing clipped). */

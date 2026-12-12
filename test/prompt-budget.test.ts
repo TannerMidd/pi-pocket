@@ -10,7 +10,8 @@ import { fauxAssistantMessage, fauxText } from "@earendil-works/pi-ai/providers/
  */
 // Agent Teams is on for new profiles, and deferred-tool hints expanded in 0.31.3 (headroom for OS path lengths).
 // 0.32.0: Agent Teams' lead part (the session you talk to answers first and delegates), about 300 characters.
-const LIMIT = 16_100;
+// 0.34.0: Total Recall is on by default: its section and 2 tools, 4,422 characters (about 1,600 tokens).
+const LIMIT = 20_200;
 /** Pi's own tools, and the owner's AGENTS.md and skills: not Pi Pocket's to count. */
 const NOT_OURS = new Set(["read", "bash", "edit", "write", "project_context", "skills"]);
 

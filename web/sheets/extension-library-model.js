@@ -3,6 +3,7 @@ const GROUPS = {
     "Agents & automation": {
         "agent-teams": ["fork", "Delegate to linked sessions."],
         subagents: ["users", "Hand off a focused piece of work."],
+        antigravity: ["pulse", "Delegate whole tasks to Google's Antigravity CLI."],
         schedules: ["clock", "Send a message later or on repeat."],
         "run-outcomes": ["check", "Label a finished run’s report."],
         background: ["terminal", "Run and monitor background commands."],

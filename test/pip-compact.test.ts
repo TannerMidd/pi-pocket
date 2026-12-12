@@ -330,6 +330,66 @@ test("a summary written twice for one compaction, as after a restart, is asked f
     );
 });
 
+test("a model that cannot turn thinking off writes the summary at its least thinking, with room for it", async () => {
+    const id = await pip();
+    const asked: { reasoning?: string; maxTokens?: number }[] = [];
+    const scripted = app.models.getModel("faux", "faux-1")!;
+    const thinks = (thinkingLevelMap: Record<string, string | null>, maxTokens = 128_000) => ({
+        ...scripted,
+        reasoning: true,
+        maxTokens,
+        thinkingLevelMap,
+    });
+    const api = (model: typeof scripted) =>
+        ({
+            conversationId: id,
+            taskId: 987_655,
+            snapshot: app.harness.snapshot.bind(app.harness),
+            models: {
+                getModel: () => model,
+                completeSimple: (...args: Parameters<typeof app.models.completeSimple>) => {
+                    asked.push({ reasoning: args[2]?.reasoning, maxTokens: args[2]?.maxTokens });
+
+                    return app.models.completeSimple(...args);
+                },
+            },
+            memo: (_name: string, ...rest: unknown[]) =>
+                Promise.resolve(rest.length === 1 ? undefined : rest[0]),
+        }) as unknown as HookApi;
+    const compaction = {
+        messages: [{ role: "user", content: "Hello.", timestamp: 0 }] as Message[],
+    };
+    const models = [
+        // Thinking can be off: none asked for, and the summary's cap alone.
+        scripted,
+        thinks({}),
+        // As Claude Sonnet 5.5: no off, and no minimal.
+        thinks({ off: null, minimal: null }),
+        // As GPT-5 Pro: high at the least.
+        thinks({ off: null, minimal: null, low: null, medium: null }),
+        // Never past what the model can write.
+        thinks({ off: null, minimal: null, low: null, medium: null }, 12_000),
+    ];
+
+    for (const model of models) {
+        assert.deepEqual(await app.pipCompaction.summarize(compaction, api(model), context), {
+            kind: "summary",
+            summary: NOTES,
+        });
+    }
+
+    const summary = asked[0]!.maxTokens!;
+
+    assert.ok(summary > 0);
+    assert.deepEqual(asked, [
+        { reasoning: undefined, maxTokens: summary },
+        { reasoning: undefined, maxTokens: summary },
+        { reasoning: "low", maxTokens: summary + 2048 },
+        { reasoning: "high", maxTokens: summary + 16_384 },
+        { reasoning: "high", maxTokens: 12_000 },
+    ]);
+});
+
 test("a summary that cannot be written fails the compaction; nothing outside is summarized instead", async () => {
     const id = await pip();
     const had = (await placed(id)).length;

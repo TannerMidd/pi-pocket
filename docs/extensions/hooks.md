@@ -34,7 +34,7 @@ There are two kinds of hooks:
 - To stop the call, return `{ block: "the reason" }`. The model gets the reason as an error.
 - To let the call run, return `undefined`.
 
-The calls of codemode scripts also go through `beforeTool`.
+The calls of codemode scripts also go through `beforeTool`. One script makes at most 200 calls: call 201 is refused before any hook runs. Its calls ask for at most 20 approvals: past that, `host.approvals.request` rejects at once with no card, so the hook that asked blocks its call.
 
 ## Read a result
 

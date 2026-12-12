@@ -457,6 +457,56 @@ function projectDetails(details: unknown, full: boolean): unknown {
         };
     }
 
+    // Keep compact recall source pills when a large search/read details payload exceeds 4 KB.
+    if (record.kind === "transcript_search" && Array.isArray(record.hits)) {
+        return {
+            kind: "transcript_search",
+            query: record.query,
+            mode: record.mode,
+            role: record.role,
+            totalHits: record.totalHits,
+            ...(record.truncated === true ? { truncated: true } : {}),
+            ...(typeof record.nextBeforeEntryId === "number"
+                ? { nextBeforeEntryId: record.nextBeforeEntryId }
+                : {}),
+            ...(typeof record.snapshotEntryId === "number"
+                ? { snapshotEntryId: record.snapshotEntryId }
+                : {}),
+            ...(record.indexingInProgress === true ? { indexingInProgress: true } : {}),
+            ...(record.limitExceeded === true ? { limitExceeded: true } : {}),
+            ...(typeof record.limitReason === "string" ? { limitReason: record.limitReason } : {}),
+            ...(record.providerWithheld === true ? { providerWithheld: true } : {}),
+            hits: (record.hits as Record<string, unknown>[]).map((hit) => ({
+                entryId: hit.entryId,
+                role: hit.role,
+                ...(typeof hit.toolName === "string" ? { toolName: hit.toolName } : {}),
+                ...(typeof hit.at === "number" ? { at: hit.at } : {}),
+                snippet: typeof hit.snippet === "string" ? clip(hit.snippet, 80).text : "",
+                ...(hit.clipped === true ? { clipped: true } : {}),
+            })),
+        };
+    }
+
+    if (record.kind === "transcript_read" && Array.isArray(record.entries)) {
+        return {
+            kind: "transcript_read",
+            targetEntryId: record.targetEntryId,
+            ...(record.hasMore === true ? { hasMore: true } : {}),
+            ...(typeof record.nextOffset === "number" ? { nextOffset: record.nextOffset } : {}),
+            ...(record.incomplete === true ? { incomplete: true } : {}),
+            ...(record.limitExceeded === true ? { limitExceeded: true } : {}),
+            ...(typeof record.limitReason === "string" ? { limitReason: record.limitReason } : {}),
+            entries: (record.entries as Record<string, unknown>[]).map((entry) => ({
+                entryId: entry.entryId,
+                role: entry.role,
+                ...(typeof entry.toolName === "string" ? { toolName: entry.toolName } : {}),
+                ...(typeof entry.at === "number" ? { at: entry.at } : {}),
+                ...(entry.isTarget === true ? { isTarget: true } : {}),
+                ...(entry.clipped === true ? { clipped: true } : {}),
+            })),
+        };
+    }
+
     return undefined;
 }
 

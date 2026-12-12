@@ -112,6 +112,7 @@ export function createPocketHost(
         alertOwner: (conversationId, title, body) =>
             app.alerts.ownerAlert(conversationId, title, body),
         heldBack: (conversationId) => app.spend.heldBack(conversationId),
+        stopGate: (tx, conversationId) => app.commands.gate(tx, conversationId),
         inbox: Object.freeze({
             deliver: (target: ConversationId, delivery: InboxDelivery) =>
                 app.inbox.deliver(target, delivery),
@@ -137,6 +138,7 @@ export function createPocketHost(
         watches: app.watches,
         repoWatches: app.repoWatches,
         memory: app.memory,
+        transcriptRecall: app.transcriptRecall,
         surfaces: Object.freeze({
             prepare: (id: ConversationId, surface: string, where: SurfaceWhere) =>
                 prepareRelay(app, id, surface, where),

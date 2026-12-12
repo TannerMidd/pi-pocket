@@ -2,7 +2,12 @@
 
 Pi Pocket ships a stable release every Friday. Between two Fridays, the next release comes out as betas that people can choose to run.
 
-**Latest patch: [0.33.2](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.33.2).** Set an optional per-model auto-compaction threshold from the context meter, and download the viewed artifact version from its Share menu.
+**[0.34.0](https://github.com/TannerMidd/pi-pocket/pull/572) · Total Recall and Pi 1.10.** Pi can reread earlier messages after a long chat is summarized. This release also fixes cases where a stop, restart, or crash could lose a message, report, or notice.
+
+> [!WARNING]
+> **0.34.0 changes stored data one way.** Pi 1.10 upgrades stored conversation documents (`pi.live` 3 → 4) the first time it writes them. Pi Pocket 0.33, on Pi 1.8, then cannot start on that data. Back up `~/.pi-pocket` before you update. To go back to 0.33, restore that backup: do not install 0.33 over the upgraded data.
+
+**[0.33.2](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.33.2).** Set an optional per-model auto-compaction threshold from the context meter, and download the viewed artifact version from its Share menu.
 
 ## The week
 
@@ -40,7 +45,7 @@ A pre-release on GitHub is not the repository's latest release, and the version 
 ## Running betas
 
 - **From the app**: turn on **Beta updates** in Menu → Extensions → Installed → Pi Pocket updates (since 0.27.0). Menu → Update Pi Pocket then offers betas too, marked **Beta**. Turn it off to wait for the next stable release: the app never offers an older version. With **Install new versions by themselves** on too, betas install by themselves.
-- **A global npm install**: `npm install -g pi-pocket@beta`. Go back with `npm install -g pi-pocket@latest`.
+- **A global npm install**: `npm install -g pi-pocket@beta`. To switch to stable, run `npm install -g pi-pocket@latest` when the stable version is at least as new as your beta. If you downgrade, restore a compatible backup before starting Pi Pocket.
 - **A git checkout**: `git checkout v0.27.0-beta.1`, then `npm install`.
 
 A beta is tested less than a release. Back up `~/.pi-pocket` before you run one: a beta can change stored data one way, and then the version before it cannot read the data.

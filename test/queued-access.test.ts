@@ -5,7 +5,7 @@ import { type ConversationId, InboxDoc } from "@earendil-works/pi-durable";
 import type { PocketApp } from "../src/server/app.ts";
 import { Commands } from "../src/server/commands.ts";
 import { HeldDoc } from "../src/server/docs.ts";
-import { interruptTask, resendTask } from "../src/server/resend.ts";
+import { interruptTask, resendTask, StopUnderway } from "../src/server/resend.ts";
 import { TurnNotes } from "../src/server/turn-notes.ts";
 
 const id = 1 as unknown as ConversationId;
@@ -86,7 +86,8 @@ test("startup does not create queue documents for an empty session", async () =>
 
 test("sending held messages checks the original requester separately from the driver", async () => {
     const doc = { items: ids.map(held) };
-    const tx = { doc: () => doc };
+    // No Interrupt and no run: nothing for the held messages to wait for.
+    const tx = { doc: (token: unknown) => (token === HeldDoc ? doc : { pending: {} }) };
     const sent: string[] = [];
     const commands = new Commands({
         steeringUser,
@@ -124,7 +125,9 @@ test("an interrupt rechecks its sender before stopping and checks each restored 
     };
     const input = { content: "interrupt", requestId: ids[1], run: 10, others: ids.map(held) };
 
-    await interruptTask(() => assert.fail("no stop"), canSteer).definition.phases.send(
+    const noStop = async () => {};
+
+    await interruptTask(() => assert.fail("no stop"), canSteer, noStop).definition.phases.send(
         { input } as never,
         runtime as never,
         BACKGROUND_CONTEXT,
@@ -140,6 +143,7 @@ test("an interrupt rechecks its sender before stopping and checks each restored 
             stopping = false;
         },
         (target, person) => (person === "old" ? stopping : canSteer(target, person)),
+        noStop,
     ).definition.phases.send({ input } as never, runtime as never, BACKGROUND_CONTEXT);
     assert.deepEqual(sent.splice(0), [ids[0], ids[2], ids[0], ids[2]]);
 
@@ -152,6 +156,91 @@ test("an interrupt rechecks its sender before stopping and checks each restored 
     }
 
     assert.deepEqual(sent, ["u:current:resend"]);
+});
+
+test("an interrupt's message waits for a Stop under way, then goes first, before the inputs it restores", async () => {
+    const sent: string[] = [];
+    const interrupts = { pending: { [ids[0]!]: 10 } };
+    const tx = { submissionByRequest: () => undefined, doc: () => interrupts };
+    const runtime = {
+        conversationId: id,
+        report: (error: unknown) => assert.fail(String(error)),
+        commit: (fn: (t: typeof tx) => unknown) => fn(tx),
+        conversation: () => ({
+            admit: (_tx: unknown, draft: { requestId: string }) => sent.push(draft.requestId),
+        }),
+    };
+    // An allowed sender's Interrupt, and the queued inputs it restores, one of them no longer allowed.
+    const input = {
+        content: "interrupt",
+        requestId: ids[0],
+        run: 10,
+        others: [ids[1]!, ids[2]!].map(held),
+    };
+    let release!: () => void;
+    const stop = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    let gates = 0;
+
+    // The first admission, the message's, meets a Stop under way.
+    const gate = async () => {
+        gates += 1;
+
+        if (gates === 1) {
+            throw new StopUnderway(() => stop);
+        }
+    };
+
+    const sending = interruptTask(async () => {}, canSteer, gate).definition.phases.send(
+        { input } as never,
+        runtime as never,
+        BACKGROUND_CONTEXT,
+    );
+
+    for (let tick = 0; tick < 20; tick++) {
+        await new Promise((resolve) => setImmediate(resolve));
+    }
+
+    assert.equal(gates, 1);
+    assert.deepEqual(sent, [], "nothing goes in while the Stop ends the run");
+    release();
+    await sending;
+    assert.deepEqual(sent, [ids[0], ids[2]]);
+    assert.equal(gates, 3);
+    assert.deepEqual(interrupts.pending, {});
+});
+
+test("an interrupt stays pending until the inputs it restores are back, so a new message waits behind them", async () => {
+    const sent: string[] = [];
+    const interrupts = { pending: { [ids[0]!]: 10 } as Record<string, number> };
+    const tx = { submissionByRequest: () => undefined, doc: () => interrupts };
+    const runtime = {
+        conversationId: id,
+        report: (error: unknown) => assert.fail(String(error)),
+        commit: (fn: (t: typeof tx) => unknown) => fn(tx),
+        conversation: () => ({
+            admit: (_tx: unknown, draft: { requestId: string }) => sent.push(draft.requestId),
+        }),
+    };
+    const input = { content: "interrupt", requestId: ids[0], run: 10, others: [held(ids[2]!)] };
+    // What a message sent at each admission would find: `RunQueue.gate` waits for each pending Interrupt.
+    const seen: string[][] = [];
+
+    await interruptTask(
+        async () => {},
+        canSteer,
+        async () => {
+            seen.push(Object.keys(interrupts.pending));
+        },
+    ).definition.phases.send({ input } as never, runtime as never, BACKGROUND_CONTEXT);
+    assert.deepEqual(sent, [ids[0], ids[2]]);
+    assert.deepEqual(
+        seen,
+        [[ids[0]], [ids[0]]],
+        "pending while its message and the restored one go in",
+    );
+    assert.deepEqual(interrupts.pending, {});
 });
 
 test("turn notes cannot admit a message after its requester loses access during annotation", async () => {

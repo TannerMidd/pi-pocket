@@ -26,6 +26,8 @@ import { createHandler } from "../src/server/http.ts";
 import { compactSqliteDatabase, readPendingPurge } from "../src/server/sqlite-purge.ts";
 import { clearPending, writePending } from "../src/server/update-state.ts";
 import { issueUpload } from "../src/server/upload-references.ts";
+import { git as runGit } from "../src/server/git.ts";
+import { inWorktree, setWorktreeGitForTest } from "../src/server/worktrees.ts";
 
 const dataDir = join(root, "data");
 const repo = join(root, "repo");
@@ -179,6 +181,370 @@ test("an archived session leaves the app with Pocket's own files; its SQLite row
         (await modelTexts(app, id)).some((text) => text.includes("hello")),
         "the transcript stays in SQLite until the owner schedules a restart purge",
     );
+});
+
+test("a fork made in the worktree while its session's removal is planned keeps the worktree", async () => {
+    const id = await worktreeSession("Forked during removal");
+    const worktree = app.sessionMeta(id)!.worktree!;
+
+    await say(app, id, "hello");
+    await archive(id);
+    const page = await (await app.harness.conversation(id, context))!.entries(
+        {},
+        50,
+        undefined,
+        context,
+    );
+    const reply = page.items.find((entry) => entry.kind === "pi.assistant")!;
+    const commit = app.harness.commit.bind(app.harness);
+    let fork: ConversationId | undefined;
+    let armed = true;
+
+    // The plan found the worktree clean and nobody else in it. Before the removal's commit, a person forks the session
+    // without a worktree of its own: the fork works in the worktree.
+    app.harness.commit = (async (...args: Parameters<typeof commit>) => {
+        if (armed) {
+            armed = false;
+            fork = (
+                await app.commands.fork(id, owner(app), {
+                    entryId: Number(reply.id),
+                    worktree: false,
+                })
+            ).id;
+        }
+
+        return commit(...args);
+    }) as typeof app.harness.commit;
+
+    try {
+        const [outcome] = await app.sessionCleanup.remove(owner(app).id, [id]);
+
+        assert.equal(outcome!.done, true);
+    } finally {
+        app.harness.commit = commit;
+    }
+
+    assert.ok(fork !== undefined);
+    assert.ok(app.cwdOf(fork).startsWith(worktree.path), "the fork works in the worktree");
+    assert.equal(existsSync(app.cwdOf(fork)), true, "the worktree stays for the fork");
+    assert.equal(
+        (await app.harness.snapshot(DeletedDoc, context))!.items[String(id)]!.worktree,
+        undefined,
+        "the removal does not hold the worktree",
+    );
+});
+
+test("a worktree that Remove worktree takes while the session is removed leaves no false note", async () => {
+    const id = await worktreeSession("Removed twice over");
+    const worktree = app.sessionMeta(id)!.worktree!;
+
+    await archive(id);
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+        entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    let held = false;
+
+    // Remove worktree's git command waits, holding the repository's gate; the session's removal queues behind it.
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (!held && args[0] === "worktree" && args[1] === "remove") {
+            held = true;
+            entered();
+            await gate;
+        }
+
+        return runGit(cwd, args, options);
+    });
+
+    const verifiedFolder = app.managedStorage.verifiedFolder.bind(app.managedStorage);
+    let looks = 0;
+
+    app.managedStorage.verifiedFolder = ((...args: Parameters<typeof verifiedFolder>) => {
+        if (args[0] === "worktrees" && held) {
+            looks++;
+        }
+
+        return verifiedFolder(...args);
+    }) as typeof verifiedFolder;
+
+    try {
+        const removeTree = app.commands.removeWorktree(id, owner(app), false).then(
+            () => undefined,
+            (error: unknown) => error,
+        );
+
+        await started;
+        const removal = app.sessionCleanup.remove(owner(app).id, [id]);
+
+        // The removal's second look at the folder's proof is removeWorktree's first check: it then waits at the gate.
+        await until(() => looks >= 2, "the removal at the repository's gate");
+        release();
+        const [outcome] = await removal;
+
+        await removeTree;
+        assert.equal(outcome!.done, true);
+    } finally {
+        release();
+        setWorktreeGitForTest();
+        app.managedStorage.verifiedFolder = verifiedFolder;
+    }
+
+    const record = (await app.harness.snapshot(DeletedDoc, context))!.items[String(id)]!;
+
+    assert.equal(existsSync(worktree.path), false);
+    assert.ok(record.done !== undefined);
+    assert.equal(record.left, undefined, `a false note: ${JSON.stringify(record.left)}`);
+});
+
+test("a session removed while a worktree made from its worktree goes waits, and the fork back in it gets it", async () => {
+    const id = await worktreeSession("Parent of a worktree");
+    const worktree = app.sessionMeta(id)!.worktree!;
+
+    await say(app, id, "hello");
+    const page = await (await app.harness.conversation(id, context))!.entries(
+        {},
+        50,
+        undefined,
+        context,
+    );
+    const reply = page.items.find((entry) => entry.kind === "pi.assistant")!;
+    const { id: fork } = await app.commands.fork(id, owner(app), {
+        entryId: Number(reply.id),
+        worktree: true,
+    });
+    const child = app.sessionMeta(fork)!.worktree!;
+
+    assert.ok(inWorktree(worktree, child.source), "the fork's worktree is made from the session's");
+    await archive(id);
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+        entered = resolve;
+    });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    let held = false;
+
+    // Remove worktree of the fork waits in its git command; the session's removal runs meanwhile.
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (!held && args[0] === "worktree" && args[1] === "remove") {
+            held = true;
+            entered();
+            await gate;
+        }
+
+        return runGit(cwd, args, options);
+    });
+
+    const whileRemoving = app.commands.whileRemoving.bind(app.commands);
+    let reached = false;
+
+    app.commands.whileRemoving = ((...args: Parameters<typeof whileRemoving>) => {
+        if (args[0].path === worktree.path) {
+            reached = true;
+        }
+
+        return whileRemoving(...args);
+    }) as typeof whileRemoving;
+    let outcome;
+
+    try {
+        const removeTree = app.commands.removeWorktree(fork, owner(app), false);
+
+        await started;
+        const removal = app.sessionCleanup.remove(owner(app).id, [id]);
+
+        await until(() => reached, "the removal at the session's worktree");
+        release();
+        await removeTree;
+        [outcome] = await removal;
+    } finally {
+        release();
+        setWorktreeGitForTest();
+        app.commands.whileRemoving = whileRemoving;
+    }
+
+    const record = (await app.harness.snapshot(DeletedDoc, context))!.items[String(id)]!;
+
+    assert.equal(outcome!.done, true, JSON.stringify(outcome));
+    assert.equal(record.left, undefined, `a note: ${JSON.stringify(record.left)}`);
+    assert.equal(existsSync(child.path), false);
+    assert.ok(
+        inWorktree(worktree, app.cwdOf(fork)!),
+        "the fork works in the session's worktree again",
+    );
+    assert.deepEqual(app.sessionMeta(fork)!.worktree, worktree, "the fork has the worktree now");
+    assert.equal(existsSync(worktree.path), true);
+});
+
+test("a removed session's shared worktree goes to the oldest session that works in it, and leaves with the last", async () => {
+    const id = await worktreeSession("Shared worktree");
+    const worktree = app.sessionMeta(id)!.worktree!;
+
+    await say(app, id, "hello");
+    const page = await (await app.harness.conversation(id, context))!.entries(
+        {},
+        50,
+        undefined,
+        context,
+    );
+    const reply = page.items.find((entry) => entry.kind === "pi.assistant")!;
+    // Two forks without a worktree of their own work in the session's worktree.
+    const { id: older } = await app.commands.fork(id, owner(app), {
+        entryId: Number(reply.id),
+        worktree: false,
+    });
+    const { id: younger } = await app.commands.fork(id, owner(app), {
+        entryId: Number(reply.id),
+        worktree: false,
+    });
+
+    assert.ok(app.cwdOf(older).startsWith(worktree.path));
+    await archive(id);
+    const [first] = await app.sessionCleanup.remove(owner(app).id, [id]);
+
+    assert.equal(first!.done, true, JSON.stringify(first));
+    assert.equal(existsSync(worktree.path), true, "the forks still work in it");
+    assert.deepEqual(app.sessionMeta(older)!.worktree, worktree, "the oldest fork has it now");
+    assert.equal(app.sessionMeta(younger)!.worktree, undefined, "one owner only");
+    assert.equal(
+        (await app.harness.snapshot(DeletedDoc, context))!.items[String(id)]!.worktree,
+        undefined,
+        "the removal does not hold it",
+    );
+
+    // The owner goes while the other fork still works there: the other fork has it then.
+    await archive(older);
+    const [second] = await app.sessionCleanup.remove(owner(app).id, [older]);
+
+    assert.equal(second!.done, true, JSON.stringify(second));
+    assert.deepEqual(app.sessionMeta(younger)!.worktree, worktree);
+    assert.equal(existsSync(worktree.path), true);
+
+    // The last one to leave removes it, as a session's own worktree goes.
+    await archive(younger);
+    const [last] = await app.sessionCleanup.remove(owner(app).id, [younger]);
+
+    assert.equal(last!.done, true, JSON.stringify(last));
+    assert.equal(existsSync(worktree.path), false);
+    assert.match(gitIn(repo, "branch", "--list", worktree.branch), /pocket\//, "the branch stays");
+});
+
+test("a worktree handed to a session while its own removal is planned refuses that removal", async () => {
+    const id = await worktreeSession("Hands over");
+    const worktree = app.sessionMeta(id)!.worktree!;
+
+    await say(app, id, "hello");
+    const page = await (await app.harness.conversation(id, context))!.entries(
+        {},
+        50,
+        undefined,
+        context,
+    );
+    const reply = page.items.find((entry) => entry.kind === "pi.assistant")!;
+    const { id: fork } = await app.commands.fork(id, owner(app), {
+        entryId: Number(reply.id),
+        worktree: false,
+    });
+
+    await archive(id);
+    await archive(fork);
+    const commit = app.harness.commit.bind(app.harness);
+    let armed = true;
+
+    // The fork's removal planned with no worktree. Before its commit, the session's removal hands the worktree to it.
+    app.harness.commit = (async (...args: Parameters<typeof commit>) => {
+        if (armed) {
+            armed = false;
+            const [handed] = await app.sessionCleanup.remove(owner(app).id, [id]);
+
+            assert.equal(handed!.done, true);
+            assert.deepEqual(app.sessionMeta(fork)!.worktree, worktree);
+        }
+
+        return commit(...args);
+    }) as typeof app.harness.commit;
+
+    let outcome;
+
+    try {
+        [outcome] = await app.sessionCleanup.remove(owner(app).id, [fork]);
+    } finally {
+        app.harness.commit = commit;
+    }
+
+    assert.equal(outcome!.done, false, "the stale plan does not remove the new owner");
+    assert.equal(outcome!.why, "The session worktree changed during cleanup.");
+    assert.deepEqual(app.sessionMeta(fork)!.worktree, worktree, "the fork still owns it");
+    assert.equal(existsSync(worktree.path), true);
+
+    // Asked again, the removal sees the worktree and takes it.
+    const [again] = await app.sessionCleanup.remove(owner(app).id, [fork]);
+
+    assert.equal(again!.done, true);
+    assert.equal(existsSync(worktree.path), false);
+});
+
+test("a removal planned with a shared worktree whose last sharer goes meanwhile is refused, and keeps its worktree", async () => {
+    const id = await worktreeSession("Sharer leaves");
+    const worktree = app.sessionMeta(id)!.worktree!;
+
+    await say(app, id, "hello");
+    const page = await (await app.harness.conversation(id, context))!.entries(
+        {},
+        50,
+        undefined,
+        context,
+    );
+    const reply = page.items.find((entry) => entry.kind === "pi.assistant")!;
+    const { id: fork } = await app.commands.fork(id, owner(app), {
+        entryId: Number(reply.id),
+        worktree: false,
+    });
+
+    await archive(id);
+    await archive(fork);
+    const commit = app.harness.commit.bind(app.harness);
+    let armed = true;
+
+    // The session's plan finds the fork in its worktree ("shared"). Before its commit, the fork is removed.
+    app.harness.commit = (async (...args: Parameters<typeof commit>) => {
+        if (armed) {
+            armed = false;
+            const [gone] = await app.sessionCleanup.remove(owner(app).id, [fork]);
+
+            assert.equal(gone!.done, true);
+        }
+
+        return commit(...args);
+    }) as typeof app.harness.commit;
+
+    let outcome;
+
+    try {
+        [outcome] = await app.sessionCleanup.remove(owner(app).id, [id]);
+    } finally {
+        app.harness.commit = commit;
+    }
+
+    assert.equal(
+        outcome!.done,
+        false,
+        "a removal on the stale plan leaves the worktree with no owner",
+    );
+    assert.equal(outcome!.why, "The session worktree changed during cleanup.");
+    assert.deepEqual(app.sessionMeta(id)!.worktree, worktree);
+
+    // Planned again, with nobody else in it: the worktree goes with the session.
+    const [again] = await app.sessionCleanup.remove(owner(app).id, [id]);
+
+    assert.equal(again!.done, true);
+    assert.equal(existsSync(worktree.path), false);
 });
 
 test("uncommitted changes in its worktree keep a session; a live fork keeps the uploads it reads", async () => {

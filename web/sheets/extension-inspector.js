@@ -1,5 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { browserModuleState, leaveSafeMode, moduleEntryPoints, safeMode } from "../extension-ui.js";
+import {
+    browserModuleState,
+    leaveSafeMode,
+    moduleEntryPoints,
+    moduleSettingsSheet,
+    safeMode,
+} from "../extension-ui.js";
 import { useBack } from "../back.js";
 import { api, attempt, openSheet, store } from "../store.js";
 import { html, Icon, Loader, shortPath, Switch } from "../ui.js";
@@ -381,6 +387,9 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
     const guard = !dropIn && module.file === "guard.ts";
     const claude = !dropIn && module.file === CLAUDE_BILLING;
     const pip = !dropIn && module.file === "pip.ts";
+    const slug = module.file.replace(/\.ts$/, "");
+    const here = browserModuleState(slug);
+    const customSettings = owner && module.enabled ? moduleSettingsSheet(slug) : null;
     const guardOff = guard && module.enabled;
     const unknown = dropIn && galleryAvailable() && installed === undefined;
     const restrictEnable = unknown || installed?.revoked != null;
@@ -392,8 +401,6 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
           : installed === null
             ? "Local drop-in"
             : "Drop-in";
-    const slug = module.file.replace(/\.ts$/, "");
-    const here = browserModuleState(slug);
     const note = guard && data?.guard ? guardNote(module, data.guard) : null;
     const profileNote = !dropIn && NEW_PROFILE_NOTES[module.file];
     const settings = owner && module.enabled && (guard || pip || module.web?.settings);
@@ -598,7 +605,24 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
             ${
                 owner &&
                 module.web?.settings &&
-                html`<${ModuleSettings} module=${slug} onChanged=${onChanged} />`
+                (customSettings !== null
+                    ? html`<div class="setting wrap">
+                          <div class="grow">
+                              <div class="small">${customSettings.title}</div>
+                              <div class="muted small">
+                                  ${"Configured in this extension's own owner-wide settings view."}
+                              </div>
+                          </div>
+                          <button
+                              type="button"
+                              class="button small"
+                              data-part="ext-open-settings"
+                              onClick=${customSettings.open}
+                          >
+                              Open ${customSettings.title}
+                          </button>
+                      </div>`
+                    : html`<${ModuleSettings} module=${slug} onChanged=${onChanged} />`)
             }
         </details>`
         }

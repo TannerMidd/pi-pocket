@@ -919,6 +919,7 @@ interface SheetSpec<P extends object = object> {
     title: string;
     component: ComponentType<SheetProps<P>>;
     wide?: boolean;
+    settings?: boolean;
 }
 ```
 
@@ -930,6 +931,7 @@ A sheet, as the app's own sheets.
 - `title`: the sheet's title.
 - `component`: what the sheet shows. It gets [`SheetProps`](#sheetprops).
 - `wide`: with `true`, the sheet is wider.
+- `settings` (since 0.34.0 · experimental): with `true`, this sheet is the module's own settings view, so the Extensions inspector links to it instead of rendering a duplicate generic settings form. Safe mode and unloaded modules still fall back to the generic form.
 
 A page or sheet can open with an id that the module never added. Then it says that the module no longer has it.
 

@@ -278,6 +278,69 @@ test("a repeat with the same key returns the first result, and starts nothing, t
     await app.spend.setSessionBudget(owner(app), id, null);
 });
 
+/** The reason the session's `pi.compaction` entry records. */
+const recordedReason = async (id: ConversationId) =>
+    (
+        (await (await app.harness.conversation(id, context))!.context(context)).entries[0] as {
+            data?: { reason?: string };
+        }
+    ).data?.reason;
+
+test("the reason the caller gives is the one the entry and the status record: manual unless it says threshold", async () => {
+    const manual = await worked();
+
+    hold();
+
+    try {
+        const { taskId } = await app.extensionCompaction.start(manual, {}, "default");
+
+        assert.deepEqual(
+            (await running(manual)).map((status) => status.trigger),
+            ["manual"],
+        );
+        holding.release();
+        await app.harness.waitForTask(taskId, context);
+    } finally {
+        holding.release();
+    }
+
+    assert.equal(await recordedReason(manual), "manual");
+
+    const policy = await worked();
+
+    hold();
+
+    try {
+        const { taskId } = await app.extensionCompaction.start(
+            policy,
+            { reason: "threshold" },
+            "policy",
+        );
+
+        assert.deepEqual(
+            (await running(policy)).map((status) => status.trigger),
+            ["threshold"],
+        );
+        holding.release();
+        await app.harness.waitForTask(taskId, context);
+    } finally {
+        holding.release();
+    }
+
+    assert.equal(await recordedReason(policy), "threshold");
+
+    const id = await worked();
+
+    for (const reason of ["overflow", "typo", 1, null]) {
+        await assert.rejects(
+            app.extensionCompaction.start(id, { reason: reason as never }, `bad-${reason}`),
+            { status: 400, message: /reason/ },
+        );
+    }
+
+    assert.deepEqual(await running(id), []);
+});
+
 test("the person's checks refuse, and nothing starts", async () => {
     // Nobody wrote here: Pi works for nobody.
     const empty = await newSession(app);

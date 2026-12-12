@@ -86,7 +86,7 @@ import {
     toggleNavigation,
     workspaceOrder,
 } from "./store.js";
-import { prefs, setPrefs, startTheme } from "./theme.js";
+import { prefs, setPrefs, startTheme, thinkingName, toggleThinking } from "./theme.js";
 import { Transcript } from "./transcript.js";
 import {
     APPLE,
@@ -919,8 +919,7 @@ addEventListener("keydown", (event) => {
 
         if (event.code === "KeyT") {
             event.preventDefault();
-            setPrefs({ showThinking: !prefs().showThinking });
-            notify("info", `Show thinking: ${prefs().showThinking ? "on" : "off"}.`);
+            notify("info", `Show thinking: ${thinkingName(toggleThinking())}.`);
 
             return;
         }

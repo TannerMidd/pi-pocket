@@ -914,6 +914,8 @@ export default function createGondolin(
                     };
                 }
 
+                // A stopped call makes no sandbox.
+                context.abortSignal?.throwIfAborted();
                 record = manager.create({
                     ...(title === undefined ? {} : { name: title }),
                     source,
@@ -945,6 +947,8 @@ export default function createGondolin(
             }
 
             try {
+                // Stopped meanwhile: no linked session, and the catch below removes the sandbox made for it.
+                context.abortSignal?.throwIfAborted();
                 const started = await host.linkedSessions.start(
                     api.conversationId,
                     {

@@ -1611,35 +1611,53 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
 
     const inboxDir = join(host.dataDir, "antigravity", "inbox");
 
+    /** Notify connected owner tabs that a run in `conversationId` changed, so idle sessions need no polling. */
+    const notifyRuns = (
+        conversationId: ConversationId,
+        id: string,
+        kind: "started" | "stopped" | "steered" | "ended",
+    ) => {
+        if (typeof web.send === "function") {
+            web.send("runs", { session: Number(conversationId), id, kind });
+        }
+    };
+
     // Pi's message about an ended run: how it ended and the start of its report, not raw stream-json, and what the
     // owner sent it from the run viewer, which Pi did not see.
     web.onDispose(
         background.summarizeEnd(KEY_PREFIX, (tail, id, item, conversationId) => {
+            notifyRuns(conversationId, id, "ended");
             const summary = summarizeAgyEnd(tail, id);
             // A run stopped or cut off before its result: the id kept beside it at its start.
             const agyConversation =
                 parseAgyStream(tail).conversationId ?? keptConversationSync(conversationId, id);
+            const told =
+                agyConversation === undefined
+                    ? []
+                    : ownerSteerLines(runSteers(join(inboxDir, agyConversation), item), (said) =>
+                          host.text.quoted(said, 600),
+                      );
 
-            if (agyConversation === undefined) {
-                return summary;
+            if (summary !== undefined) {
+                if (told.length === 0) {
+                    return summary;
+                }
+
+                const lines = summary.split("\n");
+
+                return [...lines.slice(0, -1), ...told, ...lines.slice(-1)].join("\n");
             }
 
-            const told = ownerSteerLines(runSteers(join(inboxDir, agyConversation), item), (said) =>
-                host.text.quoted(said, 600),
-            );
-
-            if (told.length === 0) {
-                return summary;
-            }
-
-            // No result to sum up: the end of what it printed, as Pi would get it, then the steers.
-            const lines = summary?.split("\n") ?? [
-                "It ended without a result: its turn did not finish. The end of what it printed:",
-                endOf(tail, END_TAIL_CHARS),
+            // No result to sum up (stopped, timed out, or failed early): still link the antigravity run viewer.
+            const tailExcerpt = endOf(tail, END_TAIL_CHARS);
+            const lines = [
+                "It ended without a result: its turn did not finish.",
+                ...(tailExcerpt === "" ? [] : ["The end of what it printed:", tailExcerpt]),
+                ...told,
                 `Read the rest with the antigravity tool: action output, id ${id}.`,
             ];
 
-            return [...lines.slice(0, -1), ...told, ...lines.slice(-1)].join("\n");
+            return lines.join("\n");
         }),
     );
 
@@ -1806,6 +1824,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                         [key]: [],
                         binary: "",
                         fetchedAt: Date.now(),
+                        backgroundEnabled: background.running !== false,
                         error: error instanceof Error ? error.message : String(error),
                     };
                 }
@@ -1824,6 +1843,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                         binary: cached.binary,
                         [key]: cached.items,
                         fetchedAt: cached.fetchedAt,
+                        backgroundEnabled: background.running !== false,
                     };
                 }
 
@@ -1833,12 +1853,18 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
 
                     cached = { setting, binary, items, fetchedAt };
 
-                    return { binary, [key]: items, fetchedAt };
+                    return {
+                        binary,
+                        [key]: items,
+                        fetchedAt,
+                        backgroundEnabled: background.running !== false,
+                    };
                 } catch (error) {
                     return {
                         [key]: [],
                         binary,
                         fetchedAt: Date.now(),
+                        backgroundEnabled: background.running !== false,
                         error: error instanceof Error ? error.message : String(error),
                     };
                 }
@@ -1896,46 +1922,208 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
         return parseAgyStream(`${head.text}\n${recent.text}`);
     };
 
+    /** Bounded cache of task titles read from each run's sidecar brief (first non-empty line, max 120 chars). */
+    const TITLE_CACHE_MAX = 64;
+    const titleCache = new Map<string, string | null>();
+
+    const taskTitleOf = async (
+        conversationId: ConversationId,
+        key: string | undefined,
+    ): Promise<string | undefined> => {
+        if (!key) {
+            return undefined;
+        }
+
+        const cacheKey = `${String(conversationId)}:${key}`;
+        const cached = titleCache.get(cacheKey);
+
+        if (cached !== undefined) {
+            titleCache.delete(cacheKey);
+            titleCache.set(cacheKey, cached);
+
+            return cached ?? undefined;
+        }
+
+        const raw = await readFile(taskFileFor(conversationId, key), "utf8").catch(() => "");
+        const firstLine =
+            raw
+                .slice(0, 1024)
+                .split(/\r?\n/)
+                .map((line) => line.trim())
+                .find((line) => line !== "") ?? "";
+        const cleaned = firstLine
+            .replace(/^Task:\s*/i, "")
+            .replace(/^#+\s*/, "")
+            .replace(/\s+/g, " ")
+            .trim();
+        const title =
+            cleaned === "" ? null : cleaned.length > 120 ? `${cleaned.slice(0, 119)}…` : cleaned;
+
+        titleCache.set(cacheKey, title);
+
+        if (titleCache.size > TITLE_CACHE_MAX) {
+            const oldest = titleCache.keys().next().value;
+
+            if (oldest !== undefined) {
+                titleCache.delete(oldest);
+            }
+        }
+
+        return title ?? undefined;
+    };
+
+    type RunSummary = {
+        id: string;
+        title?: string;
+        status: string;
+        outcome: string;
+        startedAt: number;
+        endedAt?: number;
+        cwd: string;
+        folder: string;
+        conversationId?: string;
+        model?: string;
+        agent?: string;
+        resultStatus?: string;
+        finishedReason?: string;
+        hasReport: boolean;
+        activeStep?: string;
+        toolCount: number;
+        lastTool?: string;
+        error?: string;
+        usage?: StepUsage;
+        turns?: number;
+        canSteer: boolean;
+        steerReason?: string;
+    };
+
+    /** Bounded cache of terminal run summaries so refreshing a session list does not re-read ended logs from disk. */
+    const SUMMARY_CACHE_MAX = 64;
+    const terminalSummaryCache = new Map<
+        string,
+        {
+            status: string;
+            endedAt: number | undefined;
+            lastOutputAt: number | undefined;
+            run: RunSummary;
+        }
+    >();
+
+    const summarizeRun = async (
+        conversationId: ConversationId,
+        item: BackgroundTask,
+    ): Promise<RunSummary> => {
+        const live = item.status === "running" || item.status === "starting";
+        const cacheKey = `${String(conversationId)}:${item.id}`;
+
+        if (!live) {
+            const cached = terminalSummaryCache.get(cacheKey);
+
+            if (
+                cached !== undefined &&
+                cached.status === item.status &&
+                cached.endedAt === item.endedAt &&
+                cached.lastOutputAt === item.lastOutputAt
+            ) {
+                terminalSummaryCache.delete(cacheKey);
+                terminalSummaryCache.set(cacheKey, cached);
+
+                return cached.run;
+            }
+        }
+
+        const [parsed, keptAgent, title] = await Promise.all([
+            progressOf(conversationId, item.id),
+            agentOfRun(conversationId, item.id),
+            taskTitleOf(conversationId, item.key),
+        ]);
+        const convId = parsed?.conversationId ?? (await conversationOfRun(conversationId, item.id));
+        const agent = parsed?.agent ?? keptAgent;
+        const lastTool = parsed?.tools.at(-1);
+        const canSteer = live && agent === STEER_AGENT && convId !== undefined;
+        const steerReason = !live
+            ? undefined
+            : agent !== STEER_AGENT
+              ? `Steer needs ${STEER_AGENT} (${agent ?? "default agent"}).`
+              : convId === undefined
+                ? "Waiting for conversation id."
+                : undefined;
+        const summary: RunSummary = {
+            id: item.id,
+            ...(title === undefined ? {} : { title }),
+            status: item.status,
+            outcome: outcome(item),
+            startedAt: item.startedAt,
+            ...(item.endedAt === undefined ? {} : { endedAt: item.endedAt }),
+            cwd: item.cwd,
+            folder: basename(item.cwd) || item.cwd,
+            ...(convId === undefined ? {} : { conversationId: convId }),
+            ...(parsed?.model === undefined ? {} : { model: parsed.model }),
+            ...(agent === undefined ? {} : { agent }),
+            ...(parsed?.status === undefined ? {} : { resultStatus: parsed.status }),
+            ...(parsed?.finishedReason === undefined
+                ? {}
+                : { finishedReason: parsed.finishedReason }),
+            hasReport: parsed?.status === "SUCCESS" && parsed?.finishedReason === undefined,
+            ...(parsed?.activeStep === undefined ? {} : { activeStep: parsed.activeStep }),
+            toolCount: parsed?.tools.length ?? 0,
+            ...(lastTool === undefined
+                ? {}
+                : {
+                      lastTool: `${lastTool.name}${lastTool.detail === undefined ? "" : ` (${lastTool.detail})`}`,
+                  }),
+            ...(parsed?.error !== undefined || parsed?.notices[0] !== undefined
+                ? { error: parsed?.error ?? parsed?.notices[0] }
+                : {}),
+            ...(parsed?.usage === undefined ? {} : { usage: parsed.usage }),
+            ...(parsed?.numTurns === undefined ? {} : { turns: parsed.numTurns }),
+            canSteer,
+            ...(steerReason === undefined ? {} : { steerReason }),
+        };
+
+        if (!live) {
+            terminalSummaryCache.set(cacheKey, {
+                status: item.status,
+                endedAt: item.endedAt,
+                lastOutputAt: item.lastOutputAt,
+                run: summary,
+            });
+
+            if (terminalSummaryCache.size > SUMMARY_CACHE_MAX) {
+                const oldest = terminalSummaryCache.keys().next().value;
+
+                if (oldest !== undefined) {
+                    terminalSummaryCache.delete(oldest);
+                }
+            }
+        }
+
+        return summary;
+    };
+
     web.route(
         "GET",
         "runs/:session",
         async ({ params, sessions }) => {
             const conversationId = resolveSessionId(params.session, sessions);
+
+            if (background.running === false) {
+                return { eligible: false, reason: "background-off", runs: [] };
+            }
+
+            const cwd = host.cwdOf(conversationId);
+
+            if (/^[a-z][a-z0-9+.-]*:\/\//i.test(cwd)) {
+                return { eligible: false, reason: "remote-or-sandbox", runs: [] };
+            }
+
             const items = (await background.list(conversationId))
                 .filter(ours)
                 .sort((a, b) => b.startedAt - a.startedAt)
                 .slice(0, 20);
+            const runs = await Promise.all(items.map((item) => summarizeRun(conversationId, item)));
 
-            const runs = await Promise.all(
-                items.map(async (item) => {
-                    const parsed = await progressOf(conversationId, item.id);
-                    const convId =
-                        parsed?.conversationId ??
-                        (await conversationOfRun(conversationId, item.id));
-                    const lastTool = parsed?.tools.at(-1);
-
-                    return {
-                        id: item.id,
-                        status: item.status,
-                        outcome: outcome(item),
-                        startedAt: item.startedAt,
-                        endedAt: item.endedAt,
-                        cwd: item.cwd,
-                        conversationId: convId,
-                        model: parsed?.model,
-                        agent: parsed?.agent,
-                        resultStatus: parsed?.status,
-                        activeStep: parsed?.activeStep,
-                        toolCount: parsed?.tools.length ?? 0,
-                        lastTool: lastTool
-                            ? `${lastTool.name}${lastTool.detail === undefined ? "" : ` (${lastTool.detail})`}`
-                            : undefined,
-                        error: parsed?.error ?? parsed?.notices[0],
-                    };
-                }),
-            );
-
-            return { runs };
+            return { eligible: true, runs };
         },
         { access: "owner" },
     );
@@ -1956,6 +2144,8 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
 
             // A person's stop: Pi gets the message that the run ended, as for any end it did not ask for.
             const stopped = await background.stop(conversationId, found.id, "person");
+
+            notifyRuns(conversationId, found.id, "stopped");
 
             return {
                 id: found.id,
@@ -2255,6 +2445,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
             const name = `${Date.now()}-${crypto.randomUUID().slice(0, 12)}.json`;
 
             await queueSteer(inbox.dir, name, VIEWER_FROM, message);
+            notifyRuns(conversationId, item.id, "steered");
 
             return { queued: true };
         },
@@ -2562,6 +2753,8 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     void pruneOldSidecars(baseDir, now);
                 }
 
+                // A Stop (or a script that ended) while this call waited for its answer: nothing is written or started.
+                context.abortSignal?.throwIfAborted();
                 await mkdir(dir, { recursive: true, mode: 0o700 });
                 // A task that starts with "-" could read as a flag to agy.
                 await writeFile(taskFile, task.startsWith("-") ? `Task: ${task}` : task, {
@@ -2585,6 +2778,8 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     await writeFile(temporary, agent, { mode: 0o600 });
                     await rename(temporary, agentFile);
                 }
+
+                notifyRuns(conversationId, item.id, "started");
 
                 if (item.status === "starting") {
                     return reply(
@@ -2684,9 +2879,13 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                     context,
                 );
 
+                context.abortSignal?.throwIfAborted();
+
                 if (!(await queueSteer(inbox.dir, name, PI_FROM, message))) {
                     return reply(`Antigravity run ${item.id} already has this message.`);
                 }
+
+                notifyRuns(conversationId, item.id, "steered");
 
                 const owner = ownerSteerLines(runSteers(inbox.dir, item), (said) =>
                     host.text.quoted(said, 600),
@@ -2706,6 +2905,8 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
 
             if (args.action === "stop") {
                 const stopped = await background.stop(conversationId, item.id);
+
+                notifyRuns(conversationId, item.id, "stopped");
 
                 return reply(
                     stopped?.status === "stopped"

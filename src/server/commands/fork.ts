@@ -19,11 +19,13 @@ import type { User } from "../config.ts";
 import {
     AuthorsDoc,
     ChatDoc,
+    CompactionAnchorsDoc,
     DeletedDoc,
     IssuedUploadsDoc,
     NotesDoc,
     PinsDoc,
     PlanDoc,
+    RecallIndexDoc,
     SessionsDoc,
 } from "../docs.ts";
 import {
@@ -461,16 +463,19 @@ export class Forks {
         const source = await app.agentState(id);
         const { at, title, place } = fork;
         const inheritedUploadContent = await this.#forkUploads(id, at, fork.resend);
-        const agent: AgentChange = {
-            ...fork.agent,
-            ...(place.worktree === undefined ? {} : { cwd: place.cwd }),
-        };
+        // The fork works in the folder `inPlace` checked, not the one its source had at the fork point: that one may be
+        // a worktree removed since, or a folder the source left.
+        const agent: AgentChange = { ...fork.agent, cwd: place.cwd };
         const now = Date.now();
         // A new session rather than a fork gets plan mode and the notes by hand.
         const plan =
             at === undefined ? await app.harness.snapshot(PlanDoc, id, context) : undefined;
         const notes =
             at === undefined ? await app.harness.snapshot(NotesDoc, id, context) : undefined;
+        const recallEnabledAtFork = at !== undefined && app.transcriptRecall.enabled();
+        const hasSourceCompactionAnchors =
+            recallEnabledAtFork &&
+            (await app.harness.snapshot(CompactionAnchorsDoc, id, context)) !== undefined;
 
         const init: ConversationCreateOptions["init"] = async (tx, forked) => {
             // Removed while the fork was made: its uploads may be on their way out (`session-cleanup.ts`).
@@ -536,6 +541,60 @@ export class Forks {
                     delete authors.entries[entryId];
                 }
             }
+
+            if (app.transcriptRecall.enabled()) {
+                // Compaction provenance anchors past the fork point belong only to the parent's later history.
+                if (hasSourceCompactionAnchors) {
+                    const compactionAnchors = await tx.doc(CompactionAnchorsDoc, forked);
+
+                    if (app.transcriptRecall.enabled()) {
+                        compactionAnchors.epochs = compactionAnchors.epochs
+                            .filter((epoch) => epoch.tail <= at && epoch.firstKept <= at)
+                            .map((epoch) => {
+                                const points = epoch.points
+                                    .map((point) => {
+                                        const sources = point.sources.filter(
+                                            (sourceId) => sourceId <= at,
+                                        );
+
+                                        if (sources.length === 0) {
+                                            return undefined;
+                                        }
+
+                                        const clipped = point.clipped?.filter(
+                                            (sourceId) => sourceId <= at,
+                                        );
+
+                                        return {
+                                            section: point.section,
+                                            index: point.index,
+                                            sources,
+                                            ...(clipped !== undefined && clipped.length > 0
+                                                ? { clipped }
+                                                : {}),
+                                        };
+                                    })
+                                    .filter((point) => point !== undefined);
+
+                                return { ...epoch, points };
+                            });
+                    }
+                } else {
+                    await tx.retireDoc(CompactionAnchorsDoc, forked);
+                }
+
+                // Re-check after awaiting storage I/O so an opt-out mid-fork never leaves live recall docs.
+                if (!app.transcriptRecall.enabled()) {
+                    await tx.retireDoc(CompactionAnchorsDoc, forked);
+                }
+            } else {
+                // While Total Recall is off, never create recall docs on forks and retire any
+                // fork-copied docs inherited from an earlier opt-in so stale metadata is never resurrected.
+                await tx.retireDoc(CompactionAnchorsDoc, forked);
+            }
+
+            // A fork's recall index starts from its parent's, cut at the fork point, when recall first needs it.
+            await tx.retireDoc(RecallIndexDoc, forked);
         };
 
         const ownership = { kind: "ownerless" } as const;

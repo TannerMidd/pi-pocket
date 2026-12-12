@@ -160,6 +160,8 @@ export type HeldMessage = {
     entry?: JsonValue;
     /** Who wrote it, when a person did. */
     by?: string;
+    /** It was queued with `onAbort: "keep"` (a linked session's report), and goes out again so. */
+    keep?: true;
     heldAt: number;
 };
 
@@ -720,6 +722,8 @@ export type BackgroundTask = {
     why?: string;
     /** "person": a person stopped it, and Pi is told, as Pi may wait for it. */
     by?: "person";
+    /** A person asked to stop it while it ran: the watch's stop tells Pi, also when a restart cut that stop off. */
+    personStop?: true;
     /** How long it may print nothing before Pi Pocket stops it; 0 or absent (a task from before 0.29): no limit. */
     quietMs?: number;
     /** Processes it started that left its group and still ran when it ended (a daemon): a stop ends them. */
@@ -945,9 +949,16 @@ export type RunStop = {
  * Why a session's last run failed, in the same short line the session list shows, or why it was stopped (`stop`,
  * since 0.33.0). A later run clears both when that run starts, so a process that starts again still knows a run that
  * gave up or was stopped. A stop is not a failure. `suppressed` keeps recent input entry ids of lead-stopped runs
- * whose stop report was suppressed by design so startup recovery does not re-report them after later runs.
+ * whose stop report was suppressed by design so startup recovery does not re-report them after later runs. `withdrawn`
+ * counts, by the anchor of a failed run's report, the lead's messages withdrawn from the queue for that report (since
+ * 0.34.0), so a report tried again after a 409 or a restart still names them.
  */
-export const RunFailureDoc = defineDoc<{ text?: string; stop?: RunStop; suppressed?: number[] }>({
+export const RunFailureDoc = defineDoc<{
+    text?: string;
+    stop?: RunStop;
+    suppressed?: number[];
+    withdrawn?: Record<string, number>;
+}>({
     kind: "pocket.run-failure",
     version: 1,
     ...rebased,
@@ -1220,4 +1231,91 @@ export const SurfacesDoc = defineDoc<SurfacesState>({
     history: "latest",
     fork: "initial",
     initial: () => ({ seq: 0, items: {} }),
+});
+
+export type CompactionPointAnchor = {
+    section: string;
+    index: number;
+    sources: number[];
+    clipped?: number[];
+};
+
+export type CompactionEpochAnchor = {
+    taskId: number;
+    firstKept: number;
+    tail: number;
+    spanMin?: number;
+    spanMax?: number;
+    sourceCount: number;
+    points: CompactionPointAnchor[];
+    at: number;
+};
+
+/**
+ * Per-conversation structured compaction provenance anchors (entry IDs and bounded counts only; never transcript text
+ * or secrets). Pruned on fork past the fork point and ignored past a context reset.
+ */
+export const CompactionAnchorsDoc = defineDoc<{ epochs: CompactionEpochAnchor[] }>({
+    kind: "pocket.compaction-anchors",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "current",
+    initial: () => ({ epochs: [] }),
+});
+
+/** Reference to one `entry.edits[editIndex]` override without copying any user/replacement text. */
+export type RecallEditRef = {
+    target: number;
+    editEntryId: number;
+    editIndex: number;
+    action: "omit" | "replace";
+    /** Whether a replacement holds an assistant message, which can change the provider of its turn; absent in rows that older builds wrote. */
+    assistant?: boolean;
+};
+
+/**
+ * Run-length compressed provider attribution span within `(latestResetId, watermark]`.
+ * `provider === ""` represents a `pi.compaction` epoch barrier (`startId === endId`).
+ */
+export type RecallProviderSpan = {
+    startId: number;
+    endId: number;
+    provider: string;
+};
+
+export type RecallIndexState = {
+    /** Conversation ID this index belongs to (`0` until first written; detects unpruned forks). */
+    conversationId: number;
+    /** Highest entry ID completely reflected in `latestResetId`, `edits`, and `providers` (`0` = unindexed). */
+    watermark: number;
+    /** Newest `pi.reset` entry ID at or below `watermark` (`0` if none). */
+    latestResetId: number;
+    /** Chronological `entry.edits` references in `(latestResetId, watermark]` (IDs/indices only, never text). */
+    edits: RecallEditRef[];
+    /** Run-length compressed provider spans and compaction barriers in `(latestResetId, watermark]`. */
+    providers: RecallProviderSpan[];
+    /** Set if a hard metadata bound was exceeded, forcing bounded re-verification rather than trusting partial data. */
+    overflowed?: true;
+};
+
+/**
+ * Per-conversation compact, non-text recall control metadata (reset boundary, edit pointers, run-length provider spans).
+ * Never stores transcript prose, tool outputs, secrets, or images. Pruned on fork past the fork point.
+ */
+export const RecallIndexDoc = defineDoc<RecallIndexState>({
+    kind: "pocket.recall-index",
+    version: 1,
+    ...rebased,
+    scope: "conversation",
+    history: "latest",
+    fork: "current",
+    initial: () => ({
+        conversationId: 0,
+        watermark: 0,
+        latestResetId: 0,
+        edits: [],
+        providers: [],
+    }),
 });

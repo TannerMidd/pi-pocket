@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import { constants, existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { copyFile, lstat, mkdir, readFile, symlink } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { inflateSync } from "node:zlib";
 import { describe, HttpError } from "./errors.ts";
 import { git as runGit, GitError } from "./git.ts";
@@ -761,7 +761,15 @@ export async function createWorktree(
     cwd: string,
     folder: string,
     label: string,
-    guard?: { root(): void; created(tree: Worktree): void; check(tree: Worktree): void },
+    guard?: {
+        root(): void;
+        /** Before git makes it: a record that a crash in between leaves for the next start. */
+        adding?(tree: Worktree): void;
+        created(tree: Worktree): void;
+        check(tree: Worktree): void;
+        /** Why a failed setup could not be undone. */
+        log?(line: string): void;
+    },
 ): Promise<{ worktree: Worktree; cwd: string; skipped: string[] }> {
     if (workspaceScheme(cwd) !== undefined) {
         throw new HttpError(400, "Remote workspaces do not support worktrees.");
@@ -787,35 +795,39 @@ export async function createWorktree(
         mkdirSync(folder, { recursive: true });
     } else {
         guard.root();
+        guard.adding?.(worktree);
     }
 
-    // Run `worktree add` (and any dirty `stash apply`) inside the per-repo read gate so concurrent
-    // exclusive mutations (`worktree remove`, `branch -D` rewriting `.git/config`) cannot interleave.
-    // Retry exclusively only if `worktree add` itself hits a transient lock race before creating.
+    // `worktree add` runs alone in its repository: git writes `.git/worktrees/<id>/commondir` with no lock or
+    // rename, and a parallel `worktree add` that reads it empty dies ("failed to read …/commondir") after it made its
+    // branch. `stash apply` and the file copies still run in parallel, under the read gate, so `worktree remove` and
+    // `branch -D` (which rewrite `.git/config`) cannot interleave with them. A lock race (another program's git)
+    // gets one retry.
     const addArgs = ["worktree", "add", "-b", worktree.branch, worktree.path, head];
     let added = false;
-    let created = false;
 
-    const addAndApply = async (): Promise<void> => {
+    const add = async (): Promise<void> => {
         await git(root, addArgs);
         added = true;
         guard?.created(worktree);
-        created = true;
-
-        if (changes !== "") {
-            await git(worktree.path, ["stash", "apply", changes]);
-        }
     };
 
     try {
         try {
-            await withRepoRead(gitDir, addAndApply);
+            await withRepoLock(gitDir, add);
         } catch (error) {
             if (added || !(error instanceof GitError) || !LOCK_RACE.test(describe(error))) {
                 throw error;
             }
 
-            await withRepoLock(gitDir, addAndApply);
+            await withRepoLock(gitDir, async () => {
+                await dropNewBranch(root, worktree.branch, head);
+                await add();
+            });
+        }
+
+        if (changes !== "") {
+            await withRepoRead(gitDir, () => git(worktree.path, ["stash", "apply", changes]));
         }
 
         const skipped = await copyNewFiles(root, worktree.path, untracked);
@@ -824,11 +836,18 @@ export async function createWorktree(
 
         return { worktree, cwd: resolve(worktree.path, within), skipped };
     } catch (error) {
-        if (!created) {
+        if (!added) {
+            // Git can make the branch and then fail: that branch, still where it started, goes too.
+            await withRepoLock(gitDir, () => dropNewBranch(root, worktree.branch, head)).catch(
+                () => undefined,
+            );
+
             throw error;
         }
 
-        await discardWorktree(worktree, () => guard?.check(worktree)).catch(() => undefined);
+        await discardWorktree(worktree, () => guard?.check(worktree)).catch((cleanup: unknown) =>
+            guard?.log?.(`worktree ${worktree.path} left behind: ${describe(cleanup)}`),
+        );
 
         throw new HttpError(500, `The worktree could not be set up: ${describe(error)}`);
     }
@@ -836,14 +855,18 @@ export async function createWorktree(
 
 /**
  * A path as the system has it: links resolved, and on Windows the long name of each part with its case on disk, so
- * that `C:\Users\RUNNER~1` and `C:\Users\runneradmin` (or a path git gives with `/`) compare equal. The path itself
- * when it does not exist.
+ * that `C:\Users\RUNNER~1` and `C:\Users\runneradmin` (or a path git gives with `/`) compare equal. A path that does
+ * not exist is resolved from its nearest folder that does.
  */
 function real(path: string): string {
     try {
         return realpathSync.native(path);
     } catch {
-        return resolve(path);
+        // Gone (a removed worktree): a path through a symbolic link still compares equal to its real path.
+        const absolute = resolve(path);
+        const parent = dirname(absolute);
+
+        return parent === absolute ? absolute : join(real(parent), basename(absolute));
     }
 }
 
@@ -859,18 +882,54 @@ export function inWorktree(worktree: Worktree, cwd: string): boolean {
  * Where each folder of a worktree is in the folder it was made from: the same place in the repository, and the
  * session's folder as it was given. A folder that is only in the worktree maps to the session's folder.
  */
+/**
+ * The folder a worktree was made from, while it is still in the repository. A worktree made from another worktree that
+ * was removed since falls back to the repository's main checkout, found from the worktree itself, when both share the
+ * recorded git directory.
+ */
+async function liveSource(worktree: Worktree): Promise<string | undefined> {
+    if ((await repositoryOf(worktree.source)) !== undefined) {
+        return worktree.source;
+    }
+
+    if (worktree.gitDir === undefined) {
+        return undefined;
+    }
+
+    // The worktree itself, or (once it is gone: a restart before its session moved back) the recorded git directory.
+    const from = existsSync(worktree.path) ? worktree.path : worktree.gitDir;
+
+    if (!existsSync(from)) {
+        return undefined;
+    }
+
+    const out = await git(from, ["rev-parse", "--git-common-dir"]).catch(() => undefined);
+
+    if (out === undefined || real(resolve(from, out.trim())) !== real(worktree.gitDir)) {
+        return undefined;
+    }
+
+    const list = await git(from, ["worktree", "list", "--porcelain"]).catch(() => "");
+    const main = /^worktree (.+)$/m.exec(list)?.[1];
+
+    return main !== undefined && existsSync(main) && (await repositoryOf(main)) !== undefined
+        ? main
+        : undefined;
+}
+
 export async function sourceFolders(worktree: Worktree): Promise<(cwd: string) => string> {
-    const root = await repositoryOf(worktree.source);
-    const original = existsSync(worktree.source) ? real(worktree.source) : undefined;
+    const source = (await liveSource(worktree)) ?? worktree.source;
+    const root = await repositoryOf(source);
+    const original = existsSync(source) ? real(source) : undefined;
 
     return (cwd) => {
         if (root === undefined) {
-            return worktree.source;
+            return source;
         }
 
         const mapped = resolve(root, relative(real(worktree.path), real(cwd)));
 
-        return !existsSync(mapped) || real(mapped) === original ? worktree.source : mapped;
+        return !existsSync(mapped) || real(mapped) === original ? source : mapped;
     };
 }
 
@@ -921,7 +980,8 @@ export async function removeWorktree(
                 return;
             }
 
-            const root = await repositoryOf(worktree.source);
+            const source = await liveSource(worktree);
+            const root = source === undefined ? undefined : await repositoryOf(source);
 
             if (root === undefined) {
                 throw new HttpError(409, `${worktree.source} is not in a git repository anymore.`);
@@ -998,6 +1058,100 @@ export async function discardWorktree(worktree: Worktree, check?: () => void): P
 
         await withRepoLock(lockKey, () => git(root, ["branch", "-D", worktree.branch]));
     }
+}
+
+/** Delete `branch` only when it exists and is still at `at`: a branch Pocket just made, with no work on it. */
+async function dropNewBranch(root: string, branch: string, at: string): Promise<boolean> {
+    const tip = await branchTipIn(root, branch);
+
+    if (tip === undefined || tip !== at) {
+        return false;
+    }
+
+    await git(root, ["branch", "-D", branch]);
+
+    return true;
+}
+
+async function branchTipIn(root: string, branch: string): Promise<string | undefined> {
+    const out = await git(root, ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], {
+        allowExit: [1],
+    });
+
+    return out.trim() === "" ? undefined : out.trim();
+}
+
+/** Whether anything of a worktree is left: its folder, or its branch. When unsure, it says yes. */
+export async function worktreeLeftovers(worktree: Worktree): Promise<boolean> {
+    if (existsSync(worktree.path)) {
+        return true;
+    }
+
+    const root = await repositoryOf(worktree.source);
+
+    if (root === undefined) {
+        return true;
+    }
+
+    return (await branchTipIn(root, worktree.branch).catch(() => "unknown")) !== undefined;
+}
+
+/**
+ * Undo a worktree that a stop left half made, only when nothing of it can be anyone's work: its branch is gone or
+ * still at `worktree.base`, and its folder is gone or clean. Returns why it stays, or undefined when nothing is left.
+ */
+export async function discardHalfMade(
+    worktree: Worktree,
+    check: () => void,
+): Promise<string | undefined> {
+    check();
+    const root = await repositoryOf(worktree.source);
+
+    if (root === undefined || worktree.base === undefined) {
+        return `${worktree.source} is not in a git repository anymore`;
+    }
+
+    const key = (await gitCommonDirOf(root)) ?? real(root);
+
+    return withRepoLock(key, async () => {
+        check();
+        const tip = await branchTipIn(root, worktree.branch);
+
+        if (tip !== undefined && tip !== worktree.base) {
+            return `its branch ${worktree.branch} has commits`;
+        }
+
+        if (existsSync(worktree.path)) {
+            // Its own HEAD too: a commit made there on a detached HEAD is on no branch, and would be lost with it.
+            const [ref, head] = await Promise.all([
+                git(worktree.path, ["symbolic-ref", "-q", "HEAD"], { allowExit: [1] }).catch(
+                    () => undefined,
+                ),
+                git(worktree.path, ["rev-parse", "--verify", "HEAD"]).catch(() => undefined),
+            ]);
+
+            if (ref?.trim() !== `refs/heads/${worktree.branch}` || head?.trim() !== worktree.base) {
+                return "its folder is not on its branch at the commit it was made from";
+            }
+
+            const status = await git(worktree.path, ["status", "--porcelain"]).catch(
+                () => undefined,
+            );
+
+            if (status === undefined || status.trim() !== "") {
+                return "its folder has changes";
+            }
+
+            check();
+            await removeWorktreeLocked(root, worktree, false);
+        }
+
+        if (tip !== undefined) {
+            await git(root, ["branch", "-D", worktree.branch]);
+        }
+
+        return undefined;
+    });
 }
 
 /**

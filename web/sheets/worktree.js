@@ -23,7 +23,8 @@ export function WorktreeSheet() {
                 closeSheet();
                 notify("info", `Removed the worktree. The branch ${worktree.branch} stays.`);
             } catch (error) {
-                if (error.status !== 409) {
+                // Only uncommitted changes can be overridden; other refusals (Pi at work, a session there) say why.
+                if (error.status !== 409 || !/uncommitted changes/.test(error.message ?? "")) {
                     throw error;
                 }
 

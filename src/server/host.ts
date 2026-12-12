@@ -18,6 +18,7 @@ import type { Role, User } from "./config.ts";
 import type { Goals } from "./goals.ts";
 import type { LancetGuard } from "./lancet.ts";
 import type { Memory } from "./memory.ts";
+import type { TranscriptRecall } from "./transcript-recall.ts";
 import type { Pip } from "./pip.ts";
 import type { PipCompaction } from "./pip-compact.ts";
 import type { Schedules } from "./schedules.ts";
@@ -253,12 +254,13 @@ export interface SessionsApi {
 export interface CompactionApi {
     /**
      * Start compacting the context of `source`, with `instructions` for its summary, or find the one that runs.
+     * `reason` (default `"manual"`) is what the compaction's entry and status record.
      *
      * @experimental @since 0.33.0
      */
     start(
         source: ConversationId,
-        request: { instructions?: string },
+        request: { instructions?: string; reason?: "manual" | "threshold" },
         key: string,
     ): Promise<{ status: "started" | "running"; taskId: TaskId<CompactionResult> }>;
 }
@@ -467,6 +469,7 @@ export class Approvals {
     >();
     readonly #listeners = new Set<(conversationId: ConversationId) => void>();
     readonly #observers = new Set<(change: ApprovalTransition) => void>();
+    readonly #gates = new Set<(request: ApprovalRequest) => string | undefined>();
     readonly #requesterOf: (conversationId: ConversationId) => string | undefined;
 
     readonly #canSteer: (id: ConversationId, by: string) => boolean;
@@ -485,6 +488,15 @@ export class Approvals {
         const requestedBy = this.#requesterOf(asked.conversationId);
         const request: ApprovalRequest =
             requestedBy === undefined ? rest : { ...rest, requestedBy };
+
+        for (const gate of this.#gates) {
+            const refused = gate(request);
+
+            if (refused !== undefined) {
+                return Promise.reject(new Error(refused));
+            }
+        }
+
         const existing = this.#pending.get(request.id);
 
         if (existing !== undefined) {
@@ -546,6 +558,16 @@ export class Approvals {
         this.#listeners.add(listener);
 
         return () => this.#listeners.delete(listener);
+    }
+
+    /**
+     * Internal: `gate` sees each request before its card is made. A text refuses the request with that error, and no
+     * card shows; undefined lets it ask. Gates run at once, so a gate can count requests made in parallel.
+     */
+    gate(check: (request: ApprovalRequest) => string | undefined): () => void {
+        this.#gates.add(check);
+
+        return () => this.#gates.delete(check);
     }
 
     /** Internal: the public facade filters and redacts these transitions before delivery. */
@@ -782,6 +804,12 @@ export interface PocketHost {
      * spend limit its session or whoever pays there reached. Undefined when it may.
      */
     heldBack(conversationId: ConversationId): string | undefined;
+    /**
+     * Internal: in a commit that admits a message to a conversation without a person's send (a watch's warning), before
+     * it writes: throws `StopUnderway` while a Stop still ends the conversation's run, so the message goes in after it
+     * (`RunQueue.gate`; wrap the commit in `afterStops`). Undefined on a server from before it.
+     */
+    stopGate?(tx: Tx, conversationId: ConversationId): Promise<void>;
     /** Call `listener` whenever the owner changes a spend limit; returns how to stop. */
     onLimitsChanged(listener: () => void): () => void;
     /**
@@ -835,6 +863,7 @@ export interface PocketHost {
     /** Commands Pi runs in the background: the background tool starts, reads, and stops them. */
     readonly background: Pick<
         BackgroundTasks,
+        | "running"
         | "start"
         | "read"
         | "head"
@@ -889,6 +918,11 @@ export interface PocketHost {
     readonly repoWatches: Pick<RepoWatches, "task">;
     /** Lessons Pi keeps across sessions (`memory.ts`): the memory tool saves them, and its section lists them. */
     readonly memory: Pick<Memory, "project" | "applying" | "inForce" | "add" | "change">;
+    /** Current-session pre-compaction recall (`transcript-recall.ts`), for the transcript-recall module. */
+    readonly transcriptRecall?: Pick<
+        TranscriptRecall,
+        "enabled" | "compactionCitationsEnabled" | "crossProviderEnabled" | "search" | "read"
+    >;
     /**
      * Surfaces in a chat (`surfaces/relay.ts`), for the relay: the numbered text of a card and where it went, and a
      * message from a chat read as an action on it. Internal: the relay's module is the one caller. `fromRelay` trusts the
