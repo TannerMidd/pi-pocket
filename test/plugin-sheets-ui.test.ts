@@ -268,6 +268,79 @@ test("the Relay list reads the connectors again each time it opens, and says whe
     assert.match(drawn.text, /Add connector/);
 });
 
+test("a Relay form shows what is wrong under its field, goes to that field, and takes it back on a change", async () => {
+    const slack = {
+        kind: "slack",
+        label: "Slack",
+        description: "A Slack app.",
+        reply: true,
+        mentions: true,
+        authorLimit: true,
+        fields: [
+            { name: "appToken", label: "App token", type: "secret", required: true },
+            { name: "channels", label: "Channel IDs", type: "text" },
+        ],
+    };
+    const posted: unknown[] = [];
+    const { pocket, show } = fakePocket(async (path, body) => {
+        if (body !== undefined) {
+            posted.push(body);
+        }
+
+        return {
+            connectors: [],
+            kinds: [slack],
+            sessions: [{ id: 3, title: "Prepare ferry map" }],
+        };
+    });
+    const focused: string[] = [];
+    const page = globalThis.document as unknown as { getElementById?: unknown };
+    const before = page.getElementById;
+
+    page.getElementById = (id: string) => ({ focus: () => focused.push(id) });
+
+    try {
+        const relay = await import(join(extensions, "pocket-relay", "index.js"));
+
+        relay.default(pocket);
+        await settle();
+
+        let drawn = await show("relay-add", { kind: "slack" });
+        const submit = () =>
+            (
+                drawn.elements.find((each) => each.type === "form")!.props.onSubmit as (
+                    event: unknown,
+                ) => Promise<void>
+            )({ preventDefault: () => {} });
+
+        await submit();
+        drawn = await show("relay-add", { kind: "slack" });
+
+        const field = drawn.elements.find(
+            (each) => each.props.class === "relay-field" && each.text.startsWith("App token"),
+        )!;
+
+        assert.match(field.text, /Fill in App token\./, "the message is under its field");
+        assert.deepEqual(focused, ["relay-field-appToken"]);
+        assert.equal(posted.length, 0, "nothing is sent");
+        assert.equal(
+            drawn.elements.some((each) => each.props.class === "error-box"),
+            false,
+            "no second message at the foot of the form",
+        );
+
+        const input = drawn.elements.find((each) => each.props.id === "relay-field-appToken")!;
+
+        (input.props.onInput as (event: unknown) => void)({
+            currentTarget: { value: "xapp-inert" },
+        });
+        drawn = await show("relay-add", { kind: "slack" });
+        assert.doesNotMatch(drawn.text, /Fill in App token/, "a change takes the message back");
+    } finally {
+        page.getElementById = before;
+    }
+});
+
 test("a Relay connector of a kind that is not loaded can still be removed, or left", async () => {
     const calls: unknown[][] = [];
     const connector = {
