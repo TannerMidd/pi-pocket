@@ -237,6 +237,8 @@ export function createViews(env, canvas) {
         const frame = useRef(null);
         const wrap = useRef(null);
         const [ready, setReady] = useState(0);
+        // The slide the canvas showed: the new frame reports slide 1 when it loads, before it can go there.
+        const start = useRef(s.deck?.current ?? s.slide ?? 0);
         const deck = s.deck;
         const bridge = useArtifactBridge(frame, {
             artifact: design.id,
@@ -267,10 +269,12 @@ export function createViews(env, canvas) {
 
         const leave = () => store.set({ present: false });
 
-        // Start at the slide the canvas showed.
+        // Start at the slide the canvas showed; after a reload of the frame, stay on the current one.
         useEffect(() => {
-            if (ready > 0 && (store.get().deck?.current ?? 0) > 0) {
-                bridge?.send?.({ type: "pocket-goto", slide: store.get().deck.current });
+            const to = ready === 1 ? start.current : (store.get().deck?.current ?? 0);
+
+            if (ready > 0 && to > 0) {
+                go(to);
             }
         }, [ready]);
 
