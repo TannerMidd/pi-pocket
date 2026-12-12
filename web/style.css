@@ -4597,8 +4597,7 @@ pre.diff .del {
     flex-direction: column;
     max-height: clamp(
         var(--minimum-box) + var(--option-row, 0px) + var(--hint-row, 0px),
-        var(--compose-height) - var(--compose-reserve, 192px) - env(safe-area-inset-top) -
-            env(safe-area-inset-bottom),
+        var(--compose-height) - 192px - env(safe-area-inset-top) - env(safe-area-inset-bottom),
         var(--compose-height) * 0.66
     );
 }
@@ -4691,16 +4690,31 @@ pre.diff .del {
     }
 }
 
-/* A short phone can still fit Back above a plain draft. Reserve the rail, compact status
- * and top bar plus the short pane's 6rem of conversation. With less room even one line
- * can push Back out, so keep the usual keyboard layout and let the pane scroll. */
+/* On a short phone without lists or attachments, cap the box itself. Leave room for
+ * the rail, compact status, top bar and 6rem of conversation. A hint can use some of
+ * that 6rem at its natural height, without moving Back or covering the toolbar. */
 @media (pointer: coarse) and (300px <= height <= 360px) {
     .layout:has(> .mobile-rail)
-        .composer-wrap:has(> .dock:empty + .composer-edit > .composer:only-child):not(
-            :has(.files, .quote-strips, .quote-count)
+        .pane:has(> .composer-wrap > .dock:empty + .composer-edit):not(
+            :has(.composer-edit :is(.commands, .files, .quote-strips, .quote-count))
         ) {
-        --spare: 0px;
-        --compose-reserve: calc(128px + 12px * var(--space-y) + 6rem);
+        & > .composer-wrap {
+            --spare: 0px;
+        }
+
+        /* When a keyboard shrinks only the visual viewport, leave the limit to the editor
+         * above and keep the usual 6rem in the scrolling pane. */
+        & .composer-edit > .composer {
+            --reserve: calc(
+                128px + 12px * var(--space-y) + 6rem + env(safe-area-inset-top) +
+                    env(safe-area-inset-bottom)
+            );
+            max-height: var(--keyboard-viewport, max(var(--minimum-box), 100dvh - var(--reserve)));
+        }
+
+        &[data-short-dock] > .scroller:not([data-approval]) {
+            min-height: min(6rem, var(--keyboard-viewport, 4rem));
+        }
     }
 }
 

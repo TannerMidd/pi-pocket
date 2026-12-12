@@ -120,6 +120,28 @@ test("the landscape keyboard leaves commands and Send reachable", real, async ()
     });
 });
 
+test("a landscape file hint leaves Back and Send in reach", real, async () => {
+    await withComposer(async (page) => {
+        await page.setViewport({ ...landscape(320), width: 568 });
+        await page.type({ selector: ".composer textarea" }, "Read @chapter-3.md ");
+        assert.ok(await page.waitFor({ selector: ".command-hint button" }));
+        const covered = await page.evaluate(`
+            // The hint changes the footer size. Let the dock fit the pane before checking taps.
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const buttons = [".topbar-back", ".command-hint button", ".send-button"];
+
+            return JSON.stringify(buttons.filter(selector => {
+                const button = document.querySelector(selector);
+                const r = button.getBoundingClientRect();
+
+                return r.top < 0 || !button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2));
+            }));
+        `);
+
+        assert.deepEqual(JSON.parse(covered), []);
+    });
+});
+
 test("a long landscape draft keeps Back, the conversation and Send in view", real, async () => {
     await withComposer(async (page) => {
         await page.setViewport({ ...landscape(320), width: 568 });
