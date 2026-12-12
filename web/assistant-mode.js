@@ -43,21 +43,6 @@ export {
 
 const touch = matchMedia("(pointer: coarse)").matches;
 
-/**
- * Where focus lands when Assistant mode closes and the control that opened it is gone: the Assistant button, else (with
- * a keyboard) the message box, else the first button of the navigation. Never a text field on a touch screen.
- */
-function focusLanding() {
-    const shown = (node) => node?.isConnected && node.getClientRects().length > 0 && !node.disabled;
-    const target = [
-        document.querySelector("[data-assistant-trigger]"),
-        touch ? null : document.querySelector(".composer textarea"),
-        document.querySelector('.layout [data-part="rail-button"]'),
-    ].find(shown);
-
-    target?.focus({ preventScroll: true });
-}
-
 /** The person's shortcut as key chips, read at each draw so a new choice shows at once. */
 const ShortcutKeys = () =>
     shortcutKeys().map((key, index) => html`${index > 0 ? " " : ""}<kbd>${key}</kbd>`);
@@ -213,19 +198,13 @@ function AssistantOverlay({ snap, leaving }) {
         return () => {
             const active = document.activeElement;
 
-            if (active !== null && active !== document.body && !stage?.contains(active)) {
-                return;
-            }
-
             if (
                 returnTo instanceof HTMLElement &&
-                returnTo !== document.body &&
                 returnTo.isConnected &&
+                (active === null || active === document.body || stage?.contains(active)) &&
                 !(touch && returnTo.matches("input, textarea, [contenteditable]"))
             ) {
                 returnTo.focus({ preventScroll: true });
-            } else {
-                focusLanding();
             }
         };
     }, [snap.openSeq]);
@@ -316,7 +295,7 @@ function AssistantOverlay({ snap, leaving }) {
         navigate(session);
     };
 
-    const openInPip = () => {
+    const leaveFor = (open) => {
         const appRoot = document.querySelector('.layout[data-part="app"]');
 
         if (appRoot) {
@@ -324,27 +303,16 @@ function AssistantOverlay({ snap, leaving }) {
         }
 
         closeAssistant();
-        openPip();
+        open();
     };
+
+    const openInPip = () => leaveFor(openPip);
 
     // The overlay never answers an approval: it leads to PiP's full view, where the person can review it.
     const reviewInPip = () => {
         const id = pipId ?? store.state.pip?.id;
 
-        if (id === undefined || id === null) {
-            openInPip();
-
-            return;
-        }
-
-        const appRoot = document.querySelector('.layout[data-part="app"]');
-
-        if (appRoot) {
-            appRoot.inert = false;
-        }
-
-        closeAssistant();
-        openPipFullView(id);
+        leaveFor(id === undefined || id === null ? openPip : () => openPipFullView(id));
     };
 
     const holdDisabled = phase === "transcribing" || sending;

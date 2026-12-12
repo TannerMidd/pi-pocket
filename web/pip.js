@@ -93,7 +93,6 @@ syncDraftScope(store.state);
 const ROWS = 80;
 /** Below this width the panel is a sheet from the bottom edge; above it, a window in the corner. */
 const NARROW = matchMedia("(max-width: 699px)");
-const TOUCH = matchMedia("(pointer: coarse)");
 const SIZES_ITSELF = globalThis.CSS?.supports?.("field-sizing", "content") ?? false;
 const REPORT = "[report] ";
 /**
@@ -1399,35 +1398,17 @@ function PipPanel({ leaving, scrim }) {
         return () => {
             const active = document.activeElement;
 
-            if (active !== null && active !== document.body && !panel?.contains(active)) {
-                return;
+            if (
+                before instanceof HTMLElement &&
+                before.isConnected &&
+                (active === document.body || panel?.contains(active)) &&
+                !(
+                    matchMedia("(pointer: coarse)").matches &&
+                    before.matches("input, textarea, [contenteditable]")
+                )
+            ) {
+                before.focus({ preventScroll: true });
             }
-
-            // After the panel is gone, so the bubble that takes its place is there to focus. Without a place to
-            // go back to (opened from Assistant mode, or with nothing focused), go to the way back to PiP.
-            requestAnimationFrame(() => {
-                const now = document.activeElement;
-
-                if (now !== null && now !== document.body && now.isConnected) {
-                    return;
-                }
-
-                const usable = (node) =>
-                    node instanceof HTMLElement &&
-                    node !== document.body &&
-                    node.isConnected &&
-                    node.getClientRects().length > 0 &&
-                    !node.closest("[inert]") &&
-                    !(TOUCH.matches && node.matches("input, textarea, [contenteditable]"));
-                const target = [
-                    before,
-                    document.querySelector(".pip-bubble"),
-                    document.querySelector(".rail-pip"),
-                    document.querySelector('.layout [data-part="rail-button"]'),
-                ].find(usable);
-
-                target?.focus({ preventScroll: true });
-            });
         };
     }, []);
     // A new approval starts the strip even if someone scrolled down through attached files.
