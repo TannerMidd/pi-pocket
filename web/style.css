@@ -20897,7 +20897,7 @@ button.ft-row:active {
     .dr-branch::after {
         content: "";
         position: absolute;
-        inset: max(-9px, var(--status-inset, -9px)) -6px;
+        inset: max(-10px, var(--status-inset, -10px)) -6px;
     }
     /* A switch and a small icon button (a chip's ×, Stop quoting) keep their size; their hit area reaches past it. */
     .switch::before,
