@@ -9,7 +9,8 @@ import { workCounts, workState, workWords } from "./sessions.js";
 import { api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
 import { openApproval } from "./transcript-approvals.js";
-import { html, Icon, Spinner } from "./ui.js";
+import { html, Icon, plainText, Spinner, splitAttachments } from "./ui.js";
+import { linkedAddress, takeOutcome } from "./agent-messages.js";
 
 /** How often the board asks again while it shows. */
 const EVERY_MS = 2000;
@@ -239,6 +240,74 @@ function useMatches(query) {
 
     return matches;
 }
+
+/** The tags the app fences an agent's or a task's words in (`agent-messages.js`). */
+const FENCE_TAGS = /<\/?(?:subagent-report|linked-session-message|background-output)>\n?/g;
+const VIA_HEAD = /^\[via ([^\]\n]{1,300})\] /;
+const REPORT_HEAD = /(?:^|\n\n)\[subagent (\S+) (answered|failed|stopped|stalled)[^\]\n]*\]\s?/g;
+const LINKED_OPEN = "<linked-session-message>\n";
+
+/**
+ * A run's last message as a person reads it: who or what sent it, and its words without the app's wrapper (the
+ * notes around a linked session's message, a report's head and tags). The board gets the message cut at 2000
+ * characters, so a closing tag may be gone: this reads what is there.
+ */
+export function messageGist(message) {
+    let rest = splitAttachments(message).at(0).trim();
+    let source;
+
+    if (rest.startsWith("[scheduled] ")) {
+        source = "Scheduled";
+        rest = rest.slice("[scheduled] ".length);
+    }
+
+    const via = VIA_HEAD.exec(rest);
+
+    if (via) {
+        const linked = linkedAddress(via[1]) !== undefined;
+        const open = rest.indexOf(LINKED_OPEN);
+
+        source = linked ? "From a linked session" : `Via ${via[1]}`;
+        rest =
+            linked && open !== -1
+                ? rest.slice(open + LINKED_OPEN.length)
+                : rest.slice(via[0].length);
+    }
+
+    const heads = [...rest.matchAll(REPORT_HEAD)];
+
+    if (heads.length > 0 && heads[0].index === 0) {
+        const reports = heads.map((head, i) => {
+            const body = rest.slice(
+                head.index + head[0].length,
+                heads[i + 1]?.index ?? rest.length,
+            );
+            const words = plainText(takeOutcome(body.replace(FENCE_TAGS, "")).text).trim();
+
+            return { name: head[1], verb: head[2], words };
+        });
+
+        if (reports.length === 1) {
+            const [{ name, verb, words }] = reports;
+
+            return {
+                source: `${verb === "answered" ? "Report" : capital(verb)} from subagent ${name}`,
+                text: words || "No words",
+            };
+        }
+
+        return {
+            source: `Reports from ${reports.length} subagents`,
+            text: reports
+                .map(({ name, verb, words }) => `${name} (${verb}): ${words.split("\n")[0]}`)
+                .join("\n"),
+        };
+    }
+
+    return { source, text: plainText(rest.replace(FENCE_TAGS, "")).trim() || "No words" };
+}
+
+const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** The timeline's width when it last showed: 0 until it has been measured once. */
 let lastWidth = 0;
@@ -948,11 +1017,13 @@ function Timeline({
 
             const show = (event) => {
                 const box = event.currentTarget.getBoundingClientRect();
-                const who = prompt?.from ? `${prompt.from} · ` : "";
+                const gist = prompt ? messageGist(prompt.text) : undefined;
+                const by = prompt?.from ?? gist?.source;
+                const who = by ? `${by} · ` : "";
                 const sent = prompt?.at ? `sent ${relative(prompt.at, now)} · ` : "";
 
                 setTip({
-                    text: prompt?.text ?? "No message found",
+                    text: gist?.text ?? "No message found",
                     when: `${who}${sent}at work for ${elapsed(now - start)}`,
                     x: Math.min(
                         box.right - 20,
@@ -968,7 +1039,7 @@ function Timeline({
                 key="run"
                 class="rb-runhit"
                 style=${`left:${Math.max(0, from - REACH)}px;width:${x(now) - Math.max(0, from - REACH)}px;--bar-from:${from - Math.max(0, from - REACH)}px`}
-                aria-label=${`At work for ${elapsed(now - start)}${prompt ? `. Last message: ${prompt.text}` : ""}`}
+                aria-label=${`At work for ${elapsed(now - start)}${prompt ? `. Last message: ${messageGist(prompt.text).text}` : ""}`}
                 onPointerEnter=${(event) => event.pointerType === "mouse" && show(event)}
                 onPointerLeave=${(event) => event.pointerType === "mouse" && setTip(null)}
                 onClick=${(event) => (tip?.long ? setTip(null) : show(event))}
