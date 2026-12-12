@@ -162,6 +162,19 @@ export function jumpToEntry(entryId, { quiet = false } = {}) {
     return show(entryId, jump, quiet);
 }
 
+/**
+ * Why a message to jump to has no row: from before a compaction or a reset, which "Show earlier messages" at the top
+ * brings back, or no longer in the conversation at all, where that advice would point at nothing.
+ */
+function missingWhy(entryId) {
+    const { view } = store.state;
+    const first = view.entries.get(view.order[0]);
+
+    return view.order.includes(entryId) || first?.kind === "compaction" || first?.kind === "reset"
+        ? "That message is in earlier history: use “Show earlier messages” at the top."
+        : "That message is no longer in this conversation.";
+}
+
 /** The scroll and flash of a jump, once the entry is loaded. */
 function show(entryId, jump, quiet) {
     // A message above the rows the transcript shows: show from it down. The render runs before the next frame.
@@ -179,10 +192,7 @@ function show(entryId, jump, quiet) {
 
             if (!found) {
                 if (!quiet) {
-                    notify(
-                        "info",
-                        "That message is in earlier history: use “Show earlier messages” at the top.",
-                    );
+                    notify("info", missingWhy(entryId));
                 }
 
                 return resolve(false);
