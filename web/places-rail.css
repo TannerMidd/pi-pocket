@@ -187,23 +187,39 @@
         -webkit-touch-callout: none;
         transition:
             background-color var(--t-hover) var(--ease-out),
-            color var(--t-hover) var(--ease-out),
-            transform var(--t-hover) var(--ease-out);
+            color var(--t-hover) var(--ease-out);
     }
 
     .mobile-rail .rail-assistant:active,
     .mobile-rail .rail-assistant.holding {
         color: var(--accent);
         background: var(--accent-soft);
-        transform: scale(0.95);
+        transition: none;
     }
 
     .mobile-rail .rail-assistant:focus-visible {
         outline-offset: -2px;
     }
 
+    .mobile-rail .rail-label {
+        font-size: clamp(11px, 3.2vw, 12px);
+        line-height: 1.2;
+    }
     .mobile-rail .rail-place.on::before {
         display: none;
+    }
+    .mobile-rail .rail-place.on::after {
+        content: "";
+        position: absolute;
+        top: 0;
+        width: 20px;
+        height: 2px;
+        border-radius: var(--r-mark);
+        background: var(--accent);
+    }
+    .mobile-rail .rail-place:not(.rail-assistant):active {
+        background: var(--pressed);
+        transition: none;
     }
 
     .drawer > .sessions,

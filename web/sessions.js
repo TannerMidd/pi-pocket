@@ -1230,7 +1230,11 @@ function SessionRow({
             <span class="session-mark">
                 ${
                     selected
-                        ? html`<span class="state-check" role="img" aria-label="Selected">
+                        ? html`<span
+                            class="state-check"
+                            role="img"
+                            aria-label=${mark.label ? `Selected, ${mark.label}` : "Selected"}
+                        >
                             <${Icon} name="check" size=${9} />
                         </span>`
                         : html`<span
@@ -1419,6 +1423,7 @@ function SessionRow({
                     class="quick-pill attn"
                     data-part="session-review"
                     data-review=${session.id}
+                    aria-label=${`Review: ${title}`}
                     aria-expanded=${expanded}
                     onClick=${() => onReview(session.id)}
                 >
@@ -1613,7 +1618,40 @@ const tabOf = (group) =>
  * What the full list searched for and how far it was scrolled, kept while the tab lives: on a phone the list goes when a
  * session opens, and back from the session shows it again as it was.
  */
-const listKept = { query: "", scroll: 0 };
+const listKept = { query: "", scroll: {} };
+const OPEN_ROWS = ".session-group:not(.kept, .closed) .session-row";
+const VISIBLE_SESSION = `${OPEN_ROWS}[data-id] > .session`;
+
+/** Move focus only. Enter or Space opens the session or changes tabs. Leave Alt+arrows to the app. */
+function moveFocus(event) {
+    if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.isComposing) {
+        return;
+    }
+
+    const tabs = event.currentTarget.matches("[role=tablist]");
+    const keys = tabs ? ["ArrowLeft", "ArrowRight", "Home", "End"] : ["ArrowUp", "ArrowDown"];
+    const selector = tabs ? "[role=tab]" : `${OPEN_ROWS} > :is(.session, .family-more)`;
+
+    if (!keys.includes(event.key) || !event.target.matches(selector)) {
+        return;
+    }
+
+    const buttons = [...event.currentTarget.querySelectorAll(selector)];
+    const index = buttons.indexOf(event.target);
+    const next = {
+        ArrowLeft: (index + buttons.length - 1) % buttons.length,
+        ArrowRight: (index + 1) % buttons.length,
+        Home: 0,
+        End: buttons.length - 1,
+        ArrowUp: index - 1,
+        ArrowDown: index + 1,
+    }[event.key];
+
+    if (index >= 0 && buttons[next]) {
+        event.preventDefault();
+        buttons[next].focus();
+    }
+}
 
 /**
  * Rows are `ROW_FLOOR` px tall at least. As the list's rows change wholly (it opens, another tab, a search starts or
@@ -1722,20 +1760,17 @@ function AllSessions({ compact = false, explorer = null }) {
     // What the search matched, marked by the browser (`searchMarks`).
     const marks = useRef([]);
     const drawnRows = useRef({ base: null, matches: null });
-    const opening = fills.current === null;
-    // The rows down to `scrolled` draw at once: where the list was as it opens, where it is for another tab.
-    const startFill = (scrolled) => ({ rows: firstRows() + Math.ceil(scrolled / ROW_FLOOR) });
-    const reopened = opening && !compact ? listKept.scroll : 0;
+    // Each tab and the current search have separate positions. A short result must not erase the
+    // position in the long list behind it. The drawer keeps its own positions until it closes.
+    const scroll = useRef(compact || explorer ? {} : listKept.scroll).current;
+    const scrollKey = searching ? "matches" : tab;
+    const startFill = (key) => ({ rows: firstRows() + Math.ceil((scroll[key] ?? 0) / ROW_FLOOR) });
 
-    if (opening || fills.current.tab !== tab) {
-        fills.current = {
-            tab,
-            base: startFill(opening ? reopened : list.current.scrollTop),
-            matches: null,
-        };
+    if (fills.current?.tab !== tab) {
+        fills.current = { tab, base: startFill(tab), matches: null };
     }
 
-    fills.current.matches = searching ? (fills.current.matches ?? startFill(reopened)) : null;
+    fills.current.matches = searching ? (fills.current.matches ?? startFill("matches")) : null;
 
     const setQuery = (next) => {
         setPage(0);
@@ -1747,6 +1782,7 @@ function AllSessions({ compact = false, explorer = null }) {
             listKept.query = next;
         }
 
+        scroll.matches = 0;
         typedAt.current = performance.now();
         setQueryState(next);
     };
@@ -1765,10 +1801,14 @@ function AllSessions({ compact = false, explorer = null }) {
             (target ?? list.current.closest(".sessions").querySelector(".family-heading")).focus({
                 preventScroll: true,
             });
-        } else if (!compact && sessionsLoaded && list.current) {
-            list.current.scrollTop = listKept.scroll;
         }
     }, [sessionsLoaded]);
+
+    useLayoutEffect(() => {
+        if (!explorer && sessionsLoaded && list.current) {
+            list.current.scrollTop = scroll[scrollKey] ?? 0;
+        }
+    }, [sessionsLoaded, tab, query]);
 
     const setSelected = (next) => {
         picked.current = next;
@@ -1810,6 +1850,10 @@ function AllSessions({ compact = false, explorer = null }) {
     };
 
     const setTab = (next) => {
+        if (next !== tab) {
+            scroll.matches = 0;
+        }
+
         setTabState(next);
         clearSelection();
 
@@ -2130,7 +2174,7 @@ function AllSessions({ compact = false, explorer = null }) {
      * Ctrl/⌘+Enter on a focused row selects it or lets it go.
      */
     const pick = (event, id) => {
-        // The press already selected, even if Ctrl/⌘ was let go before the button.
+        // A Ctrl/⌘ press already selected, or a touch moved too far to count as a tap.
         if (held.current === id && event.detail > 0) {
             held.current = null;
 
@@ -2191,19 +2235,22 @@ function AllSessions({ compact = false, explorer = null }) {
         const session = sessions.find((each) => each.id === id);
 
         // Nothing to offer: an archived session, for someone who cannot bring it back.
-        if (!event.isPrimary || !session || (session.archived && !canSteer())) {
+        if (!session || (session.archived && !canSteer())) {
             return;
         }
 
-        const { pointerId, clientX: x, clientY: y } = event;
+        const { pointerId, clientX: x, clientY: y, currentTarget } = event;
         let fired = false;
         let after = 0;
         const root = document.documentElement;
         const shows = setTimeout(() => setPressing(true), PRESS_SHOWS_MS);
 
         const open = setTimeout(() => {
-            // Gone meanwhile (someone deleted it): nothing to open.
-            if (!store.state.sessions.some((each) => each.id === id)) {
+            // A filter, route change or another person can remove the row under the finger.
+            if (
+                !currentTarget.isConnected ||
+                !store.state.sessions.some((each) => each.id === id)
+            ) {
                 return stop();
             }
 
@@ -2220,7 +2267,7 @@ function AllSessions({ compact = false, explorer = null }) {
                 !fired &&
                 Math.hypot(each.clientX - x, each.clientY - y) >= PRESS_SLOP
             ) {
-                stop();
+                cancel();
             }
         };
 
@@ -2236,7 +2283,6 @@ function AllSessions({ compact = false, explorer = null }) {
             // The lift's click comes at once, if at all; the next press is someone else's tap.
             removeEventListener("pointerup", lift, true);
             removeEventListener("pointercancel", lift, true);
-            addEventListener("pointerdown", stop, true);
             after = setTimeout(stop, 400);
         };
 
@@ -2259,6 +2305,12 @@ function AllSessions({ compact = false, explorer = null }) {
         const quiet = (each) => each.preventDefault();
         const hold = (each) => each.preventDefault();
 
+        const cancel = () => {
+            // Some pens and touchscreens still send a click after a short drag.
+            held.current = id;
+            stop();
+        };
+
         const stop = () => {
             unpress.current = null;
             clearTimeout(shows);
@@ -2269,7 +2321,8 @@ function AllSessions({ compact = false, explorer = null }) {
             removeEventListener("pointermove", move, true);
             removeEventListener("pointerup", lift, true);
             removeEventListener("pointercancel", lift, true);
-            removeEventListener("pointerdown", stop, true);
+            removeEventListener("pointerdown", cancel, true);
+            removeEventListener("blur", cancel);
             removeEventListener("mousedown", eat, true);
             removeEventListener("click", eat, true);
             removeEventListener("contextmenu", quiet, true);
@@ -2279,6 +2332,8 @@ function AllSessions({ compact = false, explorer = null }) {
         unpress.current?.();
         unpress.current = stop;
         root.classList.add("holding");
+        addEventListener("pointerdown", cancel, true);
+        addEventListener("blur", cancel);
         addEventListener("pointermove", move, true);
         addEventListener("pointerup", lift, true);
         addEventListener("pointercancel", lift, true);
@@ -2325,11 +2380,11 @@ function AllSessions({ compact = false, explorer = null }) {
      * held on a row opens its actions instead.
      */
     const select = (event, id, setPressing) => {
-        held.current = null;
-
-        if (event.button !== 0) {
+        if (event.button !== 0 || !event.isPrimary) {
             return;
         }
+
+        held.current = null;
 
         if (event.pointerType !== "mouse") {
             press(event, id, setPressing);
@@ -2885,7 +2940,7 @@ function AllSessions({ compact = false, explorer = null }) {
             // Needs you does not fold: what waits there must show.
             const still = group.slot === "needs";
             const foldable = group.key !== "flat" && !still;
-            const toggle = still ? undefined : () => foldable && toggleGroup(group.key);
+            const toggle = foldable ? () => toggleGroup(group.key) : undefined;
             const {
                 rows,
                 hidden,
@@ -2929,11 +2984,11 @@ function AllSessions({ compact = false, explorer = null }) {
 
             const head =
                 group.key !== "flat" || (needle && !explorer)
-                    ? html`<${still ? "div" : "button"}
+                    ? html`<${foldable ? "button" : "div"}
                           class=${`group-head ${group.slot === "needs" ? "attn" : ""}`}
                           data-part="session-group-head"
                           onClick=${toggle}
-                          aria-expanded=${still ? undefined : !folded}
+                          aria-expanded=${foldable ? !folded : undefined}
                       >
                           <span class="group-name" data-part="session-group-name">
                               ${
@@ -3096,10 +3151,12 @@ function AllSessions({ compact = false, explorer = null }) {
                 value=${query}
                 onInput=${(event) => setQuery(event.currentTarget.value)}
                 onKeyDown=${(event) => {
+                    if (event.isComposing) {
+                        return;
+                    }
+
                     if (event.key === "ArrowDown") {
-                        const first = list.current?.querySelector(
-                            ".session-group:not(.kept) .session-row[data-id] > .session",
-                        );
+                        const first = list.current?.querySelector(VISIBLE_SESSION);
 
                         if (first) {
                             event.preventDefault();
@@ -3111,9 +3168,7 @@ function AllSessions({ compact = false, explorer = null }) {
 
                     if (event.key === "Enter") {
                         event.preventDefault();
-                        const first = list.current?.querySelector(
-                            ".session-group:not(.kept) .session-row[data-id] > .session",
-                        );
+                        const first = list.current?.querySelector(VISIBLE_SESSION);
 
                         if (explorer) {
                             first?.focus();
@@ -3229,6 +3284,8 @@ function AllSessions({ compact = false, explorer = null }) {
             class="session-tabs"
             data-part="session-tabs"
             role="tablist"
+            aria-label="Session views"
+            onKeyDown=${moveFocus}
             ref=${tabs}
         >
             ${TABS.map(
@@ -3249,7 +3306,11 @@ function AllSessions({ compact = false, explorer = null }) {
                     class=${tab === key ? "on" : ""}
                     onClick=${() => setTab(key)}
                 >
-                    ${key === "archived" ? html`<${Icon} name="archive" size=${14} />` : label}
+                    ${
+                        key === "archived"
+                            ? html`<${Icon} name="archive" size=${14} />`
+                            : html`<span class="tab-label">${label}</span>`
+                    }
                     ${
                         key === "priority" &&
                         needCount > 0 &&
@@ -3270,11 +3331,12 @@ function AllSessions({ compact = false, explorer = null }) {
             class="session-items"
             ref=${list}
             tabindex="-1"
+            onKeyDown=${moveFocus}
             onScroll=${(event) => {
                 if (explorer) {
                     explorer.scroll = event.currentTarget.scrollTop;
-                } else if (!compact) {
-                    listKept.scroll = event.currentTarget.scrollTop;
+                } else {
+                    scroll[scrollKey] = event.currentTarget.scrollTop;
                 }
             }}
             onFocusIn=${(event) => {

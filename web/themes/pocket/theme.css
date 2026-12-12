@@ -311,15 +311,12 @@
     font-weight: 500;
     transition:
         background-color var(--t-hover) var(--ease-out),
-        color var(--t-hover) var(--ease-out),
-        transform 90ms var(--ease-out);
+        color var(--t-hover) var(--ease-out);
 }
 
-@media (hover: hover) {
-    .places-rail .rail-place:active {
-        transform: scale(0.97);
-        background: var(--pressed);
-    }
+.places-rail .rail-place:not(.rail-assistant):active {
+    background: var(--pressed);
+    transition: none;
 }
 
 /* The place you are in: its button lifts a plane and a 3px edge stands at the rail's edge. */
@@ -530,8 +527,13 @@
 
 /* A session's line: one line at 36px on a desktop (less when the density is tighter), a thumb's size on a touch screen. */
 .session-row {
-    --row-line: calc(22px + 14px * var(--space-y));
     padding-block: 0;
+}
+
+@media (pointer: fine) {
+    .session-row {
+        --row-line: calc(22px + 14px * var(--space-y));
+    }
 }
 
 .session {
