@@ -724,6 +724,7 @@ const openBoard = () => store.set({ board: "subagents", boardAgents: null });
 /** The line for finished work: how much, Show for the newest, and Clear for this browser. */
 function Finished({ items, onClear }) {
     const [shown, setShown] = useState(false);
+    const list = useRef(null);
     const count = (state) => items.filter((item) => item.state === state).length;
     const words = ["done", "stopped", "failed"]
         .filter((state) => count(state) > 0)
@@ -731,6 +732,13 @@ function Finished({ items, onClear }) {
         .join(" · ");
     const newestFirst = [...items].sort((a, b) => b.changed - a.changed);
     const rest = items.length - FINISHED_SHOWN;
+
+    // Show opens the rows at the foot of the bar's list: it scrolls them into view, not past its edge.
+    useEffect(() => {
+        if (shown) {
+            list.current?.scrollIntoView({ block: "nearest" });
+        }
+    }, [shown]);
 
     return html`<div class="team-finished" data-part="work-finished">
         <div class="team-finished-line">
@@ -752,7 +760,7 @@ function Finished({ items, onClear }) {
         </div>
         ${
             shown &&
-            html`<div class="team-fin-list">
+            html`<div class="team-fin-list" ref=${list}>
                 ${newestFirst
                     .slice(0, FINISHED_SHOWN)
                     .map((item) => html`<${FinishedRow} key=${item.key} item=${item} />`)}

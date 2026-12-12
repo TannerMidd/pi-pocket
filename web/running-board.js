@@ -688,6 +688,9 @@ export function RunningBoard() {
     );
     const schedules = board?.schedules ?? [];
     const chosen = schedules.find((each) => scheduleKey(each) === selected) ?? null;
+
+    // Back closes a schedule's detail first, as Escape does, and the board only after it.
+    useBack(chosen !== null, () => setSelected(null));
     const colorOf = (id) =>
         folderColor(
             board?.sessions.find((s) => s.id === id)?.cwd ??
@@ -1242,6 +1245,7 @@ function Timeline({
         <span><i class="rb-pin repeat"></i>repeats</span>
         <span><i class="rb-pin held"></i>held</span>
         <span><i class="rb-runbar busy"></i>at work</span>
+        <span><i class="rb-runbar waiting"></i>waits for you</span>
     </span>`;
 
     return html`<section
@@ -1742,8 +1746,8 @@ function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPaus
         <div class="rb-detail-body">
             <pre class="rb-message">${schedule.text}</pre>
             <dl class="rb-facts">
-                <dt>Repeats</dt>
-                <dd>${schedule.repeat ? repeatText(schedule) : "no, once"}</dd>
+                <dt>${schedule.repeat ? "Repeats" : "Goes out"}</dt>
+                <dd>${schedule.repeat ? repeatText(schedule) : "once"}</dd>
                 <dt>Next</dt>
                 <dd>
                     ${

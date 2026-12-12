@@ -14980,10 +14980,21 @@ textarea.notes {
 }
 
 .rb-legend .rb-runbar {
-    position: static;
+    position: relative;
+    top: 0;
     display: inline-block;
     width: 18px;
     margin: 0;
+}
+
+/* A waiting session shows as the dot alone, as at the end of its lane. */
+.rb-legend .rb-runbar.waiting {
+    width: 12px;
+    background: none;
+}
+
+.rb-legend .rb-runbar.waiting::after {
+    right: 0;
 }
 
 .rb-range {
@@ -22410,6 +22421,20 @@ button.ft-row:active {
     text-overflow: ellipsis;
 }
 
+/* On a phone, who waits takes a line of its own under the counts, whole, rather than a cut tail beside them. */
+@media (max-width: 699px) {
+    .agents-summary:has(.agents-lead) {
+        flex-wrap: wrap;
+        row-gap: 2px;
+        padding-block: 6px;
+    }
+
+    .agents-lead {
+        order: 1;
+        flex-basis: 100%;
+    }
+}
+
 .agents-chevron {
     display: inline-flex;
     flex: none;
@@ -22618,7 +22643,9 @@ button.ft-row:active {
 }
 
 @media (pointer: coarse) {
-    .agent-stop {
+    .agent-stop,
+    .team-bar .button.small,
+    .team-bar .team-link {
         min-height: 44px;
     }
 }
@@ -22953,7 +22980,7 @@ button.ft-row:active {
 }
 
 .board-map {
-    flex: 1;
+    flex: 0 1 auto;
     min-height: 0;
     overflow-y: auto;
     padding: 4px;
