@@ -398,44 +398,87 @@ test(
     },
 );
 
-test("the first swipe up puts a new notice away", real, async () => {
+/** Each width from 700px with a modal sheet (Invite, and the wide Gallery), each set of notices over it: what shows. */
+async function overModalSheets(
+    sets: [string, string, boolean][][],
+    check: (where: string, seen: { covers: boolean; first: string }) => void,
+): Promise<void> {
     await fresh();
-    await show([["error", "Could not reach the server."]]);
 
-    // A touch also points at the notice, which holds its countdown: the drag must go on through that draw.
-    const left = await inPage<number>(`
-        const notice = document.querySelector(".notice");
-        const { left, width, bottom } = notice.getBoundingClientRect();
-        const at = (y) => new Touch({ identifier: 1, target: notice, clientX: left + width / 2, clientY: y });
-        const send = (type, y) =>
-            notice.dispatchEvent(
-                new TouchEvent(type, {
-                    touches: type === "touchend" ? [] : [at(y)],
-                    changedTouches: [at(y)],
-                    bubbles: true,
-                    cancelable: true,
-                }),
-            );
-        const frame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 30)));
+    const sizes = [
+        [700, 900],
+        [768, 1024],
+        [820, 1180],
+        [933, 700],
+        [1024, 768],
+        [1280, 720],
+        [1440, 900],
+        [1666, 1000],
+        [1920, 1080],
+    ];
 
-        notice.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "touch" }));
-        send("touchstart", bottom - 6);
-        await frame();
+    for (const [width, height] of sizes) {
+        await page.setViewport({ width: width!, height: height!, scale: 1, mobile: false });
 
-        for (let step = 1; step <= 8; step++) {
-            send("touchmove", bottom - 6 - step * 8);
-            await frame();
+        for (const type of ["invite", "gallery"]) {
+            for (const set of sets) {
+                await page.evaluate(`(await import("/store.js")).openSheet({ type: "${type}" })`);
+                await until(
+                    async () =>
+                        (await inPage<boolean>(
+                            `return JSON.stringify(document.querySelector(".sheet-head") !== null)`,
+                        )) === true,
+                    `the ${type} sheet`,
+                );
+                await new Promise((resolve) => setTimeout(resolve, 450));
+                await page.evaluate(`
+                    const { notify } = await import("/notices.js");
+
+                    for (const [level, message, acts] of ${JSON.stringify(set)}) {
+                        notify(level, message, acts ? () => {} : undefined);
+                    }
+                `);
+                await new Promise((resolve) => setTimeout(resolve, 500));
+                check(
+                    `${width}x${height} ${type}, ${set.length} notices`,
+                    await inPage(`
+                        const sheet = [...document.querySelectorAll(".sheet")].at(-1).getBoundingClientRect();
+                        const parts = [...document.querySelectorAll(".notice:not([hidden], .leaving), .notices-more")];
+                        const covers = parts.some((part) => {
+                            const box = part.getBoundingClientRect();
+
+                            return box.bottom > sheet.top + 1 && box.right > sheet.left && box.left < sheet.right;
+                        });
+
+                        return JSON.stringify({
+                            covers,
+                            first: document.querySelector(".notice:not([hidden], .leaving)")?.textContent ?? "",
+                        });
+                    `),
+                );
+                await clear();
+                await page.evaluate(`(await import("/store.js")).closeSheet()`);
+                await new Promise((resolve) => setTimeout(resolve, 300));
+            }
         }
+    }
+}
 
-        send("touchend", bottom - 70);
-        await new Promise((resolve) => setTimeout(resolve, 600));
+const UNDO: [string, string, boolean] = ["info", "Archived the session. Click to undo.", true];
 
-        const { store } = await import("/store.js");
-
-        return JSON.stringify(store.state.notices.length);
-    `);
-
-    assert.equal(left, 0);
+test("over any modal sheet, at every width from 700px, notices stay above it", real, async () => {
+    await overModalSheets(
+        [
+            [["error", "Could not fork: the session is busy.", false]],
+            [
+                ["error", "Could not fork: the session is busy.", false],
+                ["error", "Read-only trial.", false],
+                UNDO,
+                ["info", "Copied the link.", false],
+            ],
+        ],
+        (where, seen) => assert.equal(seen.covers, false, `${where}: a notice over the sheet`),
+    );
 });
 
 test("a drag to close goes on when its element draws again as the touch starts", real, async () => {

@@ -143,13 +143,14 @@ export function placeNotices(stack) {
     // Under an overlay (Assistant mode, a phone's sheet) the pane may have moved aside: the screen is what is left.
     const paneReached = Boolean(box && box.width > 0 && reachable(stack, pane, box));
     let [left, right] = paneReached ? [box.left, box.right] : [0, width];
-    // A modal sheet (its scrim covers the pane; not a phone's sheet, which spans the screen): the notices take only the
-    // room above it, over the middle of the screen, one at a time with "+N more" beside it.
+    // A modal sheet (its scrim covers the pane; not a phone's sheet, which spans the screen's width, however wide the
+    // sheet is): the notices take only the room above it, over the middle of the screen, one at a time with "+N more"
+    // beside it.
     const modal = paneReached
         ? null
         : [...document.querySelectorAll(".sheet")]
               .map((sheet) => sheet.getBoundingClientRect())
-              .find((rect) => rect.height > 0 && rect.width <= width * 0.6);
+              .find((rect) => rect.height > 0 && rect.width < width - 8);
 
     if (modal) {
         const top = 4;
