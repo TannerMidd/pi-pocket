@@ -455,6 +455,42 @@ test("a Gondolin patch blocked for its size does not say that nothing changed", 
     assert.doesNotMatch(drawn.text, /No changes in \/workspace/);
 });
 
+test('a Gondolin diff that cannot be read again drops the old one: no "No changes", no apply', async () => {
+    let reads = 0;
+    const { pocket, show, listeners } = fakePocket(async (path) => {
+        if (path === "status") {
+            return {
+                check: { ok: true, lines: [] },
+                sandboxes: [],
+                sandboxByConversation: { 7: "sb-1" },
+            };
+        }
+
+        reads++;
+
+        if (reads > 1) {
+            throw new Error("This sandbox no longer exists.");
+        }
+
+        return { ok: true, patch: "", files: [], totalAdded: 0, totalRemoved: 0 };
+    });
+    const gondolin = await import(join(extensions, "gondolin", "index.js"));
+
+    gondolin.default(pocket);
+    await settle();
+    listeners.conversation!(7);
+
+    let drawn = await show("diff");
+
+    assert.match(drawn.text, /No changes in \/workspace/);
+    press(button(drawn.elements, "Refresh")!);
+    drawn = await show("diff");
+    drawn = await show("diff");
+    assert.match(drawn.text, /This sandbox no longer exists\./);
+    assert.doesNotMatch(drawn.text, /No changes in \/workspace/);
+    assert.equal(button(drawn.elements, "Apply to new branch"), undefined);
+});
+
 test("a failed Gondolin create, row action, or apply says so beside what failed", async () => {
     const status = {
         check: { ok: true, lines: [] },

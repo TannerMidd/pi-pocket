@@ -187,6 +187,8 @@ export default function setup(pocket) {
                 })
                 .catch((err) => {
                     if (active) {
+                        // The diff read before is out of date: it must not say "No changes", or be applied.
+                        setData(null);
                         setError(err.message);
                     }
                 })
