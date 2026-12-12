@@ -32,6 +32,7 @@ import {
     recentRows,
     shortcutsMore,
 } from "./session-tree.js";
+import { nameOf } from "./sheets/paths.js";
 import {
     actions,
     attempt,
@@ -83,6 +84,23 @@ import {
  * phone's back would go, or to it in this session's place when history does not lead there.
  */
 export const toSessions = () => goHome(() => navigate(null, { replace: true }));
+
+/** Warn about stale rows without redrawing the list on each reconnect. */
+function SessionCount({ count }) {
+    const [connection, setConnection] = useState(store.state.connection);
+
+    useLayoutEffect(() => store.subscribe((state) => setConnection(state.connection)), []);
+
+    if (count !== undefined && connection !== "open") {
+        return html`<span
+            class="sessions-count offline"
+            role="status"
+            title="Showing the last known session states"
+        >${connection === "closed" ? "Offline" : "Connecting…"}</span>`;
+    }
+
+    return html`<span class="sessions-count">${count}</span>`;
+}
 
 /** The session list on its way: rows shaped like sessions, lit in turn. */
 function LoadingSessions() {
@@ -1104,10 +1122,59 @@ function shortcutsMoreRow(more) {
     return { ...more, opener: "more-shortcuts", label: `${more.count} more ${what} ${noun}${of}` };
 }
 
+/** Name what needs attention first. A run end does not say the task succeeded. */
+function rowStatus(session, { failed, marked, unseen, unread, mark, slot }) {
+    if (session.waiting) {
+        if (session.approval) {
+            return session.approval.form
+                ? { text: "Question", label: "Waiting for an answer" }
+                : { text: "Approval", label: "Waiting for approval" };
+        }
+
+        return session.card ? { text: "Input", label: "Waiting for input" } : { text: "Waiting" };
+    }
+
+    if (session.failed && (unseen || marked)) {
+        return { text: "Failed", label: "Failed, not read", alert: true };
+    }
+
+    if (failed > 0) {
+        return { text: failed === 1 ? "Agent failed" : "Agents failed", alert: true };
+    }
+
+    if (session.limited !== undefined) {
+        return { text: "At limit", label: mark.label };
+    }
+
+    if (mark.shape === "working" || session.background > 0) {
+        if (mark.shape !== "working" && session.backgroundQueued === session.background) {
+            return { text: "Queued" };
+        }
+
+        return slot === "working"
+            ? null
+            : {
+                  text: "Working",
+                  label:
+                      mark.shape === "working" ? mark.label : "Running commands in the background",
+              };
+    }
+
+    if (session.failed) {
+        return { text: "Failed" };
+    }
+
+    if (unseen) {
+        return { text: session.stopped ? "Stopped" : "Run ended", showsUnread: true };
+    }
+
+    return unread || marked ? { text: unread ? "New chat" : "Unread", showsUnread: true } : null;
+}
+
 /**
- * One session on one line: its folder's color in the shape of its state, its title, and on the right what goes on there (its working subagents,
- * who else is in it, Pi working, a call waiting for you), unread chat, and how long ago. Its folder and model are in
- * its tooltip. Memoized (`memo`): it reads nothing of the store as it draws, only its props, which `AllSessions` works
+ * One session: its folder's color in the shape of its state, its title, then work counts, who else is there,
+ * and a state or a time. Its folder and model are in its tooltip.
+ * Memoized (`memo`): it reads nothing of the store as it draws, only its props, which `AllSessions` works
  * out for it. `ago` draws it again as its time ago changes, `minute` as the minute turns (only for a row that shows a
  * call's age or a limit's time), and `extensionsRev` as extensions' chips and words change.
  */
@@ -1203,7 +1270,14 @@ function SessionRow({
         slot === "working" && session.limited !== undefined
             ? formatWhen(fromServer(session.limited))
             : undefined;
-    const tip = [title, ...(why ? [why] : []), ...(folders ? where.reverse() : where)].join(" · ");
+    const status = limit
+        ? null
+        : rowStatus(session, { failed, marked, unseen, unread, mark, slot });
+    const label = status?.label ?? status?.text ?? mark.label;
+    const updated = new Date(session.updatedAt).toLocaleString();
+    const tip = [title, why || status?.text, ...(folders ? where.reverse() : where)]
+        .filter(Boolean)
+        .join(" · ");
 
     const inlineFold = Boolean(onToggleFamily && kids > 0);
     // Extensions' buttons on the row (`pocket.sessionAction` with `row`), not where Review or Dismiss is.
@@ -1234,7 +1308,7 @@ function SessionRow({
                         ? html`<span
                             class="state-check"
                             role="img"
-                            aria-label=${mark.label ? `Selected, ${mark.label}` : "Selected"}
+                            aria-label=${label ? `Selected, ${label}` : "Selected"}
                         >
                             <${Icon} name="check" size=${9} />
                         </span>`
@@ -1242,9 +1316,9 @@ function SessionRow({
                             class=${`state-mark ${mark.shape}`}
                             data-part="session-mark"
                             style=${`--folder:${folderColor(session.cwd)}`}
-                            role=${mark.label ? "img" : undefined}
-                            aria-label=${mark.label || undefined}
-                            aria-hidden=${mark.label ? undefined : "true"}
+                            role=${label ? "img" : undefined}
+                            aria-label=${label || undefined}
+                            aria-hidden=${label ? undefined : "true"}
                         ></span>`
                 }
             </span>
@@ -1292,22 +1366,8 @@ function SessionRow({
                 }
                 ${
                     slot !== "needs" &&
-                    session.busy &&
-                    !session.waiting &&
-                    session.limited === undefined &&
-                    !fork &&
-                    html`<span class="session-working" title="Working"></span>`
-                }
-                ${
-                    slot === undefined &&
-                    session.waiting &&
-                    html`<span class="session-needs" title="Waiting for approval">
-                        ${steers ? "needs you" : "waiting"}
-                    </span>`
-                }
-                ${
-                    slot !== "needs" &&
                     (unread || marked) &&
+                    !status?.showsUnread &&
                     html`<span
                         class="unread-dot"
                         title=${marked ? "Marked unread" : "New chat messages"}
@@ -1324,14 +1384,15 @@ function SessionRow({
                     </span>`
                 }
                 ${
-                    slot !== "needs" &&
-                    !limit &&
-                    html`<span
-                        class="session-time"
-                        title=${new Date(session.updatedAt).toLocaleString()}
-                    >
-                        ${ago}
-                    </span>`
+                    status
+                        ? html`<span
+                              class=${`session-status ${status.alert ? "failed" : ""}`}
+                              title=${updated}
+                              aria-hidden="true"
+                          >${status.text}</span>`
+                        : slot !== "needs" &&
+                          !limit &&
+                          html`<span class="session-time" title=${updated}>${ago}</span>`
                 }
                 ${
                     number !== undefined &&
@@ -1918,6 +1979,25 @@ function AllSessions({ compact = false, explorer = null }) {
     const home = server?.home;
 
     const pins = useMemo(() => new Set(pinned), [pinned]);
+    // Use the access-filtered list, not the visible rows: a search or a fold must not change the context.
+    const repeated = useMemo(() => {
+        const folders = new Map();
+        const titles = new Set();
+
+        for (const session of sessions) {
+            if (Boolean(session.archived) !== archived || !session.title) {
+                continue;
+            }
+
+            if (folders.has(session.title) && folders.get(session.title) !== session.cwd) {
+                titles.add(session.title);
+            }
+
+            folders.set(session.title, session.cwd);
+        }
+
+        return titles;
+    }, [sessions, archived]);
     const attention = useMemo(
         () => familyAttention(tree, needOf),
         [tree, unread, peekSeen, server],
@@ -2863,13 +2943,20 @@ function AllSessions({ compact = false, explorer = null }) {
         const counts = attention.get(node);
         const trouble = (counts?.waiting ?? 0) + (counts?.failed ?? 0);
         const trail = (explorer || needle || group.key === "linked-shortcuts") && breadcrumb(node);
+        const hit = hitOf(session, needle, home);
+        const project =
+            !hit &&
+            !crumb &&
+            !group.key.startsWith("dir:") &&
+            session.cwd &&
+            repeated.has(session.title);
         const details = [
             explorer && session.archived && "Archived",
             (explorer || group.key === "linked-shortcuts") && pins.has(session.id) && "Pinned",
-            (explorer || group.key === "linked-shortcuts") && atWork(session) && "Working",
             explorer && needOf(session) === "ask" && "Waiting",
-            explorer && ["failed", "agents"].includes(needOf(session)) && "Failed",
-            trail || (explorer && shortPath(session.cwd, home)),
+            trail ||
+                (explorer && shortPath(session.cwd, home)) ||
+                (project && nameOf(shortPath(session.cwd, home))),
         ]
             .filter(Boolean)
             .join(" · ");
@@ -2887,7 +2974,7 @@ function AllSessions({ compact = false, explorer = null }) {
             depth,
             branchesKey: branches.length === 0 ? "" : branches.map((b) => (b ? "1" : "0")).join(""),
             crumb,
-            hit: hitOf(session, needle, home),
+            hit,
             needle: searchMarks ? undefined : needle,
             folders: tab === "folders" && needle === "",
         };
@@ -3038,7 +3125,7 @@ function AllSessions({ compact = false, explorer = null }) {
                           <span class="group-name" data-part="session-group-name">
                               ${
                                   typeof group.label === "string"
-                                      ? html`<b>${group.label}</b>`
+                                      ? html`<b>${still && !steers ? "Needs attention" : group.label}</b>`
                                       : group.label
                               }
                           </span>
@@ -3047,8 +3134,8 @@ function AllSessions({ compact = false, explorer = null }) {
                               html`<span
                                   class=${`group-trouble ${trouble}`}
                                   role="img"
-                                  aria-label=${trouble === "waiting" ? "A session needs you" : "A session failed"}
-                                  title=${trouble === "waiting" ? "A session here needs you" : "A session here failed"}
+                                  aria-label=${trouble === "waiting" ? "A session is waiting" : "A session failed"}
+                                  title=${trouble === "waiting" ? "A session here is waiting" : "A session here failed"}
                               ></span>`
                           }
                           <span class="group-count" data-part="session-group-count">
@@ -3174,7 +3261,7 @@ function AllSessions({ compact = false, explorer = null }) {
                 : html`<div class="sessions-head">
             <span class="sessions-summary">
                 <span class="sessions-name" data-part="session-list-title">Sessions</span>
-                <span class="sessions-count">${sessionsLoaded ? count : ""}</span>
+                <${SessionCount} count=${sessionsLoaded ? count : undefined} />
             </span>
             ${
                 canStart &&
@@ -3345,7 +3432,7 @@ function AllSessions({ compact = false, explorer = null }) {
                     aria-selected=${tab === key}
                     aria-label=${
                         key === "priority" && needCount > 0
-                            ? `Priority, ${needCount} ${needCount === 1 ? "needs" : "need"} you`
+                            ? `Priority, ${needCount} ${needCount === 1 ? "needs" : "need"} ${steers ? "you" : "attention"}`
                             : label
                     }
                     title=${key === "priority" && needCount > 0 ? `${label} (${needCount})` : label}
@@ -3442,7 +3529,7 @@ function AllSessions({ compact = false, explorer = null }) {
                 !groups.some((group) => group.slot === "needs") &&
                 html`<div class="priority-clear" data-part="session-clear">
                     <${Icon} name="check" size=${13} />
-                    <span>Nothing needs you</span>
+                    <span>${steers ? "Nothing needs you" : "Nothing needs attention"}</span>
                 </div>`
             }
             ${searching && sectionsOf(groups, needle, fills.current.matches, "matches")}
@@ -3604,7 +3691,7 @@ function RailTiles() {
                 class=${`ws ${session.id === conversationId ? "active" : ""} ${session.busy ? "busy" : ""} ${session.waiting ? "waiting" : ""} ${session.background > 0 ? "has-background" : ""}`}
                 style=${`--i:${index}`}
                 title=${`${session.title ?? "New session"}${index < 9 ? ` (Alt+${index + 1})` : ""}`}
-                aria-label=${`${session.title ?? "New session"}${session.waiting ? ", needs you" : session.busy ? ", working" : session.background > 0 ? ", running commands in the background" : ""}`}
+                aria-label=${`${session.title ?? "New session"}${session.waiting ? ", waiting" : session.busy ? ", working" : session.background > 0 ? ", running commands in the background" : ""}`}
                 aria-current=${session.id === conversationId ? "page" : undefined}
                 onClick=${() => navigate(session.id)}
             >
@@ -3740,7 +3827,7 @@ function Rail({ folded = false, mobile = false }) {
         ${place("sessions", "Sessions", html`<${Icon} name="chat" size=${19} />`, {
             title: mobile ? "Sessions" : `Sessions (${keys})`,
             description: needs
-                ? `Sessions, ${needs} ${needs === 1 ? "needs" : "need"} you`
+                ? `Sessions, ${needs} ${needs === 1 ? "needs" : "need"} ${canSteer() ? "you" : "attention"}`
                 : "Sessions",
             count: needs,
         })}

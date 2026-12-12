@@ -171,6 +171,7 @@ test("calls wait in Needs you, oldest first, and are answered in their rows", re
     await click('.sidebar .session-tabs [data-tab="priority"]');
     await present(group("needs"), "Needs you");
     assert.deepEqual(await idsIn("needs"), [Number(short), Number(long)]);
+    assert.equal(await text(`${rowIn("needs", short)} .session-status`), "Approval");
     assert.equal(await text('.sidebar [data-tab="priority"] .tab-count'), "2");
     assert.equal(
         await inPage<string>(
@@ -217,6 +218,7 @@ test("a failed run is dismissed from its row, and goes quiet", real, async () =>
         `${rowIn("needs", id)} [data-part="session-dismiss"]`,
         "the failure in Needs you",
     );
+    assert.equal(await text(`${rowIn("needs", id)} .session-status`), "Failed");
     assert.match(
         await inPage<string>(
             `return JSON.stringify(document.querySelector(${JSON.stringify(`${rowIn("needs", id)} [data-part="session-dismiss"]`)}).title)`,
@@ -241,6 +243,7 @@ test(
         setUnread(${Number(mine)}, true);
     `);
         await present(rowIn("ready", mine), "the session to read");
+        assert.equal(await text(`${rowIn("ready", mine)} .session-status`), "Unread");
         await click(`${rowIn("ready", mine)} > .session`);
         await until(
             async () =>
@@ -569,6 +572,7 @@ test("a look at a session on another device reads it here", real, async () => {
 
     await click('.sidebar .session-tabs [data-tab="priority"]');
     await present(rowIn("ready", id), "the finished session to read");
+    assert.equal(await text(`${rowIn("ready", id)} .session-status`), "Run ended");
     app.seen.add(owner(app), [{ id: Number(id), at: Date.now() }]);
     await gone(rowIn("ready", id), "the session, seen elsewhere");
 });
