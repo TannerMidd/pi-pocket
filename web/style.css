@@ -413,6 +413,11 @@ button {
     cursor: pointer;
 }
 
+button:disabled,
+button[aria-disabled="true"] {
+    cursor: default;
+}
+
 /* iOS zooms into any text field smaller than 16px when it takes focus. Important, so a theme's size for a field (in a
  * later layer, which beats this one) does not bring the zoom back on touch screens. */
 @media (pointer: coarse) {
@@ -439,9 +444,9 @@ select {
 }
 
 @media (hover: hover) {
-    input:hover,
-    textarea:hover,
-    select:hover {
+    input:hover:where(:enabled),
+    textarea:hover:where(:enabled),
+    select:hover:where(:enabled) {
         border-color: var(--edge);
     }
 }
@@ -750,10 +755,10 @@ kbd {
 }
 
 .boot-detail {
-    max-width: 32ch;
+    max-width: min(100%, 32ch);
+    overflow-wrap: anywhere;
     font-size: 0.75rem;
     line-height: 1.5;
-    opacity: 0.8;
 }
 
 /* The inline spinner: one lit quadrant stepping around a square (▖▘▝▗), from the accent toward the spark. */
@@ -814,6 +819,15 @@ kbd {
 }
 
 @media (prefers-reduced-motion: reduce) {
+    /* The first paint can precede theme.js, when there is no saved appearance yet. */
+    :root:not([data-motion]) :is(.boot, .boot-mark, .boot-bar span) {
+        animation: none;
+    }
+
+    :root:not([data-motion]) .boot-bar span {
+        transform: scaleX(0.7);
+    }
+
     :root:not([data-motion="full"], [data-motion="fluid"]) .pulse,
     :root:not([data-motion="full"], [data-motion="fluid"]) .live-dot,
     :root:not([data-motion="full"], [data-motion="fluid"]) .background-now .dot,
@@ -1759,20 +1773,25 @@ kbd {
     transition:
         background-color var(--t-hover) var(--ease-out),
         color var(--t-hover) var(--ease-out),
-        transform 90ms var(--ease-out);
+        box-shadow var(--t-hover) var(--ease-out);
 }
 
 /* Not on touch screens, where a tapped button would keep the fill. */
 @media (hover: hover) {
-    .icon-button:hover {
+    .icon-button:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])) {
         background: var(--hover);
         color: var(--text);
     }
 }
 
-.icon-button:active {
-    background: var(--pressed);
-    transform: scale(0.94);
+/* An inset tint keeps the selected fill and the entire hit area, even at the very edge.
+ * A large spread keeps the tint even as the shadow fades to none. Touch can precede :active. */
+:where(button, a[href]):is(.icon-button, .button, .list-item, .segmented button):is(
+        :active,
+        [data-touch-press]
+    ):not(:disabled, [aria-disabled="true"]) {
+    box-shadow: inset 0 0 0 100vmax var(--press-tint, var(--pressed));
+    transition: none;
 }
 
 .icon-button.small {
@@ -5832,9 +5851,18 @@ pre.diff .del {
     border-radius: var(--r-pill);
     background: var(--hair-2);
     border: 0;
-    transition:
-        background-color var(--t-in) var(--ease-out),
-        border-color var(--t-in) var(--ease-out);
+    transition: box-shadow var(--t-hover) var(--ease-out);
+}
+
+@media (hover: hover) {
+    .switch:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])) {
+        box-shadow: 0 0 0 3px var(--hover);
+    }
+}
+
+.switch:not(:disabled, [aria-disabled="true"]):is(:active, [data-touch-press]) {
+    box-shadow: 0 0 0 3px var(--pressed);
+    transition: none;
 }
 
 .switch span {
@@ -5846,9 +5874,8 @@ pre.diff .del {
     border-radius: var(--r-pill);
     background: var(--text);
     box-shadow: 0 1px 2px var(--sh);
-    transition:
-        transform var(--t-in) var(--ease-out),
-        background-color var(--t-in) var(--ease-out);
+    /* Change ink and track together. Fading through each other hides the thumb mid-slide. */
+    transition: transform var(--t-fade) var(--ease-out);
 }
 
 .switch.on {
@@ -5868,9 +5895,8 @@ pre.diff .del {
     }
 }
 
-.switch:disabled {
+.switch:is(:disabled, [aria-disabled="true"]) {
     opacity: 0.45;
-    cursor: default;
 }
 
 /* ─── The rail: Pi, the tools, and you; folded, the sessions too ─── */
@@ -8951,17 +8977,13 @@ div.group-head {
         background-color var(--t-hover) var(--ease-out),
         border-color var(--t-hover) var(--ease-out),
         color var(--t-hover) var(--ease-out),
-        padding var(--t-in) var(--ease-out);
+        box-shadow var(--t-hover) var(--ease-out);
 }
 
 @media (hover: hover) {
-    .list-item:hover {
+    .list-item:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])) {
         background: var(--card);
     }
-}
-
-.list-item:active {
-    background: var(--pressed);
 }
 
 .list-item > span:first-child {
@@ -9085,20 +9107,17 @@ div.group-head {
         background-color var(--t-hover) var(--ease-out),
         border-color var(--t-hover) var(--ease-out),
         color var(--t-hover) var(--ease-out),
-        transform 90ms var(--ease-out);
+        box-shadow var(--t-hover) var(--ease-out);
 }
 
 @media (hover: hover) {
-    .button:hover {
+    .button:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])) {
         background: var(--raised);
     }
 }
 
-.button:active:not(:disabled) {
-    transform: scale(0.97);
-}
-
 .button.primary {
+    --press-tint: color-mix(in srgb, currentColor 10%, transparent);
     background: var(--accent-fill);
     border-color: var(--accent-fill);
     color: var(--accent-ink);
@@ -9106,7 +9125,7 @@ div.group-head {
 }
 
 @media (hover: hover) {
-    .button.primary:hover {
+    .button.primary:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])) {
         background: color-mix(in oklab, var(--accent-fill) 85%, var(--text));
     }
 }
@@ -9125,13 +9144,14 @@ div.group-head {
 }
 
 @media (hover: hover) {
-    .button.ghost:hover {
+    .button.ghost:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])) {
         background: var(--hover);
         color: var(--text);
     }
 
-    .button.ghost.danger:hover,
-    .button.ghost.signout:hover {
+    .button.ghost:is(.danger, .signout):hover:where(
+            :not(:disabled, [aria-disabled="true"], [data-touch-hover])
+        ) {
         color: var(--err);
     }
 }
@@ -9143,7 +9163,7 @@ div.group-head {
 }
 
 @media (hover: hover) {
-    .button.danger:not(:disabled):hover {
+    .button.danger:hover:not(:disabled, [aria-disabled="true"], [data-touch-hover]) {
         background: color-mix(in srgb, var(--err) 18%, var(--err-soft));
     }
 }
@@ -9170,7 +9190,7 @@ div.group-head {
     width: 100%;
 }
 
-.button:disabled {
+:is(.button, .icon-button, .list-item, .segmented button):is(:disabled, [aria-disabled="true"]) {
     opacity: 0.5;
 }
 
@@ -9200,11 +9220,12 @@ div.group-head {
     background: none;
     transition:
         background-color var(--t-hover) var(--ease-out),
-        color var(--t-hover) var(--ease-out);
+        color var(--t-hover) var(--ease-out),
+        box-shadow var(--t-hover) var(--ease-out);
 }
 
 @media (hover: hover) {
-    .segmented button:hover {
+    .segmented button:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])) {
         background: var(--hover);
         color: var(--text);
     }
@@ -9213,6 +9234,11 @@ div.group-head {
 .segmented button.on {
     background: var(--raised);
     color: var(--text);
+}
+
+/* Neighboring segments meet with no gap. The ring belongs to just one of them. */
+.segmented button:focus-visible {
+    outline-offset: -2px;
 }
 
 /*
@@ -10773,16 +10799,17 @@ div.group-head {
 .notice {
     --level: var(--accent);
     position: relative;
-    overflow: hidden;
-    display: flex;
-    align-items: flex-start;
-    gap: 11px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+    column-gap: 11px;
     min-height: 44px;
-    padding: 12px 12px 13px 14px;
+    /* Up to four notices. Scroll the button itself so keyboard focus keeps the timer paused. */
+    max-height: min(12lh, 25dvh - 12px);
+    overflow: auto;
+    padding-top: 12px;
     border-radius: var(--r-card);
-    background:
-        linear-gradient(100deg, color-mix(in srgb, var(--level) 9%, transparent), transparent 48%),
-        var(--panel);
+    background: var(--panel);
     box-shadow: var(--pop);
     color: var(--text);
     text-align: left;
@@ -10790,7 +10817,7 @@ div.group-head {
     font-weight: 500;
     line-height: 1.4;
     pointer-events: auto;
-    -webkit-tap-highlight-color: transparent;
+    transition: background-color var(--t-hover) var(--ease-out);
     animation: toast-in 0.28s var(--ease-out);
 }
 
@@ -10804,63 +10831,53 @@ div.group-head {
 
 /* The level, as the session list's state squares say a session's: a lit square with a soft halo. */
 .notice-mark {
-    flex: none;
+    position: sticky;
+    top: 6px;
     width: 8px;
     height: 8px;
-    margin: 6px 1px 0;
+    margin: 6px 1px 0 15px;
     border-radius: calc(var(--r-mark) - 0.5px);
     background: var(--level);
     box-shadow: 0 0 0 3px color-mix(in srgb, var(--level) 18%, transparent);
 }
 
 .notice-text {
-    flex: 1;
-    min-width: 0;
+    padding-bottom: 11px;
     overflow-wrap: anywhere;
 }
 
 .notice > .icon {
-    flex: none;
-    margin-top: 2px;
-    color: var(--faint);
+    position: sticky;
+    top: 2px;
+    margin: 2px 12px 0 0;
+    color: var(--muted);
     transition: color var(--t-hover) var(--ease-out);
 }
 
 .notice.acts > .icon {
-    color: var(--muted);
+    color: var(--text);
 }
 
 @media (hover: hover) {
-    .notice:hover {
-        background:
-            linear-gradient(
-                100deg,
-                color-mix(in srgb, var(--level) 12%, transparent),
-                transparent 55%
-            ),
-            var(--card);
+    .notice:hover:where(:not([data-touch-hover])) {
+        background: var(--card);
     }
 
-    .notice:hover > .icon {
+    .notice:hover:where(:not([data-touch-hover])) > .icon {
         color: var(--text);
     }
 }
 
-.notice:active {
-    scale: 0.985;
-}
-
-.notice:focus-visible {
-    outline: 2px solid var(--accent-line);
-    outline-offset: 2px;
+.notice:is(:active, [data-touch-press]) {
+    background: var(--raised);
+    transition: none;
 }
 
 /* How long until it goes: a hairline in its level's color, shrinking from the right. */
 .notice::after {
     content: "";
-    position: absolute;
-    left: 0;
-    right: 0;
+    grid-column: 1 / -1;
+    position: sticky;
     bottom: 0;
     height: 2px;
     background: color-mix(in srgb, var(--level) 55%, transparent);
@@ -23006,7 +23023,7 @@ pre.gallery-code {
 /*
  * Appearance → Motion → Fluid: the same app, moving more. What floats over the page arrives on a spring and leaves
  * quickly; what it holds follows a step behind; layout changes morph (theme.js, `morph`); a pressed control springs
- * back. Only transform and opacity move, apart from a few small things (a notice's blur, the message box's glow), so a
+ * back. Only transform and opacity move, apart from a few small things (the message box's glow, for example), so a
  * long session costs nothing more. Nothing waits before it can be used: arrivals take pointers from their first frame,
  * and what leaves finishes inside the time the app keeps it (usePresence, ui.js). Last in the file, so it wins over
  * the usual motion at the same specificity. Auto never picks it: it is chosen.
@@ -23205,7 +23222,7 @@ pre.gallery-code {
     animation: drawer-out 190ms var(--ease-exit) forwards;
 }
 
-/* Notices: down from the top edge, out of a soft blur, and back up into it. */
+/* Notices stay sharp as they come down from the top edge and leave again. */
 :root[data-motion="fluid"] .notice {
     animation:
         fluid-fade var(--t-fade) var(--ease-glide),
@@ -23218,21 +23235,16 @@ pre.gallery-code {
 
 @keyframes fluid-toast-in {
     from {
-        translate: 0 -14px;
-        scale: 0.94;
-        filter: blur(4px);
-    }
-    60% {
-        filter: blur(0);
+        translate: 0 -10px;
+        scale: 0.98;
     }
 }
 
 @keyframes fluid-toast-out {
     to {
         opacity: 0;
-        translate: 0 -10px;
-        scale: 0.96;
-        filter: blur(3px);
+        translate: 0 -8px;
+        scale: 0.98;
     }
 }
 
@@ -23338,13 +23350,9 @@ pre.gallery-code {
         width var(--t-glide) var(--ease-glide);
 }
 
-/* Pressed, a control sinks at once; let go, it springs back. */
-:root[data-motion="fluid"] :is(.button, .icon-button) {
-    transition:
-        background-color var(--t-hover) var(--ease-out),
-        border-color var(--t-hover) var(--ease-out),
-        color var(--t-hover) var(--ease-out),
-        transform var(--t-spring) var(--ease-spring);
+/* The icon springs back, not the button's hit area or its keyboard ring. */
+:root[data-motion="fluid"] :is(.button, .icon-button) > .icon {
+    transition: scale var(--t-spring) var(--ease-spring);
 }
 
 :root[data-motion="fluid"] :is(.stop-button, .send-button) {
@@ -23354,8 +23362,14 @@ pre.gallery-code {
         transform var(--t-spring) var(--ease-spring);
 }
 
-:root[data-motion="fluid"] :is(.button, .icon-button):active {
-    transition-duration: var(--t-hover), var(--t-hover), var(--t-hover), 70ms;
+:root[data-motion="fluid"]
+    :is(.button, .icon-button):is(:active, [data-touch-press]):not(
+        :disabled,
+        [aria-disabled="true"]
+    )
+    > .icon {
+    scale: 0.92;
+    transition-duration: 0s;
 }
 
 :root[data-motion="fluid"] :is(.stop-button, .send-button):active {
