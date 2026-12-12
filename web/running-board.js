@@ -3,11 +3,15 @@
 // session with its work and schedules. Phones get one column and a bar for the selected schedule.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { folderColor } from "./avatar.js";
+import { stepText } from "./agent-now.js";
 import { useBack } from "./back.js";
+import { askBoard, keepBoard, lastRunningBoard, lastRunningBoardAt } from "./running-fetch.js";
+import { workCounts, workState, workWords } from "./sessions.js";
 import { api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
 import { openApproval } from "./transcript-approvals.js";
-import { html, Icon, Spinner } from "./ui.js";
+import { html, Icon, plainText, Spinner, splitAttachments } from "./ui.js";
+import { linkedAddress, takeOutcome } from "./agent-messages.js";
 
 /** How often the board asks again while it shows. */
 const EVERY_MS = 2000;
@@ -94,24 +98,58 @@ function boardTask(run, task, listed) {
         return task;
     }
 
-    const waiting =
-        task.conversationId === run.approval?.approvalConversationId ||
-        task.conversationId === run.card?.conversationId;
+    const approval = task.conversationId === run.approval?.approvalConversationId;
+    const card = !approval && task.conversationId === run.card?.conversationId;
     const unknown = run.approvals > (run.approval ? 1 : 0);
+    // "running bash": the tool's name.
+    const tool = answer ? undefined : task.label.replace(/^running /, "");
 
-    if (task.status === "running" && !waiting && !unknown && !task.stalled) {
-        return task;
+    if (approval || card) {
+        const what = card ? `Waiting on “${run.card.title}”` : "Needs approval";
+
+        return { ...task, label: tool && !card ? `${what}: ${tool}` : what, status: "" };
     }
 
-    if (answer && waiting) {
-        return { ...task, label: "Waiting for input", status: "" };
+    if (task.status === "running" && !unknown && !task.stalled) {
+        return { ...task, label: answer ? capital(task.label) : `Running ${tool}` };
     }
 
     return {
         ...task,
-        label: answer ? "Response" : task.label.replace(/^running /, "Tool: "),
+        label: answer ? "Waiting to answer" : `Running ${tool}`,
         status: task.status === "running" ? "" : task.status,
     };
+}
+
+/**
+ * A conversation's model call and the tool call it made are one piece of work: the tool's line stands for both, so a
+ * subagent shows once. Its time counts from the model call.
+ */
+function oneLineEach(tasks) {
+    const tools = new Map();
+
+    for (const task of tasks) {
+        if (task.kind === "pi.tool" && !tools.has(task.conversationId)) {
+            tools.set(task.conversationId, task);
+        }
+    }
+
+    return tasks.flatMap((task) => {
+        if (task.kind === "pi.generation" && tools.has(task.conversationId)) {
+            return [];
+        }
+
+        const asked = tasks.find(
+            (other) =>
+                other.kind === "pi.generation" && other.conversationId === task.conversationId,
+        );
+
+        return [
+            task.kind === "pi.tool" && asked?.since !== undefined
+                ? { ...task, since: Math.min(asked.since, task.since ?? asked.since) }
+                : task,
+        ];
+    });
 }
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -224,6 +262,23 @@ function setBy(schedule) {
     return schedule.requestedBy === undefined ? "Pi" : `Pi, for ${name(schedule.requestedBy)}`;
 }
 
+/**
+ * Why a schedule is held, as the server says it, with "they" named: the person who set it up
+ * (`#stopped` in `schedules.ts`). A person who can no longer steer here is never the one who reads it.
+ */
+function heldWhy(schedule) {
+    const { held } = schedule;
+
+    if (held?.startsWith("they ") && schedule.by !== undefined) {
+        // Someone removed since is not in the list: said by what they did.
+        const who = store.state.users.find((user) => user.id === schedule.by)?.name;
+
+        return `${who ?? "The person who set it up"} ${held.slice("they ".length)}`;
+    }
+
+    return held;
+}
+
 function useMatches(query) {
     const [matches, setMatches] = useState(query.matches);
 
@@ -238,68 +293,84 @@ function useMatches(query) {
     return matches;
 }
 
-/**
- * The last board this page got, and one asked for ahead: the board shows the last one at once while it asks again,
- * and a press on its button asks before the click lands.
- */
-let lastBoard = null;
-let ahead = null;
-/**
- * Every ask for the board is numbered, and `lastBoard` keeps the answer to the newest one: a late answer to an older
- * one, from a board closed since or from the ask ahead, is dropped.
- */
-let asks = 0;
-let kept = 0;
+/** The tags the app fences an agent's or a task's words in (`agent-messages.js`). */
+const FENCE_TAGS = /<\/?(?:subagent-report|linked-session-message|background-output)>\n?/g;
+const VIA_HEAD = /^\[via ([^\]\n]{1,300})\] /;
+const REPORT_HEAD = /(?:^|\n\n)\[subagent (\S+) (answered|failed|stopped|stalled)[^\]\n]*\]\s?/g;
+const LINKED_OPEN = "<linked-session-message>\n";
 
-function keep(ask, data) {
-    if (ask > kept) {
-        kept = ask;
-        lastBoard = data;
+/**
+ * A run's last message as a person reads it: who or what sent it, and its words without the app's wrapper (the
+ * notes around a linked session's message, a report's head and tags). The board gets the message cut at 2000
+ * characters, so a closing tag may be gone: this reads what is there.
+ */
+export function messageGist(message) {
+    let rest = splitAttachments(message).at(0).trim();
+    let source;
+
+    if (rest.startsWith("[scheduled] ")) {
+        source = "Scheduled";
+        rest = rest.slice("[scheduled] ".length);
     }
+
+    const via = VIA_HEAD.exec(rest);
+
+    if (via) {
+        const linked = linkedAddress(via[1]) !== undefined;
+        const open = rest.indexOf(LINKED_OPEN);
+
+        source = linked ? "From a linked session" : `Via ${via[1]}`;
+        rest =
+            linked && open !== -1
+                ? rest.slice(open + LINKED_OPEN.length)
+                : rest.slice(via[0].length);
+    }
+
+    const heads = [...rest.matchAll(REPORT_HEAD)];
+
+    if (heads.length > 0 && heads[0].index === 0) {
+        const reports = heads.map((head, i) => {
+            const body = rest.slice(
+                head.index + head[0].length,
+                heads[i + 1]?.index ?? rest.length,
+            );
+            const words = plainText(takeOutcome(body.replace(FENCE_TAGS, "")).text).trim();
+
+            return { name: head[1], verb: head[2], words };
+        });
+
+        if (reports.length === 1) {
+            const [{ name, verb, words }] = reports;
+
+            return {
+                source: `${verb === "answered" ? "Report" : capital(verb)} from subagent ${name}`,
+                text: words || "No words",
+            };
+        }
+
+        return {
+            source: `Reports from ${reports.length} subagents`,
+            text: reports
+                .map(({ name, verb, words }) => `${name} (${verb}): ${words.split("\n")[0]}`)
+                .join("\n"),
+        };
+    }
+
+    return { source, text: plainText(rest.replace(FENCE_TAGS, "")).trim() || "No words" };
 }
+
+const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** The timeline's width when it last showed: 0 until it has been measured once. */
 let lastWidth = 0;
 
-/** Ask for the board now, ahead of opening it (a pointer down on its button); the board takes this answer. */
-export function prefetchRunning() {
-    if (ahead === null) {
-        const ask = ++asks;
-
-        ahead = api("running/board")
-            .then((data) => {
-                keep(ask, data);
-
-                return data;
-            })
-            .finally(() => setTimeout(() => (ahead = null), 1000));
-    }
-
-    return ahead;
-}
-
-// Asked once the page is idle after it loads and someone is signed in, so the first press shows a board at once, not
-// "Looking". Until then it waits, and tries again.
-const idle = globalThis.requestIdleCallback ?? ((run) => setTimeout(run, 1000));
-
-function warm(tries = 0) {
-    idle(
-        () => {
-            if (store.state.me) {
-                prefetchRunning().catch(() => undefined);
-            } else if (tries < 30) {
-                setTimeout(() => warm(tries + 1), 1000);
-            }
-        },
-        { timeout: 5000 },
-    );
-}
-
-warm();
-
-/** The board's data, asked for again every `EVERY_MS` while it shows; `reload` asks now, after an action. */
+/**
+ * The board's data, asked for again every `EVERY_MS` while it shows; `reload` asks now, after an action. `at` is when
+ * the board shown came; `error` says why the newest ask failed, and stays until one answers.
+ */
 function useBoard() {
-    const [board, setBoard] = useState(lastBoard);
+    const [board, setBoard] = useState(lastRunningBoard);
+    const [at, setAt] = useState(lastRunningBoardAt);
     const [error, setError] = useState(null);
     const asked = useRef(0);
     // When the answer on its way was asked for: one that never comes stops holding the next after `STALE_MS`.
@@ -308,24 +379,25 @@ function useBoard() {
 
     const load = (first = false) => {
         const n = ++asked.current;
-        // The answer ahead keeps itself; an ask of its own is numbered here.
-        const ask = first && ahead !== null ? undefined : ++asks;
+        // The answer ahead keeps itself; an ask of its own is numbered.
+        const { ask, answer } = askBoard(first);
 
         busy.current = Date.now();
 
-        return (ask === undefined ? ahead : api("running/board"))
+        return answer
             .finally(() => {
                 busy.current = 0;
             })
             .then(
                 (data) => {
                     if (ask !== undefined) {
-                        keep(ask, data);
+                        keepBoard(ask, data);
                     }
 
                     // A late answer to an ask that a newer one of this board passed is not shown.
                     if (n === asked.current) {
                         setBoard(data);
+                        setAt(Date.now());
                         setError(null);
                     }
                 },
@@ -351,18 +423,17 @@ function useBoard() {
         };
     }, []);
 
-    return { board, error, reload: load };
+    return { board, at, error, reload: load };
 }
 
-const active = (row) => row.run !== undefined;
 const waiting = (row) => row.run?.approvals > 0 || Boolean(row.run?.card);
 
 /** The filters count sessions. A session can be active and waiting, or have several schedules. */
 const FILTERS = [
     { key: "all", label: "All", keep: () => true },
-    { key: "running", label: "Active", keep: active },
+    { key: "running", label: "Running", keep: (row) => row.work === "working" },
     { key: "scheduled", label: "Scheduled", keep: (row) => row.schedules.length > 0 },
-    { key: "approval", label: "Waiting", keep: waiting },
+    { key: "approval", label: "Needs approval", keep: waiting },
     { key: "held", label: "Held", keep: (row) => row.schedules.some((each) => each.held) },
     {
         key: "paused",
@@ -398,7 +469,7 @@ export function useBoardFocus(box) {
 }
 
 export function RunningBoard() {
-    const { board, error, reload } = useBoard();
+    const { board, at: boardAt, error, reload } = useBoard();
     const phone = useMatches(PHONE);
     const [filter, setFilter] = useState("all");
     const [query, setQuery] = useState("");
@@ -463,7 +534,14 @@ export function RunningBoard() {
         offset.current = board.now - Date.now();
     }
 
-    const now = Date.now() + offset.current;
+    // A board that could not update (its newest ask failed, or none answered for `STALE_MS`) shows what it was when it
+    // came: its timers stop there, and a mark says so, with Retry.
+    const stale = board !== null && (error !== null || Date.now() - boardAt > STALE_MS);
+    const now = (stale ? boardAt : Date.now()) + offset.current;
+    const staleWords =
+        stale &&
+        `Not updated since ${formatter("en-GB", { hour: "2-digit", minute: "2-digit" }).format(boardAt)}` +
+            `${error ? `: ${error.replace(/\.$/, "")}` : ""}. Its times stop there.`;
     const sessions = useMemo(() => new Map(listed.map((each) => [each.id, each])), [listed]);
 
     const rows = useMemo(() => {
@@ -487,7 +565,9 @@ export function RunningBoard() {
         for (const run of board.sessions) {
             // The board draws schedules separately. Healthy internal watchers stay out of the way.
             const listed = sessions.has(run.id);
-            const tasks = run.tasks.filter(visibleTask).map((task) => boardTask(run, task, listed));
+            const tasks = oneLineEach(
+                run.tasks.filter(visibleTask).map((task) => boardTask(run, task, listed)),
+            );
 
             if (tasks.length > 0 || run.busy || run.approvals > 0 || run.card !== undefined) {
                 entry(run.id, run.title).run = { ...run, tasks };
@@ -515,9 +595,18 @@ export function RunningBoard() {
             const ask = session?.approval;
 
             each.cwd = session?.cwd;
+            // Working or waiting as every count of sessions says it (`workState`); the board's own run without a
+            // listed session (a moment before the list has it) counts by its run.
+            each.work = session
+                ? workState(session)
+                : each.run
+                  ? each.run.approvals > 0 || each.run.card
+                      ? "waiting"
+                      : "working"
+                  : null;
 
             // The board has only the form title. Use the question if the streamed request still matches.
-            each.request = call && call.tool !== "ask" ? "Approval" : "Waiting";
+            each.request = call && call.tool !== "ask" ? "Needs approval" : "Waiting";
 
             if (
                 call?.tool === "ask" &&
@@ -546,7 +635,7 @@ export function RunningBoard() {
                 session.runAt === each.run?.runAt &&
                 step.at >= session.runAt
             ) {
-                each.step = step.text;
+                each.step = stepText(step.text);
             }
         }
 
@@ -645,17 +734,22 @@ export function RunningBoard() {
                 await api(`c/${task.conversationId}/abort`, {});
             }
 
+            notify("info", `Stopped ${task.subagent ?? `“${task.label}”`}.`);
             await reload();
+
+            return true;
         });
 
-    const stopRun = (id) =>
+    const stopRun = (id, title) =>
         attempt(async () => {
             await api(`c/${id}/abort`, {});
+            notify("info", `Stopped the run in “${title}”.`);
             await reload();
+
+            return true;
         });
 
-    const activeSessions = rows.filter(active).length;
-    const waitingSessions = rows.filter(waiting).length;
+    const work = workWords(workCounts(listed));
     const tasks = rows.reduce((sum, row) => sum + (row.run?.tasks.length ?? 0), 0);
     const visible = new Map(shown.map((each) => [each.id, each]));
     const upcoming = schedules.filter((each) => visible.has(each.session));
@@ -701,7 +795,7 @@ export function RunningBoard() {
                 session: each.session,
                 title: each.sessionTitle,
                 status: "Held",
-                what: each.held,
+                what: heldWhy(each),
             })),
     ];
 
@@ -719,17 +813,20 @@ export function RunningBoard() {
                     ${
                         board
                             ? html`
-                                  <b>${activeSessions}</b>
-                                  ${activeSessions === 1 ? " active session" : " active sessions"}
-                                  ${waitingSessions > 0 && ` (${waitingSessions} waiting)`}
-                                  ${" · "}<b>${tasks}</b>${tasks === 1 ? " task" : " tasks"}
+                                  ${work || "Nothing at work"}
+                                  ${
+                                      tasks > 0 &&
+                                      html`${" · "}<b>${tasks}</b>${tasks === 1 ? " task" : " tasks"}`
+                                  }
                                   ${
                                       schedules.length > 0 &&
                                       html`${" · "}<b>${schedules.length}</b>
                                           ${schedules.length === 1 ? " schedule" : " schedules"}`
                                   }
                               `
-                            : "Looking"
+                            : error
+                              ? "Not loaded"
+                              : "Looking"
                     }
                 </div>
             </div>
@@ -744,6 +841,14 @@ export function RunningBoard() {
             </button>
         </header>
         ${
+            stale &&
+            html`<div class="rb-stale" role="status">
+                <${Icon} name="clock" size=${15} />
+                <span>${staleWords}</span>
+                <button class="button" onClick=${() => reload()}>Retry</button>
+            </div>`
+        }
+        ${
             phone &&
             html`<div class="board-search-row">
                 <${Search} query=${query} setQuery=${setQuery} />
@@ -752,28 +857,36 @@ export function RunningBoard() {
         <div class=${`rb-scroll ${chosen && phone ? "with-bar" : ""}`}>
             ${
                 board === null
-                    ? html`<div class="board-empty">
-                          ${
-                              error
-                                  ? html`<span class="err">${error}</span>`
-                                  : html`<${Spinner} /> Looking…`
-                          }
-                      </div>`
+                    ? error
+                        ? html`<div class="rb-load-error" role="alert">
+                              <p>Running now did not load.</p>
+                              <p class="err">${error}</p>
+                              <button class="button" onClick=${() => reload()}>Retry</button>
+                          </div>`
+                        : html`<div class="board-empty"><${Spinner} /> Looking…</div>`
                     : html`
-                      <div class="board-legend rb-filters" role="group" aria-label="Filter sessions">
-                          ${FILTERS.map(
-                              (each) => html`<button
-                                  class=${`board-filter ${filter === each.key ? "on" : ""}`}
-                                  aria-pressed=${filter === each.key}
-                                  onClick=${() => setFilter(filter === each.key ? "all" : each.key)}
-                              >
-                                  ${each.label}
-                                  <span class="board-filter-count">
-                                      ${rows.filter(each.keep).length}
-                                  </span>
-                              </button>`,
-                          )}
-                      </div>
+                      ${
+                          rows.length > 0 &&
+                          html`<div
+                              class="board-legend rb-filters"
+                              role="group"
+                              aria-label="Filter sessions"
+                          >
+                              ${FILTERS.map(
+                                  (each) => html`<button
+                                      class=${`board-filter ${filter === each.key ? "on" : ""}`}
+                                      aria-pressed=${filter === each.key}
+                                      onClick=${() =>
+                                          setFilter(filter === each.key ? "all" : each.key)}
+                                  >
+                                      ${each.label}
+                                      <span class="board-filter-count">
+                                          ${rows.filter(each.keep).length}
+                                      </span>
+                                  </button>`,
+                              )}
+                          </div>`
+                      }
                       <${Timeline}
                           rows=${shown}
                           range=${range}
@@ -997,11 +1110,13 @@ function Timeline({
 
             const show = (event) => {
                 const box = event.currentTarget.getBoundingClientRect();
-                const who = prompt?.from ? `${prompt.from} · ` : "";
+                const gist = prompt ? messageGist(prompt.text) : undefined;
+                const by = prompt?.from ?? gist?.source;
+                const who = by ? `${by} · ` : "";
                 const sent = prompt?.at ? `sent ${relative(prompt.at, now)} · ` : "";
 
                 setTip({
-                    text: prompt?.text ?? "No message found",
+                    text: gist?.text ?? "No message found",
                     when: `${who}${sent}at work for ${elapsed(now - start)}`,
                     x: Math.min(
                         box.right - 20,
@@ -1017,7 +1132,7 @@ function Timeline({
                 key="run"
                 class="rb-runhit"
                 style=${`left:${Math.max(0, from - REACH)}px;width:${x(now) - Math.max(0, from - REACH)}px;--bar-from:${from - Math.max(0, from - REACH)}px`}
-                aria-label=${`At work for ${elapsed(now - start)}${prompt ? `. Last message: ${prompt.text}` : ""}`}
+                aria-label=${`At work for ${elapsed(now - start)}${prompt ? `. Last message: ${messageGist(prompt.text).text}` : ""}`}
                 onPointerEnter=${(event) => event.pointerType === "mouse" && show(event)}
                 onPointerLeave=${(event) => event.pointerType === "mouse" && setTip(null)}
                 onClick=${(event) => (tip?.long ? setTip(null) : show(event))}
@@ -1032,7 +1147,15 @@ function Timeline({
         const all = each.schedules
             .flatMap((schedule) => schedule.upcoming.filter((t) => t <= t1).map(x))
             .sort((a, b) => a - b);
-        const room = (at) => all.every((other) => other <= at || other - at > 48);
+
+        // A label starts 12px after its pin, about 6.5px a character in its font, padded: the next mark (half of it
+        // before its time) must start after it.
+        const room = (at, text) => {
+            const end = 12 + text.length * 6.5 + 6 + 10;
+
+            return all.every((other) => other <= at || other - at > end);
+        };
+
         let labelled = phone;
 
         for (const schedule of each.schedules) {
@@ -1074,18 +1197,20 @@ function Timeline({
                         onPointerLeave=${() => setTip(null)}
                     ></button>`);
 
+                    const text = clock(t, HERE, now);
+
                     if (
                         !labelled &&
                         left < full - 60 &&
                         Math.abs(left - x(now)) > 24 &&
-                        room(left)
+                        room(left, text)
                     ) {
                         marks.push(html`<span
                             key=${`${schedule.id}-label`}
                             class="rb-pin-label"
                             style=${`left:${left}px`}
                         >
-                            ${clock(t, HERE, now)}
+                            ${text}
                         </span>`);
                         labelled = true;
                     }
@@ -1094,6 +1219,14 @@ function Timeline({
 
         return { id: each.id, title: each.title, marks };
     });
+
+    // What the marks mean: in the head when there is room, under the lanes on a phone.
+    const legend = html`<span class="rb-legend" aria-hidden="true">
+        <span><i class="rb-pin once"></i>once</span>
+        <span><i class="rb-pin repeat"></i>repeats</span>
+        <span><i class="rb-pin held"></i>held</span>
+        <span><i class="rb-runbar busy"></i>at work</span>
+    </span>`;
 
     return html`<section
         class=${`rb-timeline ${expanded ? "" : "folded"}`}
@@ -1116,15 +1249,7 @@ function Timeline({
                     ${next ? `${relative(next.next, now)} · ${next.text}` : "No upcoming runs"}
                 </span>
             </button>
-            ${
-                !phone &&
-                html`<span class="rb-legend" aria-hidden="true">
-                    <span><i class="rb-pin once"></i>once</span>
-                    <span><i class="rb-pin repeat"></i>repeats</span>
-                    <span><i class="rb-pin held"></i>held</span>
-                    <span><i class="rb-runbar busy"></i>at work</span>
-                </span>`
-            }
+            ${!phone && legend}
             <div class="segmented rb-range" role="group" aria-label="Range">
                 ${Object.entries(RANGES).map(
                     ([key, each]) => html`<button
@@ -1194,6 +1319,7 @@ function Timeline({
                 </div>
             </div>
         </div>
+        ${phone && legend}
         ${
             tip &&
             html`<div
@@ -1285,6 +1411,8 @@ function Row({
 }) {
     const run = row.run;
     const [unfolded, setUnfolded] = useState(false);
+    // The Stop asked about, as the work bar asks: once, in the row, with Keep first.
+    const [confirm, setConfirm] = useState(null);
     const tasks = run?.tasks ?? [];
     const shownTasks =
         phone && !unfolded && tasks.length > FOLDED + 1 ? tasks.slice(0, FOLDED) : tasks;
@@ -1336,9 +1464,22 @@ function Row({
                 html`<span class="rb-duration">Run ${elapsed(now - run.runAt)}</span>`
             }
             ${
+                // Not at work itself: its workers' state first, then its schedules'.
                 !run &&
                 !held &&
-                html`<span>${scheduled ? "Scheduled" : row.schedules.length ? "Paused" : "Idle"}</span>`
+                html`<span>
+                    ${
+                        row.work === "working" && team > 0
+                            ? "Workers working"
+                            : row.work === "waiting"
+                              ? "Waiting"
+                              : scheduled
+                                ? "Scheduled"
+                                : row.schedules.length
+                                  ? "Paused"
+                                  : "Idle"
+                    }
+                </span>`
             }
             ${
                 steer &&
@@ -1347,7 +1488,17 @@ function Row({
                     class="rb-stop"
                     title="Stop the run"
                     aria-label=${`Stop the run in ${row.title}`}
-                    onClick=${() => onStopRun(row.id)}
+                    aria-expanded=${confirm?.key === "run"}
+                    onClick=${() =>
+                        setConfirm(
+                            confirm?.key === "run"
+                                ? null
+                                : {
+                                      key: "run",
+                                      question: `Stop “${row.title}”? Pi will be notified and won’t retry it.`,
+                                      stop: () => onStopRun(row.id, row.title),
+                                  },
+                        )}
                 >
                     <${Icon} name="stop" size=${14} />
                     <span>Stop</span>
@@ -1414,7 +1565,19 @@ function Row({
                                             class="rb-x"
                                             title="Stop"
                                             aria-label=${`Stop ${task.subagent ?? task.label}`}
-                                            onClick=${() => onStopTask(task)}
+                                            aria-expanded=${confirm?.key === task.id}
+                                            onClick=${() =>
+                                                setConfirm(
+                                                    confirm?.key === task.id
+                                                        ? null
+                                                        : {
+                                                              key: task.id,
+                                                              question: task.subagent
+                                                                  ? `Stop ${task.subagent}? Pi hears that you stopped it.`
+                                                                  : `Stop “${task.label}”? Pi hears that you stopped it.`,
+                                                              stop: () => onStopTask(task),
+                                                          },
+                                                )}
                                         >
                                             <${Icon} name="stop" size=${16} />
                                         </button>`
@@ -1480,14 +1643,63 @@ function Row({
                     : null
             }
         </div>
+        ${
+            // What it would stop ended meanwhile: the confirm goes.
+            confirm &&
+            (confirm.key === "run" ? run?.busy : tasks.some((task) => task.id === confirm.key)) &&
+            html`<${StopConfirm}
+                key=${confirm.key}
+                question=${confirm.question}
+                stop=${confirm.stop}
+                onClose=${() => setConfirm(null)}
+            />`
+        }
+    </div>`;
+}
+
+/** A Stop asked once, as the work bar asks (`team-bar.js`): Keep has the focus, and the row's Stop opens and closes it. */
+function StopConfirm({ question, stop, onClose }) {
+    const [busy, setBusy] = useState(false);
+    const keep = useRef(null);
+
+    useEffect(() => keep.current?.focus({ preventScroll: true }), []);
+
+    const confirmed = async () => {
+        setBusy(true);
+        const done = await stop();
+
+        setBusy(false);
+
+        if (done) {
+            onClose();
+        }
+    };
+
+    return html`<div class="rb-confirm team-confirm" role="group" aria-label="Confirm Stop">
+        <p>${question}</p>
+        <div class="team-confirm-actions">
+            <button class="button small" ref=${keep} disabled=${busy} onClick=${onClose}>
+                Keep
+            </button>
+            <button class="button small danger" disabled=${busy} onClick=${confirmed}>
+                <${Icon} name="stop" size=${12} /> Stop
+            </button>
+        </div>
     </div>`;
 }
 
 function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPause }) {
     const [confirming, setConfirming] = useState(false);
+    const keep = useRef(null);
     const zone = zoneName(schedule.zone, schedule.next);
 
     useEffect(() => setConfirming(false), [schedule.session, schedule.id]);
+    // Asked, Keep has the focus, as for every Stop.
+    useEffect(() => {
+        if (confirming) {
+            keep.current?.focus({ preventScroll: true });
+        }
+    }, [confirming]);
 
     return html`<div class="rb-detail">
         <div class="rb-detail-head">
@@ -1508,7 +1720,7 @@ function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPaus
         ${
             schedule.held &&
             html`<div class="rb-held">
-                Held: ${schedule.held}. Cancels at run time unless resolved.
+                Held: ${heldWhy(schedule)}. Cancels at run time unless resolved.
             </div>`
         }
         <div class="rb-detail-body">
@@ -1555,31 +1767,38 @@ function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPaus
                     </div>`
             }
         </div>
-        <div class="rb-actions">
-            <button class="button" onClick=${() => onOpen(schedule.session)}>Open session</button>
-            ${
-                steer &&
-                (confirming
-                    ? html`<button
-                              class="button danger"
-                              onClick=${() => {
-                                  setConfirming(false);
-                                  onCancel(schedule);
-                              }}
-                          >
-                              Confirm delete
-                          </button>
-                          <button class="button" onClick=${() => setConfirming(false)}>
-                              Keep
-                          </button>`
-                    : html`<button class="button" onClick=${() => onPause(schedule)}>
-                              ${schedule.paused === undefined ? "Pause" : "Resume"}
-                          </button>
-                          <button class="button danger" onClick=${() => setConfirming(true)}>
-                              Delete
-                          </button>`)
-            }
-        </div>
+        ${
+            steer && confirming
+                ? html`<div class="rb-actions rb-ask" role="group" aria-label="Delete the schedule">
+                      <p>Delete this schedule? It will not go out again.</p>
+                      <button class="button" ref=${keep} onClick=${() => setConfirming(false)}>
+                          Keep
+                      </button>
+                      <button
+                          class="button danger"
+                          onClick=${() => {
+                              setConfirming(false);
+                              onCancel(schedule);
+                          }}
+                      >
+                          Delete
+                      </button>
+                  </div>`
+                : html`<div class="rb-actions">
+                      <button class="button" onClick=${() => onOpen(schedule.session)}>
+                          Open session
+                      </button>
+                      ${
+                          steer &&
+                          html`<button class="button" onClick=${() => onPause(schedule)}>
+                                  ${schedule.paused === undefined ? "Pause" : "Resume"}
+                              </button>
+                              <button class="button danger" onClick=${() => setConfirming(true)}>
+                                  Delete
+                              </button>`
+                      }
+                  </div>`
+        }
     </div>`;
 }
 

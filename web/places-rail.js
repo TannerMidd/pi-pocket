@@ -6,8 +6,8 @@ import { filesAvailable } from "./files-panel.js";
 import { PeeksRailButton } from "./peeks.js";
 import { pipAvailable, PipRailButton } from "./pip.js";
 import { PinButton } from "./rail-pins.js";
-import { prefetchRunning } from "./running-board.js";
-import { subagentTotals, toggleBoard } from "./sessions.js";
+import { prefetchRunning } from "./running-fetch.js";
+import { subagentTotals, toggleBoard, workCounts, workWords } from "./sessions.js";
 import { menuGroup, menuRow, MenuFrame } from "./sheets/menu.js";
 import { slotItems } from "./slots.js";
 import { closeSheet, collab, openSheet, signOut, store } from "./store.js";
@@ -37,7 +37,7 @@ const pinnable = (id, label, row, onPointerDown = undefined) => html`<div
 
 function Activity() {
     const { sessions, board } = store.state;
-    const busy = sessions.filter((session) => session.busy || session.background > 0).length;
+    const work = workWords(workCounts(sessions));
     const agents = subagentTotals(sessions);
     const failed = agents.failed - agents.dealt;
     const summary = [
@@ -60,7 +60,7 @@ function Activity() {
                 "Running now",
                 menuRow("Running now", () => select("running"), {
                     icon: "pulse",
-                    hint: busy ? `${busy} ${busy === 1 ? "session" : "sessions"} at work` : null,
+                    hint: work || null,
                     next: true,
                 }),
                 () => board !== "running" && prefetchRunning().catch(() => undefined),

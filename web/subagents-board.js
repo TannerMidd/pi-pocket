@@ -780,7 +780,9 @@ export function SubagentsBoard() {
         boardAgents === null
             ? html`<div class="board-empty">Loading subagents…</div>`
             : agents.length === 0
-              ? html`<div class="board-empty">No subagents yet.</div>`
+              ? html`<div class="board-empty">
+                    Subagents that Pi starts in any session show here, while they work and after.
+                </div>`
               : filtering && !agents.some(matches)
                 ? html`<div class="board-empty">No matching subagents on this board.</div>`
                 : null;
@@ -796,7 +798,11 @@ export function SubagentsBoard() {
             <div class="board-title">
                 <h2>Subagents</h2>
                 <div class="board-sub">
-                    ${total} in ${sessionCount} session${sessionCount === 1 ? "" : "s"}
+                    ${
+                        total > 0
+                            ? `${total} in ${sessionCount} session${sessionCount === 1 ? "" : "s"}`
+                            : "None yet"
+                    }
                 </div>
             </div>
             ${!phone && html`<${Search} query=${query} setQuery=${setQuery} />`}

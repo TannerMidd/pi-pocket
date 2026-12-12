@@ -3,7 +3,7 @@ import { startTouchHold } from "./assistant-hold.js";
 import { extensionRailItems } from "./extension-ui.js";
 import { peeksOn, togglePeeks } from "./peeks.js";
 import { pipAvailable, pipShown, pipUnread, togglePip } from "./pip.js";
-import { prefetchRunning } from "./running-board.js";
+import { prefetchRunning } from "./running-fetch.js";
 import { closeSheet, openSheet, store } from "./store.js";
 import { isRailPinned, railPins, toggleRailPin } from "./theme.js";
 import { html, Icon, railState } from "./ui.js";
