@@ -62,6 +62,7 @@ import { PinnedRailShortcuts } from "./rail-pins.js";
 import { isRailNavigation, Sheets, SidebarNavigation } from "./sheets.js";
 import { defineItem, slotItems } from "./slots.js";
 import { branchAvailable, headLabel } from "./sheets/branch.js";
+import { nameOf } from "./sheets/paths.js";
 import { SignIn } from "./signin.js";
 import { openSubagents } from "./subagents.js";
 import { RunningBoard } from "./running-board.js";
@@ -129,7 +130,9 @@ function ChangesButton() {
     >
         ${added > 0 && html`<span class="added">+${added}</span>`}
         ${removed > 0 && html`<span class="removed">−${removed}</span>`}
-        <span class=${lines ? "changes-files" : ""}>${counted}</span>
+        <span class=${lines ? "changes-files" : ""}>
+            ${counted}<span class="changes-caption"> changed</span>
+        </span>
     </button>`;
 }
 
@@ -251,12 +254,8 @@ function Topbar() {
     const conversation = view.conversation;
     const cwd = view.agent?.cwd ?? conversation?.cwd;
     const sandboxMatch = String(cwd ?? "").match(/^gondolin:\/\/([^/]+)(?:\/(.*))?$/);
-    const folder = sandboxMatch
-        ? `sandbox · ${sandboxMatch[1]}`
-        : String(cwd ?? "")
-              .replace(/\/+$/, "")
-              .split("/")
-              .pop();
+    const folder = sandboxMatch ? `sandbox · ${sandboxMatch[1]}` : cwd && nameOf(cwd, server?.home);
+    const source = store.state.me?.role === "owner" && conversation?.worktree?.source;
     const branch = headLabel(view.branch) || conversation?.worktree?.branch;
     const { sessions, conversationId } = store.state;
     // The top bar draws with each update of the conversation, as an answer streams: the session list is looked
@@ -289,7 +288,7 @@ function Topbar() {
             <button
                 class="title-open"
                 aria-label=${`${title}${folder ? `, in ${folder}` : ""}: session menu`}
-                title=${cwd ? `${shortPath(cwd, server?.home)}\nSession menu` : "Session menu"}
+                title=${cwd ? `${title}\n${shortPath(cwd, server?.home)}\nSession menu` : "Session menu"}
                 disabled=${!conversation || store.state.me == null}
                 onClick=${() => toggleNavigation({ type: "menu" })}
             ></button>
@@ -336,12 +335,12 @@ function Topbar() {
                                   ? html`<button
                                         class="title-branch"
                                         aria-label=${view.branch?.detached ? `No branch, at ${branch}: switch to one` : `Branch ${branch}: switch or make a branch`}
-                                        title=${view.branch?.detached ? "No branch: switch to one" : "Switch or make a branch"}
+                                        title=${`${branch}\n${view.branch?.detached ? "No branch: switch to one" : "Switch or make a branch"}`}
                                         onClick=${() => openSheet({ type: "branch" })}
                                     >
                                         <${Icon} name="fork" size=${10} /><span class="title-branch-name">${branch}</span>
                                     </button>`
-                                  : html`<span class="title-branch" title="The git branch">
+                                  : html`<span class="title-branch" title=${branch}>
                                         <${Icon} name="fork" size=${10} /><span class="title-branch-name">${branch}</span>
                                     </span>`)
                           }
@@ -352,7 +351,10 @@ function Topbar() {
                                   title="Inspect or remove this git worktree"
                                   onClick=${() => openSheet({ type: "worktree" })}
                               >
-                                  worktree
+                                  worktree${
+                                      source &&
+                                      html`<span class="worktree-source"> of ${nameOf(source, server?.home)}</span>`
+                                  }
                               </button>`
                           }`
                 }
