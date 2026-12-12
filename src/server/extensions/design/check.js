@@ -299,6 +299,7 @@ export function createCheck(env, DockHead) {
             artifact: design.id,
             version,
             mode: now.named ? now.mode : undefined,
+            as: now.mode,
             scheme: now.scheme,
             size: now.size,
         });

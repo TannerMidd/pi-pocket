@@ -336,6 +336,13 @@ button.dsn-chip {
     background: var(--bg);
 }
 
+/* A bottom dock grows to hold the comment being typed: a phone keyboard leaves too little of 40% for it. */
+.dsn-dock:has(.dsn-composer:focus-within) {
+    height: auto;
+    min-height: min(40%, 340px);
+    max-height: max(60%, 270px);
+}
+
 .dsn[data-side="true"] .dsn-dock {
     width: 300px;
     height: auto;
