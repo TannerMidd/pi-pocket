@@ -206,6 +206,20 @@
     gap: 4px;
 }
 
+/* A touch screen with no keyboard: no keys to hold, and no shortcut to record. Try it stays. */
+@media not (any-pointer: fine) {
+    .models-keys,
+    .models-hero-shortcut .models-link,
+    .models-hero-shortcut:not(:has(.button)) {
+        display: none;
+    }
+}
+
+/* An unchecked box keeps an edge that shows on the group's panel. */
+.models-hero .check input[type="checkbox"]:not(:checked) {
+    border-color: var(--muted);
+}
+
 .models-link {
     min-height: 32px;
     padding: 0 4px;
