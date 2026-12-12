@@ -879,6 +879,50 @@ test("Lancet Guard stays on until its inline confirmation is accepted", real, as
     );
 });
 
+test("a module switch keeps focus while its change runs", real, async () => {
+    await app.setExtensionEnabled(owner(app), "fresh.ts", true);
+
+    try {
+        await page.navigate(`${base}/s/${session}`);
+        await until(() => has(".composer"), "the conversation");
+        // Hold the change in the page until the test lets it go.
+        await inPage(`
+            window.held = new Promise((go) => { window.release = go; });
+            const real = window.fetch;
+            window.fetch = async (url, init) => {
+                if (init?.method === "POST" && String(url).includes("/api/extensions/fresh.ts")) {
+                    await window.held;
+                }
+
+                return real(url, init);
+            };
+            (await import("/store.js")).openSheet({ type: "extensions", tab: "installed" });
+            return "null";
+        `);
+        await until(() => has('.library-row[data-file="fresh.ts"]'), "the module");
+        await settled();
+        await page.click({ selector: '.library-row[data-file="fresh.ts"]' });
+        const on = '.library-detail button[role="switch"][aria-checked="true"]';
+
+        await until(() => has(on), "its switch, on");
+        await inPage(`document.querySelector('${on}').focus(); return "null";`);
+        await page.press("Space");
+        await until(() => has(`${on}[aria-disabled="true"]:focus`), "busy, and still focused");
+        assert.equal(await has(`${on}:disabled`), false);
+        await page.press("Space");
+        await inPage(`window.release(); return "null";`);
+        await until(
+            () =>
+                has(
+                    '.library-detail button[role="switch"][aria-checked="false"]:focus:not([aria-disabled])',
+                ),
+            "off once, with focus kept",
+        );
+    } finally {
+        await app.setExtensionEnabled(owner(app), "fresh.ts", false);
+    }
+});
+
 test(
     "module settings: an error marks and focuses its field, and Save keeps focus and says Saved",
     real,

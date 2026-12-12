@@ -2362,14 +2362,21 @@ export const shortModelName = (name) =>
 
 /** An on and off switch, named for screen readers by `label`. */
 export function Switch({ on, disabled, label, onChange }) {
+    const ref = useRef(null);
+    // Turned off while it has focus (busy after a tap): it stays focusable, so focus does not fall to the page.
+    const held =
+        Boolean(disabled) && ref.current !== null && document.activeElement === ref.current;
+
     return html`<button
+        ref=${ref}
         type="button"
         role="switch"
         aria-checked=${on ? "true" : "false"}
         aria-label=${label}
+        aria-disabled=${held ? "true" : undefined}
         class=${`switch ${on ? "on" : ""}`}
-        disabled=${disabled}
-        onClick=${onChange}
+        disabled=${disabled && !held}
+        onClick=${disabled ? undefined : onChange}
     >
         <span></span>
     </button>`;
