@@ -23,6 +23,7 @@ import type { ConversationId } from "@earendil-works/pi-durable";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import type { BrowserPage } from "../src/server/browser/page.ts";
+import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { SessionsDoc } from "../src/server/docs.ts";
 import { createHandler } from "../src/server/http.ts";
 import type { ApprovalAnswer } from "../src/server/host.ts";
@@ -821,3 +822,60 @@ test("opening a finished session in one browser reads it in another", real, asyn
         await devices.closeAll({ final: true });
     }
 });
+
+test("Back counts other waiting sessions without asking a viewer to act", real, async () => {
+    const here = await finished("review the draft");
+    const other = await finished("check the changes");
+    const reader = app.config.addUser("Observer", "viewer");
+    const guest = await browsers.open(2, { viewport: VIEWPORTS.mobile });
+    const answer = ask(other, "check changes", Date.now());
+    const call = app.approvals.forConversation(other)[0]!;
+
+    try {
+        await page.navigate(`${base}/s/${here}`);
+        await present(
+            '.topbar-back[aria-label="Back to sessions, 1 waiting for you"]',
+            "owner Back",
+        );
+        await guest.navigate(`${base}/login?token=${encodeURIComponent(reader.token)}`);
+        await guest.navigate(`${base}/s/${here}`);
+        assert.ok(await guest.waitFor({ selector: ".topbar-back .badge" }));
+        assert.equal(
+            await guest.evaluate(`return document.querySelector(".topbar-back").ariaLabel`),
+            "Back to sessions, 1 waiting",
+        );
+    } finally {
+        app.approvals.answer(call.id, { allow: false, by: "test" });
+        await answer;
+        await browsers.close(2);
+    }
+});
+
+test(
+    "Escape from either Activity board keeps focus on its opener over a session",
+    real,
+    async () => {
+        const id = await finished("keep the draft");
+        const activity = '.sidebar [data-nav="activity"]';
+
+        await page.navigate(`${base}/s/${id}`);
+        await present(".composer textarea:focus", "the newly opened session's message box");
+
+        for (const board of ["running", "subagents"]) {
+            await page.evaluate(`
+                const { toggleBoard } = await import("/sessions.js");
+
+                document.querySelector('${activity}').focus();
+                toggleBoard("${board}");
+            `);
+            await present(".board:focus", `${board} board focus`);
+            await page.press("Tab");
+            await page.press("Escape");
+            await present(".composer textarea", "the message box again");
+            assert.ok(
+                await exists(`${activity}:focus-visible`),
+                `${board} must return focus to Activity`,
+            );
+        }
+    },
+);

@@ -250,39 +250,50 @@ defineItem("topbar", {
 });
 
 function Topbar() {
-    const { view, server } = store.state;
+    const { view, server, me, sessions, conversationId, fromIndex } = store.state;
     const conversation = view.conversation;
     const cwd = view.agent?.cwd ?? conversation?.cwd;
     const sandboxMatch = String(cwd ?? "").match(/^gondolin:\/\/([^/]+)(?:\/(.*))?$/);
     const folder = sandboxMatch ? `sandbox · ${sandboxMatch[1]}` : cwd && nameOf(cwd, server?.home);
-    const source = store.state.me?.role === "owner" && conversation?.worktree?.source;
+    const source = me?.role === "owner" && conversation?.worktree?.source;
     const branch = headLabel(view.branch) || conversation?.worktree?.branch;
-    const { sessions, conversationId } = store.state;
     // The top bar draws with each update of the conversation, as an answer streams: the session list is looked
     // through again only when it changes.
-    const { listed, waiting } = useMemo(
-        () => ({
+    const { listed, waiting, forYou } = useMemo(() => {
+        const others = sessions.filter(
+            (session) => session.waiting && !session.archived && session.id !== conversationId,
+        );
+
+        return {
             listed: sessions.find((session) => session.id === conversationId)?.title,
-            // Other sessions waiting for an approval, counted on the way back to them.
-            waiting: sessions.filter(
-                (session) => session.waiting && !session.archived && session.id !== conversationId,
-            ).length,
-        }),
-        [sessions, conversationId],
-    );
+            waiting: others.length,
+            // Questions are personal. The list does not say which calls are owner-only or who can act on a card.
+            forYou:
+                me &&
+                canSteer() &&
+                others.every(
+                    ({ approval }) =>
+                        approval?.requestedBy !== undefined &&
+                        (approval.form ? approval.requestedBy === me.id : me.role === "owner"),
+                ),
+        };
+    }, [sessions, conversationId, me]);
+    const back = waiting
+        ? `Back to sessions, ${waiting} waiting${forYou ? " for you" : ""}`
+        : "Back to sessions";
     const title = conversation?.title ?? listed ?? (store.state.missing ? "Not found" : "Loading…");
     // How far down it reaches: PiP's window on a short wide screen stops below its buttons.
     const edge = useEdge("--topbar-h", (rect) => rect.bottom);
 
     return html`<header class="topbar" data-part="topbar" ref=${edge}>
         <button
-            class=${`icon-button badge-host topbar-back ${store.state.fromIndex ? "index-back" : ""}`}
-            aria-label=${store.state.fromIndex ? "Back to results" : waiting > 0 ? `Back to sessions, ${waiting} waiting for you` : "Back to sessions"}
-            title=${store.state.fromIndex ? "Back to results" : "Sessions"}
-            onClick=${store.state.fromIndex ? goBack : toSessions}
+            class=${`icon-button badge-host topbar-back ${fromIndex ? "index-back" : ""}`}
+            aria-label=${fromIndex ? "Back to results" : back}
+            title=${fromIndex ? "Back to results" : "Sessions"}
+            onClick=${fromIndex ? goBack : toSessions}
         >
             <${Icon} name="back" size=${22} />
-            ${!store.state.fromIndex && waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
+            ${!fromIndex && waiting > 0 && html`<span class="badge warn">${waiting}</span>`}
         </button>
         <div class="title">
             <button
@@ -552,6 +563,16 @@ function PanelHost({ shown, panel }) {
 
 function App() {
     const state = store.state;
+    const boardOver = useRef(null);
+    const ready = state.view.conversation != null;
+
+    // A board returns focus to its opener. Remounting the same message box is not a new session,
+    // even when the conversation arrives after the board closes.
+    useLayoutEffect(() => {
+        if (state.board || ready || state.conversationId !== boardOver.current) {
+            boardOver.current = state.board ? state.conversationId : null;
+        }
+    }, [state.board, state.conversationId, ready]);
 
     useEffect(() => {
         document.title = state.view.conversation?.title
@@ -643,7 +664,10 @@ function App() {
                             ? html`<${PipBoardBox}><${StatusLine} /><//>`
                             : html`<${Composer}
                                   key=${state.conversationId}
-                                  focusOnOpen=${state.conversationId !== chatLaunch}
+                                  focusOnOpen=${
+                                      state.conversationId !== chatLaunch &&
+                                      state.conversationId !== boardOver.current
+                                  }
                               />`)
                     }`
                             : sidebar
