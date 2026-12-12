@@ -204,6 +204,91 @@ function toBottom(element) {
     );
 }
 
+// The approval shortcut normally floats over the conversation. Beside an approval it needs
+// its own row: on a short screen any corner can hold a field, Allow or Send.
+function ApprovalJump({ scroller, column, touching, onJump }) {
+    const ref = useRef(null);
+
+    useLayoutEffect(() => {
+        const row = ref.current;
+        const button = row.firstElementChild;
+        const element = scroller.current;
+        const transcript = column.current;
+        let frame;
+
+        const position = () => {
+            // Another approval can arrive during a press. Do not replace a response under
+            // the finger with the shortcut before that press finishes.
+            if (
+                row.dataset.place === "reached" &&
+                (touching.current || transcript.matches(":active"))
+            ) {
+                return;
+            }
+
+            const cards = transcript.querySelectorAll(":scope > .approval");
+            const last = cards[cards.length - 1];
+
+            if (!last || !element.clientHeight) {
+                return;
+            }
+
+            // The row ends at the same edge with or without the button's height. Its resize
+            // must not reverse the decision that made it resize.
+            const edge = row.getBoundingClientRect().bottom;
+            const end = last.querySelector(".approval-actions") ?? last;
+            const place =
+                end.getBoundingClientRect().bottom <= edge && document.activeElement !== button
+                    ? "reached"
+                    : cards[0].getBoundingClientRect().top < edge
+                      ? "below"
+                      : "over";
+
+            if (row.dataset.place !== place) {
+                row.dataset.place = place;
+            }
+        };
+
+        const released = () => {
+            if (row.dataset.place === "reached") {
+                cancelAnimationFrame(frame);
+                frame = requestAnimationFrame(position);
+            }
+        };
+
+        const observer = new ResizeObserver(position);
+
+        position();
+        observer.observe(element);
+        observer.observe(transcript);
+        element.addEventListener("scroll", position, { passive: true });
+        element.addEventListener("touchend", released, { passive: true });
+        element.addEventListener("touchcancel", released, { passive: true });
+        element.addEventListener("mouseup", released);
+        button.addEventListener("blur", position);
+
+        return () => {
+            observer.disconnect();
+            cancelAnimationFrame(frame);
+            element.removeEventListener("touchend", released);
+            element.removeEventListener("touchcancel", released);
+            element.removeEventListener("mouseup", released);
+            element.removeEventListener("scroll", position);
+            button.removeEventListener("blur", position);
+        };
+    }, []);
+
+    return html`<div ref=${ref} class="jump-row">
+        <button
+            class="jump jump-pill jump-approval"
+            aria-label="Approval needed, jump to bottom"
+            onClick=${onJump}
+        >
+            <span>Approval needed ↓</span>
+        </button>
+    </div>`;
+}
+
 const NO_SLOTS = new Map();
 
 const NO_APPROVALS = [];
@@ -1256,6 +1341,13 @@ export function Transcript() {
         }).finally(() => setFetching(false));
     };
 
+    const jumpToBottom = () => {
+        stick.current = true;
+        toBottom(scroller.current);
+        setShowJump(false);
+        setNewWhileAway(false);
+    };
+
     const approvals = view.approvals ?? [];
     const first = entries[0];
     const busy = view.live.busy;
@@ -1352,34 +1444,28 @@ export function Transcript() {
         </div>
         ${
             showJump &&
+            approvals.length === 0 &&
             html`<button
-                class=${`jump ${approvals.length > 0 ? "jump-pill jump-approval" : `${busy ? "jump-busy" : ""} ${newWhileAway ? "jump-new" : ""}`}`}
-                aria-label=${
-                    approvals.length > 0
-                        ? "Approval needed, jump to bottom"
-                        : newWhileAway
-                          ? "New messages, jump to bottom"
-                          : "To the bottom"
-                }
-                onClick=${() => {
-                    stick.current = true;
-                    toBottom(scroller.current);
-                    setShowJump(false);
-                    setNewWhileAway(false);
-                }}
+                class=${`jump ${busy ? "jump-busy" : ""} ${newWhileAway ? "jump-new" : ""}`}
+                aria-label=${newWhileAway ? "New messages, jump to bottom" : "To the bottom"}
+                onClick=${jumpToBottom}
             >
+                <${Icon} name="down" />
                 ${
-                    approvals.length > 0
-                        ? html`<span>Approval needed ↓</span>`
-                        : html`<${Icon} name="down" />${
-                              (busy || newWhileAway) &&
-                              html`<span
-                                  class=${`jump-dot ${busy ? "pulse" : ""}`}
-                                  aria-hidden="true"
-                              ></span>`
-                          }`
+                    (busy || newWhileAway) &&
+                    html`<span class=${`jump-dot ${busy ? "pulse" : ""}`} aria-hidden="true"></span>`
                 }
             </button>`
         }
-    </main>`;
+    </main>
+    ${
+        showJump &&
+        approvals.length > 0 &&
+        html`<${ApprovalJump}
+            scroller=${scroller}
+            column=${column}
+            touching=${touching}
+            onJump=${jumpToBottom}
+        />`
+    }`;
 }

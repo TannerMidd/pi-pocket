@@ -24275,7 +24275,28 @@ button.live-why.open {
     gap: 0.3rem;
 }
 
+/* The same button stays at the same edge. Reserve a row and a 4px gap only next to an
+ * approval, where a floating button can cover an answer or a field. */
+.jump-row {
+    display: flex;
+    flex: none;
+    align-items: flex-end;
+    justify-content: flex-end;
+    height: 0;
+}
+
+.jump-row[data-place="below"] {
+    height: 44px;
+}
+
+.jump-row[data-place="reached"] {
+    visibility: hidden;
+}
+
 .jump.jump-approval {
+    position: relative;
+    inset: auto;
+    margin-top: 0;
     border-color: var(--warn);
     color: var(--warn);
     background: color-mix(in srgb, var(--warn) 12%, var(--bg));
