@@ -237,13 +237,29 @@ export function Composer() {
 
         // A landscape keyboard can leave room for only the box and status (about 100px),
         // not another 46px row. Measure the pane after the rail, not the layout viewport.
-        const room = new ResizeObserver(([{ contentRect }]) => {
+        // The editor's width already excludes the safe insets. Leave at least 286px for
+        // the field, the 6px grid gap and 112px for the list.
+        let paneHeight = 0;
+        let editorWidth = 0;
+        const room = new ResizeObserver((entries) => {
+            const previous = paneHeight;
+
+            for (const { target, contentRect } of entries) {
+                if (target.matches(".pane")) {
+                    paneHeight = contentRect.height;
+                } else {
+                    editorWidth = contentRect.width;
+                }
+            }
+
             box.current
                 ?.closest(".composer-edit")
-                ?.toggleAttribute(
-                    "data-side-options",
-                    contentRect.height < 146 && contentRect.width >= 640,
-                );
+                ?.toggleAttribute("data-side-options", paneHeight < 146 && editorWidth >= 404);
+
+            // A shorter list can lose the active option even if the text field stays as wide.
+            if (paneHeight < previous && list.current && document.activeElement === box.current) {
+                requestAnimationFrame(showPick);
+            }
         });
 
         return (element) => {
@@ -260,9 +276,11 @@ export function Composer() {
                 observer.observe(element);
 
                 const pane = coarse && element.closest(".pane");
+                const editor = pane && element.closest(".composer-edit");
 
-                if (pane) {
+                if (editor) {
                     room.observe(pane);
+                    room.observe(editor);
                 }
             }
         };

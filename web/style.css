@@ -4379,7 +4379,7 @@ pre.diff .del {
      * and give the list the left of the same row until the keyboard goes away. */
     .composer-edit[data-side-options]:focus-within:has(> .commands:first-child + .composer) {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) max(310px, 60%);
+        grid-template-columns: minmax(112px, 1fr) minmax(0, max(310px, 60%));
         grid-template-rows: var(--minimum-box);
         gap: 6px;
     }
