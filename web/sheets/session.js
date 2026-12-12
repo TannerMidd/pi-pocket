@@ -201,20 +201,45 @@ function SessionMenu({ title, groups, at, preview }) {
 
     useLayoutEffect(() => {
         const menu = box.current;
-        // Unscaled: the opening animation scales the menu, and a scaled size is a little short.
-        const width = menu.offsetWidth;
-        const height = menu.offsetHeight;
-        const left = at.x + width + 8 > innerWidth ? Math.max(8, at.x - width) : at.x;
-        const top = at.y + height + 8 > innerHeight ? Math.max(8, at.y - height) : at.y;
+        let placed = false;
 
-        menu.style.left = `${left}px`;
-        menu.style.top = `${top}px`;
+        const place = () => {
+            const draft = menu.querySelector(".draft-preview");
 
-        if (menu.querySelector(".draft-preview")) {
-            menu.style.maxHeight = `calc(100dvh - ${top + 8}px)`;
-        }
+            if (draft) {
+                menu.style.maxHeight = "";
+            }
 
+            // Unscaled: the opening animation scales the menu, and a scaled size is a little short.
+            const width = menu.offsetWidth;
+            const height = menu.offsetHeight;
+            const left = at.x + width + 8 > innerWidth ? Math.max(8, at.x - width) : at.x;
+            // Grown once open, it moves up only as far as it must: what was pressed stays near the pointer.
+            const top = placed
+                ? Math.max(8, Math.min(parseFloat(menu.style.top), innerHeight - height - 8))
+                : at.y + height + 8 > innerHeight
+                  ? Math.max(8, at.y - height)
+                  : at.y;
+
+            placed = true;
+
+            menu.style.left = `${left}px`;
+            menu.style.top = `${top}px`;
+
+            if (draft) {
+                menu.style.maxHeight = `calc(100dvh - ${top + 8}px)`;
+            }
+        };
+
+        place();
         menu.focus({ preventScroll: true });
+
+        // A draft peeked at grows the menu: it moves to fit again.
+        const resized = new ResizeObserver(() => requestAnimationFrame(place));
+
+        resized.observe(menu.querySelector(".draft-preview") ?? menu);
+
+        return () => resized.disconnect();
     }, [at.x, at.y]);
 
     useEffect(() => {
