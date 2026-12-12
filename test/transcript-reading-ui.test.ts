@@ -347,7 +347,7 @@ test(
 );
 
 test(
-    "Show earlier messages keeps the place after a restored place's hold and a new row",
+    "Show earlier messages keeps the place after a restored place's hold and a new row, and its own hold ends",
     { skip: findBrowser() === undefined ? "Chromium not installed" : false },
     async (t) => {
         const model = scriptedModel(() => fauxAssistantMessage([fauxText("Noted.")]));
@@ -432,12 +432,20 @@ test(
                 each.textContent.includes("Show earlier messages"),
             );
 
-            button.click();
-            await new Promise((resolve) => setTimeout(resolve, 1000));
+            // The hold's timer can fire a little before its end by the page's clock: the hold must still end.
+            const real = window.setTimeout;
 
-            return JSON.stringify({ held, moved: Math.round(first.getBoundingClientRect().top - before) });
+            window.setTimeout = (run, ms, ...rest) => real(run, ms === 1200 ? ms - 2 : ms, ...rest);
+            button.click();
+            await new Promise((resolve) => real(resolve, 1000));
+            const moved = Math.round(first.getBoundingClientRect().top - before);
+
+            await new Promise((resolve) => real(resolve, 1500));
+            window.setTimeout = real;
+
+            return JSON.stringify({ held, moved, anchor: scroller().style.overflowAnchor });
         `);
 
-        assert.deepEqual(JSON.parse(moved), { held: true, moved: 0 });
+        assert.deepEqual(JSON.parse(moved), { held: true, moved: 0, anchor: "" });
     },
 );

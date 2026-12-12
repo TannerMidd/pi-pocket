@@ -950,6 +950,9 @@ export function Transcript() {
         settling.current = null;
     }
 
+    // Only as the transcript goes: a session that replaces another has its hold started already.
+    useEffect(() => endSettle, []);
+
     // A session from the device can draw while #app is hidden. Leave its position for the
     // ResizeObserver until the scroller has a height, including when a pane stays hidden.
     function restore(element) {
@@ -993,8 +996,13 @@ export function Transcript() {
         // Pictures, diagrams and code draw after the view: hold the place while they settle, or each moves the reader
         // by what it adds below them. A scroll of the reader's own ends the hold (`readPosition`).
         if (settling.current === null) {
-            settling.current = { until: performance.now() + SETTLE_MS, last };
-            setTimeout(() => {
+            const hold = { until: performance.now() + SETTLE_MS, last, timer: 0 };
+
+            settling.current = hold;
+            hold.timer = setTimeout(() => {
+                // A timer can fire a little before the page's clock reaches its end: it is the end all the same.
+                hold.until = -Infinity;
+
                 if (keep.current !== null && previewTop.current === element.scrollTop) {
                     restore(element);
                 }
