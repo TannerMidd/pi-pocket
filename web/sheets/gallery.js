@@ -578,7 +578,13 @@ export function GallerySheet({
                               module=${modules?.find((each) => each.file === `${detailName}.ts`) ?? null}
                               embedded=${true}
                           />`
-                        : html`<div class="extension-hub-empty">Choose one to see what it does.</div>`
+                        : html`<div class="extension-hub-empty">
+                              ${
+                                  (problem || data?.error) && offered.length === 0
+                                      ? "Nothing to show while the index cannot be read. Refresh to try again."
+                                      : "Choose one to see what it does."
+                              }
+                          </div>`
                 }
             </div>
         </div>

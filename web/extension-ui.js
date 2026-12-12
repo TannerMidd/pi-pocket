@@ -511,7 +511,7 @@ function sync(list, known = true) {
         safeTold = true;
         notify(
             "warning",
-            "Extensions' browser parts are off in this tab, and so is the theme. Menu → Extensions turns them back on.",
+            "Extensions' browser parts are off in this tab, and so is the theme. Open Extensions to turn them back on.",
             () => openSheet({ type: "extensions", tab: "installed" }),
         );
     }

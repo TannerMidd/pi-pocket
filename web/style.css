@@ -23528,17 +23528,12 @@ button.ft-row:active {
     color: var(--muted);
 }
 
+/* Every filter in sight: what it is on one row, what it does on the next. */
 .gallery-tags.ext-filters {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
+    flex-wrap: wrap;
+    gap: 6px;
     margin-inline: -2px;
     padding: 2px;
-    mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent);
-}
-
-.ext-filters::-webkit-scrollbar {
-    display: none;
 }
 
 .ext-filters .gallery-tag {
@@ -23561,10 +23556,12 @@ button.ft-row:active {
 }
 
 .ext-filters-gap {
-    flex: none;
-    width: 1px;
-    margin: 4px 2px;
-    background: var(--hair-2);
+    flex-basis: 100%;
+    height: 0;
+}
+
+.extension-hub-list > .error-box {
+    margin: 12px 16px;
 }
 
 .extension-hub > .sheet-body {
@@ -24510,6 +24507,65 @@ button.ft-row:active {
     .extension-hub-layout.has-selection > .extension-hub-list,
     .extension-hub-layout:not(.has-selection) > .extension-hub-detail {
         display: none;
+    }
+}
+
+/* A phone on its side: the whole height, the title and tabs on one row, the search beside the filters. */
+@media (max-height: 500px) {
+    .overlay:has(> .sheet:is(.extension-hub, .extension-library-sheet)) {
+        padding-block: env(safe-area-inset-top) 0;
+    }
+    .sheet:is(.extension-hub, .extension-library-sheet) {
+        height: 100%;
+        max-height: 100%;
+        border-radius: 0;
+    }
+    :is(.extension-hub, .extension-library-sheet) .sheet-head {
+        grid-template-columns: auto auto minmax(0, 1fr) auto;
+        padding-top: 4px;
+    }
+    :is(.extension-hub, .extension-library-sheet) .sheet-eyebrow,
+    :is(.extension-hub, .extension-library-sheet) .grip {
+        display: none;
+    }
+    :is(.extension-hub, .extension-library-sheet) .sheet-head h2 {
+        grid-area: 2 / 1;
+        align-self: center;
+        font-size: 18px;
+    }
+    :is(.extension-hub, .extension-library-sheet) .sheet-back ~ h2 {
+        grid-column-start: 2;
+    }
+    :is(.extension-hub, .extension-library-sheet) .sheet-head > :last-child {
+        grid-area: 2 / 4;
+    }
+    .ext-tabs {
+        grid-area: 2 / 3;
+        padding-top: 0;
+        padding-left: 16px;
+    }
+    .ext-toolbar {
+        flex-flow: row wrap;
+        align-items: center;
+        padding-block: 8px;
+    }
+    .extension-hub-toolbar {
+        flex: 1 1 180px;
+    }
+    .gallery-tags.ext-filters {
+        flex: none;
+        flex-wrap: nowrap;
+        max-width: 100%;
+        overflow-x: auto;
+    }
+    .ext-filters-gap {
+        flex-basis: 1px;
+        align-self: stretch;
+        margin: 4px 2px;
+        background: var(--hair-2);
+    }
+    .ext-dialog-scrim {
+        place-items: center;
     }
 }
 

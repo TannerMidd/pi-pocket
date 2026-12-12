@@ -319,7 +319,9 @@ function TurnOnDialog({ title, declares, found, installed, busy, onCancel, onOff
     useEffect(() => {
         const opener = document.activeElement;
 
-        box.current?.querySelector("[data-cancel]")?.focus();
+        // Focus the safe answer, but keep the question in sight: on a short screen Cancel sits below it.
+        box.current?.querySelector("[data-cancel]")?.focus({ preventScroll: true });
+        box.current?.scrollTo(0, 0);
 
         return () => opener?.isConnected && opener.focus({ preventScroll: true });
     }, []);
