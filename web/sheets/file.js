@@ -174,12 +174,12 @@ export function FileView({
     <div class="file-viewer">
         ${
             !inlineTools &&
-            html`<div class="file-tools">
+            html`<header class="file-tools">
                 <span class="muted small mono file-path" title=${file?.path ?? path}>
                     ${shown}${details ? ` · ${details}` : ""}
                 </span>
                 ${controls}
-            </div>`
+            </header>`
         }
         ${error && html`<p class="muted">${error}</p>`}
         ${!file && !error && html`<${Loader} label="Opening" />`}
