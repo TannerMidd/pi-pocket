@@ -269,18 +269,20 @@ export function createRunView(pocket) {
             ${
                 words[diff.data.state]
                     ? html`<p class="agt-ln agt-dim">${words[diff.data.state]}</p>`
-                    : shown.map((line) => {
-                          const tone =
-                              line.startsWith("+") && !line.startsWith("+++")
-                                  ? "a"
-                                  : line.startsWith("-") && !line.startsWith("---")
-                                    ? "d"
-                                    : line.startsWith("@@")
-                                      ? "h"
-                                      : "";
+                    : html`<div class="agt-diff-lines">
+                          ${shown.map((line) => {
+                              const tone =
+                                  line.startsWith("+") && !line.startsWith("+++")
+                                      ? "a"
+                                      : line.startsWith("-") && !line.startsWith("---")
+                                        ? "d"
+                                        : line.startsWith("@@")
+                                          ? "h"
+                                          : "";
 
-                          return html`<div class=${`agt-dl ${tone}`}>${line || " "}</div>`;
-                      })
+                              return html`<div class=${`agt-dl ${tone}`}>${line || " "}</div>`;
+                          })}
+                      </div>`
             }
             ${
                 (lines.length > shown.length || diff.data.clipped) &&
@@ -1278,7 +1280,7 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                     ${
                         live &&
                         html`<button
-                            class="agt-key"
+                            class="agt-key agt-key-steer"
                             type="button"
                             disabled=${!steer?.can || sending}
                             title=${steer?.can ? "Send the update" : (steer?.reason ?? "")}
