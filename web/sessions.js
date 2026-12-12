@@ -1134,6 +1134,7 @@ const MoreRow = memo(function MoreRow({
     scope = lead.id,
     opener = "more-" + lead.id,
     label = `${count} more linked sessions of ${lead.title ?? "New session"}`,
+    first = null,
 }) {
     return html`<div
         class="session-row family-more-row"
@@ -1144,6 +1145,7 @@ const MoreRow = memo(function MoreRow({
         <button
             class="family-more"
             data-family-open=${opener}
+            data-family-first=${first ?? undefined}
             aria-label=${label}
             onClick=${(event) => openFamily(scope, "", event.currentTarget, filter)}
         >
@@ -2117,6 +2119,34 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         typedAt.current = performance.now();
         setQueryState(next);
     };
+
+    // Opened from a family's "+N more": the page with the first session that its list left out, which takes the focus.
+    useLayoutEffect(() => {
+        if (!sessionsLoaded || !explorer?.seek || (!found && !base)) {
+            return;
+        }
+
+        const at = (found ?? base).shown.findIndex((session) => session.id === explorer.focus);
+
+        explorer.seek = false;
+
+        if (at >= PAGE_SIZE) {
+            explorer.page = Math.floor(at / PAGE_SIZE);
+            explorer.seeking = true;
+            setPage(explorer.page);
+        }
+    }, [sessionsLoaded]);
+
+    useEffect(() => {
+        if (!explorer?.seeking || page !== explorer.page) {
+            return;
+        }
+
+        explorer.seeking = false;
+        list.current
+            ?.querySelector('[data-id="' + CSS.escape(String(explorer.focus)) + '"] .session')
+            ?.focus();
+    }, [page]);
 
     // Scrolled back to where it was, once its rows are there.
     useLayoutEffect(() => {
@@ -3493,6 +3523,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                                         scope=${item.scope}
                                         opener=${item.opener}
                                         label=${item.label}
+                                        first=${item.first ?? null}
                                     />`
                                   : rowOf(
                                         item.row,
