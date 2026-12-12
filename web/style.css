@@ -1697,9 +1697,12 @@ kbd {
     display: none;
 }
 
+/* With room, it names its source. It gives way only when the line is full: a share of the line shrink-wrapped to its
+   own words would cut it with room to spare. */
 @container session-title (min-width: 540px) {
     .title-sub > .title-worktree {
-        max-width: 30%;
+        flex: 0 1 auto;
+        min-width: 4.5em;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
