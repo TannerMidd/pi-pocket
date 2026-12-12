@@ -532,7 +532,15 @@ function chooseDensity(density, event) {
     const before = button.getBoundingClientRect().top;
 
     setPrefs({ density });
-    requestAnimationFrame(() => {
+    requestAnimationFrame(async () => {
+        // Even reduced motion gives the changing row padding a short transition.
+        const row = button.closest(".setting-row");
+        const padding = row?.getAnimations().find((a) => a.transitionProperty === "padding-top");
+
+        if (padding) {
+            await padding.finished.catch(() => {});
+        }
+
         const body = button.closest(".sheet-body");
 
         if (body) {
@@ -619,14 +627,60 @@ export function AppearanceSheet() {
 
     useEffect(() => () => preview(null), []);
 
-    return html`<${Sheet} title="Appearance" onClose=${closeSheet} wide=${true}>
+    return html`<${Sheet}
+        title="Appearance"
+        onClose=${closeSheet}
+        wide=${true}
+        className="appearance-sheet"
+    >
+        <${AppearanceThemes} desktop=${desktop} />
+        <${AppearanceSettings} p=${p} desktop=${desktop} />
+    <//>`;
+}
+
+function AppearanceThemes({ desktop }) {
+    const owner = store.state.me?.role === "owner";
+    const themes = useRef(null);
+
+    // Stacking the color cards above the settings can move the focused control far off screen.
+    useEffect(() => {
+        const body = themes.current.closest(".sheet-body");
+        const resize = new ResizeObserver(() => {
+            const field = document.activeElement;
+
+            if (body.contains(field)) {
+                const bounds = body.getBoundingClientRect();
+                const rect = field.getBoundingClientRect();
+
+                if (rect.top < bounds.top || rect.bottom > bounds.bottom) {
+                    field.scrollIntoView({ block: "center" });
+                }
+            }
+        });
+
+        resize.observe(themes.current);
+
+        return () => resize.disconnect();
+    }, []);
+
+    return html`<div class="appearance-themes" ref=${themes}>
         <div class="label">Theme</div>
         <div class="look-grid">
             ${lookIds().map((id) => html`<${LookCard} key=${id} id=${id} />`)}
         </div>
-        ${galleryAvailable() && html`<button class="link small" onClick=${() => openSheet({ type: "gallery" })}>Browse the gallery</button>`}
-        ${store.state.me?.role === "owner" && html`<${LookTools} />`}
-        ${store.state.me?.role === "owner" && html`<${FontTools} />`}
+        ${
+            owner &&
+            html`<div class="look-actions">
+                ${
+                    galleryAvailable() &&
+                    html`<button class="link small" onClick=${() => openSheet({ type: "gallery" })}>
+                        Browse the gallery
+                    </button>`
+                }
+                <${LookTools} />
+            </div>`
+        }
+        ${owner && html`<${FontTools} />`}
         <div class="label">Colors</div>
         <div class="theme-grid">
             ${desktop && html`<${ThemeCard} id="desktop" desktop=${true} />`}
@@ -634,8 +688,13 @@ export function AppearanceSheet() {
                 (id) => html`<${ThemeCard} key=${id} id=${id} />`,
             )}
         </div>
-        ${store.state.me?.role === "owner" && html`<${ColorsTools} />`}
-        ${store.state.me?.role === "owner" && html`<${DefaultTools} />`}
+        ${owner && html`<${ColorsTools} />`}
+        ${owner && html`<${DefaultTools} />`}
+    </div>`;
+}
+
+function AppearanceSettings({ p, desktop }) {
+    return html`<div class="appearance-settings">
         <div class="label">Layout and motion</div>
         <div class="sheet-list">
             <${SettingRow} title="Tiled windows" detail="Wide screens: pane gaps and active border">
@@ -929,5 +988,5 @@ export function AppearanceSheet() {
                 <${Icon} name="keyboard" size=${16} /> Keyboard shortcuts
             </button>`
         }
-    <//>`;
+    </div>`;
 }
