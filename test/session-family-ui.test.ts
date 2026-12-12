@@ -744,6 +744,42 @@ test(
     },
 );
 
+test("a landscape phone keeps session search results and paging in reach", real, async () => {
+    const p = await browsers.open(11);
+
+    await p.setViewport({ width: 568, height: 320, scale: 1, mobile: true });
+    await p.navigate(base + "/login?token=" + encodeURIComponent(app.config.ownerToken));
+    await wait(p, ".home-list .session-row");
+    await p.type({ selector: ".home-list .search input" }, "Sheet");
+    const filters = '.home-list [data-family-open="all"]';
+
+    await wait(p, filters);
+    assert.match(
+        await get<string>(p, `document.querySelector(${q(filters)}).innerText`),
+        /not messages/i,
+    );
+    await enter(p, filters);
+    await wait(p, explorer + " .session-row");
+    assert.equal(await get(p, "document.querySelector('.family-explorer input').value"), "Sheet");
+    assert.equal(
+        await get(
+            p,
+            `(() => {
+                const box = document.querySelector('.family-explorer');
+                const list = box.querySelector('.session-items').getBoundingClientRect();
+                const row = box.querySelector('.session-row').getBoundingClientRect();
+                const pager = box.querySelector('.family-pager').getBoundingClientRect();
+
+                return row.top >= list.top && row.bottom <= list.bottom &&
+                    list.bottom <= pager.top && pager.bottom <= box.getBoundingClientRect().bottom;
+            })()`,
+        ),
+        true,
+    );
+    await enter(p, '[aria-label="Next page"]');
+    assert.match((await indexState(p)).range, /^13–24 of /);
+});
+
 test("a viewer can search the open session's messages and see its pins", real, async () => {
     const guest = app.config.addUser("Proof reader", "viewer", [String(proof)]);
     const reply = (await app.transcripts.allEntries(proof, true)).at(-1)!;

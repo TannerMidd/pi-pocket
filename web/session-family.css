@@ -64,6 +64,14 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+.family-index-link span:has(small) {
+    white-space: normal;
+    padding-block: 4px;
+}
+.family-index-link small {
+    display: block;
+    font-size: 12px;
+}
 .session-row:has(.session-title.with-hit) > .session {
     min-height: 44px;
 }
@@ -176,6 +184,54 @@
     }
     .family-context button {
         font-size: 12px;
+    }
+}
+
+/* On a short screen, share a row for search and filters, and another for counts and paging. */
+@media (min-width: 520px) and (max-height: 440px) {
+    .home-list .family-routes + .sessions-empty {
+        padding-block: 0;
+        gap: 0;
+    }
+    .sessions.family-explorer {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+        grid-template-rows: auto auto minmax(0, 1fr) auto;
+        column-gap: 8px;
+        padding-block: 4px 0;
+    }
+    .family-explorer > :is(.family-head, .session-items, .select-bar) {
+        grid-column: 1 / -1;
+    }
+    .family-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0;
+        border: 0;
+    }
+    .family-head p {
+        display: none;
+    }
+    .family-heading {
+        font-size: 16px;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+    .family-explorer .search {
+        margin: 0;
+    }
+    .family-filters {
+        align-items: end;
+    }
+    .family-range {
+        grid-area: 4 / 1;
+    }
+    .family-range,
+    .family-pager {
+        padding-block: 0;
+        border: 0;
     }
 }
 
