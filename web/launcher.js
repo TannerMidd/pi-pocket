@@ -1062,6 +1062,12 @@ export function Launcher({ leaving, returnTo }) {
             return;
         }
 
+        // A cached session mounts before the browser blurs the inert launcher. Its composer
+        // must not mistake this search box for another field where the person is still typing.
+        if (item.kind === "session" && item.session.id !== conversationId) {
+            input.current?.blur();
+        }
+
         chosen.current = item.kind === "theme";
         close();
 
