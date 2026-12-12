@@ -14351,10 +14351,11 @@ textarea.notes {
 
 /* How many of a scope's lessons wait for approval, in words: a bare second number read as part of the first. */
 .memory-scope-pending {
-    padding: 1px 7px;
+    padding: 0 6px;
+    border: 1px solid var(--warn-line);
     border-radius: var(--r-pill);
     background: var(--warn-soft);
-    color: var(--warn);
+    color: var(--text);
     font: 600 11px/1.45 var(--sans);
 }
 
