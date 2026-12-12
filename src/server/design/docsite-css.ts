@@ -261,6 +261,10 @@ tr:last-child td { border-bottom: 0; }
     .stack td[data-label="Token"]::before { content: none; }
 }
 
+@media (pointer: coarse) {
+    .nav a, .nav .sub-link { min-height: 44px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
     *, *::before { transition: none !important; }
 }
