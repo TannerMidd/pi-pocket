@@ -13852,6 +13852,14 @@ textarea.notes {
     }
 }
 
+/* Unpin and Stop quoting: 24 px marks whose touch area reaches a full 44 px, past the 40 px of other small icons. */
+@media (pointer: coarse) {
+    .pin .icon-button.small::before,
+    .quote-draft .icon-button.small::before {
+        inset: -12px;
+    }
+}
+
 /* Each other address an invite works at, on its own line with its own Copy. */
 .invite-alternative {
     display: flex;
