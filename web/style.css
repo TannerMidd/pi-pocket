@@ -18266,6 +18266,20 @@ button.ft-row:active {
     height: auto;
 }
 
+/* A folder that is still being read, or that could not be read: a line that says so, wrapped, never cut off. */
+.ft-row.ft-status {
+    width: calc(100% - 18px);
+    margin-inline-start: 18px;
+    gap: 8px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    font-family: var(--sans);
+}
+
+.ft-row.ft-status .spinner {
+    flex: none;
+}
+
 /* ─── Extension panels ─────────────────────────────────────── */
 
 /* An extension's panel takes the Files tile's place: over the conversation below 1100px, a window beside it above. */

@@ -25,6 +25,7 @@ import {
     revealAsked,
     revealFile,
     shortPath,
+    Spinner,
     usePresence,
 } from "./ui.js";
 
@@ -218,11 +219,16 @@ function TreeFolder({ path, depth, ctx }) {
     const folder = useFolder(ctx.id, path, ctx.version);
 
     if (folder === null) {
-        return html`<div class="ft-row muted" style=${`--depth:${depth}`}>…</div>`;
+        return html`<div class="ft-row ft-status muted small" role="status" style=${`--depth:${depth}`}>
+            <${Spinner} hidden=${true} />
+            Opening the folder…
+        </div>`;
     }
 
     if (folder.error) {
-        return html`<div class="ft-row muted small" style=${`--depth:${depth}`}>${folder.error}</div>`;
+        return html`<div class="ft-row ft-status muted small" role="alert" style=${`--depth:${depth}`}>
+            ${folder.error}
+        </div>`;
     }
 
     if (folder.entries.length === 0) {
