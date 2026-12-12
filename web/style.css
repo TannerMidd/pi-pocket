@@ -851,7 +851,7 @@ kbd {
 
 .layout {
     display: flex;
-    height: 100dvh;
+    height: var(--keyboard-viewport, 100dvh);
     background: var(--bg);
 }
 
@@ -903,7 +903,7 @@ kbd {
     min-width: 0;
     display: flex;
     flex-direction: column;
-    height: 100dvh;
+    height: 100%;
 }
 
 /* The home screen scrolls inside the window: the window itself must not clip its active border. */
