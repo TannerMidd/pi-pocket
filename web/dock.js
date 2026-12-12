@@ -140,9 +140,12 @@ export function fitDock(dock) {
 
     // Keep a few lines of the conversation and at least one control of a scrolling list. If even that
     // cannot fit with the fixed bars, let the window scroll instead of cutting the controls off.
-    const short = together < 6 * rem + fixed + Math.min(least, 4 * rem);
+    const pane = dock.closest(".pane");
+    const pending = pane?.querySelector(":scope > .scroller[data-approval]");
+    const answer = pending ? parseFloat(getComputedStyle(pending).minHeight) : 0;
+    const short = together < (answer || 6 * rem) + fixed + Math.min(least, 4 * rem);
 
-    dock.closest(".pane")?.toggleAttribute("data-short-dock", short);
+    pane?.toggleAttribute("data-short-dock", short);
 
     const room = together * SHARE - fixed;
     let queueHeight = Math.min(queueAll, row);
@@ -211,7 +214,7 @@ export function fitDock(dock) {
         delete dock.dataset.count;
     }
 
-    const floor = Math.min(together * FLOOR, 5 * rem);
+    const floor = answer || Math.min(together * FLOOR, 5 * rem);
 
     // Where the reader had the dock when the list unfolded: it goes back there when the list folds.
     if (list && dock.dataset.listShown !== "on") {
@@ -284,6 +287,7 @@ function watch(dock) {
     if (pane && scroller) {
         // At its minimum height the transcript alone cannot tell us when room returns.
         content.observe(pane, { childList: true });
+        content.observe(scroller, { attributes: true, attributeFilter: ["data-approval"] });
         wrap.addEventListener("focusin", reveal);
         room.observe(pane);
         room.observe(wrap);

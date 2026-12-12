@@ -4484,6 +4484,11 @@ pre.diff .del {
     min-height: 6rem;
 }
 
+/* At the end of the transcript, keep the answer buttons above the waiting line in view. */
+.pane > .scroller[data-approval] {
+    min-height: calc(6rem + 44px);
+}
+
 .pane[data-short-dock] > .peek-strip {
     order: 2;
 }
