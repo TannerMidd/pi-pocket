@@ -20087,12 +20087,16 @@ button.ft-row:active {
         calc(var(--gap-out) + env(safe-area-inset-top)),
         calc(var(--topbar-h, 0px) + 6px)
     );
+    --pip-room: var(--pip-visible, 100dvh);
+    --pip-safe: max(0px, env(safe-area-inset-bottom) - var(--pip-covered, 0px));
+    --pip-limit: calc(var(--pip-room) - var(--pip-top) - 16px - var(--pip-safe));
     position: fixed;
     right: calc(16px + env(safe-area-inset-right));
-    bottom: calc(16px + env(safe-area-inset-bottom));
-    width: min(420px, calc(100vw - 32px));
-    height: min(620px, calc(100dvh - max(90px, var(--pip-top) + 16px)));
-    max-height: calc(100dvh - var(--pip-top) - 16px - env(safe-area-inset-bottom));
+    bottom: calc(16px + var(--pip-covered, 0px) + var(--pip-safe));
+    width: var(--pip-width, 420px);
+    height: var(--pip-height, clamp(240px, var(--pip-room) - 90px, 620px));
+    max-height: var(--pip-limit);
+    container: pip / size;
     z-index: 18;
     display: flex;
     flex-direction: column;
@@ -20112,6 +20116,10 @@ button.ft-row:active {
     }
 }
 
+.pip-panel:focus-visible {
+    outline-offset: -3px;
+}
+
 .pip-panel.leaving {
     animation: pop-out var(--t-out) linear forwards;
 }
@@ -20122,16 +20130,15 @@ button.ft-row:active {
 
 @media (min-width: 700px) {
     .pip-panel {
-        width: var(--pip-width, 420px);
-        height: var(--pip-height, min(620px, calc(100dvh - 90px)));
         max-width: min(
             800px,
             calc(100vw - 32px - env(safe-area-inset-left) - env(safe-area-inset-right))
         );
-        max-height: calc(100dvh - var(--pip-top) - 16px - env(safe-area-inset-bottom));
     }
 
     .pip-resize {
+        /* Trim the invisible part above the window before it can steal taps from the top bar. */
+        --pip-edge: calc(100% - var(--pip-limit) - 4px);
         display: block;
         position: absolute;
         touch-action: none;
@@ -20148,20 +20155,48 @@ button.ft-row:active {
     }
 
     .pip-resize-top {
-        top: -12px;
+        top: max(-12px, var(--pip-edge));
+        bottom: calc(100% - 4px);
         left: 12px;
         right: 0;
-        height: 16px;
         cursor: ns-resize;
     }
 
     .pip-resize-corner {
         left: -12px;
-        top: -12px;
+        top: max(-12px, var(--pip-edge));
+        bottom: calc(100% - 12px);
         width: 24px;
-        height: 24px;
         cursor: nwse-resize;
     }
+
+    .pip-resize-corner::before {
+        content: "";
+        position: absolute;
+        bottom: -2px;
+        left: 50%;
+        width: 14px;
+        height: 14px;
+        border: solid var(--muted);
+        border-width: 2px 0 0 2px;
+        border-radius: var(--r-float) 0 0;
+        opacity: 0;
+    }
+}
+
+@media (hover: hover) {
+    .pip-panel:has(> .pip-resize:hover) {
+        border-color: var(--accent-line);
+    }
+
+    .pip-resize-corner:hover::before {
+        border-color: var(--accent);
+        opacity: 1;
+    }
+}
+
+.pip-panel[data-resizing] {
+    border-color: var(--accent);
 }
 
 @media (min-width: 700px) and (any-pointer: coarse) {
@@ -20172,22 +20207,28 @@ button.ft-row:active {
     }
 
     .pip-resize-top {
-        top: -34px;
+        top: max(-34px, var(--pip-edge));
+        bottom: calc(100% - 10px);
         left: 22px;
-        height: 44px;
     }
 
     .pip-resize-corner {
         left: -22px;
-        top: -22px;
+        top: max(-22px, var(--pip-edge));
+        bottom: calc(100% - 22px);
         width: 44px;
-        height: 44px;
+    }
+
+    .pip-resize-corner::before {
+        bottom: 8px;
+        opacity: 1;
     }
 }
 
 .pip-head {
+    --pip-action: 40px;
     display: grid;
-    grid-template-columns: 30px minmax(0, 1fr) auto repeat(4, 40px);
+    grid-template-columns: 30px minmax(0, 1fr) auto repeat(4, var(--pip-action));
     align-items: center;
     gap: 2px;
     padding: 10px 8px 10px 16px;
@@ -20231,24 +20272,37 @@ button.ft-row:active {
     border: 0;
     border-radius: var(--r-tag);
     background: transparent;
-    font: 12px var(--sans);
-    color: var(--muted);
+    font: 13px var(--sans);
+    color: var(--body);
     text-align: left;
     white-space: nowrap;
 }
 
+.pip-head .pip-model:disabled {
+    color: var(--muted);
+    cursor: default;
+}
+
+.pip-model:disabled .icon {
+    display: none;
+}
+
 @media (hover: hover) {
     .pip-head .pip-model:not(:disabled):hover {
-        background: transparent;
-        color: var(--text);
+        color: var(--accent);
     }
+}
+
+.pip-head .pip-model:not(:disabled):active {
+    color: var(--accent);
+    background: var(--pressed);
 }
 
 /* A quiet model label with the original thumb-sized target; its extra area covers only the title. */
 .pip-head .pip-model::before {
     content: "";
     position: absolute;
-    inset: -18px 0 0;
+    inset: -22px 0 0;
 }
 
 .pip-model .model-name {
@@ -20262,27 +20316,34 @@ button.ft-row:active {
 }
 
 .pip-head > .icon-button {
-    width: 40px;
-    height: 40px;
+    width: var(--pip-action);
+    height: var(--pip-action);
     min-width: 0;
     border-radius: var(--r-row);
-    color: var(--muted);
+}
+
+.pip-head > .icon-button:disabled,
+.pip-composer > .icon-button:disabled {
+    background-color: transparent;
+    opacity: 0.5;
+    cursor: default;
+    transform: none;
 }
 
 .pip-head > .icon-button:nth-last-child(4) {
-    grid-column: 4;
+    grid-column: -5;
 }
 
 .pip-head > .icon-button:nth-last-child(3) {
-    grid-column: 5;
+    grid-column: -4;
 }
 
 .pip-head > .icon-button:nth-last-child(2) {
-    grid-column: 6;
+    grid-column: -3;
 }
 
 .pip-head > .icon-button:last-child {
-    grid-column: 7;
+    grid-column: -2;
 }
 
 .pip-status {
@@ -20300,7 +20361,7 @@ button.ft-row:active {
     align-items: center;
     gap: 5px;
     margin-right: 4px;
-    font: 11px var(--mono);
+    font: 12px var(--mono);
     color: var(--muted);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -20398,6 +20459,7 @@ button.ft-row:active {
 
 .pip-steps,
 .pip-event {
+    overflow-wrap: anywhere;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -20439,16 +20501,25 @@ button.ft-row:active {
     align-items: center;
     gap: 7px;
     width: 100%;
-    min-height: 20px;
+    min-height: 28px;
     margin-bottom: 6px;
+    border-radius: var(--r-row);
     color: var(--accent);
-    font-size: 12px;
+    font-size: 13px;
     font-weight: 500;
 }
 
 .pip-report-head span {
     flex: 1;
+    min-width: 0;
     text-align: left;
+    overflow-wrap: anywhere;
+}
+
+.pip-report:not(.open) .pip-report-head span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
 }
 
 .pip-report-fold {
@@ -20579,8 +20650,17 @@ button.ft-row:active {
 @media (hover: hover) {
     .pip-chip:not(:disabled):hover {
         border-color: var(--accent-line);
-        color: var(--text);
+        background: var(--hover);
     }
+
+    .pip-report-head:hover {
+        background: var(--hover);
+    }
+}
+
+.pip-chip:not(:disabled):active,
+.pip-report-head:active {
+    background: var(--pressed);
 }
 
 .pip-loading {
@@ -20589,11 +20669,12 @@ button.ft-row:active {
 
 /* A call of PiP's waits for approval, which the panel cannot give: a line that leads to where it can. */
 .pip-approval {
+    overflow-wrap: anywhere;
     display: flex;
     align-items: center;
     gap: 8px;
-    margin: 0 12px 6px;
-    padding: 8px 12px;
+    margin: 0 0 6px;
+    padding: 6px 10px;
     border: 1px solid var(--warn-line);
     border-radius: calc(var(--r-control) + 1px);
     background: var(--warn-soft);
@@ -20648,6 +20729,60 @@ button.ft-row:active {
     flex: none;
     min-width: 0;
     padding: 4px 12px 12px;
+}
+
+/* On a short panel, scroll the files and quote together. Keep Send and the latest reply in reach. */
+.pip-panel .pip-composer-wrap {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 1;
+    min-height: 0;
+    max-height: max(116px, 56%);
+}
+
+.pip-panel .pip-extras {
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    scroll-padding: 4px;
+}
+
+.pip-extras .pip-memory .button:focus-visible {
+    outline-offset: -2px;
+}
+
+.pip-panel .pip-attachments {
+    max-height: none;
+    overflow: visible;
+}
+
+.pip-panel .pip-composer {
+    flex: none;
+}
+
+.pip-panel .pip-extras:not(:empty) + .pip-composer {
+    --pip-draft-room: 24cqh;
+}
+
+.pip-panel .pip-composer textarea {
+    max-height: clamp(44px, var(--pip-draft-room, 30cqh), 160px);
+}
+
+@container pip (max-height: 264px) {
+    .pip-panel .pip-composer-wrap {
+        padding-bottom: 4px;
+    }
+
+    .pip-panel .pip-composer textarea {
+        max-height: 44px;
+    }
+
+    .pip-body {
+        padding-block: 0;
+    }
+
+    .pip-head {
+        padding-block: 4px;
+    }
 }
 
 /* PiP's box on its board, in the session composer's place: that place's room, and the status line under it. */
@@ -20742,12 +20877,13 @@ button.ft-row:active {
 }
 
 .pip-composer:focus-within {
-    border-color: var(--accent-line);
+    border-color: var(--accent);
 }
 
 .pip-composer textarea {
     flex: 1;
     min-width: 0;
+    field-sizing: content;
     max-height: 160px;
     padding: 0.55rem 0;
     resize: none;
@@ -20779,8 +20915,21 @@ button.ft-row:active {
         font-size: 16px;
     }
 
-    .pip-report-head {
-        min-height: 40px;
+    .pip-head {
+        --pip-action: 44px;
+    }
+
+    .pip-chip,
+    .pip-welcome .button,
+    .pip-report-head,
+    .pip-pending-withdraw,
+    .pip-approval .button {
+        min-height: 44px;
+    }
+
+    .pip-quote-strip .icon-button {
+        width: 44px;
+        height: 44px;
     }
 }
 
@@ -20847,17 +20996,18 @@ button.ft-row:active {
     .pip-panel {
         left: 0;
         right: 0;
-        bottom: 0;
+        bottom: var(--pip-covered, 0px);
         width: 100%;
-        height: 86dvh;
-        max-height: calc(100dvh - env(safe-area-inset-top));
+        height: calc(var(--pip-room) * 0.86);
+        max-height: calc(var(--pip-room) - env(safe-area-inset-top));
+        padding-inline: var(--inset-l) var(--inset-r);
         border: 0;
         border-radius: calc(var(--r-sheet) + 8px) calc(var(--r-sheet) + 8px) 0 0;
         background: var(--bg);
         box-shadow:
             0 -1px 0 var(--hair-2),
             0 -20px 40px -20px var(--sh);
-        padding-bottom: env(safe-area-inset-bottom);
+        padding-bottom: var(--pip-safe);
         animation: sheet-up var(--t-in) var(--ease-out);
     }
 
@@ -20866,8 +21016,8 @@ button.ft-row:active {
     }
 
     .pip-head {
-        padding: 23px 10px 10px 14px;
-        grid-template-columns: 32px minmax(0, 1fr) repeat(4, 40px);
+        padding: 18px 6px 8px 12px;
+        grid-template-columns: 30px minmax(0, 1fr) repeat(4, var(--pip-action));
     }
 
     .pip-head h2 {
@@ -20881,24 +21031,9 @@ button.ft-row:active {
         justify-self: start;
     }
 
+    .pip-mark,
     .pip-head > .icon-button {
         grid-row: 1 / 3;
-    }
-
-    .pip-head > .icon-button:nth-last-child(4) {
-        grid-column: 3;
-    }
-
-    .pip-head > .icon-button:nth-last-child(3) {
-        grid-column: 4;
-    }
-
-    .pip-head > .icon-button:nth-last-child(2) {
-        grid-column: 5;
-    }
-
-    .pip-head > .icon-button:last-child {
-        grid-column: 6;
     }
 
     .pip-head .grip {
@@ -20925,6 +21060,21 @@ button.ft-row:active {
 
     .pip-scrim.leaving {
         animation: fade-out var(--t-out) linear forwards;
+    }
+}
+
+@media (max-width: 359px) {
+    .pip-head {
+        gap: 0;
+        padding-inline: 8px 4px;
+    }
+
+    .pip-heading {
+        margin-left: 6px;
+    }
+
+    .pip-head .pip-model {
+        font-size: 12px;
     }
 }
 
