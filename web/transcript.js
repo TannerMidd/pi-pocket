@@ -1498,6 +1498,9 @@ export function Transcript() {
             jumping.current = true;
             stick.current = false;
             keep.current = null;
+            // The hold of a restored place ends with it, also when the jump scrolls nothing.
+            endSettle();
+            scroller.current?.style.removeProperty("overflow-anchor");
         };
 
         const back = () => (jumping.current = false);
