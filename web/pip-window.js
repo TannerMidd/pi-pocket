@@ -13,6 +13,15 @@ export function usePipResize(ref, account) {
 
         const fit = () => {
             const covered = innerHeight - viewport.height;
+            // The bottom bar of a touch screen (a phone on its side, a tablet): the floating panel keeps above it. A
+            // keyboard that covers the bottom covers the bar too.
+            const bar = document.querySelector(".mobile-rail");
+            const barTop = bar?.getClientRects().length
+                ? bar.getBoundingClientRect().top
+                : innerHeight;
+            const barHeight = covered > 1 ? 0 : Math.max(0, Math.round(innerHeight - barTop));
+
+            panel.style.setProperty("--pip-bar", `${barHeight}px`);
 
             if (viewport.scale === 1 && covered > 1) {
                 panel.style.setProperty("--pip-visible", `${viewport.height}px`);
@@ -29,10 +38,12 @@ export function usePipResize(ref, account) {
         fit();
         viewport.addEventListener("resize", fit);
         viewport.addEventListener("scroll", fit);
+        window.addEventListener("resize", fit);
 
         return () => {
             viewport.removeEventListener("resize", fit);
             viewport.removeEventListener("scroll", fit);
+            window.removeEventListener("resize", fit);
         };
     }, []);
     useLayoutEffect(() => {

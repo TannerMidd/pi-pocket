@@ -23585,12 +23585,14 @@ button.ft-row:active {
     );
     --pip-room: var(--pip-visible, 100dvh);
     --pip-safe: max(0px, env(safe-area-inset-bottom) - var(--pip-covered, 0px));
-    --pip-limit: calc(var(--pip-room) - var(--pip-top) - 16px - var(--pip-safe));
+    /* Above a touch screen's bottom bar (measured into --pip-bar), which holds the safe area itself. */
+    --pip-under: max(var(--pip-safe), var(--pip-bar, 0px));
+    --pip-limit: calc(var(--pip-room) - var(--pip-top) - 16px - var(--pip-under));
     position: fixed;
     right: calc(16px + env(safe-area-inset-right));
-    bottom: calc(16px + var(--pip-covered, 0px) + var(--pip-safe));
+    bottom: calc(16px + var(--pip-covered, 0px) + var(--pip-under));
     width: var(--pip-width, 420px);
-    height: var(--pip-height, clamp(240px, var(--pip-room) - 90px, 620px));
+    height: var(--pip-height, clamp(240px, var(--pip-room) - 90px - var(--pip-bar, 0px), 620px));
     max-height: var(--pip-limit);
     container: pip / size;
     z-index: 18;
