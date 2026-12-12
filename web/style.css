@@ -3986,6 +3986,7 @@ pre.diff .del {
 /* ─── Composer ─────────────────────────────────────────────── */
 
 .composer-wrap {
+    --compose-height: var(--keyboard-viewport, 100dvh);
     padding: 4px calc(24px * var(--space-x) + var(--inset-r))
         calc(env(safe-area-inset-bottom) + 12px * var(--space-y))
         calc(24px * var(--space-x) + var(--inset-l));
@@ -4186,22 +4187,97 @@ pre.diff .del {
     }
 }
 
+/* The lists and text share a ceiling. Leave space for the top bar, rail, status and a few
+ * lines of conversation. On the shortest screens, keep one row per list and one line of
+ * text above the toolbar. Let the lists and the text scroll, not the whole footer. */
+.composer-edit {
+    --minimum-box: calc(
+        clamp(76px, var(--compose-height) - 220px, 96px) + var(--file-row, 0px) +
+            var(--quote-row, 0px)
+    );
+    display: flex;
+    flex-direction: column;
+    max-height: clamp(
+        var(--minimum-box) + var(--option-row, 0px) + var(--hint-row, 0px),
+        var(--compose-height) - 192px - env(safe-area-inset-top) - env(safe-area-inset-bottom),
+        var(--compose-height) * 0.66
+    );
+}
+
+.composer-edit:has(> .commands) {
+    --option-padding: clamp(0px, var(--compose-height) - 235px, 4px);
+    --option-gap: clamp(2px, var(--compose-height) - 235px, 6px);
+    --option-row: calc(44px + 2 * var(--option-padding) + var(--option-gap));
+}
+
+.composer-edit:has(> .command-hint) {
+    --hint-row: 48px;
+}
+
+.composer-edit:has(.files) {
+    --file-row: 50px;
+}
+
+.composer-edit:has(.quote-strips, .quote-count) {
+    --quote-row: 48px;
+}
+
+.commands ~ .composer {
+    min-height: var(--minimum-box);
+}
+
+/* A landscape keyboard may leave less room than the top bar and one line of text. Only
+ * while editing, let the top bar go above the screen rather than put Send under the rail.
+ * With room left, the transcript fills it as usual. */
+@media (pointer: coarse) {
+    .pane:has(> .composer-wrap > .composer-edit:focus-within) {
+        justify-content: flex-end;
+    }
+
+    /* Spend less on padding when only a line fits. A visual keyboard need not resize the
+     * layout viewport, so a max-height media query alone would miss this case. */
+    .composer-wrap:has(> .composer-edit) {
+        --spare: max(0px, var(--compose-height) - 220px);
+        padding-top: min(4px, var(--spare));
+    }
+
+    .composer-wrap:has(> .composer-edit > .commands) {
+        --spare: max(0px, var(--compose-height) - 295px);
+    }
+
+    .composer-edit:has(> .commands):has(.files) {
+        --file-row: clamp(36px, var(--compose-height) - 199px, 50px);
+    }
+
+    .composer-edit .composer-row {
+        padding-top: min(6px * var(--space-y), 4px + var(--spare));
+        padding-bottom: min(4px + 6px * var(--space-y), 4px + var(--spare));
+    }
+
+    .composer-edit + .status-line {
+        padding-top: min(3px + 5px * var(--space-y), 3px + var(--spare));
+        padding-bottom: min(0.6rem, 3px + var(--spare));
+    }
+}
+
 /* Slash commands: suggestions while typing a name, then a hint for the one that will run. */
 .commands {
     display: flex;
     flex-direction: column;
     gap: 2px;
-    margin-bottom: 6px;
-    padding: 4px;
+    margin-bottom: var(--option-gap);
+    padding: var(--option-padding) 4px;
     background: var(--card);
     border: 1px solid var(--hair);
     border-radius: var(--r-card);
-    max-height: 40vh;
+    min-height: calc(44px + 2 * var(--option-padding));
+    max-height: calc(var(--compose-height) * 0.4);
     overflow-y: auto;
     animation: rise-in 0.3s var(--ease-out);
 }
 
 .command {
+    flex: none;
     display: flex;
     align-items: baseline;
     gap: 0.5rem;
@@ -4214,13 +4290,33 @@ pre.diff .del {
 }
 
 .command.on {
-    background: var(--hover);
+    background: var(--accent-soft);
+    box-shadow: inset 3px 0 var(--accent);
+}
+
+.command:focus-visible {
+    outline-offset: -2px;
 }
 
 @media (hover: hover) {
-    .command:hover {
+    .command:not(.on):hover {
         background: var(--hover);
     }
+}
+
+.command:active {
+    background: var(--pressed);
+}
+
+.command :is(.command-name, .command-args) {
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.command .command-args {
+    max-width: 34%;
 }
 
 .command-name {
@@ -4280,6 +4376,7 @@ pre.diff .del {
 }
 
 .command-hint {
+    flex: none;
     font-size: 12.5px;
     padding: 0 10px 6px;
     white-space: nowrap;
@@ -4290,16 +4387,19 @@ pre.diff .del {
 /* The message box: a card that takes the accent's line while it has the focus. */
 .composer {
     container: composer / inline-size;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
     position: relative;
     background: var(--card);
     border: 1px solid var(--hair-2);
     border-radius: var(--r-sheet);
     box-shadow: var(--shadow);
-    transition: border-color var(--t-border) var(--ease-out);
+    transition: border-color var(--t-hover) var(--ease-out);
 }
 
 .composer:focus-within {
-    border-color: var(--accent-line);
+    border-color: var(--focus-ring);
 }
 
 @media (max-width: 699px) {
@@ -4310,7 +4410,46 @@ pre.diff .del {
 
 .composer .files {
     margin: 0;
-    padding: 10px 14px 0;
+    padding: calc(8px * var(--space-y)) calc(14px * var(--space-x)) 0;
+    min-height: calc(32px + 8px * var(--space-y));
+    max-height: min(12rem, calc(var(--compose-height) * 0.22));
+    overflow-y: auto;
+}
+
+.composer .files .chip {
+    padding-block: 0;
+    padding-right: 2px;
+    min-height: 32px;
+    font-size: 12px;
+}
+
+.composer .files .chip-name {
+    color: var(--text);
+}
+
+.composer .files .chip button:focus-visible {
+    outline-offset: -2px;
+}
+
+@media (pointer: coarse) {
+    .composer .files {
+        --chip-size: min(42px, var(--file-row));
+        padding-top: min(8px * var(--space-y), var(--file-row) - var(--chip-size));
+        min-height: var(--file-row);
+    }
+
+    .composer .files .chip {
+        min-height: var(--chip-size);
+    }
+
+    .composer .files .chip button {
+        width: 40px;
+        height: calc(var(--chip-size) - 2px);
+    }
+
+    .composer .files .chip button::before {
+        content: none;
+    }
 }
 
 /* One line to start with, growing with the text (`fitBox`). */
@@ -4322,8 +4461,11 @@ pre.diff .del {
     background: none;
     color: var(--text);
     resize: none;
-    padding: calc(14px * var(--space-y)) calc(16px * var(--space-x)) 2px;
-    max-height: 40vh;
+    --box-top: calc(14px * var(--space-y));
+    padding: var(--box-top) calc(16px * var(--space-x)) 2px;
+    min-height: calc(1lh + var(--box-top) + 2px);
+    max-height: calc(var(--compose-height) * 0.4);
+    caret-color: var(--focus-ring);
     font-size: 15px;
     line-height: 1.5;
     /* As tall as what is written, to the most above; browsers without this measure it in script (`fitBox`). */
@@ -4343,7 +4485,8 @@ pre.diff .del {
 /* Touch screens keep 16px, below which iOS zooms into the field. */
 @media (pointer: coarse) {
     .composer textarea {
-        padding: calc(13px * var(--space-y)) calc(15px * var(--space-x)) 2px;
+        --box-top: clamp(4px, var(--spare), 13px * var(--space-y));
+        padding-inline: calc(15px * var(--space-x));
         font-size: 16px;
     }
     /* The status line's own room below it is enough. */
@@ -4353,6 +4496,7 @@ pre.diff .del {
 }
 
 .composer-row {
+    flex: none;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -4498,7 +4642,7 @@ pre.diff .del {
 }
 
 .model-chip .model-name {
-    min-width: 4ch;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
 }
@@ -4534,6 +4678,18 @@ pre.diff .del {
 @container composer (max-width: 400px) {
     .composer.busy :is(.model-spark, .model-caret) {
         display: none;
+    }
+}
+
+/* Keep the model and More apart even with the longest mode label. */
+@container composer (max-width: 310px) {
+    .composer.busy .composer-row {
+        padding-inline: 4px;
+    }
+
+    .composer.busy .mode-pick-button {
+        gap: 2px;
+        padding-inline: 8px 4px;
     }
 }
 
@@ -4712,6 +4868,14 @@ pre.diff .del {
     background: var(--raised);
 }
 
+.composer-row :is(.model-chip, .mode-pick-button, .plan-chip, .mode-switch button):active {
+    background: var(--pressed);
+}
+
+.composer-row .mode-switch button:focus-visible {
+    outline-offset: -2px;
+}
+
 .mode-pick-button.interrupt,
 .mode-menu .session-menu-item.interrupt {
     color: var(--err);
@@ -4729,11 +4893,27 @@ pre.diff .del {
     right: 0;
     bottom: calc(100% + var(--gap-out));
     z-index: 2;
-    min-width: 160px;
+    min-width: 220px;
+    max-height: max(80px, calc(var(--compose-height) - 152px - env(safe-area-inset-bottom)));
 }
 
-.mode-menu .session-menu-item {
-    align-items: center;
+/* The right edge of the mode button can be too close to the left edge of the screen.
+ * Use the row instead, so the menu and its tips stay inside the composer. */
+@container composer (max-width: 400px) {
+    .composer-row {
+        position: relative;
+    }
+
+    .mode-pick {
+        position: static;
+    }
+
+    .mode-pick .mode-menu {
+        right: clamp(var(--gap-out), 100% - 276px, 88px);
+        bottom: 100%;
+        min-width: 0;
+        max-width: min(268px, calc(100% - 2 * var(--gap-out)));
+    }
 }
 
 .mode-menu .session-menu-item .icon {
@@ -18255,11 +18435,11 @@ textarea.notes {
         width: 32px;
         height: 36px;
     }
-    /* ⋯: 36px, and its tap layer reaches 44px each way. */
+    /* Split the gap evenly with the model and the send mode. */
     .composer-row .more-button::before {
         content: "";
         position: absolute;
-        inset: -4px;
+        inset: -4px -2px;
     }
     .composer-row .stop-button,
     .composer-row .send-button {
@@ -23155,7 +23335,8 @@ pre.gallery-code {
     display: flex;
     flex-direction: column;
     gap: 4px;
-    max-height: 40vh;
+    min-height: 48px;
+    max-height: calc(var(--compose-height) * 0.4);
     padding: calc(8px * var(--space-y)) calc(8px * var(--space-x)) 0;
     overflow: hidden auto;
 }
@@ -24010,10 +24191,6 @@ textarea.surf-input {
 }
 
 /* Composer: Send mode tips, Interrupt send button, History hint, Queued edit/chevron */
-.mode-pick .mode-menu {
-    min-width: 220px;
-}
-
 .mode-menu .session-menu-item {
     align-items: flex-start;
     gap: 0.6rem;
@@ -24036,7 +24213,7 @@ textarea.surf-input {
 
 .send-button.ready.interrupt {
     background: var(--err);
-    color: #fff;
+    color: var(--bg);
 }
 
 @media (hover: hover) {
@@ -24092,6 +24269,20 @@ textarea.surf-input {
     color: inherit;
     cursor: pointer;
     border-radius: var(--r-mark);
+}
+
+@media (pointer: coarse) {
+    .status-line button.context {
+        position: relative;
+    }
+
+    /* Use the space above and below this line, not a neighbouring control's tap area.
+     * Only the last shortening step can have another row beside it. */
+    .status-line:not([data-short~="bare"]) button.context::before {
+        content: "";
+        position: absolute;
+        inset: max(-8px, -3px - var(--spare, 8px)) 0;
+    }
 }
 
 @media (hover: hover) {
