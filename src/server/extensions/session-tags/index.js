@@ -315,6 +315,21 @@ export default function setup(pocket) {
             }
         }, []);
 
+        // A phone's keyboard makes the window shorter: the field that has the focus stays in sight.
+        useEffect(() => {
+            const viewport = window.visualViewport ?? window;
+
+            const keep = () => {
+                if (input.current !== null && document.activeElement === input.current) {
+                    input.current.scrollIntoView({ block: "nearest" });
+                }
+            };
+
+            viewport.addEventListener("resize", keep);
+
+            return () => viewport.removeEventListener("resize", keep);
+        }, []);
+
         // The tags on any of these sessions, and on how many of them.
         const present = new Map();
 
