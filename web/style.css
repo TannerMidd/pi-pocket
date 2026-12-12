@@ -27188,6 +27188,25 @@ pre.gallery-code {
     font-size: 12px;
 }
 
+/* Clear quotes and Remove quote: small words, a thumb's room around them. The strips scroll and would cut a room that
+   reaches past the button, so there the button is that tall. */
+@media (pointer: coarse) {
+    .quote-strips-clear {
+        min-height: 40px;
+    }
+
+    .quote-count .link {
+        position: relative;
+        z-index: 2;
+    }
+
+    .quote-count .link::after {
+        content: "";
+        position: absolute;
+        inset: -11px -6px;
+    }
+}
+
 .quote-strip-text {
     flex: 1;
     min-width: 0;
