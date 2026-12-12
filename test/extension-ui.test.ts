@@ -346,6 +346,7 @@ test(
             async () => (await text(".ext-page .meter")) === "Reading: 42",
             "the reading from its route",
         );
+        assert.equal(await has(".ext-page:focus"), true, "the page takes the focus");
 
         assert.equal(
             await withMeter<string>(`return JSON.stringify(pocket.pocketVersion)`),
