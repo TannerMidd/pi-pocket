@@ -26266,11 +26266,18 @@ pre.gallery-code {
     }
 }
 
+/* On a touch screen, a layer past the × takes a thumb's tap, about 40px: in the room the box keeps clear for it. */
 @media (pointer: coarse) {
     .quote-remove {
         width: 26px;
         height: 26px;
         margin-top: -1px;
+    }
+
+    .quote-remove::before {
+        content: "";
+        position: absolute;
+        inset: -7px;
     }
 }
 
