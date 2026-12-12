@@ -385,3 +385,51 @@ test("arming Forget leaves the lesson's other buttons where they were", real, as
     assert.deepEqual(await inPage<number[][]>(page, places), before);
     page.close();
 });
+
+test(
+    "a memory view that is not drawn again loads its lessons when the memory module turns on",
+    real,
+    async () => {
+        const page = await owner(VIEWPORTS.desktop);
+
+        await page.evaluate(`
+        const { store } = await import("/store.js");
+        const { useMemory } = await import("/sheets/memory.js");
+        const { html } = await import("/ui.js");
+        const { render } = await import("preact");
+        const extensions = store.state.server.extensions;
+
+        window.memoryOn = () => store.set((state) => ({ server: { ...state.server, extensions } }));
+        store.set((state) => ({
+            server: { ...state.server, extensions: extensions.filter((each) => each !== "pocket-memory") },
+        }));
+
+        // Like PiP's open panel: nothing above it draws it again when the module turns on.
+        const Probe = () => {
+            const data = useMemory();
+
+            return html\`<i id="memory-probe">\${data === null ? "none" : "loaded"}</i>\`;
+        };
+        const box = document.createElement("div");
+
+        document.body.append(box);
+        render(html\`<\${Probe} />\`, box);
+    `);
+        assert.equal(
+            await inPage<string>(
+                page,
+                `return JSON.stringify(document.getElementById("memory-probe").textContent)`,
+            ),
+            "none",
+        );
+        await page.evaluate(`window.memoryOn()`);
+        await until(
+            holds(
+                page,
+                `return JSON.stringify(document.getElementById("memory-probe").textContent === "loaded")`,
+            ),
+            "the lessons after the module turns on",
+        );
+        page.close();
+    },
+);

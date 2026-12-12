@@ -39,6 +39,15 @@ import { memoryAvailable, memoryHint, useMemory } from "./memory.js";
 import { defaultLabel, defaultsKept } from "./model.js";
 import { copyText, html, Icon, item, PlaceTile, Sheet, shortPath, Switch } from "../ui.js";
 
+/** Download `href` as a link with `download` does. The row stays a button: a theme's link color paints every `a`. */
+function download(href) {
+    const link = document.createElement("a");
+
+    link.href = href;
+    link.download = "";
+    link.click();
+}
+
 // Key hints are for people with a keyboard: a touch screen has none.
 const touch = matchMedia("(pointer: coarse)").matches;
 
@@ -656,10 +665,11 @@ function commands() {
                     "this browser",
                 ),
             conversation &&
-                html`<a class="list-item" href=${`/api/c/${conversation.id}/export`} download>
-                    <span>Export as Markdown</span>
-                    <span class="muted small">full history</span>
-                </a>`,
+                item(
+                    "Export as Markdown",
+                    () => download(`/api/c/${conversation.id}/export`),
+                    "full history",
+                ),
             session &&
                 steer &&
                 item(conversation.archived ? "Unarchive" : "Archive", () => {

@@ -329,6 +329,8 @@ export function MessageSheet({ entryId }) {
     const waiting = clipped && whole === undefined;
     // A message of files alone has no words: its preview says so, and there is nothing to copy or remember.
     const filesAlone = toPi && text.trim() === "";
+    // A reply of tool calls alone has no words either: no empty preview, and nothing to copy or remember.
+    const noWords = !toPi && plainText(text).trim() === "";
     const prompt = toPi ? entry : promptBefore(entryId, view);
 
     const copy = () => {
@@ -456,9 +458,12 @@ export function MessageSheet({ entryId }) {
         title=${fromAgent ? "As Pi received it" : toPi ? "Message" : "Reply"}
         onClose=${closeSheet}
     >
-        <div class="message-preview">
-            ${filesAlone ? "(attachments)" : toPi ? text : plainText(text)}
-        </div>
+        ${
+            !noWords &&
+            html`<div class="message-preview">
+                ${filesAlone ? "(attachments)" : toPi ? text : plainText(text)}
+            </div>`
+        }
         ${
             toPi &&
             entry.presentation &&
@@ -499,11 +504,12 @@ export function MessageSheet({ entryId }) {
                 )
             }
             ${canBranch && again && prompt && html`<${SendAgain} prompt=${prompt} worktree=${worktree} branching=${branching} onBranch=${openBranch} />`}
-            ${!filesAlone && !waiting && html`<div class="group-title">This text</div>`}
+            ${!filesAlone && !noWords && !waiting && html`<div class="group-title">This text</div>`}
             ${
                 memoryAvailable() &&
                 canSteer() &&
                 !filesAlone &&
+                !noWords &&
                 !waiting &&
                 actionItem(
                     "Remember…",
@@ -512,7 +518,7 @@ export function MessageSheet({ entryId }) {
                     branching,
                 )
             }
-            ${!filesAlone && !waiting && actionItem("Copy text", copy, undefined, branching)}
+            ${!filesAlone && !noWords && !waiting && actionItem("Copy text", copy, undefined, branching)}
         </div>
     <//>`;
 }
