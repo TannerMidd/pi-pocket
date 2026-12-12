@@ -45,7 +45,7 @@ const settle = (script: string, what: string) =>
 
 /** A box as `[left, top, right, bottom]`, or null. */
 const box = (selector: string) =>
-    inPage<number[] | null>(`
+    inPage<[number, number, number, number] | null>(`
         const rect = document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();
 
         return JSON.stringify(rect ? [rect.left, rect.top, rect.right, rect.bottom].map(Math.round) : null);
