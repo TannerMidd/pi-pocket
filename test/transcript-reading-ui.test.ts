@@ -13,12 +13,15 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { test } from "node:test";
+import { after, test } from "node:test";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
+
+// The tests share the folders of `helpers.ts`: remove them after the last one.
+after(cleanUp);
 
 test(
     "tool steps hold position, and a two-finger release restores follow for the next reply",
@@ -53,7 +56,6 @@ test(
             server.closeAllConnections();
             server.close();
             await app.close();
-            cleanUp();
         });
         writeFileSync(join(work, path), "Central,1,level access\n".repeat(80));
         const id = await newSession(app);
@@ -387,7 +389,6 @@ test(
             server.closeAllConnections();
             server.close();
             await app.close();
-            cleanUp();
         });
         const id = await newSession(app);
 
