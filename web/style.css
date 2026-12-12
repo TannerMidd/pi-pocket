@@ -4520,6 +4520,14 @@ pre.diff .del {
     font-size: 12px;
 }
 
+/* A viewer's count of what waits: the queue itself is for the people who steer. */
+.queue-count {
+    margin: 0 0 0.25rem 0.1rem;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.25rem;
+}
+
 /* How many wait, when the queue does not show them all. */
 .dock[data-count="on"] > .inbox-count {
     display: block;

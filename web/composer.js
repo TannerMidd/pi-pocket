@@ -1964,10 +1964,21 @@ export function Composer({ focusOnOpen = true }) {
         </footer>`;
     }
 
+    // A viewer reads what the bars say, without their buttons: what waits for Pi, plan mode, a goal, a PR watch.
     if (collab() && !canSteer()) {
         return html`<footer class="composer-wrap" data-part="composer">
-            <div class="dock" data-part="dock" ref=${dock}>
+            <div class=${`dock ${barsOpen ? "bars-open" : ""}`} data-part="dock" ref=${dock}>
                 <${TypingLine} where="pi" />
+                ${
+                    inbox.length > 0 &&
+                    html`<div class="queue-count">
+                        ${inbox.length} ${inbox.length === 1 ? "message" : "messages"} waiting for Pi
+                    </div>`
+                }
+                <${BarsSummary} open=${barsOpen} onToggle=${() => setBarsOpen(!barsOpen)} />
+                <${PlanBar} blocked=${true} />
+                <${GoalBar} />
+                <${WatchBar} />
                 <${TeamBar} />
             </div>
             <${ParentSessionButton} />

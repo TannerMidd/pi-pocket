@@ -391,7 +391,7 @@ export function PlanBar({ blocked }) {
 
     return html`<div class="plan-bar">
         <span class="grow">
-            <strong>Plan mode.</strong> ${subagent ? "Read-only — follows parent session." : "Read-only until you approve a plan."}
+            <strong>Plan mode.</strong> ${subagent ? "Read-only — follows parent session." : blocked ? "Read-only until a plan is approved." : "Read-only until you approve a plan."}
         </span>
         ${
             !blocked &&
