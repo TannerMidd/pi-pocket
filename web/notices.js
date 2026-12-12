@@ -110,6 +110,8 @@ const CHROME = [
     // Running now and Subagents: the search under their title, and their filters.
     ".board-search-row",
     ".board-legend",
+    // The Design canvas: its device picker and its tabs, under the panel's own header.
+    ".dsn-bars",
 ].join(", ");
 
 const GAP = 6;
