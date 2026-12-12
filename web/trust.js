@@ -157,12 +157,13 @@ export function TrustBar() {
 }
 
 /** An answer in the sheet: what it does, the folder it is about when that is not this one, and whether it is saved. */
-function Choice({ label, detail, current, onClick }) {
+function Choice({ label, detail, warning, current, onClick }) {
     return html`<button class=${`list-item trust-choice ${current ? "active" : ""}`} onClick=${onClick}>
         <span class="trust-radio" aria-hidden="true"></span>
         <span class="trust-choice-text">
             <span>${label}</span>
             ${detail && html`<span class="muted small mono">${detail}</span>`}
+            ${warning && html`<span class="small trust-warning">${warning}</span>`}
         </span>
         ${current && html`<span class="trust-current">✓ current</span>`}
     </button>`;
@@ -231,6 +232,29 @@ function status(info, short) {
         : `${what}, as the folder it is in: ${short(info.saved.path)}.`;
 }
 
+/**
+ * Trust the folder above: last, as the widest answer. It trusts every project in that folder, now and later, and says
+ * so; for the home folder or the root, as a warning.
+ */
+function ParentChoice({ info, saved, choose }) {
+    const home = store.state.server?.home;
+    const bare = (path) => path.replace(/[\\/]+$/, "");
+    const parent = bare(info.parent);
+    const atHome = Boolean(home) && parent === bare(home);
+    const wide = atHome || parent === "" || /^[A-Za-z]:$/.test(parent);
+
+    return html`<${Choice}
+        label=${atHome ? "Trust your whole home folder" : "Trust the folder above it"}
+        detail=${`${shortPath(info.parent, home)} · every project in it`}
+        warning=${
+            wide &&
+            "Every project in it is trusted, now and later, and can run code on this machine."
+        }
+        current=${saved(info.parent, true)}
+        onClick=${() => choose("trust-parent")}
+    />`;
+}
+
 /** The project's trust, and the three answers Pi's `/trust` offers. */
 export function TrustSheet() {
     const { server } = store.state;
@@ -275,20 +299,12 @@ export function TrustSheet() {
                           current=${saved(info.folder, true)}
                           onClick=${() => choose("trust")}
                       />
-                      ${
-                          info.parent &&
-                          html`<${Choice}
-                              label="Trust the folder above it"
-                              detail=${short(info.parent)}
-                              current=${saved(info.parent, true)}
-                              onClick=${() => choose("trust-parent")}
-                          />`
-                      }
                       <${Choice}
                           label="Don't trust"
                           current=${saved(info.folder, false)}
                           onClick=${() => choose("distrust")}
                       />
+                      ${info.parent && html`<${ParentChoice} info=${info} saved=${saved} choose=${choose} />`}
                   </div>`
         }
     <//>`;

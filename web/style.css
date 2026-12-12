@@ -13053,6 +13053,10 @@ textarea.notes {
     flex: 1;
 }
 
+.trust-warning {
+    color: var(--warn);
+}
+
 /* An answer in the trust sheet: what it does over the folder it is about, which wraps rather than squeezes it. */
 .list-item > span.trust-choice-text {
     display: flex;
