@@ -834,7 +834,6 @@ kbd {
     :root:not([data-motion="full"], [data-motion="fluid"]) .agents-dot.working,
     :root:not([data-motion="full"], [data-motion="fluid"]) .agents-dot.waiting,
     :root:not([data-motion="full"], [data-motion="fluid"]) .jump-dot.pulse,
-    :root:not([data-motion="full"], [data-motion="fluid"]) .session-working,
     :root:not([data-motion="full"], [data-motion="fluid"]) .session-placeholder span {
         animation: none !important;
     }
@@ -6919,9 +6918,7 @@ pre.diff .del {
     .sidebar .sessions .search input {
         text-overflow: ellipsis;
     }
-    /* The row's status mark already identifies a session waiting for approval. */
-    .sidebar .sessions .search > .icon,
-    .sidebar .session-needs {
+    .sidebar .sessions .search > .icon {
         display: none;
     }
     .sidebar .search-launcher {
@@ -7223,6 +7220,7 @@ pre.diff .del {
 /* The room for the count, in the row's side where the age would be. */
 .fold-gap {
     margin-left: 4px;
+    min-width: 22px;
     visibility: hidden;
 }
 
@@ -7629,13 +7627,26 @@ pre.diff .del {
     font: 500 11px var(--sans);
 }
 
-/* Pi works there. */
-.session-working {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--accent);
-    animation: pulse 1.4s ease-in-out infinite;
+/* A state takes the time's place. Quiet rows keep their time alone. */
+.session-status {
+    white-space: nowrap;
+    text-align: right;
+    font: 500 12px/1.2 var(--sans);
+    color: var(--muted);
+}
+
+.session-row[data-state="done"] .session-status,
+.session.unread .session-status {
+    color: var(--text);
+}
+
+.session-row[data-state="waiting"] .session-status,
+.sessions-count.offline {
+    color: var(--warn);
+}
+
+.session-row .session-status.failed {
+    color: var(--err);
 }
 
 .session-side .avatar {
@@ -7647,11 +7658,6 @@ pre.diff .del {
     height: 7px;
     border-radius: 50%;
     box-shadow: 0 0 0 2px var(--accent-soft);
-}
-
-/* A call waiting says more than how long ago: the title keeps the room. */
-.session-needs ~ .session-time {
-    display: none;
 }
 
 .session-time {
@@ -7670,24 +7676,17 @@ pre.diff .del {
     animation: popin 0.2s var(--ease-out);
 }
 
-:root[data-alt="on"] .session-time:has(~ .session-num) {
+:root[data-alt="on"] :is(.session-time, .session-status):has(~ .session-num) {
     display: none;
 }
 
-/* At the narrowest sidebar widths, give a title the line above its work counts.
-   Keep both tracks even when hover or keyboard actions replace the counts. */
-@container sessions (max-width: 200px) {
+/* At narrow sidebar widths, put the state under the title. Both tracks stay in place
+   when work starts or ends, or when actions replace the state. */
+@container sessions (max-width: 224px) {
     @supports selector(&) {
-        .sidebar
-            .session-row:not(.with-chips, .with-fold, .needs-you)
-            > .session:has(.session-fork, .session-background):not(
-                :has(.with-hit, .with-crumb, .session-limit, .session-needs)
-            ) {
-            grid-template-rows: repeat(2, minmax(0, 1fr));
+        .sidebar .session-row:not(.lead-row) > .session:not(:has(.with-hit, .with-crumb)) {
+            grid-template-rows: repeat(2, calc((var(--row-line) - 2px) / 2));
 
-            & .session-mark {
-                grid-row: 1 / -1;
-            }
             & .session-title {
                 grid-column: 2 / -1;
                 margin-left: -3px;
@@ -7696,18 +7695,25 @@ pre.diff .del {
                 line-height: 1;
             }
             & .session-side {
-                grid-column: 2 / -1;
-                margin-inline: -3px;
-                gap: 4px;
+                grid-column: 1 / -1;
+                gap: 3px;
                 justify-content: flex-start;
                 align-self: stretch;
             }
             & :is(.session-fork, .session-background, .session-num) {
                 height: min(16px, 100%);
-                padding-inline: 3px;
+                padding-inline: 2px;
             }
-            & :is(.session-time, .session-num) {
+            & :is(.session-time, .session-status, .session-num) {
                 margin-left: auto;
+            }
+            & .session-status {
+                font-size: 11px;
+                overflow: hidden;
+                text-overflow: ellipsis;
+            }
+            & .session-side > :not(.session-status) {
+                flex: none;
             }
         }
     }
@@ -8120,6 +8126,23 @@ div.group-head {
 
 .session-row.needs-you .session-title {
     font-weight: 600;
+}
+
+/* Review and the family count together leave no title at a narrow saved width. */
+@container sessions (max-width: 224px) {
+    .sidebar .session-row.with-fold > .session {
+        padding-right: calc(max(44px, var(--fold-w)) + 10px);
+    }
+    .sidebar .session-row.with-fold .fold-gap {
+        display: none;
+    }
+    .sidebar .session-row.needs-you.with-fold .session-quick {
+        position: relative;
+        top: 0;
+        right: 6px;
+        width: fit-content;
+        margin-left: auto;
+    }
 }
 
 .session-quick {
@@ -19380,6 +19403,14 @@ button.ft-row:active {
         white-space: normal;
         overflow-wrap: anywhere;
         line-height: 1.3;
+    }
+    /* Keep a two-line title still as work starts or ends. Counts share the second line. */
+    :root[data-density="comfortable"]
+        .session-row:not(.with-chips, .with-fold, .needs-you)
+        .session-side:not(:has(.session-limit)) {
+        width: 70px;
+        gap: 2px 4px;
+        flex-wrap: wrap;
     }
     .session:active,
     .session-tabs button:active,
