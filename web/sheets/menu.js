@@ -674,7 +674,16 @@ function commands() {
     ];
 }
 
-const assistantHelp = () => `Hold ${shortcutText()} anywhere to talk to PiP.`;
+/** A keyboard is likely (a fine pointer), so the key chord applies; a touch screen alone has the Assistant button. */
+const keyboardLikely = () => matchMedia("(any-pointer: fine)").matches;
+
+/** What Assistant mode does here: off, a held key chord, or (on a touch screen alone) a held Assistant button. */
+const assistantHelp = (on) =>
+    !on
+        ? "Off: the Assistant button and the shortcut do nothing."
+        : keyboardLikely()
+          ? `Hold ${shortcutText()} anywhere to talk to PiP.`
+          : "Hold the Assistant button to talk to PiP.";
 
 /** The Set up row's words: what Pocket Models does for Assistant mode here. */
 const assistantSetupHelp = () =>
@@ -751,7 +760,9 @@ function ShortcutSetting({ disabled }) {
                 role="status"
                 aria-live="polite"
             >
-                ${status.text}${status.seq % 2 === 0 ? "" : "\u00a0"}
+                ${status.text || (keyboardLikely() ? "" : "For a hardware keyboard.")}${
+                    status.seq % 2 === 0 ? "" : "\u00a0"
+                }
             </span>
         </div>
         <div class="shortcut-actions">
@@ -772,7 +783,11 @@ function ShortcutSetting({ disabled }) {
                     // Safari leaves a clicked button unfocused, and the keys go to what has focus.
                     event.currentTarget.focus();
                     setRecording(true);
-                    say("Press the new keys. Esc cancels.");
+                    say(
+                        keyboardLikely()
+                            ? "Press the new keys. Esc cancels."
+                            : "Press the new keys on a keyboard. Tap again to cancel.",
+                    );
                 }}
                 onKeyDown=${onKeyDown}
                 onBlur=${() => stop()}
@@ -824,7 +839,7 @@ function settings() {
                     <div class="setting-row">
                         <div class="setting-text">
                             <span>Assistant mode</span>
-                            <span>${assistantHelp()}</span>
+                            <span>${assistantHelp(p.assistantMode !== false)}</span>
                         </div>
                         <${Switch}
                             on=${p.assistantMode !== false}
