@@ -1077,8 +1077,8 @@ function GroupTime({ id, start, end, live }) {
 /**
  * Pi's thinking and tool calls between two of its words, as one line: what they did, and how long they took. It opens
  * into a timeline, a line per call, each drawn again only when what it shows changes. Open while it is live or in the
- * newest turn, closed before, unless opened or closed by hand; Appearance's Keep activity folded starts every group
- * closed.
+ * newest turn, closed before, unless opened or closed by hand. A command repeated on its approval card starts folded,
+ * as does every group with Appearance's Keep activity folded.
  */
 export function ActivityGroup({
     item,
@@ -1110,6 +1110,17 @@ export function ActivityGroup({
     }
 
     const all = item.before.length === 0 ? item.steps : [...item.before, ...item.steps];
+    const duplicate =
+        all.length === 1 &&
+        all[0].canRun &&
+        repeatsCommand(all[0].block, results, slots, approvals);
+    // Fold only on arrival. A later change must not close a step someone is reading.
+    const initialWait = useRef(duplicate ? approvals[0].id : null);
+
+    if (!duplicate || approvals[0].id !== initialWait.current) {
+        initialWait.current = null;
+    }
+
     // A thought alone is the group's own line, not a step under a line that says the same: it opens to its words,
     // which stay folded until asked for, as a thought on the timeline does.
     const lone = all.length === 1 && all[0].block.type === "thinking" ? all[0] : null;
@@ -1126,8 +1137,7 @@ export function ActivityGroup({
         live,
         newest,
         words,
-        // Appearance's Keep activity folded.
-        fold: prefs().foldActivity === true,
+        fold: prefs().foldActivity === true || initialWait.current !== null,
     });
 
     // Calls that failed, said on the line too: folded, "edited 1" alone would read as done. A call someone denied did
@@ -1260,7 +1270,9 @@ export function ActivityGroup({
             }}
         >
             <${Icon} name="chevron" size=${14} class="chev" part="activity-chevron" />
-            <span class="activity-summary">${activitySummary(all, thinking, slots, approvals)}</span>
+            <span class="activity-summary">
+                ${duplicate ? "Pending command" : activitySummary(all, thinking, slots, approvals)}
+            </span>
             ${failed > 0 && html`<span class="activity-failed">${failed} failed</span>`}
             ${
                 lessons.length > 0 &&
@@ -1450,6 +1462,33 @@ function waitingCall(slot, approvals) {
         : approvals.find((each) => each.taskId === slot.taskId);
 }
 
+/** Only the exact command on a single approval card, with no other arguments or evidence. */
+function repeatsCommand(block, results, slots, approvals) {
+    if (approvals.length !== 1 || block.name !== "bash" || !block.id) {
+        return false;
+    }
+
+    const slot = slots.get(block.id);
+    const [ask] = approvals;
+
+    return (
+        slot?.status === "pending" &&
+        !slot.output &&
+        !slot.details &&
+        !results.has(block.id) &&
+        !store.state.view.decisions?.[block.id] &&
+        waitingCall(slot, approvals) === ask &&
+        ask.callId === block.id &&
+        ask.tool === "bash" &&
+        !ask.form &&
+        Boolean(ask.reason && ask.subject) &&
+        !block.clipped &&
+        block.args?.command === ask.subject &&
+        Object.keys(block.args).length === 1 &&
+        describeCall(block).subject === ask.subject
+    );
+}
+
 /** A call still waiting for approval must not count as work done, even when the group is folded. */
 function activitySummary(steps, thinking, slots, approvals) {
     if (!approvals.length) {
@@ -1485,7 +1524,11 @@ export function callDeps(block, results, slots, approvals) {
     ];
 
     if (slot?.taskId !== undefined) {
-        deps.push(approvals.find((each) => each.taskId === slot.taskId)?.id);
+        deps.push(waitingCall(slot, approvals)?.id);
+
+        if (block.name === "bash") {
+            deps.push(repeatsCommand(block, results, slots, approvals));
+        }
     }
 
     if (isArtifactCall(block.name)) {
