@@ -19320,6 +19320,48 @@ button.ft-row:active {
     text-align: center;
 }
 
+/* Where the panel covers the conversation: Done goes back to it, apart from the page's own Back. */
+.browser-bar > .browser-leave {
+    flex: none;
+    margin-right: 4px;
+}
+
+/* The console's error count sits beside its icon, never over it. */
+.browser-bar .icon-button.badge-host:has(.badge) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: auto;
+    min-width: 30px;
+    gap: 4px;
+    padding-inline: 6px;
+}
+
+.browser-bar .badge-host .badge {
+    position: static;
+    min-width: 0;
+    height: 16px;
+    padding: 0 5px;
+    animation: none;
+}
+
+@media (pointer: coarse) {
+    .browser-bar .icon-button.badge-host:has(.badge) {
+        min-width: 40px;
+    }
+}
+
+/* Phones: Done leads the first row, beside the address. */
+@media (max-width: 700px) {
+    .browser-bar > .browser-leave {
+        order: -2;
+        min-height: 40px;
+    }
+    .browser-bar:has(> .browser-leave) > .browser-address {
+        flex-basis: calc(100% - 80px);
+    }
+}
+
 /* ─── Files, commands, and find ──────────────────────────────── */
 
 /* File paths in replies (inline code that names a file) open the viewer. */
