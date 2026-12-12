@@ -12,6 +12,7 @@ import { AgentTile } from "./agent-tile.js";
 import { folderColor } from "./avatar.js";
 import { describeCall } from "./calls.js";
 import { onPageVisibility, pageVisible } from "./host.js";
+import { messageGist } from "./running-board.js";
 import { finishedUnseen, markSeen, seenSince } from "./seen.js";
 import {
     actions,
@@ -45,6 +46,9 @@ const AGENT_ROWS_COMPACT = 1;
 const ALLOW_LENGTH = 80;
 /** Waits before sending the list again after a send failed, growing with each failure. */
 const RETRY_MS = [1000, 3000, 10_000];
+
+/** How much of a message a tile shows, as the server cut it before (`PEEK_TEXT` in `projection.ts`). */
+const PEEK_TEXT = 200;
 
 PEEK_WIDE.addEventListener("change", () => store.set({}));
 
@@ -469,11 +473,19 @@ function Status({ status }) {
 /** A line of a tile: a mark column (who or what), then the words, two lines at most. */
 function PeekLine({ line }) {
     switch (line.kind) {
-        case "user":
+        case "user": {
+            // Who or what sent it and its words, without the app's wrapper, as the running board shows it.
+            const { source, text } = messageGist(line.text);
+            const from = source ?? line.from;
+            const flat = text.replace(/\s+/g, " ");
+            const words = flat.length > PEEK_TEXT ? `${flat.slice(0, PEEK_TEXT - 1)}…` : flat;
+
             return html`<div class="peek-line user">
                 <span class="peek-mark">›</span>
-                <span class="peek-text">${line.from && html`<b>${line.from}</b> `}${line.text}</span>
+                <span class="peek-text">${from && html`<b>${from}</b> `}${words}</span>
             </div>`;
+        }
+
         case "text":
             return html`<div class="peek-line text">
                 <span class="peek-mark pi">π</span>
