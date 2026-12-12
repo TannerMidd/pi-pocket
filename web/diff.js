@@ -733,7 +733,7 @@ function FileHead({ file, tools, viewed, onViewed, open, onToggle, note }) {
     const kind = file.kind;
     const title =
         kind === "renamed" && file.oldPath && file.oldPath !== file.path
-            ? html`<span class="dv-dir dv-was">${file.oldPath} →</span><${PathLabel} path=${file.path} />`
+            ? html`<span class="dv-dir dv-was">${file.oldPath}</span><span class="dv-to">→</span><${PathLabel} path=${file.path} />`
             : html`<${PathLabel} path=${file.path} />`;
 
     return html`<header class="dv-head">

@@ -70,7 +70,10 @@ const STUBS = `
 
         if (tail === "changes") {
             return json({
-                files: [{ path: "notes.md", kind: "modified", added: 1, removed: 1, version: "1" }],
+                files: [
+                    { path: "notes.md", kind: "modified", added: 1, removed: 1, version: "1" },
+                    { path: "styles.css", oldPath: "assets/guide-map-styles.css", kind: "renamed", added: 0, removed: 0, version: "1" },
+                ],
                 repo: { root: ${JSON.stringify(work)}, branch: "feature/crossings", head: "test" },
                 more: 0,
                 piOnly: [],
@@ -167,6 +170,15 @@ test("a phone's review names Viewed and starts its first diff high", real, async
     const first = (await box(".dr-file"))!;
 
     assert.ok(first[1] < 210, `the first diff starts at ${first[1]}`);
+    await settle(
+        `document.querySelector('.dr-file[data-path="styles.css"] .dv-name') !== null`,
+        "the renamed file",
+    );
+    const name = (await box('.dr-file[data-path="styles.css"] .dv-name'))!;
+    const arrow = (await box('.dr-file[data-path="styles.css"] .dv-to'))!;
+
+    assert.ok(name[3] - name[1] < 24, `a renamed file's new name keeps one line: ${name}`);
+    assert.ok(arrow[2] <= name[0], `the arrow shows before the new name: ${arrow} ${name}`);
 });
 
 test("a folder that loads or fails says so on a line of its own", real, async () => {
