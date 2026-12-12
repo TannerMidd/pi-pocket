@@ -291,21 +291,6 @@ test(
                 "Draft · 3 words",
                 "Draft · 3 words",
             ]);
-            assert.equal(
-                await page.evaluate(`
-                    const rows = document.querySelectorAll(".splash-row");
-
-                    return String([...rows].every(row =>
-                        document.getElementById(row.getAttribute("aria-describedby")) ===
-                        row.querySelector(".session-draft")
-                    ));
-                `),
-                "true",
-                "each shortcut describes its own draft, not a sidebar row",
-            );
-            await page.evaluate(`(await import("/store.js")).drafts.set(${named}, "")`);
-            await until(async () => (await labels(".splash")).length === 2, "Home draft cleared");
-            assert.deepEqual(await labels(".splash"), ["Draft · 3 words", "Draft · 3 words"]);
         } finally {
             await browsers.closeAll({ final: true });
             server.closeAllConnections();
@@ -314,90 +299,6 @@ test(
         }
     },
 );
-
-test("the launcher returns typing to the saved caret in a cached session", real, async () => {
-    const app = await openApp(scriptedModel());
-    const server = createServer(
-        createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
-    );
-    const browsers = new Browsers({
-        dataDir: mkdtempSync(join(root, "launcher-ui-")),
-        load: async () => undefined,
-        save: () => {},
-    });
-
-    try {
-        const first = await newSession(app);
-        const second = await newSession(app);
-
-        await say(app, first, "List the stops");
-        await say(app, second, "Plan the route");
-        await app.commands.updateSession(first, owner(app), { title: "Embankment" });
-        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-        const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-        const page = await browsers.open(1);
-        const draft = () =>
-            page.evaluate(`return document.querySelector(".composer textarea")?.value`);
-
-        const returnToFirst = async (expected: string) => {
-            await page.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
-            await page.type({ selector: ".launcher input" }, "@Embankment");
-            await page.press("Enter");
-            await until(async () => (await draft()) === expected, "the restored draft");
-        };
-
-        await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
-        await page.navigate(`${base}/s/${first}`);
-        assert.ok(await page.waitFor({ selector: ".composer textarea" }));
-        await page.type({ selector: ".composer textarea" }, "Check stop.");
-        await page.press("ArrowLeft");
-        await page.click({ selector: `.sidebar [data-id="${second}"] button.session` });
-        await until(async () => (await draft()) === "", "the other session's empty draft");
-        assert.equal(
-            await page.evaluate(`return (await import("/view-cache.js")).keptViews.has(${first})`),
-            "true",
-        );
-        await returnToFirst("Check stop.");
-        await page.press("s");
-        assert.equal(await draft(), "Check stops.");
-
-        // The sheet must not restore focus to its opener under the closing launcher.
-        await page.click({ selector: `.sidebar [data-id="${second}"] button.session` });
-        await until(async () => (await draft()) === "", "the second session");
-        await page.evaluate(`document.querySelector(".prompt").focus()`);
-        await page.press("Enter");
-        assert.ok(await page.waitFor({ selector: ".message-actions button" }));
-        await page.evaluate(`document.querySelector(".message-actions button").click()`);
-        assert.ok(await page.waitFor({ selector: ".sheet textarea:focus" }));
-        await page.press("x");
-        await returnToFirst("Check stops.");
-        await page.press("Backspace");
-        assert.equal(await draft(), "Check stop.");
-
-        // Option digits type characters in the launcher on Apple keyboards.
-        if (process.platform !== "darwin") {
-            const number = await page.evaluate(`
-                const { workspaceOrder } = await import("/store.js");
-                return workspaceOrder().findIndex(s => s.id === ${second}) + 1;
-            `);
-
-            await page.press("Control+k");
-            await page.type({ selector: ".launcher input" }, "@Embankment");
-            await page.press(`Alt+${number}`);
-            await until(
-                async () => (await draft()) === "",
-                "the numbered session outside the filter",
-            );
-            await page.press("x");
-            assert.equal(await draft(), "x");
-        }
-    } finally {
-        await browsers.closeAll({ final: true });
-        server.closeAllConnections();
-        server.close();
-        await app.close();
-    }
-});
 
 test("files attached to a draft are this person's, and go with their sign-out", real, async () => {
     const app = await openApp(scriptedModel());

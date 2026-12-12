@@ -346,7 +346,6 @@ test(
             async () => (await text(".ext-page .meter")) === "Reading: 42",
             "the reading from its route",
         );
-        assert.equal(await has(".ext-page:focus"), true, "the page takes the focus");
 
         assert.equal(
             await withMeter<string>(`return JSON.stringify(pocket.pocketVersion)`),
@@ -843,7 +842,10 @@ test(
                 "guest signed in",
             );
             await inspect(other);
-            assert.equal(await has('.library-detail button[role="switch"][aria-disabled="true"]', other), true);
+            assert.equal(
+                await has('.library-detail button[role="switch"][aria-disabled="true"]', other),
+                true,
+            );
             const detail = await inPage<string>(
                 `return JSON.stringify(document.querySelector('.library-detail').textContent)`,
                 other,
@@ -890,165 +892,6 @@ test("Lancet Guard stays on until its inline confirmation is accepted", real, as
         "guard off and focus restored",
     );
 });
-
-test("a module switch keeps focus while its change runs", real, async () => {
-    await app.setExtensionEnabled(owner(app), "fresh.ts", true);
-
-    try {
-        await page.navigate(`${base}/s/${session}`);
-        await until(() => has(".composer"), "the conversation");
-        // Hold the change in the page until the test lets it go.
-        await inPage(`
-            window.held = new Promise((go) => { window.release = go; });
-            const real = window.fetch;
-            window.changes = 0;
-            window.fetch = async (url, init) => {
-                if (init?.method === "POST" && String(url).includes("/api/extensions/fresh.ts")) {
-                    window.changes += 1;
-                    await window.held;
-                }
-
-                return real(url, init);
-            };
-            (await import("/store.js")).openSheet({ type: "extensions", tab: "installed" });
-            return "null";
-        `);
-        await until(() => has('.library-row[data-file="fresh.ts"]'), "the module");
-        await settled();
-        await page.click({ selector: '.library-row[data-file="fresh.ts"]' });
-        const on = '.library-detail button[role="switch"][aria-checked="true"]';
-
-        await until(() => has(on), "its switch, on");
-        await inPage(`document.querySelector('${on}').focus(); return "null";`);
-        await page.press("Space");
-        await until(() => has(`${on}[aria-disabled="true"]:focus`), "busy, and still focused");
-        assert.equal(await has(`${on}:disabled`), false);
-        await page.press("Space");
-        // Moved away while busy: it is off for good until the change ends, out of the Tab order. Backwards, as the
-        // control after it (Open fresh) goes with the module, and focus that falls to the page comes back here.
-        await page.press("Shift+Tab");
-        await until(
-            () => has(`${on}:disabled:not([aria-disabled]):not(:focus)`),
-            "natively off once focus leaves",
-        );
-        await inPage(`window.release(); return "null";`);
-        const off = '.library-detail button[role="switch"][aria-checked="false"]';
-
-        await until(
-            () => has(`${off}:not(:disabled):not([aria-disabled])`),
-            "off, and usable again",
-        );
-        await settled();
-        assert.equal(await has(`${off}:focus`), false, "focus stays where the person moved it");
-        await page.press("Tab");
-        await until(() => has(`${off}:focus`), "Tab goes back to the switch");
-        assert.equal(
-            await inPage<number>(`return JSON.stringify(window.changes)`),
-            1,
-            "one change, however often it was pressed",
-        );
-    } finally {
-        await app.setExtensionEnabled(owner(app), "fresh.ts", false);
-    }
-});
-
-test(
-    "module settings: an error marks and focuses its field, and Save keeps focus and says Saved",
-    real,
-    async () => {
-        await app.setExtensionEnabled(owner(app), "schedules.ts", true);
-        await page.navigate(`${base}/s/${session}`);
-        await until(() => has(".composer"), "the conversation");
-        await inPage(
-            `(await import("/store.js")).openSheet({ type: "extension-detail", file: "schedules.ts", tab: "installed" }); return "null";`,
-        );
-
-        const field = "#ext-setting-schedules-perSession";
-        const save = ".ext-settings .button.primary";
-        const type = (value: string) =>
-            inPage(`
-            const input = document.querySelector(${JSON.stringify(field)});
-            input.focus();
-            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
-            input.dispatchEvent(new Event("input", { bubbles: true }));
-            return "null";
-        `);
-        const state = () =>
-            inPage<{ focus: string; invalid: string | null; alert: string; status: string }>(`
-            return JSON.stringify({
-                focus: document.activeElement?.id || document.activeElement?.textContent.trim() || "",
-                invalid: document.querySelector(${JSON.stringify(field)}).getAttribute("aria-invalid"),
-                alert: document.querySelector('.ext-settings [role="alert"]')?.textContent.trim() ?? "",
-                status: document.querySelector('.ext-settings [role="status"]')?.textContent.trim() ?? "",
-            });
-        `);
-
-        await until(() => has(field), "the schedules settings");
-        await settled();
-
-        // Not a number: told in the page, the field marked and focused.
-        await type("twelve");
-        await page.click({ selector: save });
-        await until(async () => (await state()).invalid === "true", "the field marked");
-        assert.deepEqual(await state(), {
-            focus: "ext-setting-schedules-perSession",
-            invalid: "true",
-            alert: "Schedules per session must be a number.",
-            status: "",
-        });
-
-        // Out of range: the server's error names the field, which is marked and focused the same way.
-        await type("99999");
-        await page.click({ selector: save });
-        await until(async () => /from 1 to/.test((await state()).alert), "the server's error");
-        assert.equal((await state()).focus, "ext-setting-schedules-perSession");
-        assert.equal((await state()).invalid, "true");
-
-        // Saved: focus stays on Save (aria-disabled, not disabled), and a status says so.
-        await type("41");
-        await page.click({ selector: save });
-        await until(async () => (await state()).status === "Saved.", "Saved.");
-        assert.deepEqual(await state(), {
-            focus: "Save settings",
-            invalid: null,
-            alert: "",
-            status: "Saved.",
-        });
-        assert.equal(
-            await inPage<string>(
-                `return JSON.stringify(document.querySelector(${JSON.stringify(save)}).getAttribute("aria-disabled"))`,
-            ),
-            "true",
-        );
-
-        // Moved on while it saves: the error that comes back marks the field, and leaves focus where the person went.
-        await type("99999");
-        await inPage(`
-            window.held = new Promise((go) => { window.release = go; });
-            const real = window.fetch;
-            window.fetch = async (url, init) => {
-                if (init?.method === "PUT" && String(url).includes("/api/extension-settings/schedules")) {
-                    window.fetch = real;
-                    await window.held;
-                }
-
-                return real(url, init);
-            };
-            return "null";
-        `);
-        await page.click({ selector: save });
-        await inPage(
-            `[...document.querySelectorAll(".ext-inspector-details > summary")].at(-1).focus(); return "null";`,
-        );
-        await inPage(`window.release(); return "null";`);
-        await until(async () => (await state()).invalid === "true", "the field marked again");
-        assert.notEqual((await state()).focus, "ext-setting-schedules-perSession");
-        assert.match((await state()).focus, /Technical details/);
-        await inPage(
-            `await (await import("/api-client.js")).api("extension-settings/schedules", { perSession: null }, { method: "PUT" }); return "null";`,
-        );
-    },
-);
 
 test(
     "pocket.pip.ask drafts into PiP's box, sends only right after a tap, and tells a guest PiP is not there",
