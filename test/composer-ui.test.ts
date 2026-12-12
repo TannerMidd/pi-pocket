@@ -78,8 +78,19 @@ test("the landscape keyboard leaves commands and Send reachable", real, async ()
                 `)) === "true",
             "the active command in the named list",
         );
-        await page.press("Escape");
         await page.setViewport(landscape(170));
+        await until(
+            async () =>
+                (await page.evaluate(`
+                    const option = document.querySelector(".command.on");
+                    const r = option.getBoundingClientRect();
+
+                    return String([1, r.height / 2, r.height - 1].every(dy =>
+                        document.elementFromPoint(r.x + r.width / 2, r.y + dy)?.closest("button") === option));
+                `)) === "true",
+            "the selected command remains fully tappable after the keyboard opens",
+        );
+        await page.press("Escape");
         const hits = await page.evaluate(`
             const box = document.activeElement;
             const send = document.querySelector(".send-button");
@@ -91,5 +102,57 @@ test("the landscape keyboard leaves commands and Send reachable", real, async ()
         `);
 
         assert.equal(hits, "true", "a tap on Send must not hit Account in the rail");
+        // The padding returns before the editor can grow. It must not push the row
+        // under the status line, which takes a tap to show a notice.
+        await page.setViewport(landscape(270));
+        const covered = await page.evaluate(`
+            const buttons = document.querySelectorAll(".composer-row button");
+
+            return JSON.stringify([...buttons].filter(button => {
+                const r = button.getBoundingClientRect();
+
+                return r.width && document.elementFromPoint(r.x + r.width / 2, r.bottom - 1)
+                    ?.closest("button") !== button;
+            }).map(button => button.className));
+        `);
+
+        assert.deepEqual(JSON.parse(covered), []);
+    });
+});
+
+test("a cached box keeps its files when sign-in finishes before its effects", real, async () => {
+    await withComposer(async (page) => {
+        const restored = await page.evaluate(`
+            const { h, render } = await import("preact");
+            const { Composer } = await import("/composer.js");
+            const { store, drafts } = await import("/store.js");
+            const { personStorage } = await import("/person-storage.js");
+            const { me, conversationId } = store.state;
+            const key = "attached." + conversationId;
+            const saved = JSON.stringify([{ name: "notes.txt", path: "notes.txt", size: 12 }]);
+            const root = document.createElement("div");
+
+            drafts.set(conversationId, "Check these notes");
+            personStorage.set(key, saved);
+            // The device copy renders before /api/me. The answer unlocks storage in the
+            // same turn, so the next render flushes the first one's pending effects.
+            personStorage.identify(null);
+            store.set({ me: undefined });
+            render(h(Composer), root);
+            const hidden = !root.querySelector(".chip") && !root.querySelector("textarea").value;
+
+            personStorage.identify(me.id);
+            store.set({ me });
+            render(h(Composer), root);
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const result = [hidden, root.querySelector("textarea").value,
+                root.querySelector(".chip-name")?.textContent, personStorage.get(key) === saved];
+
+            render(null, root);
+
+            return JSON.stringify(result);
+        `);
+
+        assert.deepEqual(JSON.parse(restored), [true, "Check these notes", "notes.txt", true]);
     });
 });

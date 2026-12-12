@@ -195,6 +195,10 @@ export function Composer() {
     const [searching, setSearching] = useState(false);
     const [inlineFiles, setInlineFiles] = useState(() => localStorage.getItem(INLINE_KEY) === "1");
     const box = useRef(null);
+    const list = useRef(null);
+    const showPick = () =>
+        list.current?.querySelector(".command.on")?.scrollIntoView({ block: "nearest" });
+
     // While the box makes an edit of its own (`rewrite`), its `beforeinput` is not checked again.
     const rewriting = useRef(false);
     // The box as it comes and goes (taking the wheel shows it, with the draft in it): fitted to its text at once, and
@@ -221,8 +225,25 @@ export function Composer() {
 
             if (entry.contentRect.width !== width) {
                 width = entry.contentRect.width;
-                requestAnimationFrame(() => fitBox(box.current));
+                requestAnimationFrame(() => {
+                    fitBox(box.current);
+
+                    if (coarse && document.activeElement === box.current) {
+                        showPick();
+                    }
+                });
             }
+        });
+
+        // A landscape keyboard can leave room for only the box and status (about 100px),
+        // not another 46px row. Measure the pane after the rail, not the layout viewport.
+        const room = new ResizeObserver(([{ contentRect }]) => {
+            box.current
+                ?.closest(".composer-edit")
+                ?.toggleAttribute(
+                    "data-side-options",
+                    contentRect.height < 146 && contentRect.width >= 640,
+                );
         });
 
         return (element) => {
@@ -231,11 +252,18 @@ export function Composer() {
             // the frame, which on a phone made opening a session freeze longer. Still before the frame is painted.
             requestAnimationFrame(() => fitBox(element));
             observer.disconnect();
+            room.disconnect();
             width = -1;
             height = 0;
 
             if (element) {
                 observer.observe(element);
+
+                const pane = coarse && element.closest(".pane");
+
+                if (pane) {
+                    room.observe(pane);
+                }
             }
         };
     });
@@ -254,7 +282,6 @@ export function Composer() {
     // What is above the message box, and how it shares the room with the conversation (`dock.js`).
     const dock = useRef(null);
     const picker = useRef(null);
-    const list = useRef(null);
     const busy = view.live.busy;
     const agent = view.agent;
     // The message on its way from here (`onTheWay`): the box holds it, read only, until it went.
@@ -280,7 +307,13 @@ export function Composer() {
 
         return () => clearTimeout(timer);
     }, [interrupting]);
-    useEffect(() => saveAttached(conversationId, files), [files]);
+    // A cached box can render before /api/me and run its effects after it. Its empty
+    // file list is not a removal. Only save files drawn for the current person.
+    useEffect(() => {
+        if (personId !== null && personId === store.state.me?.id) {
+            saveAttached(conversationId, files);
+        }
+    }, [files]);
     useEffect(() => {
         const clear = () => setFiles([]);
 
@@ -330,16 +363,18 @@ export function Composer() {
     // text, quotes) is read first, in this one pass, unless something was typed or attached meanwhile, and the taken-back
     // messages go on top of it.
     useEffect(() => {
-        const late = personId !== null && drawnUnknown.current;
-        const fresh =
-            late && sinceDrawn.current.text === "" && sinceDrawn.current.files.length === 0;
-
-        if (personId !== null) {
-            drawnUnknown.current = false;
+        if (personId === null) {
+            return;
         }
 
+        const fresh =
+            drawnUnknown.current &&
+            sinceDrawn.current.text === "" &&
+            sinceDrawn.current.files.length === 0;
         let words = sinceDrawn.current.text;
         let chips = [];
+
+        drawnUnknown.current = false;
 
         if (fresh) {
             words = drafts.get(conversationId);
@@ -389,6 +424,12 @@ export function Composer() {
         });
     }, [conversationId, sending, takenBack, request, personId]);
     useEffect(() => {
+        // The pass above restores the whole draft once known. Reading just its text
+        // here would look like an edit and prevent the files from coming back.
+        if (personId === null) {
+            return;
+        }
+
         const draft = drafts.get(conversationId);
 
         dictation.stop(true);
@@ -613,10 +654,7 @@ export function Composer() {
         }
     }, [typed === null]);
     // Arrowing through a long list keeps the highlighted one in view.
-    useEffect(
-        () => list.current?.querySelector(".command.on")?.scrollIntoView({ block: "nearest" }),
-        [pick],
-    );
+    useEffect(showPick, [pick]);
 
     const focusEnd = () =>
         requestAnimationFrame(() => {
