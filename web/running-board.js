@@ -4,6 +4,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { folderColor } from "./avatar.js";
 import { useBack } from "./back.js";
+import { askBoard, keepBoard, lastRunningBoard } from "./running-fetch.js";
+import { workCounts, workState, workWords } from "./sessions.js";
 import { api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
 import { openApproval } from "./transcript-approvals.js";
@@ -238,68 +240,12 @@ function useMatches(query) {
     return matches;
 }
 
-/**
- * The last board this page got, and one asked for ahead: the board shows the last one at once while it asks again,
- * and a press on its button asks before the click lands.
- */
-let lastBoard = null;
-let ahead = null;
-/**
- * Every ask for the board is numbered, and `lastBoard` keeps the answer to the newest one: a late answer to an older
- * one, from a board closed since or from the ask ahead, is dropped.
- */
-let asks = 0;
-let kept = 0;
-
-function keep(ask, data) {
-    if (ask > kept) {
-        kept = ask;
-        lastBoard = data;
-    }
-}
-
 /** The timeline's width when it last showed: 0 until it has been measured once. */
 let lastWidth = 0;
 
-/** Ask for the board now, ahead of opening it (a pointer down on its button); the board takes this answer. */
-export function prefetchRunning() {
-    if (ahead === null) {
-        const ask = ++asks;
-
-        ahead = api("running/board")
-            .then((data) => {
-                keep(ask, data);
-
-                return data;
-            })
-            .finally(() => setTimeout(() => (ahead = null), 1000));
-    }
-
-    return ahead;
-}
-
-// Asked once the page is idle after it loads and someone is signed in, so the first press shows a board at once, not
-// "Looking". Until then it waits, and tries again.
-const idle = globalThis.requestIdleCallback ?? ((run) => setTimeout(run, 1000));
-
-function warm(tries = 0) {
-    idle(
-        () => {
-            if (store.state.me) {
-                prefetchRunning().catch(() => undefined);
-            } else if (tries < 30) {
-                setTimeout(() => warm(tries + 1), 1000);
-            }
-        },
-        { timeout: 5000 },
-    );
-}
-
-warm();
-
 /** The board's data, asked for again every `EVERY_MS` while it shows; `reload` asks now, after an action. */
 function useBoard() {
-    const [board, setBoard] = useState(lastBoard);
+    const [board, setBoard] = useState(lastRunningBoard);
     const [error, setError] = useState(null);
     const asked = useRef(0);
     // When the answer on its way was asked for: one that never comes stops holding the next after `STALE_MS`.
@@ -308,19 +254,19 @@ function useBoard() {
 
     const load = (first = false) => {
         const n = ++asked.current;
-        // The answer ahead keeps itself; an ask of its own is numbered here.
-        const ask = first && ahead !== null ? undefined : ++asks;
+        // The answer ahead keeps itself; an ask of its own is numbered.
+        const { ask, answer } = askBoard(first);
 
         busy.current = Date.now();
 
-        return (ask === undefined ? ahead : api("running/board"))
+        return answer
             .finally(() => {
                 busy.current = 0;
             })
             .then(
                 (data) => {
                     if (ask !== undefined) {
-                        keep(ask, data);
+                        keepBoard(ask, data);
                     }
 
                     // A late answer to an ask that a newer one of this board passed is not shown.
@@ -354,15 +300,14 @@ function useBoard() {
     return { board, error, reload: load };
 }
 
-const active = (row) => row.run !== undefined;
 const waiting = (row) => row.run?.approvals > 0 || Boolean(row.run?.card);
 
 /** The filters count sessions. A session can be active and waiting, or have several schedules. */
 const FILTERS = [
     { key: "all", label: "All", keep: () => true },
-    { key: "running", label: "Active", keep: active },
+    { key: "running", label: "Running", keep: (row) => row.work === "working" },
     { key: "scheduled", label: "Scheduled", keep: (row) => row.schedules.length > 0 },
-    { key: "approval", label: "Waiting", keep: waiting },
+    { key: "approval", label: "Needs approval", keep: waiting },
     { key: "held", label: "Held", keep: (row) => row.schedules.some((each) => each.held) },
     {
         key: "paused",
@@ -515,6 +460,15 @@ export function RunningBoard() {
             const ask = session?.approval;
 
             each.cwd = session?.cwd;
+            // Working or waiting as every count of sessions says it (`workState`); the board's own run without a
+            // listed session (a moment before the list has it) counts by its run.
+            each.work = session
+                ? workState(session)
+                : each.run
+                  ? each.run.approvals > 0 || each.run.card
+                      ? "waiting"
+                      : "working"
+                  : null;
 
             // The board has only the form title. Use the question if the streamed request still matches.
             each.request = call && call.tool !== "ask" ? "Approval" : "Waiting";
@@ -654,8 +608,7 @@ export function RunningBoard() {
             await reload();
         });
 
-    const activeSessions = rows.filter(active).length;
-    const waitingSessions = rows.filter(waiting).length;
+    const work = workWords(workCounts(listed));
     const tasks = rows.reduce((sum, row) => sum + (row.run?.tasks.length ?? 0), 0);
     const visible = new Map(shown.map((each) => [each.id, each]));
     const upcoming = schedules.filter((each) => visible.has(each.session));
@@ -719,9 +672,7 @@ export function RunningBoard() {
                     ${
                         board
                             ? html`
-                                  <b>${activeSessions}</b>
-                                  ${activeSessions === 1 ? " active session" : " active sessions"}
-                                  ${waitingSessions > 0 && ` (${waitingSessions} waiting)`}
+                                  ${work || "Nothing at work"}
                                   ${" · "}<b>${tasks}</b>${tasks === 1 ? " task" : " tasks"}
                                   ${
                                       schedules.length > 0 &&

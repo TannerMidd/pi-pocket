@@ -3819,6 +3819,44 @@ export function subagentTotals(sessions = store.state.sessions) {
     return totals;
 }
 
+/**
+ * Where a session is, as Home's summary and the Priority groups say it (`docs/features.md`): `"waiting"` while a call
+ * waits for approval, a card waits on a person, a request waits for a provider's limit, or only queued commands are
+ * left; `"working"` while Pi, its subagents, or the workers it leads work, or a command runs; else null.
+ */
+export function workState(session) {
+    const { shape } = sessionMark(session);
+
+    if (shape === "waiting" || shape === "limited") {
+        return "waiting";
+    }
+
+    if (shape === "working" || session.background > (session.backgroundQueued ?? 0)) {
+        return "working";
+    }
+
+    return session.background > 0 ? "waiting" : null;
+}
+
+/** How many sessions (archived ones left out) work and wait, by `workState`: one rule for every count of them. */
+export function workCounts(sessions = store.state.sessions) {
+    const counts = { working: 0, waiting: 0 };
+
+    for (const session of sessions) {
+        const state = session.archived ? null : workState(session);
+
+        if (state) {
+            counts[state]++;
+        }
+    }
+
+    return counts;
+}
+
+/** "4 working · 2 waiting": sessions, by `workCounts`, or an empty string when none works or waits. */
+export const workWords = ({ working, waiting }) =>
+    [working && `${working} working`, waiting && `${waiting} waiting`].filter(Boolean).join(" · ");
+
 /** Open a board in the conversation's place (`"subagents"` or `"running"`), or close it when it already shows. */
 export const toggleBoard = (which = "subagents") =>
     store.set((state) =>
@@ -3870,14 +3908,10 @@ function Rail({ folded = false, mobile = false }) {
     const { sessions, board, me, sheet, page, extPanel, pip, pipOpen, unread, peekSeen, server } =
         store.state;
     const canStart = canSteer() && !scoped();
-    const { busy, agents } = useMemo(
-        () => ({
-            busy: sessions.filter((session) => session.busy || session.background > 0).length,
-            agents: subagentTotals(sessions),
-        }),
+    const { work, agents } = useMemo(
+        () => ({ work: workCounts(sessions), agents: subagentTotals(sessions) }),
         [sessions],
     );
-    const live = agents.working + agents.waiting;
     const needs = useMemo(() => needsYouCount(sessions), [sessions, unread, peekSeen, server]);
     const keys = APPLE ? "⌘B" : "Ctrl+B";
     const role = me?.role === "owner" ? "owner" : me?.role === "viewer" ? "view only" : "guest";
@@ -4005,14 +4039,15 @@ function Rail({ folded = false, mobile = false }) {
         }
         ${folded && html`<${RailTiles} />`}
         ${place("activity", "Activity", html`<${Icon} name="pulse" size=${19} />`, {
-            count: busy + live,
+            count: work.working + work.waiting,
             alert: failing(agents) > 0 || agents.waiting > 0,
             description: [
                 "Activity",
-                busy && `${busy} sessions at work`,
-                live && `${live} active subagents`,
-                agents.waiting && `${agents.waiting} waiting for approval`,
-                failing(agents) > 0 && `${failing(agents)} failed`,
+                work.working &&
+                    `${work.working} ${work.working === 1 ? "session" : "sessions"} working`,
+                work.waiting && `${work.waiting} waiting`,
+                failing(agents) > 0 &&
+                    `${failing(agents)} failed ${failing(agents) === 1 ? "subagent" : "subagents"}`,
             ]
                 .filter(Boolean)
                 .join(", "),
