@@ -8083,12 +8083,18 @@ div.group-head {
     animation: fade var(--t-fade) var(--ease-almost);
 }
 
+@media (max-width: 699px) {
+    .overlay:has(> .sheet, > .pop-menu.free) {
+        padding-top: env(safe-area-inset-top);
+    }
+}
+
 /* Phones: a sheet from the bottom edge, rounded on top. Wide screens: a rounded popup near the top that floats. */
 .sheet {
     background: var(--panel);
     width: 100%;
     max-width: 560px;
-    max-height: 86dvh;
+    max-height: min(86dvh, 100%);
     border-radius: calc(var(--r-sheet) + 8px) calc(var(--r-sheet) + 8px) 0 0;
     box-shadow:
         0 -1px 0 var(--hair-2),
@@ -8130,7 +8136,8 @@ div.group-head {
     .overlay {
         align-items: flex-start;
         /* A sheet keeps 16px from the sides, and clear of a notch. */
-        padding: 7vh max(16px, var(--inset-r)) 16px max(16px, var(--inset-l));
+        padding: max(7vh, env(safe-area-inset-top)) max(16px, var(--inset-r)) 16px
+            max(16px, var(--inset-l));
     }
     /* The drawer keeps its place, and its rail clears the notch itself (below). It fills the room inside the margins,
        not the whole screen's height, which would put its foot below the screen (a phone on its side). */
@@ -8153,7 +8160,7 @@ div.group-head {
     /* Pending memories (PiP's strip): as tall as a full Memory sheet (its 86dvh, inside the overlay's 7vh and 16px), not
        a short card high on the screen. */
     .sheet.pending-memories {
-        min-height: min(86dvh, calc(93dvh - 16px));
+        min-height: min(86dvh, 100%);
     }
     .leaving .sheet {
         animation: pop-out var(--t-out) linear forwards;
@@ -8280,7 +8287,7 @@ div.group-head {
 .pop-menu.free {
     position: relative;
     width: min(420px, calc(100vw - 16px));
-    max-height: 80dvh;
+    max-height: min(80dvh, 100%);
     margin: auto;
 }
 
@@ -8344,6 +8351,10 @@ div.group-head {
 }
 
 /* The field's frame shows the focus. */
+.pop-menu-search:focus-within {
+    border-color: var(--focus-ring);
+}
+
 .pop-menu-search input:focus-visible {
     outline: none;
 }
@@ -8390,6 +8401,7 @@ div.group-head {
 }
 
 .pop-menu-row-sub {
+    overflow-wrap: anywhere;
     font-size: 0.7rem;
     color: var(--muted);
 }
@@ -8401,6 +8413,50 @@ div.group-head {
 .pop-menu-note {
     margin: 0;
     padding: 0.6rem 0.8rem;
+    overflow-wrap: anywhere;
+}
+
+/* On short screens, keep usable rows. Extra header or footer content scrolls with the picker. */
+.model-menu,
+.branch-picker {
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+}
+
+:is(.model-menu, .branch-picker) > .pop-menu-list {
+    min-height: 60px;
+    overscroll-behavior-y: auto;
+    outline-offset: -2px;
+}
+
+:is(.model-menu, .branch-picker) > .pop-menu-list:has(> :nth-child(3)) {
+    min-height: 144px;
+}
+
+:is(.model-menu, .branch-picker) > .pop-menu-search {
+    flex: none;
+    margin: 4px 10px 8px;
+}
+
+:is(.model-menu, .branch-picker):has(.pop-menu-search:focus-within) {
+    scroll-padding-top: 56px;
+}
+
+:is(.model-menu, .branch-picker) > .pop-menu-search:focus-within {
+    position: sticky;
+    top: 6px;
+    z-index: 1;
+    outline: 7px solid var(--sheet, var(--panel));
+}
+
+@media (pointer: coarse) {
+    :is(.model-menu, .branch-picker) > .pop-menu-search {
+        min-height: 44px;
+    }
+}
+
+:is(.model-menu, .branch-picker) .pop-menu-row:focus-visible {
+    outline-offset: -2px;
 }
 
 .pop-menu-foot {
@@ -8480,10 +8536,15 @@ div.group-head {
     padding: 8px 10px;
 }
 
-.branch-picker .pop-menu-row.on {
-    background: var(--card);
-    box-shadow: none;
+.branch-picker .pop-menu-row.on,
+.model-menu .pop-menu-row.on {
+    background: var(--accent-soft);
+    box-shadow: inset 3px 0 var(--accent);
     color: var(--text);
+}
+
+:is(.model-menu, .branch-picker) .pop-menu-row:active:not(:disabled) {
+    background: var(--pressed);
 }
 
 .branch-picker .pop-menu-row-name {
@@ -8530,18 +8591,49 @@ div.group-head {
  * The model picker, above the model chip: a header with the way to Providers, a row per model (its provider under its
  * name, a check on the current one), and Thinking's levels in one track.
  */
+.model-menu:has(.pop-menu-search) {
+    /* Keep search and filters still as the number of matches changes. */
+    height: 540px;
+}
+
+.model-menu.free:has(.pop-menu-search) {
+    height: 80dvh;
+}
+
 .model-menu .pop-menu-head {
-    padding: 12px 14px 8px;
+    padding: 8px 14px 4px;
     border-bottom: 0;
-    font-size: 12.5px;
-    font-weight: 500;
-    color: var(--muted);
+    font-size: 14px;
+    font-weight: 600;
 }
 
 .model-menu .pop-menu-link {
-    gap: 5px;
-    font-size: 12.5px;
+    flex: none;
+    gap: 6px;
+    min-height: 32px;
+    margin: 0 -8px;
+    padding: 0 8px;
+    border-radius: var(--r-control);
+    font-size: 13px;
+    font-weight: 500;
     color: var(--accent);
+}
+
+.model-menu .pop-menu-link:disabled {
+    color: var(--muted);
+    cursor: default;
+}
+
+@media (hover: hover) {
+    .model-menu .pop-menu-link:hover:not(:disabled),
+    .model-scope button:hover {
+        background: var(--hover);
+    }
+}
+
+.model-menu .pop-menu-link:active:not(:disabled),
+.model-scope button:active {
+    background: var(--pressed);
 }
 
 .model-menu .pop-menu-list {
@@ -8555,13 +8647,12 @@ div.group-head {
     border-radius: var(--r-row);
 }
 
-.model-menu .pop-menu-row.current {
+.model-menu .pop-menu-row.current:not(.on) {
     background: var(--card);
 }
 
-.model-menu .pop-menu-row.on {
-    background: var(--hover);
-    box-shadow: none;
+.model-menu .pop-menu-row:disabled:not([aria-busy="true"]) {
+    color: var(--muted);
 }
 
 .model-menu .pop-menu-row-text {
@@ -8569,21 +8660,30 @@ div.group-head {
 }
 
 .model-menu .pop-menu-row-name {
-    font-size: 13.5px;
+    font-size: 14px;
 }
 
 .model-menu .pop-menu-row.current .pop-menu-row-name {
-    font-weight: 500;
+    font-weight: 600;
 }
 
 .model-menu .pop-menu-row-sub {
-    font: 11px var(--mono);
-    color: var(--faint);
+    font: 12px var(--mono);
+    color: var(--muted);
 }
 
 .model-menu .pop-menu-foot {
-    padding: 10px 14px 14px;
+    padding: 10px 10px 12px;
     border-top: 1px solid var(--hair);
+}
+
+.model-menu .pop-menu-default {
+    padding: 6px 14px;
+    font-size: 12px;
+}
+
+.model-menu .pop-menu-default-mark {
+    min-height: 32px;
 }
 
 .model-menu .pop-menu-foot .label {
@@ -8596,14 +8696,17 @@ div.group-head {
 .model-scope {
     display: inline-flex;
     align-items: center;
-    margin-left: 5px;
-    font-size: 11px;
-    font-weight: 400;
+    margin-left: 4px;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 500;
     white-space: nowrap;
 }
 
 .model-scope button {
-    padding: 6px 3px;
+    min-height: 32px;
+    padding: 4px 6px;
+    border-radius: var(--r-seg);
     color: var(--muted);
     font: inherit;
 }
@@ -8612,22 +8715,15 @@ div.group-head {
     color: var(--accent);
 }
 
-/*
- * On a touch screen scoped and all keep their size; each one's hit area reaches out to about 45px high, away from the
- * other and within the header. Providers stays on top where the two meet on a narrow phone.
- */
 @media (pointer: coarse) {
-    .model-scope button,
-    .model-menu .pop-menu-head > .pop-menu-link {
-        position: relative;
+    .model-menu .pop-menu-link,
+    .model-menu .pop-menu-default-mark,
+    .model-scope button {
+        min-height: 44px;
+        min-width: 40px;
     }
-    .model-scope button::before {
-        content: "";
-        position: absolute;
-        inset: -8px -1px -8px -14px;
-    }
-    .model-scope button:last-of-type::before {
-        inset: -8px -18px -8px -1px;
+    .model-menu .pop-menu-default {
+        padding-block: 2px;
     }
 }
 
@@ -8635,7 +8731,7 @@ div.group-head {
 .segmented.model-levels {
     display: grid;
     grid-auto-flow: column;
-    grid-auto-columns: 1fr;
+    grid-auto-columns: minmax(max-content, 1fr);
     gap: 0;
     padding: 3px;
     border: 0;
@@ -8697,9 +8793,12 @@ div.group-head {
         padding-top: 14px;
         min-height: calc(56px + 14px * var(--space-y));
     }
+}
+
+@media (pointer: coarse), (max-width: 699px) {
     .sheet-head > .icon-button {
-        width: 40px;
-        height: 40px;
+        width: 44px;
+        height: 44px;
     }
 }
 
@@ -8708,11 +8807,11 @@ div.group-head {
     position: absolute;
     top: 8px;
     left: 50%;
-    width: 36px;
+    width: 40px;
     height: 5px;
-    margin-left: -18px;
-    border-radius: var(--r-mark);
-    background: var(--hair-2);
+    margin-left: -20px;
+    border-radius: var(--r-pill);
+    background: var(--edge);
 }
 
 @media (max-width: 699px) {
@@ -10072,7 +10171,12 @@ div.group-head {
 }
 
 .model-menu > .model-filters {
+    align-self: stretch;
     margin: 0 10px 8px;
+}
+
+.model-menu > .model-filters button {
+    flex: 1;
 }
 
 .model-filters button {
@@ -13671,17 +13775,19 @@ textarea.notes {
     position: fixed;
     inset: 0;
     z-index: 45;
+    container: launcher-screen / size;
     display: flex;
     justify-content: center;
     align-items: flex-start;
-    padding: calc(env(safe-area-inset-top) + 11vh) 10px 10px;
+    padding: calc(env(safe-area-inset-top) + 11vh) max(10px, var(--inset-r)) 10px
+        max(10px, var(--inset-l));
     background: var(--scrim);
     animation: fade var(--t-fade) var(--ease-almost);
 }
 
 .launcher {
     width: min(640px, 100%);
-    max-height: 74dvh;
+    max-height: min(74dvh, 100%);
     display: flex;
     flex-direction: column;
     background: var(--bg);
@@ -13735,6 +13841,10 @@ textarea.notes {
     color: var(--text);
 }
 
+.launcher-input:has(input:focus-visible) {
+    border-color: var(--accent-line);
+}
+
 .launcher-input input:focus-visible {
     outline: none;
 }
@@ -13786,13 +13896,13 @@ textarea.notes {
 }
 
 .launcher-types button[aria-pressed="true"] {
-    background: var(--card-2);
-    border-color: var(--hair-2);
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
     color: var(--text);
 }
 
 @media (hover: hover) {
-    .launcher-types button:hover {
+    .launcher-types button:not([aria-pressed="true"]):hover {
         background: var(--card-2);
         border-color: var(--hair-2);
         color: var(--text);
@@ -13828,7 +13938,8 @@ textarea.notes {
 .launcher-summary button {
     min-height: 36px;
     padding: 0.4rem;
-    color: var(--text);
+    border-radius: var(--r-control);
+    color: var(--accent);
     text-decoration: underline;
     text-underline-offset: 3px;
 }
@@ -13854,8 +13965,8 @@ textarea.notes {
     gap: 8px;
     padding: 12px 10px 5px;
     font-size: 12px;
-    font-weight: 500;
-    color: var(--faint);
+    font-weight: 600;
+    color: var(--muted);
 }
 
 .launcher-count {
@@ -13875,7 +13986,15 @@ textarea.notes {
 }
 
 .launcher-item.on {
-    background: var(--card-2);
+    background: var(--accent-soft);
+    box-shadow: inset 3px 0 var(--accent);
+}
+
+.launcher-item:active,
+.launcher-close:active,
+.launcher-summary button:active,
+.launcher-types button:active {
+    background: var(--pressed);
 }
 
 .launcher-item .glyph {
@@ -14002,6 +14121,7 @@ textarea.notes {
     gap: 0.65rem;
     min-height: 0;
     overflow-y: auto;
+    overscroll-behavior-y: contain;
     padding: 1.6rem 1rem;
     color: var(--muted);
     text-align: center;
@@ -14009,6 +14129,7 @@ textarea.notes {
 }
 
 .launcher-empty strong {
+    max-width: 100%;
     color: var(--text);
     overflow-wrap: anywhere;
 }
@@ -14061,10 +14182,11 @@ textarea.notes {
 
 @media (pointer: coarse) {
     .launcher-overlay {
-        padding: calc(env(safe-area-inset-top) + 16px) 8px calc(env(safe-area-inset-bottom) + 16px);
+        padding: max(8px, env(safe-area-inset-top)) max(8px, var(--inset-r))
+            max(8px, env(safe-area-inset-bottom)) max(8px, var(--inset-l));
     }
     .launcher {
-        max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 32px);
+        max-height: 100%;
     }
     .launcher-input {
         padding: 0.5rem 0.7rem;
@@ -14122,7 +14244,7 @@ textarea.notes {
         position: relative;
         width: 100%;
         height: 86dvh;
-        max-height: none;
+        max-height: 100%;
         padding-bottom: env(safe-area-inset-bottom);
         border-radius: calc(var(--r-sheet) + 8px) calc(var(--r-sheet) + 8px) 0 0;
         box-shadow:
@@ -14134,7 +14256,31 @@ textarea.notes {
         animation: sheet-down var(--t-out) var(--ease-in-out) forwards;
     }
     .launcher-input {
-        padding-top: 20px;
+        height: 68px;
+        padding-top: 16px;
+    }
+}
+
+/* A landscape keyboard can leave less room than the fixed controls need. Scroll everything below search together. */
+@container launcher-screen (height < 290px) {
+    .launcher {
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scroll-padding-top: 58px;
+    }
+    .launcher-input {
+        position: sticky;
+        top: 0;
+        z-index: 1;
+        background: inherit;
+    }
+    .launcher-list,
+    .launcher-empty {
+        flex: none;
+        overflow: visible;
+    }
+    .launcher-empty {
+        padding-block: 8px;
     }
 }
 
@@ -17469,17 +17615,25 @@ textarea.notes {
 }
 
 .find-count {
-    color: var(--faint);
-    font-size: 11.5px;
+    color: var(--muted);
+    font-size: 12px;
+    white-space: nowrap;
 }
 
-.find-results {
+.sheet-body > .find-results {
+    flex-shrink: 1;
     display: flex;
     flex-direction: column;
     gap: 2px;
+    overflow-y: auto;
+}
+
+.find-results:not(:empty) {
+    min-height: 84px;
 }
 
 .find-result {
+    flex: none;
     display: flex;
     flex-direction: column;
     gap: 0.15rem;
@@ -17490,19 +17644,24 @@ textarea.notes {
     transition: background-color var(--t-hover) var(--ease-out);
 }
 
+.find-result:focus-visible {
+    outline-offset: -2px;
+}
+
 .find-result.on {
-    background: var(--hover);
+    background: var(--accent-soft);
+    box-shadow: inset 3px 0 var(--accent);
 }
 
 @media (hover: hover) {
-    .find-result:hover {
+    .find-result:hover:not(.on) {
         background: var(--hover);
     }
 }
 
 .find-who {
     font-size: 12px;
-    color: var(--faint);
+    color: var(--muted);
 }
 
 .find-snippet {
@@ -24263,13 +24422,23 @@ button.live-why.open {
 .model-empty {
     display: flex;
     flex-direction: column;
-    align-items: flex-start;
-    gap: 0.45rem;
+    align-items: center;
+    gap: 12px;
+    padding: 20px 14px;
+    text-align: center;
+}
+
+.model-empty p {
+    margin: 0;
+    color: var(--text);
 }
 
 .model-locked {
-    padding-top: 0.25rem;
-    padding-bottom: 0.25rem;
+    margin: 0 10px 8px;
+    padding: 8px 10px;
+    border-radius: var(--r-row);
+    color: var(--text);
+    background: var(--card);
 }
 
 .find-meta {

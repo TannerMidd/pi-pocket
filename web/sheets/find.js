@@ -1,5 +1,5 @@
 // Find in session: messages, commands, and files, through the whole history.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { jumpToEntry } from "../chat.js";
 import { fromServer } from "../seen.js";
 import { actions, closeSheet, isRow, loadEarlier, store } from "../store.js";
@@ -110,6 +110,7 @@ export function FindSheet({ initial }) {
     // The whole text of presented inputs the view clipped, by entry id: the view has only their start and end.
     const [wholes, setWholes] = useState(() => new Map());
     const box = useRef(null);
+    const list = useRef(null);
 
     useEffect(() => {
         const element = box.current;
@@ -118,7 +119,7 @@ export function FindSheet({ initial }) {
             return;
         }
 
-        element.focus();
+        element.focus({ preventScroll: true });
 
         if (element.value !== "") {
             element.select();
@@ -276,14 +277,23 @@ export function FindSheet({ initial }) {
         }
     }
 
-    const chosen = results[Math.min(pick, results.length - 1)];
+    const active = Math.min(pick, results.length - 1);
+    const chosen = results[active];
+
+    useLayoutEffect(() => {
+        list.current?.querySelector(".on")?.scrollIntoView({ block: "nearest" });
+    }, [active, query]);
 
     const onKey = (event) => {
+        if (event.isComposing || event.keyCode === 229) {
+            return;
+        }
+
         const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
 
         if (move !== undefined && results.length > 0) {
             event.preventDefault();
-            setPick((Math.min(pick, results.length - 1) + move + results.length) % results.length);
+            setPick((active + move + results.length) % results.length);
         } else if (event.key === "Enter" && chosen) {
             event.preventDefault();
             jump(chosen.entry);
@@ -298,6 +308,11 @@ export function FindSheet({ initial }) {
                 ref=${box}
                 type="search"
                 aria-label="Find in session"
+                role="combobox"
+                aria-expanded="true"
+                aria-autocomplete="list"
+                aria-controls="find-results"
+                aria-activedescendant=${chosen ? `find-match-${chosen.entry.id}` : undefined}
                 placeholder="Words in a message, a command, a file…"
                 value=${query}
                 onInput=${(event) => {
@@ -309,7 +324,7 @@ export function FindSheet({ initial }) {
             ${
                 needle &&
                 html`<span class="find-count mono" role="status">
-                    ${results.length}
+                    ${chosen ? `${active + 1} of ${results.length}` : "0"}
                 </span>`
             }
         </label>
@@ -337,10 +352,19 @@ export function FindSheet({ initial }) {
             </p>`
         }
         ${results.length === 100 && html`<p class="muted small">The newest 100 are listed.</p>`}
-        <div class="find-results">
+        <div
+            class="find-results"
+            id="find-results"
+            ref=${list}
+            role="listbox"
+            aria-label="Matches in this session"
+        >
             ${results.map(
                 (result) => html`<button
                     key=${result.entry.id}
+                    role="option"
+                    id=${`find-match-${result.entry.id}`}
+                    aria-selected=${result === chosen}
                     class=${`find-result ${result === chosen ? "on" : ""}`}
                     onClick=${() => jump(result.entry)}
                 >

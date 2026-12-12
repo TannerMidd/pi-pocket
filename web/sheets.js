@@ -82,6 +82,8 @@ const sheetKey = (sheet) =>
 const trail = [];
 /** The conversation the trail's sheets were opened in: another one (a notice's link, with its sheet) starts afresh. */
 let trailIn = store.state.conversationId;
+// Opening again during the exit must mount a fresh sheet, even when both changes render together.
+let opening = 0;
 
 store.subscribe(({ sheet, conversationId }) => {
     if (
@@ -112,6 +114,10 @@ store.subscribe(({ sheet, conversationId }) => {
         trail[at].sheet = sheet;
 
         return;
+    }
+
+    if (trail.length === 0) {
+        opening++;
     }
 
     const step = { key, sheet, layer: null };
@@ -238,8 +244,8 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
     }
 
     const key = isExtensionHub(sheet)
-        ? "extension-hub"
-        : `${sheet.type}:${sheet.section ?? sheet.entryId ?? sheet.id ?? sheet.pipId ?? ""}`;
+        ? `${opening}:extension-hub`
+        : `${opening}:${sheet.type}:${sheet.section ?? sheet.entryId ?? sheet.id ?? sheet.pipId ?? ""}`;
     const navigationTrail = trail.some((step) => isNavigation(step.sheet));
     const navigation = isNavigation(sheet)
         ? NAV_BESIDE.matches && !sideOccupied

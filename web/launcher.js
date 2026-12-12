@@ -75,6 +75,7 @@ import {
     scrimPress,
     shortPath,
     timeAgo,
+    useLayerViewport,
 } from "./ui.js";
 
 /** How far a letter that does not begin a word may be from the one before it, in a match that is not contiguous. */
@@ -743,6 +744,9 @@ export function Launcher({ leaving, returnTo }) {
     const list = useRef(null);
     const dialog = useRef(null);
     const chosen = useRef(false);
+    const hovered = useRef(null);
+
+    useLayerViewport(dialog);
 
     // Phones: a sheet from the bottom edge, which drags back down to close, as the app's other sheets do.
     useDragToClose(dialog, {
@@ -969,7 +973,9 @@ export function Launcher({ leaving, returnTo }) {
                 active === document.body ||
                 active === input.current ||
                 active === dialog.current;
-            const sheet = document.querySelector(".sheet-host:not(.leaving) .sheet");
+            const sheet = document.querySelector(
+                ".sheet-host:not(.leaving) :is(.sheet, .pop-menu)",
+            );
             const back = sheet?.contains(returnTo) ? returnTo : (sheet ?? returnTo);
 
             // A new launcher or a destination that already took focus keeps it.
@@ -977,7 +983,11 @@ export function Launcher({ leaving, returnTo }) {
                 !store.state.launcher &&
                 lost &&
                 back?.isConnected &&
-                typeof back.focus === "function"
+                typeof back.focus === "function" &&
+                !(
+                    matchMedia("(pointer: coarse)").matches &&
+                    back.matches("input, textarea, [contenteditable]")
+                )
             ) {
                 back.focus({ preventScroll: true });
             }
@@ -996,9 +1006,20 @@ export function Launcher({ leaving, returnTo }) {
         preview(selected?.kind === "theme" && selected.theme ? selected.theme : null);
     }, [selected?.key, leaving]);
     useLayoutEffect(() => {
-        if (!leaving) {
-            list.current?.querySelector(".launcher-item.on")?.scrollIntoView({ block: "nearest" });
+        // A partial row under the mouse must not scroll the list away from the pointer.
+        if (!leaving && selected?.key !== hovered.current) {
+            if (selected) {
+                list.current
+                    ?.querySelector(".launcher-item.on")
+                    ?.scrollIntoView({ block: "nearest" });
+            } else {
+                dialog.current
+                    ?.querySelector(".launcher-empty")
+                    ?.scrollIntoView({ block: "start" });
+            }
         }
+
+        hovered.current = null;
     }, [selected?.key, index, needle, prefix, leaving]);
     useEffect(() => {
         const timer = setTimeout(() => {
@@ -1015,11 +1036,16 @@ export function Launcher({ leaving, returnTo }) {
     const changeQuery = (next) => {
         setQuery(next);
         setPick(0);
+        list.current?.scrollTo({ top: 0 });
     };
 
     const chooseType = (next) => {
         changeQuery(next + (prefix ? query.slice(1) : query));
-        input.current?.focus({ preventScroll: true });
+
+        // Touch can browse the filters without summoning a keyboard over the matches.
+        if (document.activeElement !== dialog.current) {
+            input.current?.focus({ preventScroll: true });
+        }
     };
 
     const clear = () => {
@@ -1057,7 +1083,9 @@ export function Launcher({ leaving, returnTo }) {
     };
 
     const move = (by) => {
-        setPick((index + by + flat.length) % Math.max(1, flat.length));
+        const count = Math.max(1, flat.length);
+
+        setPick((index + (by % count) + count) % count);
         input.current?.focus({ preventScroll: true });
     };
 
@@ -1256,7 +1284,12 @@ export function Launcher({ leaving, returnTo }) {
                                     aria-selected=${on}
                                     title=${description}
                                     onFocus=${() => mine !== index && setPick(mine)}
-                                    onMouseMove=${() => mine !== index && setPick(mine)}
+                                    onPointerMove=${(event) => {
+                                        if (event.pointerType === "mouse" && mine !== index) {
+                                            hovered.current = item.key;
+                                            setPick(mine);
+                                        }
+                                    }}
                                     onClick=${(event) => run(item, event)}
                                 >
                                     ${
