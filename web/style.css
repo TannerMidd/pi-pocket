@@ -4449,6 +4449,26 @@ pre.diff .del {
     background: var(--accent-soft);
 }
 
+/* A wait at a limit: its facts on the first line, the reason and what to do under them, after the dot. */
+.live-line:has(> .live-limit) {
+    flex-wrap: wrap;
+    row-gap: 4px;
+}
+
+.live-line:has(> .live-limit)::before {
+    content: "";
+    order: 1;
+    flex-basis: 100%;
+}
+
+.live-line:has(> .live-limit) > :is(.live-why, .live-retry) {
+    order: 2;
+}
+
+.live-line:has(> .live-limit) > .live-why {
+    margin-left: 25px;
+}
+
 /* Narrow: the line wraps, so the wait's facts and Retry now stay inside the column. */
 @media (max-width: 600px) {
     .live-line {
