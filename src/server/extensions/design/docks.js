@@ -157,6 +157,23 @@ export function createDocks(env) {
 
         useEffect(() => box.current?.focus({ preventScroll: true }), [draft]);
 
+        // A keyboard that opens shrinks the dock: keep the field and its buttons in sight.
+        useEffect(() => {
+            const keep = () => {
+                if (document.activeElement === box.current) {
+                    box.current.closest("form")?.scrollIntoView({ block: "nearest" });
+                }
+            };
+
+            addEventListener("resize", keep);
+            window.visualViewport?.addEventListener("resize", keep);
+
+            return () => {
+                removeEventListener("resize", keep);
+                window.visualViewport?.removeEventListener("resize", keep);
+            };
+        }, []);
+
         const submit = async () => {
             if (text.trim() === "" || busy) {
                 return;
