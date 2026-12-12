@@ -3167,6 +3167,11 @@ button.pop-menu-row.on[data-touch-press] {
     line-height: 1.6;
 }
 
+/* The reactions end a step apart from the time and the tools after them. */
+.answer-actions > .reaction + :not(.reaction) {
+    margin-inline-start: 6px;
+}
+
 .reply > .answer-actions:not(:first-child) {
     margin-block-start: calc(-4px * var(--space-y));
 }
