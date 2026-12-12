@@ -1378,7 +1378,7 @@ export function Transcript() {
                 event.type === "touchstart" ||
                 (event.type === "pointerdown" && event.target === element) ||
                 (event.type === "keydown" &&
-                    SCROLL_KEYS.has(event.key) &&
+                    UP_KEYS.has(event.key) &&
                     !event.target.closest?.(EDITABLE))
             ) {
                 ownAt.current = performance.now();
@@ -1413,6 +1413,13 @@ export function Transcript() {
                 jumping.current = false;
                 stick.current = true;
                 endTop.current = element.scrollTop;
+
+                // With the focus on the page, the key scrolls nothing here: go to the end now, not at the next word.
+                // As the way to the bottom does (`toBottom`).
+                if (!element.contains(event.target)) {
+                    toBottom(element);
+                    endTop.current = element.scrollTop;
+                }
 
                 return;
             }

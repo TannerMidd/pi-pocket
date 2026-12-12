@@ -343,6 +343,27 @@ test(
             small.left >= 300 && small.way && small.moved === 0,
             `a 20 px scroll up stays: ${JSON.stringify(small)}`,
         );
+
+        // End with the focus on the page, not in the transcript: it goes to the end at once, not at the next word.
+        await page.evaluate(`
+            document.querySelector(".scroller").scrollTop -= 700;
+            document.activeElement?.blur();
+            await new Promise((resolve) => setTimeout(resolve, 300));
+        `);
+        await page.press("End");
+        const fromBody = await page.evaluate(`
+            const scroller = document.querySelector(".scroller");
+
+            await new Promise((resolve) => setTimeout(resolve, 300));
+
+            // The rows' end is in view: the room held below them for the way to the bottom (\`holdJumpRow\`) is no row.
+            const hold = document.querySelector(".transcript").style.getPropertyValue("--jump-hold");
+            const left = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+
+            return Math.max(0, Math.round(left - (parseFloat(hold) || 0)));
+        `);
+
+        assert.equal(Number(fromBody), 0, `End from the page goes to the end: ${fromBody}`);
     },
 );
 
