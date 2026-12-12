@@ -12807,108 +12807,25 @@ div.group-head {
 
 /* ─── Notices, sign-in, plain pages ────────────────────────── */
 
-/* Notices: small tiles that hang from the top edge, a state square in their level's color (the accent; a warning and
+/* Notices: small tiles that hang below the top bar, a state square in their level's color (the accent; a warning and
  * an error have their own sign) and a countdown line until they go. A tap dismisses one, or does what it offers (a
- * chevron says so); on a phone, a swipe up puts it away. `placeNotices` (notices.js) puts the stack over the middle of
- * the conversation's pane and below the bars at the top that a person can reach: `--notice-top`, `--notice-left`,
- * `--notice-width`, and `--notice-room`, the height that is free there. */
+ * chevron says so); on a phone, a swipe up puts it away. */
 .notices {
     position: fixed;
-    left: var(--notice-left, 50%);
+    left: 50%;
     transform: translateX(-50%);
-    top: max(calc(env(safe-area-inset-top) + 0.6rem), var(--notice-top, 0px));
+    top: calc(var(--topbar-h, env(safe-area-inset-top)) + 6px);
     z-index: 40;
     display: flex;
     flex-direction: column;
     gap: 6px;
-    width: var(--notice-width, min(calc(100vw - 20px), 440px));
-    max-height: var(--notice-room, 40dvh);
+    width: min(calc(100vw - 20px), 440px);
     pointer-events: none;
 }
 
 @media (min-width: 700px) {
     .notices {
-        width: min(var(--notice-width, 92vw), 520px);
-    }
-}
-
-/* The notices themselves, the live region: "+N more" stands outside it. */
-.notices-live {
-    flex: none;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    min-width: 0;
-}
-
-/* By a modal sheet: one notice, with "+N more" beside it, above the sheet or else under its title row (notices.js). It
- * is wider there. Where a pointer can hover, a longer message takes one line, cut, until the pointer or the focus is on
- * it; on touch, where a tap dismisses it, it shows whole. */
-.notices[data-over="sheet"] {
-    top: max(env(safe-area-inset-top), var(--notice-top, 0px));
-    width: var(--notice-width);
-}
-
-@media (hover: hover) {
-    .notices[data-over="sheet"]:not(.expanded) .notice:not(:hover, :focus-visible) .notice-text {
-        overflow: hidden;
-        white-space: nowrap;
-        text-overflow: ellipsis;
-    }
-}
-
-/* "+N more" stands beside the notice, as tall as it. */
-.notices.beside {
-    flex-direction: row;
-    align-items: stretch;
-    max-height: none;
-}
-
-.notices.beside > .notices-live {
-    flex: 1 1 auto;
-}
-
-.notices.beside > .notices-more {
-    align-self: stretch;
-}
-
-/* Asked for there, all of them may cover what is under that room. */
-.notices.tall {
-    max-height: 40dvh;
-}
-
-/* All of them, after "+N more": the stack scrolls in its room. */
-.notices.expanded {
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    pointer-events: auto;
-}
-
-.notices-more {
-    flex: none;
-    align-self: center;
-    min-height: 34px;
-    padding: 0 14px;
-    border-radius: var(--r-card);
-    background: var(--panel);
-    box-shadow: var(--pop);
-    color: var(--muted);
-    font-size: 12.5px;
-    font-weight: 600;
-    pointer-events: auto;
-    transition: color var(--t-hover) var(--ease-out);
-}
-
-@media (pointer: coarse) {
-    .notices-more {
-        min-height: 40px;
-        min-width: 96px;
-    }
-}
-
-@media (hover: hover) {
-    .notices-more:hover:where(:not([data-touch-hover])) {
-        color: var(--text);
+        width: min(92vw, 520px);
     }
 }
 
@@ -12919,7 +12836,6 @@ div.group-head {
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: start;
     column-gap: 11px;
-    flex: none;
     min-height: 44px;
     /* Scroll the button itself so keyboard focus keeps the timer paused. */
     max-height: min(12lh, 25dvh - 12px);
@@ -12936,10 +12852,6 @@ div.group-head {
     pointer-events: auto;
     transition: background-color var(--t-hover) var(--ease-out);
     animation: toast-in 0.28s var(--ease-out);
-}
-
-.notice[hidden] {
-    display: none;
 }
 
 .notice.warning {

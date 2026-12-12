@@ -89,15 +89,6 @@ import {
     workspaceOrder,
 } from "./store.js";
 import { prefs, setPrefs, startTheme, thinkingName, toggleThinking } from "./theme.js";
-import {
-    MORE_H,
-    noticeLeft,
-    noticeOrder,
-    noticesThatFit,
-    NOTICES_SHOWN,
-    NOTICES_SHOWN_PHONE,
-    placeNotices,
-} from "./notices.js";
 import { Transcript } from "./transcript.js";
 import { useOpeningAsk } from "./transcript-approvals.js";
 import {
@@ -398,27 +389,17 @@ const NOTICE_SIGNS = {
 /**
  * A notice, as a small tile: a state square in its level's color (an error's and a warning's sign instead), the
  * message, and a countdown line until it goes. A tap dismisses it, or does what it offers (a chevron says so); on a
- * phone, a swipe up puts it away. One that waits behind "+N more" is `tucked`: the countdown of an error, or of one
- * that offers something (Undo), holds until it shows.
+ * phone, a swipe up puts it away.
  */
-function Notice({ notice, leaving, tucked }) {
+function Notice({ notice, leaving }) {
     const ref = useRef(null);
     const [pointed, setPointed] = useState(false);
     const [focused, setFocused] = useState(false);
     const held = (pointed || focused) && !leaving;
     const sign = NOTICE_SIGNS[notice.level];
-    // A notice that waited behind "+N more" counts down what it had left when it shows.
-    const life = useMemo(() => noticeLeft(notice.id) || notice.life, [tucked]);
 
     // Its countdown, and the line that shows it, wait while it is being read or reached for.
-    useEffect(
-        () =>
-            holdNotice(
-                notice.id,
-                held || (tucked && (notice.level === "error" || Boolean(notice.action))),
-            ),
-        [held, tucked],
-    );
+    useEffect(() => holdNotice(notice.id, held), [held]);
 
     useDragToClose(ref, {
         dir: "up",
@@ -432,9 +413,7 @@ function Notice({ notice, leaving, tucked }) {
         ref=${ref}
         class=${`notice ${notice.level} ${notice.action ? "acts" : ""} ${held ? "held" : ""} ${leaving ? "leaving" : ""}`}
         data-part="notice"
-        data-notice=${notice.id}
-        hidden=${tucked}
-        style=${`--life:${life ?? 4500}ms`}
+        style=${`--life:${notice.life ?? 4500}ms`}
         onPointerEnter=${() => setPointed(true)}
         onPointerLeave=${() => setPointed(false)}
         onFocus=${() => setFocused(true)}
@@ -456,21 +435,11 @@ function Notice({ notice, leaving, tucked }) {
     </button>`;
 }
 
-/**
- * Notices: each slides in, counts down, and slides out when it goes. They keep clear of the bars at the top (see
- * `placeNotices`), and as many show as fit there, up to three (two on a phone): the rest wait behind "+N more".
- */
+/** Notices: each slides in, counts down, and slides out when it goes. */
 function Notices() {
     const { notices } = store.state;
     const [gone, setGone] = useState([]);
-    const [fit, setFit] = useState(NOTICES_SHOWN);
-    const [open, setOpen] = useState(false);
-    // Room for one notice only: "+N more" goes beside it (see the layout effect).
-    const [tight, setTight] = useState(false);
-    const [, remeasure] = useState(0);
     const before = useRef(notices);
-    const stack = useRef(null);
-    const heights = useRef(new Map());
 
     useEffect(() => {
         const removed = before.current.filter(
@@ -493,108 +462,20 @@ function Notices() {
         ...notices,
         ...gone.filter((notice) => !notices.some((each) => each.id === notice.id)),
     ].sort((a, b) => a.id - b.id);
-    const order = noticeOrder(notices, tight);
-    const expanded = open && notices.length > 1;
-    const shown = new Set(order.slice(0, expanded ? order.length : fit));
-    const more = notices.length - shown.size;
-
-    // Where they go and how many fit, after each draw, and again when the window or a sheet or panel moves.
-    useLayoutEffect(() => {
-        if (!stack.current) {
-            return;
-        }
-
-        const room = placeNotices(stack.current);
-
-        for (const element of stack.current.querySelectorAll(".notice:not([hidden])")) {
-            heights.current.set(Number(element.dataset.notice), element.offsetHeight);
-        }
-
-        const overSheet = stack.current.dataset.over === "sheet";
-        const next = overSheet
-            ? 1
-            : noticesThatFit(
-                  order,
-                  heights.current,
-                  room,
-                  BOTTOM_SHEETS.matches ? NOTICES_SHOWN_PHONE : NOTICES_SHOWN,
-              );
-
-        if (next !== fit) {
-            setFit(next);
-        }
-
-        // Room for one notice only (by a modal sheet, or a short gap such as above a phone's sheet on its side): "+N
-        // more" goes beside it, not below it over what is there.
-        const first = heights.current.get(order[0]?.id) ?? 46;
-        const narrow = order.length > 1 && (overSheet || (next === 1 && first + MORE_H > room));
-
-        if (narrow !== tight) {
-            setTight(narrow);
-        }
-
-        if (open && notices.length <= 1) {
-            setOpen(false);
-        }
-    });
-    useEffect(() => {
-        if (all.length === 0) {
-            return undefined;
-        }
-
-        let frame = 0;
-
-        const later = () => {
-            cancelAnimationFrame(frame);
-            frame = requestAnimationFrame(() => remeasure((n) => n + 1));
-        };
-
-        addEventListener("resize", later);
-        visualViewport?.addEventListener("resize", later);
-        document.addEventListener("transitionend", later, true);
-        document.addEventListener("animationend", later, true);
-
-        return () => {
-            cancelAnimationFrame(frame);
-            removeEventListener("resize", later);
-            visualViewport?.removeEventListener("resize", later);
-            document.removeEventListener("transitionend", later, true);
-            document.removeEventListener("animationend", later, true);
-        };
-    }, [all.length === 0]);
 
     if (all.length === 0) {
         return null;
     }
 
-    // Only the notices are read out, not "+N more" as it changes.
-    return html`<div
-        class=${`notices ${expanded ? "expanded" : ""} ${tight ? (expanded ? "tall" : "beside") : ""}`}
-        data-part="notices"
-        ref=${stack}
-    >
-        <div class="notices-live" role="status" aria-live="polite">
-            ${all.map(
-                (notice) =>
-                    html`<${Notice}
-                        key=${notice.id}
-                        notice=${notice}
-                        leaving=${!notices.includes(notice)}
-                        tucked=${notices.includes(notice) && !shown.has(notice)}
-                    />`,
-            )}
-        </div>
-        ${
-            (more > 0 || expanded) &&
-            html`<button
-                class="notices-more"
-                data-part="notices-more"
-                aria-expanded=${expanded}
-                onClick=${() => setOpen(!expanded)}
-            >
-                ${expanded ? "Show fewer" : `+${more} more`}
-            </button>`
-        }
+    return html`<div class="notices" data-part="notices" role="status" aria-live="polite">
+        ${all.map(
+            (notice) =>
+                html`<${Notice}
+                    key=${notice.id}
+                    notice=${notice}
+                    leaving=${!notices.includes(notice)}
+                />`,
+        )}
     </div>`;
 }
 

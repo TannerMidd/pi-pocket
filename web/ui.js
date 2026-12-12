@@ -2286,19 +2286,6 @@ addEventListener("keydown", (event) => {
     }
 
     const active = document.activeElement;
-    // The notices stand outside every dialog: Tab takes them in, after the dialog's last control, so an Undo or
-    // "+N more" over a modal sheet stays in reach.
-    const stack = document.querySelector(".notices");
-    const notices = stack && !box.contains(stack) ? tabStops(stack) : [];
-
-    if (active !== null && notices.includes(active)) {
-        const next = notices[notices.indexOf(active) + (event.shiftKey ? -1 : 1)];
-
-        event.preventDefault();
-        (next ?? (event.shiftKey ? tabStops(box).at(-1) : tabStops(box)[0]))?.focus();
-
-        return;
-    }
 
     // Focus in a layer that comes after the dialog and is not one itself (PiP's window, or the drawer, over a covering
     // Files tile or Browser panel) is above it: Tab moves there, as before.
@@ -2320,12 +2307,7 @@ addEventListener("keydown", (event) => {
 
     if (!more) {
         event.preventDefault();
-
-        if (box.contains(active) && notices.length > 0) {
-            (event.shiftKey ? notices.at(-1) : notices[0]).focus();
-        } else {
-            (event.shiftKey ? stops.at(-1) : stops[0])?.focus();
-        }
+        (event.shiftKey ? stops.at(-1) : stops[0])?.focus();
     }
 });
 
