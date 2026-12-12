@@ -135,29 +135,10 @@ function ThinkingLevels({ id, thinking, onChange }) {
     </div>`;
 }
 
-/**
- * A warning or note under what it is about. It scrolls into view when it shows or changes, also inside the model
- * list's own scroll, so an error from Find models, Save, or a field is never out of sight.
- */
-function Note({ text, warn = false }) {
-    const ref = useRef(null);
-
-    useEffect(() => {
-        ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    }, [text]);
-
-    if (!text) {
-        return null;
-    }
-
-    return html`<p
-        ref=${ref}
-        class=${warn ? "warn small" : "muted small"}
-        role=${warn ? "alert" : null}
-    >
-        ${text}
-    </p>`;
-}
+/** A warning or note under what it is about. */
+const Note = ({ text, warn = false }) =>
+    text &&
+    html`<p class=${warn ? "warn small" : "muted small"} role=${warn ? "alert" : null}>${text}</p>`;
 
 /** A model's tiers are ready to save: each level but off sends something. */
 const tiersReady = (thinking) =>
