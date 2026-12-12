@@ -280,7 +280,13 @@ export function Composer() {
 
         return () => clearTimeout(timer);
     }, [interrupting]);
-    useEffect(() => saveAttached(conversationId, files), [files]);
+    // A cached box can render before /api/me and run its effects after it. Its empty
+    // file list is not a removal. Only save files drawn for the current person.
+    useEffect(() => {
+        if (personId !== null && personId === store.state.me?.id) {
+            saveAttached(conversationId, files);
+        }
+    }, [files]);
     useEffect(() => {
         const clear = () => setFiles([]);
 
@@ -330,16 +336,18 @@ export function Composer() {
     // text, quotes) is read first, in this one pass, unless something was typed or attached meanwhile, and the taken-back
     // messages go on top of it.
     useEffect(() => {
-        const late = personId !== null && drawnUnknown.current;
-        const fresh =
-            late && sinceDrawn.current.text === "" && sinceDrawn.current.files.length === 0;
-
-        if (personId !== null) {
-            drawnUnknown.current = false;
+        if (personId === null) {
+            return;
         }
 
+        const fresh =
+            drawnUnknown.current &&
+            sinceDrawn.current.text === "" &&
+            sinceDrawn.current.files.length === 0;
         let words = sinceDrawn.current.text;
         let chips = [];
+
+        drawnUnknown.current = false;
 
         if (fresh) {
             words = drafts.get(conversationId);
@@ -389,6 +397,12 @@ export function Composer() {
         });
     }, [conversationId, sending, takenBack, request, personId]);
     useEffect(() => {
+        // The pass above restores the whole draft once known. Reading just its text
+        // here would look like an edit and prevent the files from coming back.
+        if (personId === null) {
+            return;
+        }
+
         const draft = drafts.get(conversationId);
 
         dictation.stop(true);

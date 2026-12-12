@@ -93,3 +93,40 @@ test("the landscape keyboard leaves commands and Send reachable", real, async ()
         assert.equal(hits, "true", "a tap on Send must not hit Account in the rail");
     });
 });
+
+test("a cached box keeps its files when sign-in finishes before its effects", real, async () => {
+    await withComposer(async (page) => {
+        const restored = await page.evaluate(`
+            const { h, render } = await import("preact");
+            const { Composer } = await import("/composer.js");
+            const { store, drafts } = await import("/store.js");
+            const { personStorage } = await import("/person-storage.js");
+            const { me, conversationId } = store.state;
+            const key = "attached." + conversationId;
+            const saved = JSON.stringify([{ name: "notes.txt", path: "notes.txt", size: 12 }]);
+            const root = document.createElement("div");
+
+            drafts.set(conversationId, "Check these notes");
+            personStorage.set(key, saved);
+            // The device copy renders before /api/me. The answer unlocks storage in the
+            // same turn, so the next render flushes the first one's pending effects.
+            personStorage.identify(null);
+            store.set({ me: undefined });
+            render(h(Composer), root);
+            const hidden = !root.querySelector(".chip") && !root.querySelector("textarea").value;
+
+            personStorage.identify(me.id);
+            store.set({ me });
+            render(h(Composer), root);
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const result = [hidden, root.querySelector("textarea").value,
+                root.querySelector(".chip-name")?.textContent, personStorage.get(key) === saved];
+
+            render(null, root);
+
+            return JSON.stringify(result);
+        `);
+
+        assert.deepEqual(JSON.parse(restored), [true, "Check these notes", "notes.txt", true]);
+    });
+});
