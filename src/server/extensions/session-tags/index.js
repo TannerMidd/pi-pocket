@@ -517,13 +517,29 @@ export default function setup(pocket) {
             pocket.openSheet("edit", { sessions: [id] });
         };
 
-        pocket.launcher({
+        const editSpec = {
             id: "edit",
             label: "Edit this session's tags",
             iconPath: TAG_PATH,
             keywords: ["tags", "labels"],
             run: editOpen,
-        });
+        };
+
+        // The launcher offers it only while a session is open: Home has no session to tag.
+        if (typeof pocket.onConversation === "function") {
+            let editItem = null;
+
+            pocket.onConversation((id) => {
+                if (id === null) {
+                    editItem?.remove();
+                    editItem = null;
+                } else {
+                    editItem ??= pocket.launcher(editSpec);
+                }
+            });
+        } else {
+            pocket.launcher(editSpec);
+        }
 
         // The open session's top bar has it too. An app older than 0.19.0 has no top bar for modules.
         if (typeof pocket.topbar === "function") {

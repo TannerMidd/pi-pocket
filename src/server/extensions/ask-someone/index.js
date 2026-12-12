@@ -469,14 +469,26 @@ export default function setup(pocket) {
         group: "session",
         sheet: "questions",
     });
-    pocket.launcher({
+    const questionsSpec = {
         id: "questions",
         label: "Questions for others",
         detail: "Drafts, links, and answers in this session",
         iconPath: ASK_PATH,
         keywords: ["ask", "share", "question", "answer"],
         sheet: "questions",
-    });
+    };
+    // The launcher offers it only while a session is open, as the menu does: questions belong to a session.
+    let questionsItem = null;
+
+    const offerQuestions = (conversation) => {
+        if (conversation === null) {
+            questionsItem?.remove();
+            questionsItem = null;
+        } else {
+            questionsItem ??= pocket.launcher(questionsSpec);
+        }
+    };
+
     pocket.toolCall({
         tool: "ask_someone",
         iconPath: ASK_PATH,
@@ -517,8 +529,13 @@ export default function setup(pocket) {
     });
 
     if (typeof pocket.onConversation === "function") {
-        pocket.onConversation((conversation) => load(conversation));
+        pocket.onConversation((conversation) => {
+            offerQuestions(conversation);
+            load(conversation);
+        });
     } else {
+        // An app older than 0.20.0 does not say when the session changes: the launcher always offers it.
+        pocket.launcher(questionsSpec);
         load(pocket.conversationId());
     }
 }

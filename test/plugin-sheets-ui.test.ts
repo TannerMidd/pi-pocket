@@ -115,6 +115,8 @@ function fakePocket(api: (path: string, body?: unknown, options?: unknown) => Pr
     });
     const sheets = new Map<string, (props: Record<string, unknown>) => unknown>();
     const opened: unknown[][] = [];
+    // The launcher's actions that the module offers now, by id.
+    const launched = new Map<string, Record<string, unknown>>();
     const handle = { update: () => {}, remove: () => {} };
     const listeners: { conversation?: (id: number | null) => void } = {};
     const pocket = {
@@ -132,7 +134,18 @@ function fakePocket(api: (path: string, body?: unknown, options?: unknown) => Pr
         on: () => () => {},
         onDispose: () => {},
         menu: () => handle,
-        launcher: () => handle,
+        launcher: (spec: { id: string }) => {
+            launched.set(spec.id, spec);
+
+            return {
+                update: () => {},
+                remove: () => {
+                    if (launched.get(spec.id) === spec) {
+                        launched.delete(spec.id);
+                    }
+                },
+            };
+        },
         status: () => handle,
         sheet: (spec: { id: string; component: (props: Record<string, unknown>) => unknown }) => {
             sheets.set(spec.id, spec.component);
@@ -173,7 +186,7 @@ function fakePocket(api: (path: string, body?: unknown, options?: unknown) => Pr
         return once();
     };
 
-    return { pocket, sheets, opened, listeners, show };
+    return { pocket, sheets, opened, listeners, launched, show };
 }
 
 /** The text of a drawn tree, and each of its elements with its own text. */
@@ -500,6 +513,34 @@ test("the tags sheet keeps its focused field in sight when a phone's keyboard sh
     } finally {
         globalThis.window = saved.window;
         globalThis.matchMedia = saved.matchMedia;
+    }
+});
+
+test("the launcher offers a session's tags and questions only while a session is open", async () => {
+    for (const name of ["session-tags", "ask-someone"]) {
+        const { pocket, listeners, launched } = fakePocket(async () => ({
+            tags: {},
+            questions: [],
+        }));
+        const action = name === "session-tags" ? "edit" : "questions";
+        const module = await import(join(extensions, name, "index.js"));
+
+        module.default(pocket);
+        await settle();
+
+        listeners.conversation!(null);
+        assert.equal(launched.has(action), false, `${name} offers nothing on Home`);
+
+        listeners.conversation!(3);
+        assert.equal(launched.has(action), true, `${name} offers it in a session`);
+
+        listeners.conversation!(21);
+        listeners.conversation!(null);
+        assert.equal(launched.has(action), false, `${name} takes it back on Home`);
+
+        if (name === "session-tags") {
+            assert.ok(launched.has("filter"), "the tag filter stays on Home");
+        }
     }
 });
 
