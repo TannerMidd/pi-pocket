@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -23,72 +23,9 @@
         />
         <meta property="og:image" content="https://tannermidd.github.io/pi-pocket/og.png" />
         <meta name="twitter:card" content="summary_large_image" />
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-        <link
-            href="https://fonts.googleapis.com/css2?family=Geist:wght@400..800&family=JetBrains+Mono:wght@400;500;700&display=swap"
-            rel="stylesheet"
-        />
+        <meta name="theme-color" content="#1a1b26" />
+        <link rel="preload" href="fonts/Geist.woff2" as="font" type="font/woff2" crossorigin />
         <style>
-            /* Layout: flight-recorder ledger. Gridded paper, a sticky contents rail on wide screens, sections as instrument panels. */
-            :root {
-                /* The light colors keep text at 4.5:1 or more, also on their own tints. */
-                --paper: #eef1f3;
-                --sheet: #f8fafb;
-                --ink: #142029;
-                --ink-2: #4a5a66;
-                --rule: #c9d2d9;
-                --grid: rgba(20, 32, 41, 0.06);
-                --commit: #d97a00;
-                --commit-ink: #874800;
-                --entry: #245c97;
-                --task: #1e6a44;
-                --doc: #7440a6;
-                --sub: #9e2a6d;
-                --crash: #ad2828;
-                --people: #08716f;
-                --wash: color-mix(in srgb, var(--ink) 5%, transparent);
-                --display: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
-                --body: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
-                --mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
-            }
-            @media (prefers-color-scheme: dark) {
-                :root:not([data-theme="light"]) {
-                    --paper: #0f151a;
-                    --sheet: #161e25;
-                    --ink: #e3e9ed;
-                    --ink-2: #93a3ae;
-                    --rule: #2a3640;
-                    --grid: rgba(227, 233, 237, 0.05);
-                    --commit: #ffa43a;
-                    --commit-ink: #ffb55c;
-                    --entry: #63a4f0;
-                    --task: #4fc08d;
-                    --doc: #b88ceb;
-                    --sub: #ee77b8;
-                    --crash: #ff6b6b;
-                    --people: #3cc8c9;
-                    color-scheme: dark;
-                }
-            }
-            :root[data-theme="dark"] {
-                --paper: #0f151a;
-                --sheet: #161e25;
-                --ink: #e3e9ed;
-                --ink-2: #93a3ae;
-                --rule: #2a3640;
-                --grid: rgba(227, 233, 237, 0.05);
-                --commit: #ffa43a;
-                --commit-ink: #ffb55c;
-                --entry: #63a4f0;
-                --task: #4fc08d;
-                --doc: #b88ceb;
-                --sub: #ee77b8;
-                --crash: #ff6b6b;
-                --people: #3cc8c9;
-                color-scheme: dark;
-            }
-
             * {
                 box-sizing: border-box;
             }
@@ -107,11 +44,8 @@
                 }
             }
             body {
+                margin: 0;
                 background-color: var(--paper);
-                background-image:
-                    linear-gradient(var(--grid) 1px, transparent 1px),
-                    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-                background-size: 24px 24px;
                 color: var(--ink);
                 font: 16px/1.6 var(--body);
                 padding-inline: 16px;
@@ -162,7 +96,7 @@
                 z-index: 5;
                 background: var(--paper);
                 margin-inline: -16px;
-                padding: calc(10px + env(safe-area-inset-top, 0px)) 16px 10px;
+                padding: env(safe-area-inset-top, 0px) 16px 0;
                 border-bottom: 1px solid var(--rule);
                 display: flex;
                 gap: 8px;
@@ -180,14 +114,13 @@
                 color: var(--ink-2);
                 text-decoration: none;
                 padding: 8px 10px;
-                border: 1px solid var(--rule);
-                border-radius: 999px;
-                background: var(--sheet);
+                border-bottom: 2px solid transparent;
+                padding-block: 14px;
             }
             .toc a:hover,
             .toc a.on {
-                color: var(--ink);
-                border-color: var(--people);
+                color: var(--entry);
+                border-color: var(--entry);
             }
             .toc .crumb {
                 display: none;
@@ -389,19 +322,6 @@
                 color: var(--people);
                 font-weight: 700;
             }
-            .facts {
-                display: flex;
-                flex-wrap: wrap;
-                gap: 6px 14px;
-                margin-top: 22px;
-                font: 500 12px/1.4 var(--mono);
-                color: var(--ink-2);
-            }
-            .facts span::before {
-                content: "▪ ";
-                color: var(--people);
-            }
-
             .stack {
                 padding: 14px;
                 display: grid;
@@ -483,6 +403,7 @@
                 line-height: 1.3;
             }
             .side-layers .layer b {
+                overflow-wrap: anywhere;
                 font-size: 13px;
             }
             .layer-detail {
@@ -492,7 +413,11 @@
                 border: 1px solid var(--rule);
                 min-height: 120px;
             }
-            .layer-detail h3 {
+            .guide .layer-detail h2 {
+                font-size: 18px;
+                font-weight: 650;
+                line-height: 1.2;
+                letter-spacing: -0.015em;
                 margin-bottom: 6px;
             }
             .layer-detail p {
@@ -1251,11 +1176,22 @@
                 color: var(--people);
             }
         </style>
+        <link rel="stylesheet" href="ds/tokens.css" />
+        <link rel="stylesheet" href="technical.css" />
     </head>
-    <body>
+    <body class="guide architecture">
+        <a class="skip" href="#top">Skip to content</a>
+        <nav class="guide-nav" aria-label="Site">
+            <a href="./" aria-label="Pi Pocket home"
+                ><img src="icon.svg" alt="" width="26" height="26" /><span>Pi Pocket</span></a
+            >
+            <a href="docs/">Docs</a>
+            <a href="engineering.html">Engineering</a>
+            <a href="durable.html">Pi Durable</a>
+        </nav>
         <div class="shell">
             <nav class="toc" aria-label="Contents">
-                <span class="crumb">Pi Pocket</span>
+                <span class="crumb">Architecture</span>
                 <a href="#top">Overview</a>
                 <a href="#mapping">Feature map</a>
                 <a href="#message">Path of a message</a>
@@ -1271,26 +1207,18 @@
                 <!-- HERO -->
                 <section id="top" class="hero">
                     <div>
-                        <div class="crumb">PI DURABLE · PART 2</div>
-                        <h1>Pi Pocket</h1>
-                        <p class="thesis">
-                            Pi Pocket is a web app for Pi agents. It uses Pi Durable to run the
-                            agent and adds <b>multiple users</b>, <b>phone access</b>, and
-                            <b>remote access</b>.
-                        </p>
+                        <div class="crumb">Architecture · Part 2</div>
+                        <h1>Pi Pocket <span>on Pi Durable</span></h1>
+                        <p class="thesis">One shared session. A different view for each tab.</p>
                         <p class="lede">
-                            The server is one Node.js process with one SQLite file. The web app has
-                            no build step. Pi Durable commits each step before a tab shows it. Pi
-                            Pocket sends these commits to all tabs, so many people can watch and
-                            control one session from a phone or a computer.
+                            Pi Durable runs the agent and stores its work. Pi Pocket checks who can
+                            steer the run, tracks who pays and sends each device the changes it
+                            needs. Select a layer to see what it owns.
                         </p>
-                        <div class="facts">
-                            <span>TypeScript, no build</span><span>Preact + htm</span
-                            ><span>SQLite through Pi Durable</span><span>Node.js 22.19+</span
-                            ><span>v0.31.2</span>
-                        </div>
                         <p class="note" style="margin-top: 18px">
-                            Click a layer on the right to see its parts.
+                            These diagrams simulate the server. Start with
+                            <a href="durable.html">Part 1: Pi Durable</a> or
+                            <a href="#message">follow a message</a>.
                         </p>
                     </div>
                     <div class="panel stack">
@@ -1306,9 +1234,8 @@
                         <p class="eyebrow">Dependencies</p>
                         <h2>Feature map</h2>
                         <p class="lede">
-                            The left column shows the Pi Durable primitives. The right column shows
-                            the Pi Pocket features that use them. Select an item in a column to see
-                            the related items.
+                            Select a Pi Durable primitive or a Pi Pocket feature. The diagram
+                            highlights its dependencies and explains each connection below.
                         </p>
                     </div>
                     <div class="panel map" id="map">
@@ -1332,7 +1259,7 @@
                         <h2>Path of a message</h2>
                         <p class="lede">
                             A person sends a message from a phone. Pi answers, and all open tabs
-                            show the answer. The six steps below occur in this sequence.
+                            show the answer. Step through a sample request. The code is schematic.
                         </p>
                     </div>
                     <div class="panel path">
@@ -1700,8 +1627,8 @@
                                 <button class="btn" id="tlNew" type="button">
                                     Make new commits</button
                                 ><span class="note"
-                                    >A streamed answer makes a commit approximately every 100 ms.
-                                    Tabs get fewer updates than there are commits.</span
+                                    >This example groups simulated commits into batches. Live text
+                                    can arrive before storage catches up.</span
                                 >
                             </div>
                         </div>
@@ -1714,11 +1641,9 @@
                         <p class="eyebrow">attribution.ts · requests.ts</p>
                         <h2>Attribution of work</h2>
                         <p class="lede">
-                            The request id of a message to Pi can contain the ID of a person. Pi
-                            works for the person of the newest message that has a person in its id.
-                            Spend, approvals, schedules, and subagents all use
-                            <code>requesterOf</code> to find this person. Click an action to see the
-                            result.
+                            Pi works for the person named by the newest input. An input with no
+                            recorded person clears that attribution. Try different messages to see
+                            who pays. The people and costs here are examples.
                         </p>
                     </div>
                     <div class="panel attr">
@@ -1741,9 +1666,9 @@
                         <code>p:&lt;user&gt;:&lt;key&gt;</code> is a message sent for a person, for
                         example a scheduled message that Pi set up, the task of a subagent, or a
                         message from PiP, a watch, or a webhook. A schedule that a person set up
-                        sends a <code>u:</code> message for that person. If no person is known, Pi
-                        Pocket charges the person who started the session. If that person is not
-                        known, it charges the owner.
+                        sends a <code>u:</code> message for that person. Only for billing, if no
+                        person is known, Pi Pocket charges the person who started the session. If
+                        that person is not known, it charges the owner.
                     </p>
                 </section>
 
@@ -1753,67 +1678,57 @@
                         <p class="eyebrow">Durability</p>
                         <h2>Crash recovery rules</h2>
                         <p class="lede">
-                            Pi Durable supplies tasks, checkpoints, and atomic commits. Pi Pocket
-                            uses them for the rules below. Thus, a restart loses no stored work. Pi
-                            does not get a message two times. A restart loses only the data in
-                            memory. The right column of the table below shows this data.
+                            The server opens the same SQLite database, rebuilds its working state
+                            and resumes unfinished tasks. Try the restart below to see what a new
+                            process can recover and what it cannot.
                         </p>
                     </div>
                     <div class="rules">
                         <div class="panel rule">
-                            <span class="tag t-commit">commit, then show</span>
-                            <h3>Show only stored data</h3>
+                            <span class="tag t-commit">pi.live</span>
+                            <h3>Separate progress from history</h3>
                             <p>
-                                Tabs show only committed state. Pi Pocket keeps its documents in the
-                                same storage as the transcript. Each change is an atomic commit.
-                                Changes that must agree are in one commit, for example a fork and
-                                its documents. Pi Pocket records the author of a message in a second
-                                commit. At startup, it repairs the authors that a crash did not
-                                record.
+                                A fork and its documents share one atomic commit. But a room can
+                                show live text and tool output before the next write. A crash can
+                                lose about a second of that stream at the default setting.
+                                <a href="durable.html#watch">See how watches work.</a>
                             </p>
                         </div>
                         <div class="panel rule">
                             <span class="tag t-sub">request ids</span>
-                            <h3>Send one time</h3>
+                            <h3>Recognize a retry</h3>
                             <p>
-                                Each message to Pi has a request id. If Pi Pocket sends a message
-                                again with the same id, Pi Durable finds the stored message. Thus Pi
-                                gets the message only one time. Scheduled messages and subagent
-                                reports use the request id after a restart. A <code>!</code> command
-                                keeps its id until the server accepts it. Pi Pocket stores this id
-                                in <code>pocket.shell-requests</code>. Thus a second try after a
-                                lost reply runs the command only one time.
+                                If a tab retries a message with the same ID, Pi Durable finds the
+                                stored submission. A <code>!</code> command uses a similar record in
+                                <code>pocket.shell-requests</code>. Neither mechanism can undo a
+                                command’s effects.
                             </p>
                         </div>
                         <div class="panel rule">
                             <span class="tag t-task">memos</span>
-                            <h3>Ask one time</h3>
+                            <h3>Read the saved decision</h3>
                             <p>
-                                A hook keeps its result in the memo of its task. Examples are the
-                                answer to an approval and the result of a goal check. After a
-                                restart, the hook runs again and reads the memo. It does not ask
-                                again.
+                                The guard hook saves an approval decision in the task’s memo. A
+                                restart lets the hook reuse that decision. A call still waiting for
+                                an answer can ask again.
                             </p>
                         </div>
                         <div class="panel rule">
                             <span class="tag t-crash">replay: "safe"</span>
                             <h3>Run again only if safe</h3>
                             <p>
-                                Artifact, schedule, memory, and <code>watch_pr</code> calls are
-                                replay-safe, and so are the calls of PiP. Other calls are not
-                                replay-safe. Examples are bash, browser, codemode, and subagent
-                                calls. After a crash, the model gets a message that such a call
-                                stopped. Then the model examines the result.
+                                Tools such as memory, schedules and subagents can recognize their
+                                previous work. If the server stops during a bash or browser call, Pi
+                                gets an interruption result and must check what happened.
                             </p>
                         </div>
                         <div class="panel rule">
                             <span class="tag t-task">durable tasks</span>
                             <h3>Durable timers</h3>
                             <p>
-                                A scheduled message is a task. Its send time is in the
-                                <code>pocket.schedules</code> document. If a restart occurs before
-                                that time, the task sleeps again. If a restart occurs after that
-                                time, Pi Pocket sends the message immediately, one time.
+                                A sleeping task keeps a checkpoint and a deadline. The scheduler can
+                                pick it up after a restart. Delivery still depends on current access
+                                and limits.
                             </p>
                         </div>
                         <div class="panel rule">
@@ -1831,10 +1746,10 @@
                     <div class="panel restart" id="restart">
                         <div class="row" style="justify-content: space-between">
                             <div>
-                                <h3>Server restart</h3>
+                                <h3>Simulate a server restart</h3>
                                 <p class="note">
-                                    Amber items are in <code>pocket.sqlite</code>. Teal items are
-                                    only in the memory of the process.
+                                    Compare the records in <code>pocket.sqlite</code> with the state
+                                    that lives only in this process.
                                 </p>
                             </div>
                             <button class="btn primary" id="rsBtn" type="button">
@@ -1865,8 +1780,9 @@
                         <p class="lede">
                             Pi Pocket documents are in <code>pocket.sqlite</code>, together with the
                             transcript and the Pi Durable documents: the agent settings, the
-                            provider ID, the inbox, the live run, and usage. Each document kind
-                            tells what a fork gets. Click "Fork at reply 5" to see the result.
+                            provider ID, the inbox, the live run, and usage. Click “Fork at reply 5”
+                            to compare selected document policies. See
+                            <a href="engineering.html#state">storage and upgrade notes</a> for 0.34.
                         </p>
                     </div>
                     <div class="panel fork">
@@ -1913,9 +1829,13 @@
                         <p class="eyebrow">src/server/extensions/</p>
                         <h2>Extensions</h2>
                         <p class="lede">
-                            Pi Pocket adds most of its agent features as Pi Durable extensions. The
-                            server installs them in the sequence below. Each extension uses one or
-                            more of four parts: prompt sections, tools, hooks, and tasks.
+                            These built-in modules use Pi Durable tools, hooks, prompt sections and
+                            tasks. See the
+                            <a
+                                href="https://github.com/TannerMidd/pi-pocket/blob/main/src/server/reload.ts"
+                                >loader</a
+                            >
+                            for installation order.
                         </p>
                     </div>
                     <div class="exts" id="exts"></div>
@@ -1923,10 +1843,9 @@
                     <div class="panel sub-svg">
                         <h3>Subagent structure</h3>
                         <p class="note">
-                            This structure comes from Pi Durable example 23. Each subagent is a
-                            separate conversation. A background anchor task owns it, so Esc in the
-                            parent does not stop it. A reporter task sends each answer back to the
-                            parent.
+                            A background anchor task owns each subagent’s conversation. Stopping the
+                            parent run does not stop the child. A reporter follows the child’s
+                            submission and a courier delivers reports to the parent.
                         </p>
                         <div class="diagram-scroll">
                             <svg
@@ -2059,7 +1978,7 @@
                                     font-size="10.5"
                                     fill="var(--ink-2)"
                                 >
-                                    the subagent answer, one time
+                                    the subagent’s answer
                                 </text>
 
                                 <!-- anchor -->
@@ -2317,8 +2236,12 @@
                             </svg>
                         </div>
                         <p class="note">
-                            Anchors and reporters are durable tasks. After a restart, request ids
-                            prevent a reporter from sending a message or a report two times.
+                            A linked session works differently: it has no parent task. It reports
+                            back to its lead through the message queue. In 0.34, a
+                            <a href="https://github.com/TannerMidd/pi-pocket/pull/578/files"
+                                >queued report</a
+                            >
+                            can wait through a spend-limit stop and go through when the limit rises.
                         </p>
                     </div>
                 </section>
@@ -2344,6 +2267,7 @@
                     <a class="back" href="durable.html">← Part 1: Pi Durable</a>
                     <span
                         ><a href="./">Pi Pocket home</a> ·
+                        <a href="engineering.html">Engineering</a> ·
                         <a href="https://github.com/TannerMidd/pi-pocket"
                             >github.com/TannerMidd/pi-pocket</a
                         >
@@ -2373,7 +2297,7 @@
                         c: "var(--people)",
                         main: true,
                         wire: "JSON API · server-sent events · long polling",
-                        text: "The web app uses Preact and htm as plain ES modules, with no build step. It shows only committed state. A tab that connects again gets the full view, so all devices show the same data.",
+                        text: "Preact and htm run as plain ES modules, without a build step. On reconnect the tab can reuse entries it already has.",
                         owns: [
                             "store.js",
                             "service worker",
@@ -2436,7 +2360,7 @@
                         c: "var(--task)",
                         main: true,
                         wire: "one file",
-                        text: "The harness runs the agent. It commits conversations, model turns, tool calls, and Pi Pocket documents atomically. A tab shows data only after the commit.",
+                        text: "The harness schedules model turns and tool calls. One atomic commit can update the transcript, tasks and Pi Pocket documents. Partial progress can reach the room before storage.",
                         owns: ["conversations", "tasks", "documents", "extensions", "task graph"],
                     },
                     sqlite: {
@@ -2470,7 +2394,7 @@
                     },
                     exts: {
                         name: "Extensions",
-                        path: "src/server/extensions/",
+                        path: "extensions/",
                         c: "var(--doc)",
                         text: "Extensions supply tools, hooks, prompt sections, and tasks to the harness. The server installs an extension again after each edit. Extensions that the owner adds load after the built-in extensions. They stay off until the owner turns them on.",
                         owns: [
@@ -2527,7 +2451,7 @@
                             b.setAttribute("aria-pressed", String(b.dataset.id === id)),
                         );
                     const L = LAYERS[id];
-                    layerDetail.innerHTML = `<h3>${L.name} <span class="mono" style="color:var(--ink-2);font-weight:500">${L.path}</span></h3><p>${L.text}</p><div class="chips">${L.owns.map((o) => `<span class="chip">${o}</span>`).join("")}</div>`;
+                    layerDetail.innerHTML = `<h2>${L.name} <span class="mono" style="color:var(--ink-2);font-weight:500">${L.path}</span></h2><p>${L.text}</p><div class="chips">${L.owns.map((o) => `<span class="chip">${o}</span>`).join("")}</div>`;
                 }
                 for (const [id, L] of Object.entries(LAYERS)) {
                     const b = el(
@@ -2554,7 +2478,7 @@
                 const PRIM = [
                     ["harness", "Harness over one SQLite file", "core"],
                     ["commit", "Atomic commit", "commit"],
-                    ["watch", "viewState / watch", "view"],
+                    ["watch", "Conversation.watch()", "view"],
                     ["submit", "submit + requestId", "inbox"],
                     ["busy", "whenBusy: steer / follow-up", "inbox"],
                     ["doc", "Documents + fork policy", "doc"],
@@ -2633,7 +2557,7 @@
                     [
                         "doc",
                         "pdocs",
-                        "Pi Pocket defines 25 pocket.* kinds: 24 with defineDoc, and the artifact bodies with defineDocFamily. Examples are chat, pins, notes, schedules, memory, and spend.",
+                        "Pi Pocket uses defineDoc for individual documents and defineDocFamily for keyed records such as artifact bodies. Examples are chat, pins, notes, schedules, memory, and spend.",
                     ],
                     [
                         "doc",
@@ -2668,7 +2592,7 @@
                     [
                         "replay",
                         "restart",
-                        "Artifact, schedule, memory, watch_pr, and PiP calls run again after a crash. Other calls, for example bash, browser, codemode, and subagent calls, return as interrupted.",
+                        "Calls marked replay-safe, such as memory and subagent calls, can run again after a crash. For other calls, such as bash, Pi gets an interruption result.",
                     ],
                     [
                         "hooks",
@@ -2744,7 +2668,7 @@
                     [
                         "submit",
                         "triggers",
-                        "The request id of a message from a watch is its task and its count. Thus a restart sends the message only one time.",
+                        "The request id of a message from a watch is its task and its count. A retry uses that same ID.",
                     ],
                     [
                         "doc",
@@ -2860,8 +2784,8 @@
                 /* ---------- Message path ---------- */
                 const STEPS = [
                     {
-                        file: "web/store.js",
-                        name: "Send with an id",
+                        file: "web/actions.js",
+                        name: "Send with an ID",
                         text: "The tab sends the message to /api/c/:id/submit with a new key. The server makes the request id from this key and the ID of the person.",
                         code: 'POST /api/c/12/submit\nX-Pocket: 1\n{ text: "fix the redirect loop", requestId: "k7f2" }',
                     },
@@ -2892,7 +2816,7 @@
                     {
                         file: "web/store.js",
                         name: "Show the update",
-                        text: "The store applies the update, and Preact renders it. A tab that connects again gets the full view, so all devices show the same data.",
+                        text: "The store applies the update and Preact renders it. On reconnect the tab can tell the room which entries it already has.",
                         code: "store.set(view) → subscribers → render()",
                     },
                 ];
@@ -2961,7 +2885,9 @@
                         ? "all tabs show the same committed answer"
                         : step >= 4
                           ? "update sent"
-                          : "no commit yet";
+                          : step >= 2
+                            ? "working on the message"
+                            : "waiting for submission";
                     $("#pathBack").disabled = step === 0;
                     $("#pathNext").disabled = done;
                     placePkt();
@@ -2992,7 +2918,7 @@
                     setStep(step - 1);
                 });
                 window.addEventListener("resize", placePkt);
-                setStep(STEPS.length - 1);
+                setStep(0);
 
                 /* ---------- Coalescing timeline ---------- */
                 const tlSvg = $("#tlSvg");
@@ -3035,7 +2961,7 @@
                     return out;
                 }
                 let tlAnim = null;
-                function drawTimeline() {
+                function drawTimeline(animate = false) {
                     const commits = genCommits();
                     // A run that starts or ends, a chat message, or a session change: the list changes.
                     const listCommits = commits.filter(
@@ -3067,7 +2993,7 @@
                         "aria-label",
                         `${commits.length} commits make ${totals[0]} room updates, ${totals[1]} session list updates, and ${totals[2]} peek tile updates.`,
                     );
-                    if (reduce) return;
+                    if (reduce || !animate) return;
                     cancelAnimationFrame(tlAnim);
                     const marks = [...tlSvg.querySelectorAll(".tc, .tf")];
                     marks.forEach((m) => (m.style.opacity = ".15"));
@@ -3132,10 +3058,10 @@
                     {
                         b: "A message with no person",
                         id: "schedule:43-0",
-                        log: "A message with no person in the id does not change the person that Pi works for.",
+                        log: "This input has no requester. In this example the owner started the session, so the owner pays.",
                     },
                 ];
-                // cur: whom Pi works for (requesterOf); null until a message names a person.
+                // cur: the requester on the latest input, or null for an unattributed input.
                 // Then spend goes to the person who started the session: here, the owner.
                 let cur = null,
                     spend = { ana: 0, ben: 0, owner: 0 };
@@ -3169,7 +3095,7 @@
                         `<b>${a.b}</b><code>${a.id.replace(/</g, "&lt;")}</code>`,
                     );
                     b.addEventListener("click", () => {
-                        if (a.who) cur = a.who;
+                        if (!a.none && !a.sub) cur = a.who ?? null;
                         addLog(a.log);
                         if (!a.none) {
                             const cost = a.sub ? 0.09 : 0.05;
@@ -3203,7 +3129,7 @@
                     ["Chat, pins, notes, reactions", "pocket.* documents"],
                     ["A schedule that sleeps until 8:00", "continues to sleep"],
                     [
-                        "The approval of a bash call by Ben",
+                        "The saved approval of a bash call by Ben",
                         "in the memo of the call; not asked again",
                     ],
                     ["The last address of the browser", "pocket.browser opens it again"],
@@ -3292,6 +3218,8 @@
                     ["pocket.turns", "take turns: who controls, who asked", "empty"],
                     ["pocket.subagents", "named subagents and their reporters", "empty"],
                     ["pocket.schedules", "scheduled messages", "empty"],
+                    ["pocket.held", "messages held by Stop", "empty"],
+                    ["pocket.surfaces", "interactive cards", "empty"],
                     ["pocket.goal", "goal: the check and its attempts", "empty"],
                     ["pocket.shell-requests", "! commands that people started", "empty"],
                     ["pocket.pr-watch", "the watch of a pull request", "empty"],
@@ -3363,9 +3291,19 @@
                         ["tool", "section"],
                     ],
                     [
+                        "agent-teams.ts",
+                        "A lead can message independent sessions and follow their progress.",
+                        ["tool", "section"],
+                    ],
+                    [
                         "subagents.ts",
                         "Background subagents. An anchor task owns each subagent. A reporter task sends each answer back.",
                         ["tool", "tasks", "section"],
+                    ],
+                    [
+                        "background.ts",
+                        "Jobs that run outside a model turn. The background tool can read their output and stop them.",
+                        ["tool", "section"],
                     ],
                     [
                         "schedules.ts",
