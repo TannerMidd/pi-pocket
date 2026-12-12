@@ -7790,6 +7790,29 @@ pre.diff .del {
     white-space: nowrap;
 }
 
+/* Keep the preview gesture off busy rows and out of the button's accessible name. */
+@container sessions (min-width: 336px) {
+    .session:has(.session-draft[data-counted])
+        .session-side:has(> .session-time:first-child)::before {
+        content: var(--draft-gesture) / "";
+        color: var(--muted);
+        font: 11px var(--sans);
+        white-space: nowrap;
+    }
+
+    @media (pointer: coarse) {
+        .session {
+            --draft-gesture: "Hold › Peek";
+        }
+    }
+
+    @media (hover: hover) {
+        .session:hover {
+            --draft-gesture: "Right-click › Peek";
+        }
+    }
+}
+
 @container sessions (max-width: 224px) {
     .session-draft:not(:empty) {
         margin-inline-end: 4px;
@@ -9395,6 +9418,22 @@ div.group-head {
     padding: 4px;
     border-radius: var(--r-card);
     animation-duration: 0.15s;
+}
+
+.draft-preview:empty {
+    display: none;
+}
+
+.draft-preview {
+    width: 0;
+    min-width: 100%;
+    overflow-wrap: anywhere;
+    padding: 10px 12px;
+    background: var(--accent-soft);
+    color: var(--text);
+    font-size: 14px;
+    line-height: 1.45;
+    user-select: none;
 }
 
 .session-menu-group + .session-menu-group {

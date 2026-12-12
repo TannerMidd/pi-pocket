@@ -18,9 +18,7 @@ function summary(id, untitled, person) {
             return "Draft · paste";
         }
 
-        const count = text.split(/\s+/).length;
-
-        return `Draft · ${count} ${count === 1 ? "word" : "words"}`;
+        return text.split(/\s+/).length;
     }
 
     for (const [key, kind] of [
@@ -129,5 +127,147 @@ export function DraftLabel({ session, labelId }) {
         };
     }, [id, person, untitled]);
 
-    return html`<span ref=${ref} id=${labelId} class="session-draft" aria-hidden="true">${label}</span>`;
+    const counted = typeof label === "number";
+    const hint = counted ? `Draft · ${label} ${label === 1 ? "word" : "words"}` : label;
+
+    return html`<span
+        ref=${ref}
+        id=${labelId}
+        class="session-draft"
+        data-counted=${counted || undefined}
+        aria-hidden="true"
+    >${hint}</span>`;
+}
+
+/** A deliberate look at a short first message, only while its session menu is in front. */
+export function DraftPreview({ session, menu }) {
+    const { id } = session;
+    const { me, sheet, conversationId, sessions } = store.state;
+    const snippet = useRef(null);
+    const allowed = (state) =>
+        !signedOut &&
+        me &&
+        state.me === me &&
+        canSteer() &&
+        (!me.sessions || me.sessions.includes(id)) &&
+        state.connection === "open" &&
+        !state.auth &&
+        !state.launcher &&
+        sheet?.type === "session" &&
+        sheet.id === id &&
+        state.sheet === sheet &&
+        state.conversationId === conversationId &&
+        (state.sessions === sessions || state.sessions.includes(session));
+
+    const read = () => {
+        const text = personStorage.get(`draft.${id}`, me.id)?.trim();
+
+        return text && text.length <= 500 && !text.includes("[Pasted text #") ? text : "";
+    };
+
+    const [mode, setMode] = useState(() => (allowed(store.state) && read() ? "ready" : null));
+    const shown = mode === "shown";
+
+    useLayoutEffect(() => {
+        if (!mode) {
+            return;
+        }
+
+        // Clear immediately, even during the sheet's exit animation. Never keep words in state.
+        const node = snippet.current;
+
+        const hide = (next) => {
+            node.textContent = "";
+            setMode(next);
+        };
+
+        const changed = (target) => {
+            if (target === id || target === undefined) {
+                hide(null);
+            }
+        };
+
+        const stop = store.subscribe((state) => {
+            if (!allowed(state)) {
+                hide(null);
+            }
+        });
+        const controller = new AbortController();
+        const { signal } = controller;
+        let timer;
+
+        draftListeners.add(changed);
+
+        if (shown) {
+            const dismiss = (event) => {
+                if (
+                    event?.type !== "focusin" ||
+                    !node.closest(".overlay")?.contains(event.target)
+                ) {
+                    hide("ready");
+                }
+            };
+
+            for (const event of [
+                "blur",
+                "focusin",
+                "visibilitychange",
+                "pagehide",
+                "resize",
+                "popstate",
+            ]) {
+                addEventListener(event, dismiss, { signal });
+            }
+
+            node.closest(".session-menu, .sheet-body").addEventListener("scroll", dismiss, {
+                signal,
+            });
+            timer = setTimeout(dismiss, 10_000);
+        }
+
+        return () => {
+            if (shown) {
+                node.textContent = "";
+            }
+
+            draftListeners.delete(changed);
+            stop();
+            controller.abort();
+            clearTimeout(timer);
+        };
+    }, [mode]);
+
+    if (!mode) {
+        return null;
+    }
+
+    const toggle = () => {
+        if (shown || !allowed(store.state) || document.hidden || !document.hasFocus()) {
+            snippet.current.textContent = "";
+            setMode("ready");
+
+            return;
+        }
+
+        const text = read();
+
+        if (text) {
+            const chars = [...text.replace(/\s+/g, " ")];
+
+            snippet.current.textContent =
+                chars.slice(0, 80).join("") + (chars.length > 80 ? "…" : "");
+            setMode("shown");
+        }
+    };
+
+    return html`<button
+        class=${menu ? "session-menu-item" : "list-item"}
+        role=${menu ? "menuitem" : undefined}
+        aria-expanded=${shown}
+        onClick=${toggle}
+    >
+        <span>${shown ? "Hide draft" : "Peek at draft"}</span>
+        <span class=${menu ? "session-menu-hint" : "muted small"}>this browser</span>
+    </button>
+    <div class="draft-preview" dir="auto" translate="no" ref=${snippet}></div>`;
 }

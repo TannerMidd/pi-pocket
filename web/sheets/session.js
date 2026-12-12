@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import { sessionActions } from "../extension-ui.js";
 import { finishedUnseen } from "../seen.js";
+import { DraftPreview } from "../session-draft.js";
 import {
     deselectInList,
     markRead,
@@ -150,19 +151,27 @@ const runItem = (each) => () => {
 export function SessionSheet({ id, at = null }) {
     const session = store.state.sessions.find((each) => each.id === id);
     const groups = sessionItems(session);
+    const preview =
+        session.title == null && html`<${DraftPreview} session=${session} menu=${!!at} />`;
 
     if (at) {
-        return html`<${SessionMenu} title=${session.title ?? "New session"} groups=${groups} at=${at} />`;
+        return html`<${SessionMenu}
+            title=${session.title ?? "New session"}
+            groups=${groups}
+            at=${at}
+            preview=${preview}
+        />`;
     }
 
     return html`<${Sheet} title=${session.title ?? "New session"} onClose=${closeSheet}>
         <div class="sheet-list">
+            ${preview}
             ${groups.flat().map((each) => item(each.label, runItem(each), each.hint))}
         </div>
     <//>`;
 }
 
-function SessionMenu({ title, groups, at }) {
+function SessionMenu({ title, groups, at, preview }) {
     const box = useRef(null);
 
     useLayoutEffect(() => {
@@ -175,6 +184,11 @@ function SessionMenu({ title, groups, at }) {
 
         menu.style.left = `${left}px`;
         menu.style.top = `${top}px`;
+
+        if (menu.querySelector(".draft-preview")) {
+            menu.style.maxHeight = `calc(100dvh - ${top + 8}px)`;
+        }
+
         menu.focus({ preventScroll: true });
     }, [at.x, at.y]);
 
@@ -240,6 +254,7 @@ function SessionMenu({ title, groups, at }) {
             onKeyDown=${onKeyDown}
             onContextMenu=${(event) => event.preventDefault()}
         >
+            ${preview}
             ${groups.map(
                 (group) => html`<div class="session-menu-group" role="group">
                     ${group.map(

@@ -247,6 +247,41 @@ test(
             await page.type({ selector: ".composer textarea" }, "");
             await until(async () => (await labels(".sidebar"))?.length === 2, "a cleared draft");
             assert.deepEqual(await labels(".sidebar"), ["Draft", "Draft · 3 words"]);
+
+            // Same folder, title, word count and length: only a deliberate peek tells them apart.
+            await page.type({ selector: ".composer textarea" }, "Nightjar at dawn");
+            await until(async () => (await labels(".sidebar")).length === 3, "the matching drafts");
+            const { x, y } = await page.locate({
+                selector: `.sidebar [data-id="${second}"] button.session`,
+            });
+            const preview = () =>
+                page.evaluate(`return document.querySelector('.session-menu')?.textContent ?? ''`);
+
+            await page.input([{ type: "click", button: "right", x, y }]);
+            await until(async () => (await preview()).includes("Peek at draft"), "the draft menu");
+            assert.doesNotMatch(await preview(), /Nightjar/);
+            await page.press("ArrowDown");
+            await page.press("Enter");
+            assert.match(await preview(), /Nightjar at dusk/);
+            assert.doesNotMatch(await preview(), /Nightjar at dawn/);
+            assert.deepEqual(await labels(".sidebar"), [
+                "Draft",
+                "Draft · 3 words",
+                "Draft · 3 words",
+            ]);
+            assert.equal(
+                await page.evaluate(`
+                    const { drafts, store } = await import("/store.js");
+
+                    drafts.set(${second}, "Nightjar at noon");
+
+                    return String(!document.body.textContent.includes("Nightjar at dusk") &&
+                        !document.body.textContent.includes("Nightjar at noon") &&
+                        store.state.conversationId === ${first});
+                `),
+                "true",
+                "a change clears the peek immediately without opening either session",
+            );
             assert.ok(app.sessions(owner(app)).every((s) => !s.title?.includes("Nightjar")));
         } finally {
             await browsers.closeAll({ final: true });
