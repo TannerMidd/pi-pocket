@@ -578,6 +578,8 @@ export function Transcript() {
     /** Distance from the bottom to restore after rows are added above, so the reader stays in place. */
     const keep = useRef(store.state.transcriptPlace?.keep ?? null);
     const counted = useRef(0);
+    // The last synced row and connection, updated after positioning (see replyStatus).
+    const observed = useRef(null);
     const [showJump, setShowJump] = useState(() => store.state.transcriptPlace !== null);
     const [newWhileAway, setNewWhileAway] = useState(false);
     // A session read from the device after the loading screen drew: where the reader was comes with its first view.
@@ -639,7 +641,7 @@ export function Transcript() {
      * null at the bottom. Without a draw, and only while this session is the one shown, not as the tab leaves it.
      */
     function place(element) {
-        if (store.state.conversationId !== view.conversation?.id) {
+        if (store.state.conversationId !== view.conversation?.id || !element.clientHeight) {
             return;
         }
 
@@ -652,6 +654,10 @@ export function Transcript() {
 
     // Opening a step can leave the bottom without a scroll event. Treat that the same as scrolling up.
     function readPosition(element) {
+        if (!element.clientHeight) {
+            return;
+        }
+
         // Not what a catch-up's glide has still to go: the reader is at the bottom it glides to.
         const atBottom =
             endOf(element, column.current, glide.current, glideBase.current) - element.scrollTop <
@@ -665,6 +671,17 @@ export function Transcript() {
         }
 
         setShowJump(!atBottom);
+    }
+
+    // A session from the device can draw while #app is hidden. Leave its position for the
+    // ResizeObserver until the scroller has a height, including when a pane stays hidden.
+    function restore(element) {
+        if (element.clientHeight) {
+            element.scrollTop = rowsHeight(element) - keep.current;
+            keep.current = null;
+            // Restoring to the very top fires no scroll event to show the way back down.
+            readPosition(element);
+        }
     }
 
     // Keep the snapshot's rows stable across unrelated UI updates, including scrolling the thought reading area. Only
@@ -755,15 +772,21 @@ export function Transcript() {
         }
 
         const grew = rows.length > counted.current;
-        const newest = rows.at(-1);
+        const last = observed.current;
+        const me = store.state.me?.id;
 
-        // A message of your own just sent: the reader goes down to it, from wherever they had scrolled to.
+        // A short answer can come in the same update as our message. Check the appended rows,
+        // never earlier history, a cached session catching up or a reconnect.
         if (
             grew &&
-            counted.current > 0 &&
-            newest?.kind === "user" &&
-            view.authors?.[newest.id] === store.state.me?.id &&
-            !stick.current
+            !stick.current &&
+            me &&
+            last &&
+            last.stream === store.state.streamId &&
+            rows[counted.current - 1]?.id === last.id &&
+            rows
+                .slice(counted.current)
+                .some((row) => row.kind === "user" && view.authors?.[row.id] === me)
         ) {
             stick.current = true;
             keep.current = null;
@@ -771,10 +794,7 @@ export function Transcript() {
         }
 
         if (keep.current !== null) {
-            element.scrollTop = rowsHeight(element) - keep.current;
-            keep.current = null;
-            // A restore to the very top fires no scroll event: the button back down shows from here.
-            setShowJump(element.scrollHeight - element.clientHeight - element.scrollTop >= 60);
+            restore(element);
         } else if (stick.current) {
             toEnd(element);
         }
@@ -1013,7 +1033,9 @@ export function Transcript() {
             performance.now() - pressed < OPENED_MS &&
             changes.every((change) => change.target !== element);
         const observer = new ResizeObserver((changes) => {
-            if (stick.current && !gliding() && !opened(changes)) {
+            if (keep.current !== null) {
+                restore(element);
+            } else if (stick.current && !gliding() && !opened(changes)) {
                 toEnd(element);
             } else if (!stick.current) {
                 // What grew below the reader: they are that much further from the bottom (`transcriptPlace`).
@@ -1098,7 +1120,6 @@ export function Transcript() {
     // Only a new final reply, never streamed words or history. The first synced view of each
     // connection sets the baseline, including when this session opened from the device.
     const replyStatus = useRef(null);
-    const observed = useRef(null);
 
     useLayoutEffect(() => {
         const last = observed.current;

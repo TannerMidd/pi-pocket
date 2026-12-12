@@ -6,6 +6,7 @@ import {
     root,
     say,
     scriptedModel,
+    until,
     work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
@@ -140,5 +141,63 @@ test(
         `);
 
         assert.equal(Number(remaining), 0, "the composer contact must not block follow");
+
+        await until(
+            async () => (await page.evaluate("return window.notices.length")) === "2",
+            "reply",
+        );
+        await page.evaluate(`
+            document.querySelector(".scroller").scrollTop -= 240;
+            await new Promise(requestAnimationFrame);
+            await new Promise(requestAnimationFrame);
+            (await import("/view-cache.js")).saveShown();
+        `);
+        await until(async () => {
+            const saved = await page.evaluate(`
+                const { readDevice } = await import("/view-cache.js");
+                return !!(await readDevice(${Number(id)}))?.record.place;
+            `);
+
+            return saved === "true";
+        }, "saved reading position");
+        await page.navigate(`${base}/s/${id}`);
+        assert.ok(await page.waitFor({ selector: ".scroller .reply" }));
+        const positions = await page.evaluate(`
+            const { store } = await import("/store.js");
+            const scroller = document.querySelector(".scroller");
+            const position = () => [scroller.scrollTop, !!scroller.querySelector(".jump")];
+            const frame = () => new Promise(requestAnimationFrame);
+            await document.fonts.ready;
+            await frame();
+            const expected = scroller.scrollHeight - scroller.clientHeight - 240;
+            const restored = position();
+
+            // Deliver a user row and its short answer together, first for someone else and then for us.
+            const append = async (author) => {
+                const { view } = store.state;
+                const entries = new Map(view.entries);
+                const user = view.order.at(-1) + 1;
+                const answer = user + 1;
+                const prior = Array.from(entries.values()).findLast(row => row.kind === "user");
+                entries.set(user, { ...prior, id: user, text: "One more stop?" });
+                entries.set(answer, { ...entries.get(user - 1), id: answer });
+                store.set({ view: { ...view, entries, order: [...view.order, user, answer],
+                    authors: { ...view.authors, [user]: author } } });
+                await frame();
+                await frame();
+            };
+            await append("someone-else");
+            const remote = position();
+            await append(store.state.me.id);
+            const end = scroller.scrollHeight - scroller.clientHeight;
+            return JSON.stringify({ expected, restored, remote, end, sent: position() });
+        `);
+        const { expected, end, ...actual } = JSON.parse(positions);
+
+        assert.deepEqual(actual, {
+            restored: [expected, true],
+            remote: [expected, true],
+            sent: [end, false],
+        });
     },
 );
