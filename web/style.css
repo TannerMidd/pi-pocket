@@ -25956,6 +25956,34 @@ textarea.surf-input {
     margin-top: 0.5rem;
 }
 
+.turn-failure {
+    padding: calc(4px * var(--space-y)) 13px;
+    border: 0;
+    border-inline-start: 2px solid var(--err);
+    border-radius: 0;
+    background: none;
+    color: inherit;
+    font-size: max(14px, 1em);
+}
+
+.turn-failure > strong {
+    display: block;
+    color: var(--err);
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.error-box .turn-recovery .button {
+    min-height: 34px;
+    font-size: 13px;
+}
+
+@media (any-pointer: coarse) {
+    .error-box .turn-recovery .button {
+        min-height: 44px;
+    }
+}
+
 .stopped-end {
     display: flex;
     flex-wrap: wrap;

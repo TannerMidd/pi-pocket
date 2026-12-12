@@ -233,18 +233,20 @@ export function TurnRecovery({ kind, errorText = "" }) {
                 type="button"
                 class="button small"
                 disabled=${working}
+                title="Retry by resending the last available prompt text without attachments"
                 onClick=${() => void run(() => actions.submit(retryText, [], "followUp"))}
             >
-                Retry
+                Resend text only
             </button>`
         }
         <button
             type="button"
             class="button small"
             disabled=${working}
+            title="Choose a model for this session without resending anything"
             onClick=${() => openSheet({ type: "model" })}
         >
-            Switch model
+            Switch model…
         </button>
         ${
             wantsCompact &&
@@ -252,9 +254,10 @@ export function TurnRecovery({ kind, errorText = "" }) {
                 type="button"
                 class="button small"
                 disabled=${working}
+                title="Ask the model to summarize older messages"
                 onClick=${() => void run(() => actions.compact())}
             >
-                Compact
+                Compact context
             </button>`
         }
         ${
@@ -263,9 +266,10 @@ export function TurnRecovery({ kind, errorText = "" }) {
                 type="button"
                 class="button small"
                 disabled=${working}
+                title="Open provider settings"
                 onClick=${() => openSheet({ type: "providers" })}
             >
-                Providers
+                Providers…
             </button>`
         }
     </div>`;
@@ -275,12 +279,13 @@ export function TurnRecovery({ kind, errorText = "" }) {
 function AnswerEnd({ entry, latest = false, busy = false }) {
     // A final answer (not a step between tool calls) with something to say gets reactions and the discuss row.
     const answer = collab() && entry.stopReason !== "toolUse" && entry.blocks.some(says);
-    const errorText = entry.error ?? "The model request failed.";
+    const errorText = entry.error || "The model request failed.";
 
     return html`${
         entry.stopReason === "error" &&
-        html`<div class="error-box">
-            <div>${errorText}</div>
+        html`<div class="error-box turn-failure">
+            <strong>${entry.error ? "Model request failed" : errorText}</strong>
+            ${entry.error && html`<div>${entry.error}</div>`}
             ${latest && !busy && html`<${TurnRecovery} kind="error" errorText=${errorText} />`}
         </div>`
     }
