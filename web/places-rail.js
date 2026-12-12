@@ -26,14 +26,34 @@ const sheetRow = (label, icon, type, hint) =>
 const menuSection = (label, icon, section) =>
     menuRow(label, () => openSheet({ type: "menu", section }), { icon, next: true });
 
+const PIN_ROW = "pinnable-row";
+
 const pinnable = (id, label, row, onPointerDown = undefined) => html`<div
     key=${id}
-    class="pinnable-row"
+    class=${PIN_ROW}
     onPointerDown=${onPointerDown}
 >
     ${row}
     <${PinButton} id=${id} label=${label} />
 </div>`;
+
+/** Each row of Activity and Tools has a pin column, empty where it has no pin: the chevrons line up. */
+function group(title, rows) {
+    return menuGroup(
+        title,
+        [rows]
+            .flat(Infinity)
+            .filter(Boolean)
+            .map((row) =>
+                row.props?.class === PIN_ROW
+                    ? row
+                    : html`<div key=${row.key} class=${PIN_ROW}>
+                          ${row}
+                          <span class="rail-pin-spacer" aria-hidden="true"></span>
+                      </div>`,
+            ),
+    );
+}
 
 function Activity() {
     const { sessions, board } = store.state;
@@ -54,7 +74,7 @@ function Activity() {
     };
 
     return [
-        menuGroup("Across sessions", [
+        group("Across sessions", [
             pinnable(
                 "core:running",
                 "Running now",
@@ -76,7 +96,7 @@ function Activity() {
             ),
         ]),
         sessionShown() &&
-            menuGroup("This session", [
+            group("This session", [
                 sheetRow("Background", "terminal", "background"),
                 schedulesAvailable() && sheetRow("Scheduled messages", "clock", "schedules"),
             ]),
@@ -106,13 +126,13 @@ function ToolGroups({ changes = null }) {
     const showPeeks = store.state.server?.peeks === true;
 
     return [
-        conversation && menuGroup("Session results", [rows((id) => id === "core:changes")]),
+        conversation && group("Session results", [rows((id) => id === "core:changes")]),
         conversation &&
-            menuGroup("Session panels", [
+            group("Session panels", [
                 rows((id) => quick.has(id) || id.startsWith("ext:")),
                 menuSection("All places", "grid", "all"),
             ]),
-        menuGroup("Application", [
+        group("Application", [
             touch &&
                 menuRow(
                     "Launcher",
@@ -124,7 +144,7 @@ function ToolGroups({ changes = null }) {
                 ),
             pinnable("core:extensions", "Extensions", sheetRow("Extensions", "grid", "extensions")),
         ]),
-        menuGroup("Across sessions", [
+        group("Across sessions", [
             pinnable(
                 "core:all-artifacts",
                 "All artifacts",

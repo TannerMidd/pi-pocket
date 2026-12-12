@@ -1083,6 +1083,37 @@ kbd {
     right: auto;
 }
 
+/* The sidebar's handle takes the pointer 8px inside its edge and 4px past it, over the conversation's edge; with
+ * tiling on, across the whole gap between the windows. Its line stays 2px, where it was. */
+.sidebar > .resize-handle {
+    --handle-out: 4px;
+    right: calc(-1 * var(--handle-out));
+    width: calc(8px + var(--handle-out));
+}
+
+.sidebar > .resize-handle.at-left {
+    left: calc(-1 * var(--handle-out));
+    right: auto;
+}
+
+.sidebar > .resize-handle.at-left::before {
+    left: auto;
+    right: 3px;
+}
+
+/* The sidebar's window lets its handle out into the gap: its rounded corners cut what it holds instead. */
+:root[data-tiling="on"] .sidebar.window {
+    overflow: visible;
+}
+
+:root[data-tiling="on"] .sidebar.window > .sidebar-clip {
+    border-radius: calc(var(--r-window) - var(--border));
+}
+
+:root[data-tiling="on"] .sidebar > .resize-handle {
+    --handle-out: calc(var(--border) + var(--gap-in) * 2);
+}
+
 .resize-handle::before {
     content: "";
     position: absolute;
@@ -1480,6 +1511,10 @@ kbd {
     }
     .topbar > .title {
         margin-left: -8px;
+    }
+    /* The count of waiting sessions stands out past Back's arrow: the title keeps clear of it. */
+    .topbar > .topbar-back:has(> .badge) + .title {
+        margin-left: -2px;
     }
     .topbar > .icon-button {
         width: 44px;
@@ -6972,7 +7007,7 @@ pre.diff .del {
  * away, so the rail says it scrolls though it has no scrollbar. The lines at its edges (the rail's on its right, the
  * sessions' above and below them) do not fade.
  */
-:is(.rail, .rail-items)[data-more] {
+:is(.rail, .rail-items, .rail-pins)[data-more] {
     /* Long and steep enough that the button at the edge shows half faded: plainly cut off, still there. At most 30% of
        a short scroller (the folded sessions on a phone on its side), so a fade at each end leaves its middle clear. */
     --more-fade: min(64px, 30%);
@@ -6998,7 +7033,7 @@ pre.diff .del {
         0 100%;
 }
 
-:is(.rail, .rail-items)[data-more="down"] {
+:is(.rail, .rail-items, .rail-pins)[data-more="down"] {
     --more-mask: linear-gradient(
         #000 calc(100% - var(--more-fade)),
         rgb(0 0 0 / 0.25) calc(100% - 20px),
@@ -7006,11 +7041,11 @@ pre.diff .del {
     );
 }
 
-:is(.rail, .rail-items)[data-more="up"] {
+:is(.rail, .rail-items, .rail-pins)[data-more="up"] {
     --more-mask: linear-gradient(transparent, rgb(0 0 0 / 0.25) 20px, #000 var(--more-fade));
 }
 
-:is(.rail, .rail-items)[data-more="both"] {
+:is(.rail, .rail-items, .rail-pins)[data-more="both"] {
     --more-mask: linear-gradient(
         transparent,
         rgb(0 0 0 / 0.25) 20px,
@@ -7168,15 +7203,24 @@ pre.diff .del {
 }
 
 /* Folded: the sessions as numbered tiles, like Waybar's workspaces, between New and the tools. */
+.rail-tiles {
+    position: relative;
+    flex: 1;
+    /* The sessions come first: room for all of them (`--tiles`, their count), up to a quarter of the window, and all the
+       room the rest leaves. Past that they scroll, with a count of the ones out of sight. */
+    min-height: min(
+        calc(var(--tiles, 2) * 36px + 2 * 6px + 2px),
+        max(2 * 36px + 2 * 6px + 2px, 25vh)
+    );
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+}
+
 .rail-items {
     position: relative;
     flex: 1;
-    /* The sessions come first: room for all of them (`--tiles`, their count), up to a third of the window. What does not
-       fit beside them, the rail scrolls as a whole, as it does unfolded. */
-    min-height: min(
-        calc(var(--tiles, 2) * 36px + 2 * 6px + 2px),
-        max(2 * 36px + 2 * 6px + 2px, 33vh)
-    );
+    min-height: 0;
     width: 100%;
     overflow-y: auto;
     overflow-x: hidden;
@@ -7263,6 +7307,56 @@ pre.diff .del {
     width: 5px;
     height: 5px;
     border-radius: 50%;
+}
+
+/* Past the ninth: two letters of the title, in the sans face, so that they do not read as a number. */
+.ws-mark {
+    font: 600 12px var(--sans);
+    letter-spacing: 0.02em;
+}
+
+/* A failed session: its tile in the error's color, with a small × at its corner, not only the color. */
+.ws.failed {
+    color: var(--err);
+}
+
+.ws .ws-failed {
+    position: absolute;
+    top: 3px;
+    left: 5px;
+    color: var(--err);
+}
+
+/* How many tiles are out of sight, above or below: over the faded edge, outside the scroller's mask. A tap scrolls a
+   page toward them. */
+.rail-more {
+    position: absolute;
+    left: 50%;
+    z-index: 2;
+    min-width: 26px;
+    height: 18px;
+    padding: 0 5px;
+    transform: translateX(-50%);
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-pill);
+    background: var(--bg);
+    color: var(--text);
+    font: 600 10.5px/16px var(--mono);
+    text-align: center;
+}
+
+.rail-more.above {
+    top: 3px;
+}
+
+.rail-more.below {
+    bottom: 3px;
+}
+
+@media (hover: hover) {
+    .rail-more:hover {
+        background: var(--hover);
+    }
 }
 
 /* ─── Sessions: the list beside the rail ───────────────────────── */
@@ -12577,7 +12671,7 @@ div.group-head {
 
 @media (min-width: 700px) {
     .notices {
-        width: min(var(--notice-width, 92vw), 400px);
+        width: min(var(--notice-width, 92vw), 520px);
     }
 }
 
@@ -21659,7 +21753,7 @@ button.ft-row:active {
     .dr-branch::after {
         content: "";
         position: absolute;
-        inset: max(-9px, var(--status-inset, -9px)) -6px;
+        inset: max(-10px, var(--status-inset, -10px)) -6px;
     }
     /* A switch and a small icon button (a chip's ×, Stop quoting) keep their size; their hit area reaches past it. */
     .switch::before,

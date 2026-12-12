@@ -4070,6 +4070,73 @@ export const toggleBoard = (which = "subagents") =>
             : { board: which, boardAgents: null, drawer: false, page: null, sheet: null },
     );
 
+/**
+ * A tile past the ninth has no number: two letters of its title, the second in lower case, in the sans face, so that
+ * "IO" does not read as 10.
+ */
+function tileMark(title) {
+    const [first = "?", second = ""] = initials(title);
+
+    return first + second.toLowerCase();
+}
+
+/** How many tiles the folded rail hides above and below what it shows. */
+function useHiddenTiles() {
+    const [hidden, setHidden] = useState({ up: 0, down: 0 });
+    const [ref] = useState(() => {
+        let stop = null;
+
+        const watch = (element) => {
+            let frame = 0;
+
+            const update = () => {
+                frame = 0;
+                const box = element.getBoundingClientRect();
+                let up = 0;
+                let down = 0;
+
+                for (const tile of element.querySelectorAll(".ws")) {
+                    const rect = tile.getBoundingClientRect();
+
+                    if (rect.top < box.top - 1) {
+                        up++;
+                    } else if (rect.bottom > box.bottom + 1) {
+                        down++;
+                    }
+                }
+
+                setHidden((was) => (was.up === up && was.down === down ? was : { up, down }));
+            };
+
+            const later = () => {
+                frame ||= requestAnimationFrame(update);
+            };
+
+            const sizes = new ResizeObserver(later);
+            const content = new MutationObserver(later);
+
+            sizes.observe(element);
+            content.observe(element, { childList: true });
+            element.addEventListener("scroll", later, { passive: true });
+            later();
+
+            return () => {
+                cancelAnimationFrame(frame);
+                sizes.disconnect();
+                content.disconnect();
+                element.removeEventListener("scroll", later);
+            };
+        };
+
+        return (element) => {
+            stop?.();
+            stop = element ? watch(element) : null;
+        };
+    });
+
+    return [ref, hidden];
+}
+
 /** The folded sidebar's sessions, numbered like Waybar's workspaces. */
 function RailTiles() {
     const conversationId = markedOpen();
@@ -4079,32 +4146,93 @@ function RailTiles() {
     const at = order.findIndex((session) => session.id === conversationId);
     const indicator = useSlide(items, ".ws.active", "y", at);
     const more = useScrollMore();
-    // One ref for both: the marker's slide reads the element, and the fades follow its scrolling.
+    const [count, hidden] = useHiddenTiles();
+    // One ref for all: the marker's slide reads the element, and the fades and the counts follow its scrolling.
     const [ref] = useState(() => (element) => {
         items.current = element;
         more(element);
+        count(element);
     });
 
-    return html`<div class="rail-items" ref=${ref} style=${`--tiles:${order.length}`}>
-        <${Slide} box=${indicator} />
-        ${order.map(
-            (session, index) => html`<button
-                key=${session.id}
-                class=${`ws ${session.id === conversationId ? "active" : ""} ${session.busy ? "busy" : ""} ${session.waiting ? "waiting" : ""} ${session.background > 0 ? "has-background" : ""}`}
-                style=${`--i:${index}`}
-                title=${`${session.title ?? "New session"}${index < 9 ? ` (Alt+${index + 1})` : ""}`}
-                aria-label=${`${session.title ?? "New session"}${session.waiting ? ", waiting" : session.busy ? ", working" : session.background > 0 ? ", running commands in the background" : ""}`}
-                aria-current=${session.id === conversationId ? "page" : undefined}
-                onClick=${() => navigate(session.id)}
-            >
-                ${index < 9 ? index + 1 : initials(session.title ?? "New session")}
-                ${
-                    ((collab() && sessionUnread(session)) || isUnread(session.id)) &&
-                    session.id !== conversationId &&
-                    html`<span class="unread-dot"></span>`
-                }
-            </button>`,
-        )}
+    // The open session's tile stays in sight, past the ones a short window hides.
+    useEffect(() => {
+        const box = items.current;
+        const tile = box?.querySelector(".ws.active");
+
+        if (!box || !tile) {
+            return;
+        }
+
+        const top = tile.offsetTop;
+        const room = box.clientHeight - tile.offsetHeight;
+
+        if (top < box.scrollTop || top > box.scrollTop + room) {
+            box.scrollTop = Math.max(0, top - room / 2);
+        }
+    }, [at]);
+
+    // A page of tiles at a time, toward the ones a count says are hidden.
+    const scroll = (dir) =>
+        items.current?.scrollBy({
+            top: dir * Math.max(36, items.current.clientHeight - 72),
+            behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+        });
+
+    const counter = (dir, n) => {
+        const where = dir < 0 ? "above" : "below";
+        const label = `${n} more ${n === 1 ? "session" : "sessions"} ${where}`;
+
+        return html`<button
+            type="button"
+            class=${`rail-more ${where}`}
+            tabindex="-1"
+            title=${label}
+            aria-label=${label}
+            onClick=${() => scroll(dir)}
+        >
+            +${n}
+        </button>`;
+    };
+
+    return html`<div class="rail-tiles" style=${`--tiles:${order.length}`}>
+        <div class="rail-items" ref=${ref}>
+            <${Slide} box=${indicator} />
+            ${order.map((session, index) => {
+                const title = session.title ?? "New session";
+                const state = session.waiting
+                    ? ", waiting"
+                    : session.busy
+                      ? ", working"
+                      : session.failed
+                        ? ", failed"
+                        : session.background > 0
+                          ? ", running commands in the background"
+                          : "";
+
+                return html`<button
+                    key=${session.id}
+                    class=${`ws ${session.id === conversationId ? "active" : ""} ${session.busy ? "busy" : ""} ${session.waiting ? "waiting" : ""} ${session.failed ? "failed" : ""} ${session.background > 0 ? "has-background" : ""}`}
+                    style=${`--i:${index}`}
+                    title=${`${title}${session.failed ? " (failed)" : ""}${index < 9 ? ` (Alt+${index + 1})` : ""}`}
+                    aria-label=${`${title}${state}`}
+                    aria-current=${session.id === conversationId ? "page" : undefined}
+                    onClick=${() => navigate(session.id)}
+                >
+                    ${index < 9 ? index + 1 : html`<span class="ws-mark">${tileMark(title)}</span>`}
+                    ${
+                        session.failed &&
+                        html`<${Icon} class="ws-failed" name="close" size=${9} stroke=${2.4} />`
+                    }
+                    ${
+                        ((collab() && sessionUnread(session)) || isUnread(session.id)) &&
+                        session.id !== conversationId &&
+                        html`<span class="unread-dot"></span>`
+                    }
+                </button>`;
+            })}
+        </div>
+        ${hidden.up > 0 && counter(-1, hidden.up)}
+        ${hidden.down > 0 && counter(1, hidden.down)}
     </div>`;
 }
 

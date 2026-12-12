@@ -89,7 +89,14 @@ import {
     workspaceOrder,
 } from "./store.js";
 import { prefs, setPrefs, startTheme, thinkingName, toggleThinking } from "./theme.js";
-import { noticeLeft, noticeOrder, noticesThatFit, NOTICES_SHOWN, placeNotices } from "./notices.js";
+import {
+    noticeLeft,
+    noticeOrder,
+    noticesThatFit,
+    NOTICES_SHOWN,
+    NOTICES_SHOWN_PHONE,
+    placeNotices,
+} from "./notices.js";
 import { Transcript } from "./transcript.js";
 import { useOpeningAsk } from "./transcript-approvals.js";
 import {
@@ -390,8 +397,8 @@ const NOTICE_SIGNS = {
 /**
  * A notice, as a small tile: a state square in its level's color (an error's and a warning's sign instead), the
  * message, and a countdown line until it goes. A tap dismisses it, or does what it offers (a chevron says so); on a
- * phone, a swipe up puts it away. One that waits behind "+N more" is `tucked`: an error's countdown holds until it
- * shows.
+ * phone, a swipe up puts it away. One that waits behind "+N more" is `tucked`: the countdown of an error, or of one
+ * that offers something (Undo), holds until it shows.
  */
 function Notice({ notice, leaving, tucked }) {
     const ref = useRef(null);
@@ -404,7 +411,11 @@ function Notice({ notice, leaving, tucked }) {
 
     // Its countdown, and the line that shows it, wait while it is being read or reached for.
     useEffect(
-        () => holdNotice(notice.id, held || (tucked && notice.level === "error")),
+        () =>
+            holdNotice(
+                notice.id,
+                held || (tucked && (notice.level === "error" || Boolean(notice.action))),
+            ),
         [held, tucked],
     );
 
@@ -446,7 +457,7 @@ function Notice({ notice, leaving, tucked }) {
 
 /**
  * Notices: each slides in, counts down, and slides out when it goes. They keep clear of the bars at the top (see
- * `placeNotices`), and as many show as fit there, up to three: the rest wait behind "+N more".
+ * `placeNotices`), and as many show as fit there, up to three (two on a phone): the rest wait behind "+N more".
  */
 function Notices() {
     const { notices } = store.state;
@@ -496,7 +507,12 @@ function Notices() {
             heights.current.set(Number(element.dataset.notice), element.offsetHeight);
         }
 
-        const next = noticesThatFit(order, heights.current, room);
+        const next = noticesThatFit(
+            order,
+            heights.current,
+            room,
+            BOTTOM_SHEETS.matches ? NOTICES_SHOWN_PHONE : NOTICES_SHOWN,
+        );
 
         if (next !== fit) {
             setFit(next);
@@ -667,6 +683,19 @@ function PanelHost({ shown, panel }) {
     return html`<${panel} leaving=${leaving} />`;
 }
 
+/** An address under `/s/` that names no session (`/s/abc`): a session's or the index's are `/s/12` and `/s/index/…`. */
+const STRAY = /^\/s\/(?!index\/|\d+(?:\/|$))/;
+
+/** An address that cannot be a session's: said so, with the way home, as a session that is gone is. */
+function NotFound() {
+    return html`<main class="scroller" data-part="not-found">
+        <div class="empty">
+            <p>Session not found. No session has this address.</p>
+            <button class="button" onClick=${() => navigate(null)}>Home</button>
+        </div>
+    </main>`;
+}
+
 function App() {
     const state = store.state;
     const boardOver = useRef(null);
@@ -783,12 +812,14 @@ function App() {
                                   }
                               />`)
                     }`
-                            : sidebar
-                              ? html`<${Splash} />`
-                              : html`<div class="home-list" data-part="home-list">
-                                  <${PinnedRailShortcuts} compact=${true} />
-                                  <${SessionList} />
-                              </div>`
+                            : STRAY.test(location.pathname)
+                              ? html`<${NotFound} />`
+                              : sidebar
+                                ? html`<${Splash} />`
+                                : html`<div class="home-list" data-part="home-list">
+                                    <${PinnedRailShortcuts} compact=${true} />
+                                    <${SessionList} />
+                                </div>`
             }
         </div>
         ${
@@ -1280,8 +1311,17 @@ startSwipes((where) => {
         return {};
     }
 
+    // Back through history, where Files has its entry. Opened by the page's first gesture, a swipe and not a tap, it has
+    // none yet (`back.js` waits for a tap): history's back would leave the session, so the swipe closes Files itself.
     if (where === "files") {
-        return { right: { path: iconPath("back"), label: "Back", run: goBack } };
+        return {
+            right: {
+                path: iconPath("back"),
+                label: "Back",
+                run: () =>
+                    (history.state?.pocket?.layers ?? 0) > 0 ? goBack() : setFilesOpen(false),
+            },
+        };
     }
 
     // Back to the list, or to the session before when that is where back goes.
@@ -1317,6 +1357,8 @@ store.subscribe(() => {
     });
 });
 render(html`<${App} />`, root);
+// Back or forward between two addresses with no session (home and a stray one) changes nothing in the store.
+addEventListener("popstate", () => queueMicrotask(() => render(html`<${App} />`, root)));
 
 // Wait for the server's view, after the initial panel layout. A cached conversation can appear first:
 // do not put the caret in Pi's box, or take it back from someone who already chose another destination.
