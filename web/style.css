@@ -27345,6 +27345,19 @@ pre.gallery-code {
     background: var(--warn-soft);
 }
 
+/* In a row, the question takes a line of its own after the row's buttons. */
+.surf-row > .surf-confirm {
+    flex: 1 0 100%;
+    order: 1;
+}
+
+/* Yes on a danger card is a solid red, readable on the question's amber. */
+.surf-confirm .surf-btn-danger {
+    border-color: var(--err);
+    background: var(--err);
+    color: var(--bg);
+}
+
 .surf-confirm-text {
     flex: 1 1 14rem;
     min-width: 0;
