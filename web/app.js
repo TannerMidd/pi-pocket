@@ -84,6 +84,7 @@ import {
     start,
     store,
     toggleNavigation,
+    viewSynced,
     workspaceOrder,
 } from "./store.js";
 import { prefs, setPrefs, startTheme, thinkingName, toggleThinking } from "./theme.js";
@@ -638,7 +639,10 @@ function App() {
                         // PiP's conversation as a board has PiP's own box, the one its panel has.
                         (pipBoard()
                             ? html`<${PipBoardBox}><${StatusLine} /><//>`
-                            : html`<${Composer} key=${state.conversationId} />`)
+                            : html`<${Composer}
+                                  key=${state.conversationId}
+                                  focusOnOpen=${state.conversationId !== chatLaunch}
+                              />`)
                     }`
                             : sidebar
                               ? html`<${Splash} />`
@@ -1158,6 +1162,7 @@ startSwipes((where) => {
 });
 const root = document.getElementById("app");
 let queued = false;
+let chatLaunch = null;
 
 startKeyboardViewport(root);
 
@@ -1174,10 +1179,57 @@ store.subscribe(() => {
 });
 render(html`<${App} />`, root);
 
-// A notification's link can ask for the chat: `/s/12?chat=1`.
-if (new URLSearchParams(location.search).has("chat")) {
+// Wait for the server's view, after the initial panel layout. A cached conversation can appear first:
+// do not put the caret in Pi's box, or take it back from someone who already chose another destination.
+if (
+    new URLSearchParams(location.search).get("chat") === "1" &&
+    store.state.conversationId !== null
+) {
     replaceAddress(location.pathname);
-    openSheet({ type: "chat" });
+    chatLaunch = store.state.conversationId;
+
+    const cancel = () => {
+        // The first server view can also mount both boxes in the render already queued above.
+        queueMicrotask(() => (chatLaunch = null));
+        stop();
+        removeEventListener("focusin", moved);
+        removeEventListener("click", moved, true);
+        removeEventListener("keydown", moved);
+    };
+
+    const moved = (event) => {
+        if (
+            event.defaultPrevented ||
+            event.target.closest?.("button, a, input, textarea, select, [contenteditable]")
+        ) {
+            cancel();
+        }
+    };
+
+    const stop = store.subscribe((state) => {
+        if (
+            state.conversationId !== chatLaunch ||
+            state.me === null ||
+            state.missing ||
+            state.sheet ||
+            state.launcher ||
+            state.board ||
+            state.page ||
+            state.drawer
+        ) {
+            cancel();
+        } else if (viewSynced(chatLaunch)) {
+            cancel();
+
+            if (state.me && state.server?.chat && !pipBoard()) {
+                openSheet({ type: "chat" });
+            }
+        }
+    });
+
+    addEventListener("focusin", moved);
+    addEventListener("click", moved, true);
+    addEventListener("keydown", moved);
 }
 
 // PiP's notifications open its panel, over whatever was open: `/?pip=1`. Opened once the server says PiP is here.

@@ -633,6 +633,7 @@ function ChatTab({ highlight, focus }) {
     const [hasNew, setHasNew] = useState(false);
     const log = useRef(null);
     const box = useRef(null);
+    const mentions = useRef(null);
     const pinned = new Set((view.pins ?? []).map((pin) => pin.chatId).filter(Boolean));
 
     // The newest message, not the count: the chat keeps its last 500, so the count stops changing.
@@ -769,6 +770,32 @@ function ChatTab({ highlight, focus }) {
     const activeMention =
         candidates.length > 0 ? Math.max(0, Math.min(mentionPick, candidates.length - 1)) : 0;
 
+    const listId = `chat-mentions-${conversationId}`;
+
+    useLayoutEffect(() => {
+        const list = mentions.current;
+
+        if (!list) {
+            return undefined;
+        }
+
+        // The roster can push the whole box offscreen. Keep it in view, then scroll just the choices.
+        const panel = list.closest(".people-content");
+
+        const reveal = () => {
+            panel.scrollTop = panel.scrollHeight;
+            list.children[activeMention]?.scrollIntoView({ block: "nearest" });
+        };
+
+        const resize = new ResizeObserver(reveal);
+
+        resize.observe(panel);
+        resize.observe(list);
+        reveal();
+
+        return () => resize.disconnect();
+    }, [mention, activeMention, candidates.length]);
+
     const pick = (user) => {
         const element = box.current;
         const caret = element?.selectionStart ?? text.length;
@@ -899,80 +926,91 @@ function ChatTab({ highlight, focus }) {
             </button>
         </div>`
     }
-    ${
-        candidates.length > 0 &&
-        html`<div class="mention-list" role="listbox" aria-label="Mention someone">
-            ${candidates.map(
-                (user, index) =>
-                    html`<button
-                        key=${user.id}
-                        type="button"
-                        role="option"
-                        aria-selected=${index === activeMention}
-                        class=${`list-item ${index === activeMention ? "on" : ""}`}
-                        onMouseMove=${() => index !== activeMention && setMentionPick(index)}
-                        onMouseDown=${(event) => event.preventDefault()}
-                        onClick=${() => pick(user)}
-                    >
-                        <span>
-                            <${Avatar} person=${user} size=${20} /> ${user.name}
-                        </span>
-                        <span class="muted small">${user.online ? "online" : ""}</span>
-                    </button>`,
-            )}
-        </div>`
-    }
-    <div class="chat-compose">
-        <textarea
-            ref=${box}
-            rows="1"
-            maxlength="4000"
-            value=${text}
-            placeholder=${collab() ? "Message… @ to mention" : "Message the people here…"}
-            onInput=${(event) => update(event.currentTarget.value, event.currentTarget.selectionStart)}
-            onKeyDown=${(event) => {
-                if (candidates.length > 0 && !event.isComposing) {
-                    const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    <div class="chat-entry">
+        ${
+            candidates.length > 0 &&
+            html`<div
+                class="mention-list"
+                id=${listId}
+                role="listbox"
+                aria-label="Mention someone"
+                ref=${mentions}
+            >
+                ${candidates.map(
+                    (user, index) =>
+                        html`<button
+                            key=${user.id}
+                            id=${`${listId}-${index}`}
+                            type="button"
+                            role="option"
+                            aria-selected=${index === activeMention}
+                            class=${`list-item ${index === activeMention ? "on" : ""}`}
+                            onMouseMove=${() => index !== activeMention && setMentionPick(index)}
+                            onMouseDown=${(event) => event.preventDefault()}
+                            onClick=${() => pick(user)}
+                        >
+                            <span>
+                                <${Avatar} person=${user} size=${20} /> ${user.name}
+                            </span>
+                            <span class="muted small">${user.online ? "online" : ""}</span>
+                        </button>`,
+                )}
+            </div>`
+        }
+        <div class="chat-compose">
+            <textarea
+                ref=${box}
+                rows="1"
+                maxlength="4000"
+                aria-controls=${candidates.length ? listId : undefined}
+                aria-activedescendant=${candidates.length ? `${listId}-${activeMention}` : undefined}
+                value=${text}
+                placeholder=${collab() ? "Message… @ to mention" : "Message the people here…"}
+                onInput=${(event) => update(event.currentTarget.value, event.currentTarget.selectionStart)}
+                onKeyDown=${(event) => {
+                    if (candidates.length > 0 && !event.isComposing) {
+                        const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
 
-                    if (move !== undefined) {
-                        event.preventDefault();
-                        setMentionPick(
-                            (activeMention + move + candidates.length) % candidates.length,
-                        );
+                        if (move !== undefined) {
+                            event.preventDefault();
+                            setMentionPick(
+                                (activeMention + move + candidates.length) % candidates.length,
+                            );
+
+                            return;
+                        }
+
+                        if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+                            event.preventDefault();
+                            pick(candidates[activeMention]);
+
+                            return;
+                        }
+                    }
+
+                    if (event.key === "Escape" && mention) {
+                        event.stopPropagation();
+                        setMention(null);
 
                         return;
                     }
 
-                    if (event.key === "Tab" || (event.key === "Enter" && !event.shiftKey)) {
+                    if (event.key === "Enter" && !event.shiftKey && !coarse && !event.isComposing) {
                         event.preventDefault();
-                        pick(candidates[activeMention]);
-
-                        return;
+                        send();
                     }
-                }
-
-                if (event.key === "Escape" && mention) {
-                    event.stopPropagation();
-                    setMention(null);
-
-                    return;
-                }
-
-                if (event.key === "Enter" && !event.shiftKey && !coarse && !event.isComposing) {
-                    event.preventDefault();
-                    send();
-                }
-            }}
-            enterkeyhint=${coarse ? "enter" : "send"}
-        ></textarea>
-        <button
-            class="round send"
-            aria-label="Send"
-            disabled=${text.trim() === "" || Boolean(sending)}
-            onClick=${send}
-        >
-            ${sending ? html`<${Spinner} />` : html`<${Icon} name="send" size=${18} />`}
-        </button>
+                }}
+                enterkeyhint=${coarse ? "enter" : "send"}
+            ></textarea>
+            <button
+                class="round send"
+                aria-label="Send"
+                disabled=${text.trim() === "" || Boolean(sending)}
+                onClick=${send}
+            >
+                ${sending ? html`<${Spinner} />` : html`<${Icon} name="send" size=${18} />`}
+            </button>
+        </div>
     </div>`;
 }
 
