@@ -239,6 +239,7 @@ function TreeFolder({ path, depth, ctx }) {
                 type="button"
                 role="treeitem"
                 aria-level=${depth + 1}
+                aria-selected=${entry.dir ? undefined : ctx.selected === full ? "true" : "false"}
                 aria-expanded=${entry.dir ? (open ? "true" : "false") : undefined}
                 class=${`ft-row ${entry.dir ? "dir" : "file"} ${ctx.selected === full ? "on" : ""} ${entry.name.startsWith(".") ? "dot" : ""} ${change ? `changed ${change}` : ""}`}
                 style=${`--depth:${depth}`}
@@ -294,7 +295,11 @@ function Matches({ query, root, onPick }) {
                 onClick=${(event) =>
                     revealAsked(event)
                         ? revealFile(event.currentTarget.dataset.path)
-                        : onPick(event.currentTarget.dataset.path, entry.dir)}
+                        : onPick(
+                              event.currentTarget.dataset.path,
+                              entry.dir,
+                              event.detail === 0 && event.currentTarget === document.activeElement,
+                          )}
             >
                 <${Icon} name=${entry.dir ? "folder" : "file"} size=${14} />
                 <span class="ft-name"><${Marked} text=${entry.name} hits=${entry.nameHits} /></span>
@@ -320,16 +325,21 @@ function ResizeEdge() {
 
         event.preventDefault();
         const tile = event.currentTarget.parentElement;
-        const right = tile.getBoundingClientRect().right;
+        const width = tile.getBoundingClientRect().width;
+        const startX = event.clientX;
 
         dragWidth(event, {
             element: tile,
             property: "flex-basis",
-            widthAt: (each) =>
-                Math.round(Math.min(innerWidth - 420, Math.max(320, right - each.clientX))),
-            done: (width) => {
-                document.documentElement.style.setProperty("--files-w", `${width}px`);
-                localStorage.setItem(WIDTH_KEY, String(width));
+            widthAt: (each) => Math.max(0, Math.round(width + startX - each.clientX)),
+            done: () => {
+                // CSS can limit a drag. Save only a visible change, not the overshoot.
+                const actual = Math.round(tile.getBoundingClientRect().width);
+
+                if (actual > 0 && actual !== Math.round(width) && panelsBeside()) {
+                    document.documentElement.style.setProperty("--files-w", `${actual}px`);
+                    localStorage.setItem(WIDTH_KEY, String(actual));
+                }
             },
         });
     };
@@ -562,6 +572,7 @@ function FilesTab({ changes, covering }) {
     const covered = !side && Boolean(selected);
     const name = shown?.path.split("/").pop();
     const coveredNow = useRef(covered);
+    const dock = panelsBeside() && !matchMedia("(pointer: coarse)").matches;
 
     coveredNow.current = covered;
     // Wait for the measured width: a restored file can hide the tree and make its field inert.
@@ -630,6 +641,74 @@ function FilesTab({ changes, covering }) {
         return html`<div class="ft" ref=${ref}><${Loader} label="Opening the folder" /></div>`;
     }
 
+    // A keyboard pick removes the match. Keep Tab in the viewer, then return to the tree on close.
+    const followKey = (selector) => {
+        queueMicrotask(() => {
+            if (document.activeElement === document.body && store.state.filesOpen) {
+                const box = ref.current;
+                const target = box?.querySelector(selector) ?? box?.querySelector(".ft-filter");
+
+                target?.focus();
+            }
+        });
+    };
+
+    const bar = (display, details, controls) => {
+        const parent = display?.slice(0, display.lastIndexOf("/") + 1);
+        const dot = name.lastIndexOf(".");
+        const label =
+            dock && dot > 0
+                ? html`<span>${name.slice(0, dot)}</span><span>${name.slice(dot)}</span>`
+                : name;
+
+        return html`<div class=${`ft-view-head ${controls ? "docked" : ""}`}>
+            ${
+                !side &&
+                html`<button
+                    class="icon-button"
+                    type="button"
+                    aria-label=${shown.from === "changes" ? "Back to Changes" : "Back to the files"}
+                    onClick=${closeFile}
+                >
+                    <${Icon} name="back" size=${22} />
+                </button>`
+            }
+            <div class="ft-title" title=${shown.path}>
+                <strong class="ft-view-name">${label}</strong>
+                ${
+                    controls &&
+                    html`<div class="ft-info">
+                        ${parent && html`<span class="ft-folder"><bdi>${parent}</bdi></span>`}
+                        ${details && html`<span>${parent ? " · " : ""}${details}</span>`}
+                    </div>`
+                }
+            </div>
+            ${
+                side &&
+                html`<button
+                    class="icon-button ft-close"
+                    type="button"
+                    aria-label="Close the file"
+                    title="Close the file"
+                    onClick=${(event) => {
+                        setSelected(null);
+
+                        if (
+                            dock &&
+                            event.detail === 0 &&
+                            event.currentTarget === document.activeElement
+                        ) {
+                            followKey(`.ft-row[data-path="${CSS.escape(shown.path)}"]`);
+                        }
+                    }}
+                >
+                    <${Icon} name="close" size=${16} />
+                </button>`
+            }
+            ${controls && html`<div class="file-tools">${controls}</div>`}
+        </div>`;
+    };
+
     return html`<div class=${`ft ${side ? "side" : ""}`} ref=${ref}>
         <div
             class="ft-pane"
@@ -688,13 +767,21 @@ function FilesTab({ changes, covering }) {
                         : html`<${Matches}
                               query=${query}
                               root=${root}
-                              onPick=${(path, dir) => {
+                              onPick=${(path, dir, keyboard) => {
                                   setQuery("");
 
                                   if (dir) {
                                       reveal(path, true);
                                   } else {
                                       pick(path);
+                                  }
+
+                                  if (keyboard && dock) {
+                                      followKey(
+                                          dir
+                                              ? `.ft-row[data-path="${CSS.escape(path)}"]`
+                                              : ".ft-view-head button",
+                                      );
                                   }
                               }}
                           />`
@@ -715,34 +802,10 @@ function FilesTab({ changes, covering }) {
                           }
                       }}
                   >
-                      <div class="ft-view-head">
-                          ${
-                              !side &&
-                              html`<button
-                                  class="icon-button"
-                                  type="button"
-                                  aria-label=${shown.from === "changes" ? "Back to Changes" : "Back to the files"}
-                                  onClick=${closeFile}
-                              >
-                                  <${Icon} name="back" size=${22} />
-                              </button>`
-                          }
-                          <strong class="ft-view-name" title=${shown.path}>${name}</strong>
-                          ${
-                              side &&
-                              html`<button
-                                  class="icon-button"
-                                  type="button"
-                                  aria-label="Close the file"
-                                  title="Close the file"
-                                  onClick=${() => setSelected(null)}
-                              >
-                                  <${Icon} name="close" size=${16} />
-                              </button>`
-                          }
-                      </div>
                       <${FileView}
                           key=${`${shown.path}:${shown.line ?? ""}:${head}`}
+                          header=${bar}
+                          inlineTools=${dock}
                           path=${shown.path}
                           line=${shown.line}
                           refresh=${shown.n}

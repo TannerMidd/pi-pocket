@@ -18130,11 +18130,17 @@ button.ft-row:active {
 }
 
 @media (min-width: 1100px) {
+    /* Shrink a wide dock before it crowds out chat. At the breakpoint leave the sidebar its
+     * maximum 40vw, the two window gaps and the Files minimum, even with a saved width. */
+    .layout.filing > .pane {
+        min-width: min(368px, 100% - 40vw - 4 * var(--gap-in) - 320px);
+    }
     .layout.filing .files-tile {
         position: relative;
         inset: auto;
         z-index: auto;
-        flex: 0 0 var(--files-w, 44%);
+        flex: 0 1 var(--files-w, 44%);
+        min-width: 320px;
         max-width: calc(100% - 440px);
         height: 100dvh;
         border-left: 1px solid var(--hair);
@@ -18144,7 +18150,8 @@ button.ft-row:active {
     :root[data-tiling="on"] .layout.filing .files-tile {
         height: auto;
     }
-    .files-resize {
+    /* Folding the sidebar hides its handle, not the Files handle. */
+    :root .files-tile > .files-resize {
         display: block;
         left: 0;
         right: auto;
@@ -18512,9 +18519,13 @@ button.ft-row:active {
     color: var(--muted);
 }
 
-.ft-view-name {
+.ft-title {
     flex: 1;
     min-width: 0;
+}
+
+.ft-view-name {
+    display: block;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -18576,6 +18587,157 @@ button.ft-row:active {
 .file-tools .icon-button {
     width: 32px;
     height: 32px;
+}
+
+/* In the dock, the search field and file identity share one horizontal band. File actions
+ * stay with the name while the document scrolls, and take a second row in a narrow split. */
+@media (min-width: 1100px) and (not (pointer: coarse)) {
+    .files-resize:not(:hover)::before {
+        opacity: 1;
+        transform: none;
+        background: var(--edge);
+    }
+    .files-tile.resizing > .files-resize::before {
+        background: var(--accent);
+    }
+    .files-root {
+        padding-left: 6px;
+        color: var(--muted);
+        font-size: 12px;
+    }
+    .files-tabs button {
+        height: 30px;
+        font-size: 14px;
+        font-weight: 550;
+    }
+    .ft.side .ft-pane {
+        flex-basis: clamp(220px, 30%, 296px);
+        background: var(--panel);
+    }
+    .ft-tools {
+        flex: none;
+        height: 60px;
+        padding: 0 8px 0 12px;
+        border-bottom: 1px solid var(--hair);
+    }
+    .ft-filter {
+        min-width: 0;
+        height: 32px;
+        font-size: 13px;
+        background: var(--field);
+    }
+    .ft-tools .icon-button,
+    .ft-view-head .icon-button {
+        width: 32px;
+        height: 32px;
+    }
+    .ft-tree {
+        padding: 6px 6px 12px 10px;
+    }
+    .ft-row {
+        min-height: calc(22px + 6px * var(--space-y));
+        padding: 3px 8px 3px calc(6px + min(30%, var(--depth, 0) * 12px));
+        scroll-margin-block: 6px;
+        font: 13.5px/1.35 var(--sans);
+    }
+    .ft-row.dir {
+        font-weight: 550;
+    }
+    .ft-row .chev,
+    .ft-spacer {
+        width: 14px;
+        height: 14px;
+        color: var(--muted);
+    }
+    .ft-row.on {
+        color: var(--text);
+        box-shadow: inset 3px 0 var(--accent);
+    }
+    .ft-kind {
+        padding-left: 0;
+        font-size: 11px;
+    }
+    .ft-parent {
+        font-size: 12px;
+        color: var(--muted);
+    }
+    .ft-view {
+        container-type: inline-size;
+    }
+    .ft-view-head.docked {
+        min-height: 60px;
+        padding: 8px 10px 8px 16px;
+        flex-wrap: wrap;
+        gap: 4px 8px;
+    }
+    .ft-view-name {
+        font-size: 14px;
+        line-height: 1.5;
+    }
+    /* Shorten the stem first: the extension distinguishes otherwise similar names. */
+    .ft-view-name:has(span) {
+        display: flex;
+    }
+    .ft-view-name span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .ft-view-name span + span {
+        flex: none;
+        max-width: 50%;
+    }
+    .ft-info {
+        display: flex;
+        color: var(--muted);
+        font: 12px/1.5 var(--mono);
+        white-space: pre;
+    }
+    .ft-folder {
+        direction: rtl;
+        text-align: left;
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    .ft-view-head .file-tools {
+        padding: 0;
+        gap: 4px;
+        justify-content: flex-end;
+    }
+    @container (min-width: 540px) {
+        .ft-close {
+            order: 1;
+        }
+    }
+    @container (width < 540px) {
+        .ft-view-head .file-tools {
+            flex-basis: 100%;
+        }
+    }
+    .ft-view .file-view {
+        font-size: 13.5px;
+        line-height: 1.6;
+        padding-block: 12px;
+    }
+    @container (width < 480px) {
+        .ft-view .file-view {
+            font-size: 12.5px;
+        }
+    }
+    .ft-view .file-line .ln {
+        width: 52px;
+        padding-right: 14px;
+        color: var(--muted);
+    }
+    .ft-view .file-viewer > .md {
+        margin: 20px auto;
+        padding-inline: 24px;
+        width: min(100%, 76ch);
+        font-size: var(--text-size);
+        line-height: var(--leading);
+    }
+    .ft-view .md h1 {
+        font-size: 1.4em;
+    }
 }
 
 /* ─── Browser ──────────────────────────────────────────────── */

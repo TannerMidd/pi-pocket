@@ -51,8 +51,18 @@ function useLines(file, path) {
  * A file of the session, read-only: text with line numbers and colors (Markdown shows rendered too), an image, or a
  * folder to browse, under a bar with its path and the viewer's buttons (copy, mention, preview). `line` scrolls to and
  * marks that line. `onOpen` opens an entry of a folder. `refresh` changes when the same file is asked for again.
+ * The Files tile supplies a header. Keep it mounted when its buttons move between the header and a separate bar.
  */
-export function FileView({ path, line, refresh, onOpen = openFile, onLoad, afterMention }) {
+export function FileView({
+    path,
+    line,
+    refresh,
+    onOpen = openFile,
+    onLoad,
+    afterMention,
+    header,
+    inlineTools,
+}) {
     const [file, setFile] = useState(null);
     const [error, setError] = useState(null);
     const markdown = isMarkdown(path);
@@ -127,23 +137,33 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad, after
         afterMention?.();
     };
 
-    return html`<div class="file-viewer">
-        <div class="file-tools">
-            <span class="muted small mono file-path" title=${file?.path ?? path}>
-                ${shown}
-                ${file?.size !== undefined ? ` · ${formatBytes(file.size)}` : ""}
-                ${file?.kind === "text" ? ` · ${lines.length} ${lines.length === 1 ? "line" : "lines"}` : ""}
-            </span>
-            <${FileActions}
-                file=${file}
-                onMention=${mention}
-                previewable=${markdown || page}
-                preview=${preview}
-                onPreview=${setPreview}
-                running=${page && preview ? running : null}
-                onRun=${setRunning}
-            />
-        </div>
+    const details = [
+        file?.size !== undefined && formatBytes(file.size),
+        file?.kind === "text" && `${lines.length} ${lines.length === 1 ? "line" : "lines"}`,
+    ]
+        .filter(Boolean)
+        .join(" · ");
+    const controls = html`<${FileActions}
+        file=${file}
+        onMention=${mention}
+        previewable=${markdown || page}
+        preview=${preview}
+        onPreview=${setPreview}
+        running=${page && preview ? running : null}
+        onRun=${setRunning}
+    />`;
+
+    return html`${header?.(shown, details, inlineTools ? controls : null)}
+    <div class="file-viewer">
+        ${
+            !inlineTools &&
+            html`<div class="file-tools">
+                <span class="muted small mono file-path" title=${file?.path ?? path}>
+                    ${shown}${details ? ` · ${details}` : ""}
+                </span>
+                ${controls}
+            </div>`
+        }
         ${error && html`<p class="muted">${error}</p>`}
         ${!file && !error && html`<${Loader} label="Opening" />`}
         ${

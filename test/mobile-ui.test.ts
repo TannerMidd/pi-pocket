@@ -307,6 +307,23 @@ test("Alt+E sends typing to Go to file and returns to the selected draft", real,
     `);
 
     assert.deepEqual(restored, [draft, 8, 13]);
+
+    await page.press("Alt+E");
+    assert.ok(await page.waitFor({ selector: ".ft-filter:focus" }));
+    await page.type(undefined, "read", { append: true });
+    assert.ok(await page.waitFor({ selector: '.ft-row.match[title="README.md"]' }));
+    await page.press("ArrowDown");
+    await page.press("Enter");
+    await reach({ file: "README.md" }, "the match in the viewer");
+    assert.ok(await page.waitFor({ selector: ".ft-view-head button:focus" }));
+    assert.ok(await page.waitFor({ selector: ".ft-view .file-tools button" }));
+    await page.press("Tab");
+    assert.ok(await page.waitFor({ selector: ".ft-view .file-tools button:focus" }));
+    await page.press("Shift+Tab");
+    await page.press("Enter");
+    assert.ok(await page.waitFor({ selector: '.ft-row[data-path$="/README.md"]:focus' }));
+    await page.press("Alt+E");
+    await reach({ files: false }, "back from the tree");
 });
 
 test("Mention returns from the file and tree to the visible draft", real, async () => {
