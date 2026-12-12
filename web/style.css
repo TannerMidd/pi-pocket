@@ -10603,6 +10603,14 @@ div.group-head {
     font-size: 14px;
 }
 
+/* No hover on a touch screen to show a cut name in full: a long name wraps, so its version shows. */
+@media (pointer: coarse) {
+    .model-menu .pop-menu-row-name {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+}
+
 .model-menu .pop-menu-row.current .pop-menu-row-name {
     font-weight: 600;
 }
@@ -12008,8 +12016,8 @@ div.group-head {
 
 .model-limits-grid {
     display: grid;
-    /* Retain pairs on a phone and fit all four prices when there is room. */
-    grid-template-columns: repeat(auto-fit, minmax(min(8.5rem, 50% - 4px), 1fr));
+    /* In pairs: context and output, input and output, cache read and write. Never 3 and 1. */
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: end;
     gap: 8px;
 }

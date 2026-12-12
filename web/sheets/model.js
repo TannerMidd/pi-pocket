@@ -1,6 +1,6 @@
 // The model picker: a menu over the model chip, searchable once there are many models; and the same menu for the model
 // and thinking level new sessions start with.
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { actions, api, attempt, closeSheet, openSheet, store } from "../store.js";
 import { favoriteModels, setModelFavorite } from "../model-favorites.js";
 import { openUsage, serverNow, sessionUsage, UsageMeter } from "./usage.js";
@@ -203,6 +203,13 @@ export function ModelPicker() {
             }),
         );
 
+    // A new model or default goes first in the list: the highlight goes with it, not with the row that was there.
+    const currentSpec = current ? `${current.provider}/${current.modelId}` : "";
+
+    useEffect(() => {
+        setPicked(0);
+    }, [currentSpec]);
+
     // Filtering starts at the first match, even if the old list was scrolled far down.
     useLayoutEffect(() => {
         list.current?.scrollTo({ top: 0 });
@@ -403,7 +410,9 @@ export function ModelPicker() {
                 </label>`
             }
             ${
+                // With no models there is nothing to filter, whatever was starred before.
                 favorites.size > 0 &&
+                models.length > 0 &&
                 html`<div class="segmented model-filters" role="group" aria-label="Filter models">
                     <button
                         class=${favoritesOnly ? "" : "on"}
