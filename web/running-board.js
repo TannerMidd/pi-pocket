@@ -688,6 +688,9 @@ export function RunningBoard() {
     );
     const schedules = board?.schedules ?? [];
     const chosen = schedules.find((each) => scheduleKey(each) === selected) ?? null;
+
+    // Back closes a schedule's detail first, as Escape does, and the board only after it.
+    useBack(chosen !== null, () => setSelected(null));
     const colorOf = (id) =>
         folderColor(
             board?.sessions.find((s) => s.id === id)?.cwd ??
