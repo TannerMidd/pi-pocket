@@ -651,6 +651,7 @@ export function createDocks(env) {
         const settle = (to) => {
             const next = Math.min(SHEET_SNAPS.length - 1, Math.max(0, to));
             const dock = handle.current?.closest(".dsn-dock");
+            const focused = handle.current !== null && handle.current === document.activeElement;
 
             if (next === 0) {
                 dock?.style.removeProperty("--sheet");
@@ -659,6 +660,11 @@ export function createDocks(env) {
             }
 
             store.set({ checkSheet: next });
+
+            // A shut sheet has no handle: the focus goes to the bar that opens it again.
+            if (next === 0 && focused) {
+                requestAnimationFrame(() => dock?.querySelector(".dsy-check-bar-main")?.focus());
+            }
         };
 
         return html`<div
