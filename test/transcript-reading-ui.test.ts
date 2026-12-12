@@ -321,5 +321,27 @@ test(
             [{ left: 0, way: false }, { left: 0, way: false }, true],
         );
         assert.ok(JSON.parse(away).left >= 300, `the reader's scroll up stays: ${away}`);
+
+        // A small scroll up, still nearer the end than a follow reaches, ends the follow as well: what grows after it
+        // leaves the reader where they put the page.
+        await page.press("End");
+        await page.evaluate("return JSON.stringify(await window.draw(2))");
+        await page.scroll(undefined, -20);
+        const small = JSON.parse(
+            await page.evaluate(`
+                const scroller = document.querySelector(".scroller");
+
+                await new Promise((resolve) => setTimeout(resolve, 300));
+                const top = scroller.scrollTop;
+                const drawn = await window.draw(4);
+
+                return JSON.stringify({ ...drawn, moved: Math.round(scroller.scrollTop - top) });
+            `),
+        );
+
+        assert.ok(
+            small.left >= 300 && small.way && small.moved === 0,
+            `a 20 px scroll up stays: ${JSON.stringify(small)}`,
+        );
     },
 );
