@@ -15465,8 +15465,19 @@ textarea.notes {
 
 .limit-edit {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.3rem;
+}
+
+/* While a limit is edited on a wide screen, its controls go under the name rather than cut it short. */
+@media (min-width: 481px) {
+    .spend-row:has(> .limit-edit) > .grow {
+        min-width: min(240px, 100%);
+    }
+    .spend-row > .limit-edit {
+        margin-left: auto;
+    }
 }
 
 .limit-edit input {
