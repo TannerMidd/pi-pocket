@@ -684,7 +684,7 @@ export function SubagentsBoard() {
     const sessionCount = rows.length;
     const legend = [
         { key: "all", label: "All", count: total },
-        ...STATES.filter((state) => counts[state] > 0).map((state) => ({
+        ...STATES.filter((state) => counts[state] > 0 || state === filter).map((state) => ({
             key: state,
             label: LABELS[state],
             count: counts[state],
@@ -830,16 +830,19 @@ export function SubagentsBoard() {
                 <div class="board-legend" role="group" aria-label="Show only">
                     ${legend.map(
                         (item) => html`<button
+                            key=${item.key}
                             class=${`board-filter ${item.key} ${filter === item.key ? "on" : ""}`}
                             aria-pressed=${filter === item.key}
                             onClick=${() => setFilter(filter === item.key ? "all" : item.key)}
                         >
-                            ${
-                                item.key !== "all" &&
-                                html`<${Mark} state=${item.key} glyph=${false} />`
-                            }
                             ${item.label}
-                            <span class="board-filter-count">${item.count}</span>
+                            <span class="board-filter-count">
+                                ${
+                                    item.key !== "all" &&
+                                    html`<${Mark} state=${item.key} glyph=${false} />`
+                                }
+                                ${item.count}
+                            </span>
                         </button>`,
                     )}
                 </div>
