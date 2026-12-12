@@ -93,7 +93,7 @@ export function PiSessionsSheet() {
 
     useLayoutEffect(() => {
         if (floor === 0 && needle === "" && sessions?.length > 0 && results.current) {
-            setFloor(results.current.offsetHeight);
+            setFloor(results.current.scrollHeight);
         }
     }, [sessions]);
     // Straight to the search where there are keys to type it with.
@@ -103,7 +103,7 @@ export function PiSessionsSheet() {
         }
     }, [any]);
 
-    return html`<${Sheet} title="Continue a Pi session" onClose=${closeSheet}>
+    return html`<${Sheet} title="Continue a Pi session" onClose=${closeSheet} wide=${true}>
         <p class="muted small">
             Terminal sessions on this computer. Continuing creates a new session without modifying the original file.
         </p>
@@ -125,7 +125,7 @@ export function PiSessionsSheet() {
         <div
             class="pi-results"
             ref=${results}
-            style=${floor > 0 ? `min-height:${floor}px` : ""}
+            style=${needle && floor > 0 ? `flex-basis:${floor}px` : ""}
         >
             ${folders.map(([cwd, list]) => {
                 const { name, parent } = folderParts(cwd, home);
@@ -194,7 +194,7 @@ export function PiSessionSheet({ path }) {
     };
 
     if (info === null) {
-        return html`<${Sheet} title="Pi session" onClose=${closeSheet}>
+        return html`<${Sheet} title="Pi session" onClose=${closeSheet} wide=${true}>
             ${
                 problem === null
                     ? html`<${Loader} label="Reading the session" />`
@@ -203,7 +203,7 @@ export function PiSessionSheet({ path }) {
         <//>`;
     }
 
-    return html`<${Sheet} title="Pi session" onClose=${closeSheet}>
+    return html`<${Sheet} title="Pi session" onClose=${closeSheet} wide=${true}>
         <h3 class="pi-title">${info.title}</h3>
         <dl class="pi-facts">
             <div>

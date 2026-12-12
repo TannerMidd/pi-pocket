@@ -385,17 +385,7 @@ function ScheduleEditor({ schedule, onDone }) {
             )}
         </div>`;
 
-    return html`<div class="sched-editor" data-part="schedule-editor">
-        <label class="field">
-            <span class="label">Message to Pi</span>
-            <textarea
-                rows="6"
-                placeholder="Check the deploy and tell me if anything failed"
-                value=${draft.text}
-                autofocus
-                onInput=${(event) => set({ text: event.currentTarget.value })}
-            ></textarea>
-        </label>
+    const when = html`<div class="sched-when">
         <div class="field">
             <span class="label">When</span>
             <div class="segmented sched-kinds" role="group" aria-label="When">
@@ -519,6 +509,22 @@ function ScheduleEditor({ schedule, onDone }) {
             </label>
             <p class="muted small">${"Summarizes older messages before each run."}</p>`
         }
+    </div>`;
+
+    return html`<div class="sched-editor" data-part="schedule-editor">
+        <div class="sched-fields">
+            <label class="field">
+                <span class="label">Message to Pi</span>
+                <textarea
+                    rows="6"
+                    placeholder="Check the deploy and tell me if anything failed"
+                    value=${draft.text}
+                    autofocus
+                    onInput=${(event) => set({ text: event.currentTarget.value })}
+                ></textarea>
+            </label>
+            ${when}
+        </div>
         <div class=${`sched-preview ${timeWrong ? "wrong" : ""}`} data-part="schedule-preview">
             ${
                 timeWrong ??
@@ -736,7 +742,12 @@ export function SchedulesSheet() {
         }
     }, [editing, open]);
 
-    return html`<${Sheet} title="Schedules" onClose=${closeSheet} className="sched-sheet">
+    return html`<${Sheet}
+        title="Schedules"
+        onClose=${closeSheet}
+        className="sched-sheet"
+        wide=${true}
+    >
         <div class="sched-summary" data-part="schedules-summary">
             <div>
                 <b>${active.length}</b>
