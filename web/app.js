@@ -29,7 +29,7 @@ import {
 import { closeExtPanel, ExtensionPage, ExtensionPanel, extPanelShown } from "./extension-ui.js";
 import { startEdgeBack, startSwipes, useDragToClose } from "./gestures.js";
 import { Splash } from "./home.js";
-import { Launcher } from "./launcher.js";
+import { Launcher, launchSession } from "./launcher.js";
 import "./embedder.js";
 import "./window-controls.js";
 import { registerWorker, syncPushSubscription, updateBadge } from "./notify.js";
@@ -975,7 +975,7 @@ addEventListener("keydown", (event) => {
                     openingByAlt(session.id);
                 }
 
-                navigate(session.id);
+                launchSession(session.id);
             }
 
             return;

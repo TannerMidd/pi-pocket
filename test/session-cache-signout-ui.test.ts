@@ -332,6 +332,24 @@ test("the launcher returns typing to the saved caret in a cached session", real,
         await until(async () => (await draft()) === "Check stop.", "the restored draft");
         await page.press("s");
         assert.equal(await draft(), "Check stops.");
+
+        // Option digits type characters in the launcher on Apple keyboards.
+        if (process.platform !== "darwin") {
+            const number = await page.evaluate(`
+                const { workspaceOrder } = await import("/store.js");
+                return workspaceOrder().findIndex(s => s.id === ${second}) + 1;
+            `);
+
+            await page.press("Control+k");
+            await page.type({ selector: ".launcher input" }, "@Embankment");
+            await page.press(`Alt+${number}`);
+            await until(
+                async () => (await draft()) === "",
+                "the numbered session outside the filter",
+            );
+            await page.press("x");
+            assert.equal(await draft(), "x");
+        }
     } finally {
         await browsers.closeAll({ final: true });
         server.closeAllConnections();
