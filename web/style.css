@@ -21499,6 +21499,42 @@ button.ft-row:active {
     margin-right: 0.2rem;
 }
 
+/* A row's Stop, as Running now's: its word beside its mark, a full finger's target on a touch screen. */
+.agent-stop {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    min-width: 44px;
+    min-height: 32px;
+    padding: 0 8px;
+    border-radius: var(--r-row);
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.agent-stop .icon {
+    color: var(--err);
+}
+
+.agent-stop[aria-expanded="true"] {
+    background: var(--err-soft);
+    color: var(--err);
+}
+
+@media (hover: hover) {
+    .agent-stop:hover {
+        background: var(--err-soft);
+        color: var(--err);
+    }
+}
+
+@media (pointer: coarse) {
+    .agent-stop {
+        min-height: 44px;
+    }
+}
+
 /* ─── Extensions' pages ──────────────────────────────────────── */
 
 /*

@@ -6,7 +6,7 @@
 // work (done, stopped, a failure dealt with) is one line at the end, with Show and Clear. Nothing runs and nothing
 // needs a person: no bar.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { nowDoing } from "./agent-now.js";
+import { nowDoing, stepText } from "./agent-now.js";
 import { useOnScreen, wholeOnTile } from "./peeks.js";
 import { fromServer } from "./seen.js";
 import { dismissFailures, needOf } from "./sessions.js";
@@ -99,7 +99,9 @@ const look = (state) => (state === "queued" ? "in-queue" : state);
 const RANK = { waiting: 0, working: 1, queued: 2, failed: 3, stopped: 4, done: 5 };
 const MARKS = { waiting: "!", failed: "×", stopped: "■", done: "✓" };
 const COUNTS = {
-    waiting: (n) => (n === 1 ? "1 waits for you" : `${n} wait for you`),
+    // Only someone who can answer is waited for: a viewer reads that they wait.
+    waiting: (n, steer = true) =>
+        steer ? (n === 1 ? "1 waits for you" : `${n} wait for you`) : `${n} waiting`,
     working: (n) => (n === 1 ? "1 works" : `${n} work`),
     queued: (n) => `${n} queued`,
     jobs: (n) => (n === 1 ? "1 runs a job" : `${n} run jobs`),
@@ -121,9 +123,9 @@ function stepOf(session, state) {
         return undefined;
     }
 
-    return step.eta === undefined
-        ? { text: step.text, at: step.at }
-        : { text: step.text, at: step.at, eta: step.eta };
+    const text = stepText(step.text);
+
+    return step.eta === undefined ? { text, at: step.at } : { text, at: step.at, eta: step.eta };
 }
 
 /** The minutes left of a step, as the row draws it: overdue steps show "+Xm over" once past 2 minutes. */
@@ -424,7 +426,11 @@ function Approval({ approval }) {
         </div>`;
     }
 
+    const what = `${approval.tool ?? ""} ${approval.subject ?? ""}`.trim();
+
+    // `team-acts-what` shows only on a short screen, where the list shows this line alone (`Bar`).
     return html`<div class="team-acts">
+        ${what && html`<span class="team-acts-what" title=${what}>${what}</span>`}
         <button class="button small" disabled=${busy} onClick=${() => answer(false)}>Deny</button>
         ${
             wholeOnTile(approval)
@@ -627,13 +633,13 @@ function ItemRow({ item }) {
             ${
                 stoppable &&
                 html`<button
-                    class="icon-button agent-stop"
+                    class="agent-stop"
                     aria-label=${stopLabel}
                     aria-expanded=${confirming}
-                    title="Stop"
                     onClick=${() => setConfirming(!confirming)}
                 >
                     <${Icon} name="stop" size=${13} />
+                    <span>Stop</span>
                 </button>`
             }
         </div>
@@ -856,7 +862,7 @@ function Bar({ rows, finished, open, held, teamSpend, onClear }) {
     const count = (kind) => rows.filter((row) => kindOf(row) === kind).length;
     const summary = ["waiting", "working", "queued", "jobs", "failed"]
         .filter((kind) => count(kind) > 0)
-        .map((kind) => COUNTS[kind](count(kind)))
+        .map((kind) => COUNTS[kind](count(kind), canSteer()))
         .join(" · ");
     const waiting = count("waiting") > 0;
     const working = rows.filter((row) => row.state === "working");
@@ -872,6 +878,32 @@ function Bar({ rows, finished, open, held, teamSpend, onClear }) {
     const visibleRows = showAll || rows.length <= ROW_CAP ? rows : rows.slice(0, ROW_CAP);
 
     useOnScreen(box);
+
+    // On a short screen (a phone on its side) the dock gives the list a row's height or so: opened, it shows the first
+    // answer it waits for (Deny, Allow), not the top of a long command. After the dock's layout (`dock.js`).
+    useEffect(() => {
+        if (!open || !waiting) {
+            return;
+        }
+
+        let frame = requestAnimationFrame(() => {
+            frame = requestAnimationFrame(() => {
+                const list = box.current?.querySelector(".agents-list");
+                const acts = list?.querySelector(".team-row.waiting .team-acts");
+
+                if (list && acts && list.scrollHeight > list.clientHeight + 1) {
+                    const below =
+                        acts.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom;
+
+                    if (below > 0) {
+                        list.scrollTop += below + 4;
+                    }
+                }
+            });
+        });
+
+        return () => cancelAnimationFrame(frame);
+    }, [open, waiting]);
 
     const tool = named?.agent?.approval?.tool;
     const namedWords =

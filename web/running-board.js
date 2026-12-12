@@ -3,6 +3,7 @@
 // session with its work and schedules. Phones get one column and a bar for the selected schedule.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { folderColor } from "./avatar.js";
+import { stepText } from "./agent-now.js";
 import { useBack } from "./back.js";
 import { askBoard, keepBoard, lastRunningBoard, lastRunningBoardAt } from "./running-fetch.js";
 import { workCounts, workState, workWords } from "./sessions.js";
@@ -634,7 +635,7 @@ export function RunningBoard() {
                 session.runAt === each.run?.runAt &&
                 step.at >= session.runAt
             ) {
-                each.step = step.text;
+                each.step = stepText(step.text);
             }
         }
 
