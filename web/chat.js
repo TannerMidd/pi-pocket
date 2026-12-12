@@ -42,6 +42,13 @@ export function chatUnread(state = store.state) {
     ).length;
 }
 
+/** Whether someone to mention is in this session now, as the roster says it: here, away, or nothing. */
+function whereIs(user, presence) {
+    const seen = presence.find((person) => person.id === user.id);
+
+    return !seen ? "" : seen.away ? "away" : "here";
+}
+
 /** The current name of whoever sent a message, or the name they had when they sent it. */
 function senderName(message, users) {
     return users.find((user) => user.id === message.userId)?.name ?? message.name;
@@ -659,7 +666,7 @@ const chatSends = new Map();
 
 /** The chat. `focus` puts the caret in its box on desktops: not when a reload brings back the People panel. */
 function ChatTab({ highlight, focus }) {
-    const { chat, me, users, conversationId, chatQuote, view } = store.state;
+    const { chat, me, users, conversationId, chatQuote, view, presence } = store.state;
     const draftKey = `chat-${conversationId}`;
     const sendKey = `${me?.id}:${conversationId}`;
     const [text, setText] = useState(() => drafts.get(draftKey));
@@ -909,7 +916,12 @@ function ChatTab({ highlight, focus }) {
     }, [sending]);
 
     return html`<div class="chat-log" ref=${log}>
-        ${chat.length === 0 && html`<div class="muted">No messages yet.</div>`}
+        ${
+            chat.every((message) => message.kind === "event") &&
+            html`<div class="muted small chat-empty">
+                No messages yet. Talk here with the people in this session: Pi does not see this chat.
+            </div>`
+        }
         ${chat.map((message, index) => {
             const previous = chat[index - 1];
             const grouped =
@@ -962,6 +974,13 @@ function ChatTab({ highlight, focus }) {
     }
     <div class="chat-entry">
         ${
+            mention &&
+            candidates.length === 0 &&
+            html`<div class="mention-list mention-none" role="status">
+                No one matches “${mention.query}”.
+            </div>`
+        }
+        ${
             candidates.length > 0 &&
             html`<div
                 class="mention-list"
@@ -986,7 +1005,7 @@ function ChatTab({ highlight, focus }) {
                             <span>
                                 <${Avatar} person=${user} size=${20} /> ${user.name}
                             </span>
-                            <span class="muted small">${user.online ? "online" : ""}</span>
+                            <span class="muted small">${whereIs(user, presence)}</span>
                         </button>`,
                 )}
             </div>`
@@ -1180,9 +1199,9 @@ function NotesTab() {
             </button>`
         }
         <button
-            class="button small primary"
-            disabled=${!editing || saving || changedMeanwhile}
-            onClick=${() => save()}
+            class=${`button small ${editing ? "primary" : ""}`}
+            aria-disabled=${!editing || saving || changedMeanwhile ? "true" : null}
+            onClick=${() => editing && !saving && !changedMeanwhile && save()}
         >
             ${saving ? "Saving…" : "Save"}
         </button>
@@ -1271,6 +1290,8 @@ function PeopleTurns({ turns, presence, users, me, canToggle }) {
     const name = (id) => users.find((person) => person.id === id)?.name ?? "someone";
     const mine = turns?.on && turns.driver === me?.id;
     const asks = turns?.on ? (turns.asks ?? []) : [];
+    // Alone, there is no one to take turns with: the card says when it helps, and offers nothing to start.
+    const alone = !turns?.on && !presence.some((person) => person.id !== me?.id);
     const driverHere = presence.some((person) => person.id === turns?.driver);
     const title = !turns?.on
         ? "Take turns"
@@ -1294,7 +1315,13 @@ function PeopleTurns({ turns, presence, users, me, canToggle }) {
                     ask
                         ? html`<span class="people-turns-ask" role="status">${ask}</span>`
                         : html`<span class="people-turns-hint">
-                              ${turns?.on ? "Only the driver can send to Pi" : "One person drives Pi at a time"}
+                              ${
+                                  turns?.on
+                                      ? "Only the driver can send to Pi"
+                                      : alone
+                                        ? "When others are here, one person drives Pi at a time"
+                                        : "One person drives Pi at a time"
+                              }
                           </span>`
                 }
             </span>
@@ -1311,6 +1338,7 @@ function PeopleTurns({ turns, presence, users, me, canToggle }) {
             }
             ${
                 canToggle &&
+                !alone &&
                 html`<button
                     class=${`button small ${turns?.on ? "" : "primary"}`}
                     onClick=${() => attempt(() => actions.turns(turns?.on ? "off" : "on"))}

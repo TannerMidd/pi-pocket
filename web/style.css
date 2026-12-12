@@ -13084,6 +13084,13 @@ body.plain-page {
     background: var(--panel);
 }
 
+/* Nothing matches what follows the @: said, so the list does not just vanish. */
+.mention-list.mention-none {
+    padding: 8px 12px;
+    color: var(--muted);
+    font-size: 12.5px;
+}
+
 .mention-list .list-item {
     flex: none;
     margin: 0;
@@ -13112,6 +13119,14 @@ body.plain-page {
     flex: 1;
     min-width: 0;
     text-align: left;
+}
+
+/* A pin opens its message: the card answers a pointer as a row does. */
+@media (hover: hover) {
+    .pin:has(> .pin-main:hover) {
+        border-color: var(--hair-2);
+        background: var(--card-2);
+    }
 }
 
 .pin-meta {

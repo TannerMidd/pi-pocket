@@ -186,7 +186,7 @@ const KINDS = [
     ["approval", "Approvals", "Lancet Guard prompts (allow or deny from the notification)"],
     ["limit", "Waiting to retry", "Waits 10+ minutes to retry"],
     ["stalled", "Stalled work", "Subagent or linked session hits its stall limit"],
-    ["mention", "Mentions", ""],
+    ["mention", "Mentions", "When someone @mentions you in a chat"],
     ["chat", "Chat messages", "In sessions you take part in"],
 ];
 
