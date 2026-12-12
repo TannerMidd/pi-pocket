@@ -1,0 +1,525 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, test } from "node:test";
+import htm from "htm";
+
+// The plugins' sheets, drawn without a browser: `html` builds a tree, function components are called, and the hooks
+// keep their values by the order they are called in, from one drawing to the next.
+
+type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
+type Element = { type: string; props: Record<string, unknown>; text: string };
+
+const h = (type: unknown, props: Record<string, unknown> | null, ...children: unknown[]): Node => ({
+    type,
+    props: props ?? {},
+    children,
+});
+// The types of `htm` miss its `bind`, which the app uses (web/ui.js).
+const html = (
+    htm as unknown as { bind: (make: typeof h) => (...parts: unknown[]) => unknown }
+).bind(h);
+const extensions = join(import.meta.dirname, "..", "src", "server", "extensions");
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+function hooks() {
+    const slots: unknown[] = [];
+    let next = 0;
+    let effects: (() => unknown)[] = [];
+    const cleanups: (() => void)[] = [];
+
+    return {
+        start: () => {
+            next = 0;
+        },
+        useState: (init: unknown) => {
+            const at = next++;
+
+            if (!(at in slots)) {
+                slots[at] = typeof init === "function" ? (init as () => unknown)() : init;
+            }
+
+            const set = (value: unknown) => {
+                slots[at] =
+                    typeof value === "function"
+                        ? (value as (was: unknown) => unknown)(slots[at])
+                        : value;
+            };
+
+            return [slots[at], set];
+        },
+        useEffect: (effect: () => unknown, deps?: unknown[]) => {
+            const at = next++;
+            const was = slots[at] as unknown[] | undefined;
+
+            if (
+                deps === undefined ||
+                was === undefined ||
+                deps.some((each, index) => !Object.is(each, was[index]))
+            ) {
+                slots[at] = deps ?? [];
+                effects.push(effect);
+            }
+        },
+        useRef: (init: unknown = null) => {
+            const at = next++;
+
+            slots[at] ??= { current: init };
+
+            return slots[at];
+        },
+        useMemo: (make: () => unknown) => {
+            next++;
+
+            return make();
+        },
+        effects: () => {
+            const ran = effects;
+
+            effects = [];
+
+            for (const effect of ran) {
+                const cleanup = effect();
+
+                if (typeof cleanup === "function") {
+                    cleanups.push(cleanup as () => void);
+                }
+            }
+        },
+        dispose: () => {
+            for (const cleanup of cleanups.splice(0)) {
+                cleanup();
+            }
+        },
+    };
+}
+
+/** The sheets' effects to undo (timers, listeners) when a test ends. */
+const disposers: (() => void)[] = [];
+
+afterEach(() => {
+    for (const dispose of disposers.splice(0)) {
+        dispose();
+    }
+});
+
+function fakePocket(api: (path: string, body?: unknown, options?: unknown) => Promise<unknown>) {
+    // Each sheet keeps its own hooks.
+    const states = new Map<string, ReturnType<typeof hooks>>();
+    let state = hooks();
+
+    disposers.push(() => {
+        for (const each of states.values()) {
+            each.dispose();
+        }
+    });
+    const sheets = new Map<string, (props: Record<string, unknown>) => unknown>();
+    const opened: unknown[][] = [];
+    const handle = { update: () => {}, remove: () => {} };
+    const listeners: { conversation?: (id: number | null) => void } = {};
+    const pocket = {
+        html,
+        useState: (init: unknown) => state.useState(init),
+        useEffect: (effect: () => unknown, deps?: unknown[]) => state.useEffect(effect, deps),
+        useRef: (init?: unknown) => state.useRef(init),
+        useMemo: (make: () => unknown) => state.useMemo(make),
+        Loader: ({ label }: { label: string }) => `Loader: ${label}`,
+        Spinner: () => "",
+        Switch: () => "",
+        api,
+        style: () => {},
+        notify: () => {},
+        on: () => () => {},
+        onDispose: () => {},
+        menu: () => handle,
+        launcher: () => handle,
+        status: () => handle,
+        sheet: (spec: { id: string; component: (props: Record<string, unknown>) => unknown }) => {
+            sheets.set(spec.id, spec.component);
+        },
+        openSheet: (...args: unknown[]) => opened.push(args),
+        onConversation: (listener: (id: number | null) => void) => {
+            listeners.conversation = listener;
+
+            return () => {};
+        },
+        conversationId: () => null,
+        replyAction: () => {},
+        toolCall: () => {},
+        insertText: () => {},
+        sessionChips: () => handle,
+        sessionSearch: () => handle,
+        sessionFilter: () => handle,
+        sessionAction: () => {},
+        topbar: () => {},
+        me: () => ({ role: "owner" }),
+    };
+
+    /** Draws a sheet, runs its effects, waits for its reads, and draws it again. */
+    const show = async (id: string, props: Record<string, unknown> = {}) => {
+        state = states.get(id) ?? hooks();
+        states.set(id, state);
+
+        const once = () => {
+            state.start();
+
+            return draw(html`<${sheets.get(id)} ...${props} />`);
+        };
+
+        once();
+        state.effects();
+        await settle();
+
+        return once();
+    };
+
+    return { pocket, sheets, opened, listeners, show };
+}
+
+/** The text of a drawn tree, and each of its elements with its own text. */
+function draw(node: unknown) {
+    const elements: Element[] = [];
+
+    const text = (each: unknown): string => {
+        if (each === null || each === undefined || each === false || each === true) {
+            return "";
+        }
+
+        if (Array.isArray(each)) {
+            return each.map(text).join("");
+        }
+
+        if (typeof each !== "object") {
+            return String(each);
+        }
+
+        const element = each as Node;
+
+        if (typeof element.type === "function") {
+            return text(
+                (element.type as (props: unknown) => unknown)({
+                    ...element.props,
+                    children: element.children,
+                }),
+            );
+        }
+
+        const record = { type: String(element.type), props: element.props, text: "" };
+
+        elements.push(record);
+        record.text = element.children.map(text).join("").replace(/\s+/g, " ").trim();
+
+        return record.text;
+    };
+
+    return { text: text(node).replace(/\s+/g, " "), elements };
+}
+
+/** Calls an element's onClick, as a tap does, and gives back what it returns. */
+const press = (element: Element) => (element.props.onClick as () => unknown)();
+
+const button = (elements: Element[], label: string) =>
+    elements.find((each) => each.type === "button" && each.text === label);
+
+globalThis.document ??= {
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    visibilityState: "visible",
+} as unknown as Document;
+
+test("the Relay list reads the connectors again each time it opens, and says when that fails", async () => {
+    let reads = 0;
+    let fail = false;
+    const { pocket, show } = fakePocket(async (path) => {
+        assert.equal(path, "connectors");
+        reads++;
+
+        if (fail) {
+            throw new Error("Relay is unavailable.");
+        }
+
+        return { connectors: [], kinds: [], sessions: [] };
+    });
+    const relay = await import(join(extensions, "pocket-relay", "index.js"));
+
+    relay.default(pocket);
+    await settle();
+    assert.equal(reads, 1);
+
+    fail = true;
+
+    const drawn = await show("relay");
+
+    assert.equal(reads, 2, "opening the list reads it again");
+    assert.match(drawn.text, /Could not read the list again: Relay is unavailable\./);
+    assert.match(drawn.text, /Add connector/);
+});
+
+test("a Relay connector of a kind that is not loaded can still be removed, or left", async () => {
+    const calls: unknown[][] = [];
+    const connector = {
+        id: "c4",
+        name: "Old IRC room",
+        kind: "irc",
+        enabled: true,
+        target: 1,
+        status: { state: "no-connector", delivered: 0, dropped: 0, pending: 0 },
+    };
+    const { pocket, show, opened } = fakePocket(async (path, body, options) => {
+        calls.push([path, options]);
+
+        return { connectors: [connector], kinds: [], sessions: [] };
+    });
+    const relay = await import(join(extensions, "pocket-relay", "index.js"));
+
+    relay.default(pocket);
+    await settle();
+
+    let drawn = await show("relay-edit", { id: "c4" });
+
+    assert.match(drawn.text, /irc is not loaded\./);
+    press(button(drawn.elements, "Back to the list")!);
+    assert.deepEqual(opened.at(-1), ["relay"]);
+
+    press(button(drawn.elements, "Remove")!);
+    drawn = await show("relay-edit", { id: "c4" });
+    assert.match(drawn.text, /Remove Old IRC room\? Its messages stop\./);
+    assert.ok(button(drawn.elements, "Keep it"));
+
+    await press(button(drawn.elements, "Remove")!);
+    assert.deepEqual(calls.at(-1), ["connectors/c4", { method: "DELETE" }]);
+    assert.deepEqual(opened.at(-1), ["relay"]);
+});
+
+test("Questions shows its read while it runs, and a failed read with Try again, never an empty list", async () => {
+    let answer: (value: unknown) => void = () => {};
+
+    let refuse: (error: Error) => void = () => {};
+
+    const { pocket, show, listeners } = fakePocket(
+        () =>
+            new Promise((resolve, reject) => {
+                answer = resolve;
+                refuse = reject;
+            }),
+    );
+    const ask = await import(join(extensions, "ask-someone", "index.js"));
+
+    ask.default(pocket);
+    listeners.conversation!(3);
+
+    let drawn = await show("questions");
+
+    assert.match(drawn.text, /Loader: Reading the questions/);
+    assert.doesNotMatch(drawn.text, /No questions yet/);
+
+    refuse(new Error("Questions are unavailable."));
+    await settle();
+    drawn = await show("questions");
+    assert.match(drawn.text, /Could not read the questions: Questions are unavailable\./);
+    assert.doesNotMatch(drawn.text, /No questions yet/);
+
+    press(button(drawn.elements, "Try again")!);
+    drawn = await show("questions");
+    assert.match(drawn.text, /Loader: Reading the questions/);
+
+    answer({ questions: [] });
+    await settle();
+    drawn = await show("questions");
+    assert.match(drawn.text, /No questions yet/);
+});
+
+test("a Gondolin patch blocked for its size does not say that nothing changed", async () => {
+    const blocked = {
+        ok: false,
+        patch: "",
+        files: [],
+        blocked: ["Patch exceeds the 10 MiB limit."],
+        totalAdded: 0,
+        totalRemoved: 0,
+    };
+    const { pocket, show, listeners } = fakePocket(async (path) =>
+        path === "status"
+            ? {
+                  check: { ok: true, lines: [] },
+                  sandboxes: [],
+                  sandboxByConversation: { 7: "sb-1" },
+              }
+            : blocked,
+    );
+    const gondolin = await import(join(extensions, "gondolin", "index.js"));
+
+    gondolin.default(pocket);
+    await settle();
+    listeners.conversation!(7);
+
+    const drawn = await show("diff");
+
+    assert.match(drawn.text, /Patch exceeds the 10 MiB limit\./);
+    assert.doesNotMatch(drawn.text, /No changes in \/workspace/);
+});
+
+test("a failed Gondolin create, row action, or apply says so beside what failed", async () => {
+    const status = {
+        check: { ok: true, lines: [] },
+        sandboxes: [
+            { id: "sb-1", name: "Map review", state: "running", networkMode: "off" },
+            { id: "sb-2", name: "Station symbols", state: "running", networkMode: "off" },
+        ],
+        sandboxByConversation: { 7: "sb-1" },
+    };
+    const diff = {
+        ok: true,
+        patch: "+a",
+        patchHash: "h",
+        files: [{ path: "a", status: "added", added: 1, removed: 0 }],
+    };
+    const { pocket, show, listeners } = fakePocket(async (path) => {
+        if (path === "status") {
+            return status;
+        }
+
+        if (path.endsWith("/diff")) {
+            return diff;
+        }
+
+        throw new Error(
+            path.endsWith("/apply") ? "Not a git repository." : "The VM did not answer.",
+        );
+    });
+    const gondolin = await import(join(extensions, "gondolin", "index.js"));
+
+    gondolin.default(pocket);
+    await settle();
+
+    let drawn = await show("main", { close: () => {} });
+    const stops = drawn.elements.filter((each) => each.type === "button" && each.text === "Stop");
+
+    await press(stops[1]!);
+    drawn = await show("main", { close: () => {} });
+
+    const rows = drawn.elements.filter((each) => each.type === "li");
+
+    assert.match(
+        rows.find((each) => each.text.includes("Station symbols"))!.text,
+        /The VM did not answer\./,
+    );
+    assert.doesNotMatch(
+        rows.find((each) => each.text.includes("Map review"))!.text,
+        /did not answer/,
+    );
+
+    const create = drawn.elements.find((each) => each.type === "form")!;
+
+    await (create.props.onSubmit as (event: unknown) => Promise<void>)({
+        preventDefault: () => {},
+    });
+    drawn = await show("main", { close: () => {} });
+    assert.match(
+        drawn.elements.find((each) => each.type === "form")!.text,
+        /The VM did not answer\..*Create sandboxed session/,
+        "the create form's error shows above its button, where the button was",
+    );
+
+    listeners.conversation!(7);
+    drawn = await show("diff");
+
+    const form = drawn.elements.find((each) => each.type === "form")!;
+
+    await (form.props.onSubmit as (event: unknown) => Promise<void>)({ preventDefault: () => {} });
+    drawn = await show("diff");
+    assert.match(
+        drawn.elements.find((each) => each.type === "form")!.text,
+        /Not a git repository\..*Apply to new branch/,
+    );
+});
+
+test("Updates offers Try again when its first read fails, and shows the read again while it runs", async () => {
+    let reads = 0;
+    const { pocket, show } = fakePocket(() => {
+        reads++;
+
+        return new Promise((resolve, reject) => {
+            if (reads <= 2) {
+                reject(new Error("Version service unavailable."));
+            }
+        });
+    });
+    const updates = await import(join(extensions, "updates", "index.js"));
+
+    updates.default(pocket);
+
+    let drawn = await show("updates");
+
+    assert.match(drawn.text, /Version service unavailable\./);
+
+    const before = reads;
+
+    press(button(drawn.elements, "Try again")!);
+    assert.equal(reads, before + 1, "Try again reads the status again");
+    drawn = await show("updates");
+    assert.match(drawn.text, /Loader: Reading the version/);
+});
+
+test("the tags sheet keeps its focused field in sight when a phone's keyboard shrinks the window", async () => {
+    let resize: (() => void) | undefined;
+    let scrolled = 0;
+    const field = { focus: () => {}, scrollIntoView: () => scrolled++ };
+    const saved = { window: globalThis.window, matchMedia: globalThis.matchMedia };
+
+    globalThis.window = {
+        visualViewport: {
+            addEventListener: (type: string, listener: () => void) => {
+                assert.equal(type, "resize");
+                resize = listener;
+            },
+            removeEventListener: () => {},
+        },
+    } as unknown as Window & typeof globalThis;
+    globalThis.matchMedia = (() => ({ matches: true })) as unknown as typeof matchMedia;
+
+    try {
+        const { pocket, show } = fakePocket(async () => ({ tags: {} }));
+        const tags = await import(join(extensions, "session-tags", "index.js"));
+
+        tags.default(pocket);
+        await settle();
+
+        const drawn = await show("edit", { sessions: [3], close: () => {} });
+        const input = drawn.elements.find((each) => each.props.class === "tags-input")!;
+
+        (input.props.ref as { current: unknown }).current = field;
+        assert.ok(resize, "the sheet listens for the window's size");
+
+        resize!();
+        assert.equal(scrolled, 0, "a field without the focus stays where it is");
+
+        (globalThis.document as unknown as { activeElement: unknown }).activeElement = field;
+        resize!();
+        assert.equal(scrolled, 1);
+    } finally {
+        globalThis.window = saved.window;
+        globalThis.matchMedia = saved.matchMedia;
+    }
+});
+
+test("the plugins' styles keep a checkbox its size, let buttons wrap, and give a finger a taller status item", () => {
+    const css = (name: string) => readFileSync(join(extensions, name, "style.css"), "utf8");
+
+    assert.match(
+        css("gondolin"),
+        /\.gondolin-check input\[type="checkbox"\] \{[^}]*flex: none;[^}]*width: auto;/,
+    );
+    assert.match(css("session-cleanup"), /\.cleanup-buttons \{[^}]*flex-wrap: wrap;/);
+
+    for (const name of ["ask-someone", "gondolin"]) {
+        const coarse = css(name).split("@media (pointer: coarse)").slice(1).join("");
+
+        assert.match(
+            coarse,
+            new RegExp(
+                `button\\.ext-status\\[data-module="${name}"\\]::before \\{[^}]*inset: -4px -7px;`,
+            ),
+        );
+    }
+});

@@ -303,6 +303,11 @@ export default function setup(pocket) {
     function List() {
         const current = useData();
 
+        // Read the list again as it opens: a list that failed to load, or an event that was lost, stays old otherwise.
+        useEffect(() => {
+            void load();
+        }, []);
+
         if (current === null) {
             return failure
                 ? html`<${Failed} text=${failure} />`
@@ -310,19 +315,19 @@ export default function setup(pocket) {
         }
 
         const add = () => pocket.openSheet("relay-kind");
+        const again =
+            failure && html`<div class="error-box">Could not read the list again: ${failure}</div>`;
 
         if (current.connectors.length === 0) {
             return html`<div class="relay-sheet relay-empty">
+                ${again}
                 <p>Connect Discord, Telegram, Slack, Matrix, RSS, or HTTP to a session.</p>
                 <button class="button primary" onClick=${add}>Add connector</button>
             </div>`;
         }
 
         return html`<div class="relay-sheet">
-            ${
-                failure &&
-                html`<div class="error-box">Could not read the list again: ${failure}</div>`
-            }
+            ${again}
             <ul class="relay-list">
                 ${current.connectors.map(
                     (connector) => html`<${Row} key=${connector.id} connector=${connector} />`,
@@ -660,18 +665,118 @@ export default function setup(pocket) {
         };
     }
 
+    /** Takes the connector away, then shows the list. */
+    async function removeConnector(connector) {
+        await pocket.api(`connectors/${encodeURIComponent(connector.id)}`, undefined, {
+            method: "DELETE",
+        });
+        drop(connector.id);
+        pocket.openSheet("relay");
+    }
+
+    /** Asks before a connector goes: Keep it has the focus, and Escape keeps it. */
+    function Confirm({ connector, busy, onKeep, onRemove }) {
+        const keepRef = useRef(null);
+
+        useEffect(() => {
+            keepRef.current?.focus();
+        }, []);
+
+        return html`<div
+            class="relay-confirm"
+            role="alertdialog"
+            aria-label=${`Remove ${connector.name}?`}
+            onKeyDown=${(event) => {
+                if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onKeep();
+                }
+            }}
+        >
+            <p>${`Remove ${connector.name}? Its messages stop.`}</p>
+            <p class="muted small">This cannot be undone.</p>
+            <div class="relay-buttons">
+                <button
+                    class="button"
+                    type="button"
+                    ref=${keepRef}
+                    disabled=${busy}
+                    onClick=${onKeep}
+                >
+                    Keep it
+                </button>
+                <button
+                    class="button relay-danger"
+                    type="button"
+                    disabled=${busy}
+                    onClick=${onRemove}
+                >
+                    ${busy ? "Removing…" : "Remove"}
+                </button>
+            </div>
+        </div>`;
+    }
+
+    /** A connector whose kind is not loaded: no form can show it, but it can go, or the person can go back. */
+    function NotLoaded({ connector, name }) {
+        const [removing, setRemoving] = useState(false);
+        const [busy, setBusy] = useState(false);
+        const [error, setError] = useState(null);
+
+        const remove = async () => {
+            setBusy(true);
+            setError(null);
+
+            try {
+                await removeConnector(connector);
+            } catch (failed) {
+                setError(failed.message);
+                setBusy(false);
+                setRemoving(false);
+            }
+        };
+
+        return html`<div class="relay-sheet">
+            <p class="muted">${`${name} is not loaded.`}</p>
+            ${connector && html`<${Status} connector=${connector} />`}
+            ${error && html`<div class="error-box">${error}</div>`}
+            ${
+                removing
+                    ? html`<${Confirm}
+                          connector=${connector}
+                          busy=${busy}
+                          onKeep=${() => setRemoving(false)}
+                          onRemove=${remove}
+                      />`
+                    : html`<div class="relay-buttons">
+                          ${
+                              connector &&
+                              html`<button
+                                  class="button ghost relay-remove"
+                                  type="button"
+                                  onClick=${() => setRemoving(true)}
+                              >
+                                  Remove
+                              </button>`
+                          }
+                          <button
+                              class="button"
+                              type="button"
+                              onClick=${() => pocket.openSheet("relay")}
+                          >
+                              Back to the list
+                          </button>
+                      </div>`
+            }
+        </div>`;
+    }
+
     function Form({ kind, connector, sessions }) {
         const [form, setForm] = useState(() => startForm(kind, connector, sessions));
         const [error, setError] = useState(null);
         const [saving, setSaving] = useState(false);
         const [removing, setRemoving] = useState(false);
-        const keepRef = useRef(null);
-
-        useEffect(() => {
-            if (removing) {
-                keepRef.current?.focus();
-            }
-        }, [removing]);
 
         const set = (key, value) => setForm((before) => ({ ...before, [key]: value }));
         const setValue = (name, value) =>
@@ -715,11 +820,7 @@ export default function setup(pocket) {
             setError(null);
 
             try {
-                await pocket.api(`connectors/${encodeURIComponent(connector.id)}`, undefined, {
-                    method: "DELETE",
-                });
-                drop(connector.id);
-                pocket.openSheet("relay");
+                await removeConnector(connector);
             } catch (failed) {
                 setError(failed.message);
                 setSaving(false);
@@ -862,44 +963,12 @@ export default function setup(pocket) {
             ${error && html`<div class="error-box">${error}</div>`}
             ${
                 removing
-                    ? html`<div
-                          class="relay-confirm"
-                          role="alertdialog"
-                          aria-label=${`Remove ${connector.name}?`}
-                          onKeyDown=${(event) => {
-                              if (
-                                  event.key === "Escape" &&
-                                  !event.isComposing &&
-                                  event.keyCode !== 229
-                              ) {
-                                  event.preventDefault();
-                                  event.stopPropagation();
-                                  setRemoving(false);
-                              }
-                          }}
-                      >
-                          <p>${`Remove ${connector.name}? Its messages stop.`}</p>
-                          <p class="muted small">This cannot be undone.</p>
-                          <div class="relay-buttons">
-                              <button
-                                  class="button"
-                                  type="button"
-                                  ref=${keepRef}
-                                  disabled=${saving}
-                                  onClick=${() => setRemoving(false)}
-                              >
-                                  Keep it
-                              </button>
-                              <button
-                                  class="button relay-danger"
-                                  type="button"
-                                  disabled=${saving}
-                                  onClick=${remove}
-                              >
-                                  ${saving ? "Removing…" : "Remove"}
-                              </button>
-                          </div>
-                      </div>`
+                    ? html`<${Confirm}
+                          connector=${connector}
+                          busy=${saving}
+                          onKeep=${() => setRemoving(false)}
+                          onRemove=${remove}
+                      />`
                     : html`<div class="relay-buttons">
                           ${
                               connector &&
@@ -953,10 +1022,11 @@ export default function setup(pocket) {
         const kind = kindOf(connector?.kind ?? kindName);
 
         if (!kind) {
-            return html`<div class="relay-sheet">
-                <p class="muted">${`${connector?.kind ?? kindName} is not loaded.`}</p>
-                ${connector && html`<${Status} connector=${connector} />`}
-            </div>`;
+            return html`<${NotLoaded}
+                key=${connector?.id ?? kindName}
+                connector=${connector}
+                name=${connector?.kind ?? kindName}
+            />`;
         }
 
         return html`<${Form}

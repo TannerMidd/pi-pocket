@@ -13,6 +13,10 @@
     align-items: flex-start;
 }
 
+.relay-empty > .error-box {
+    align-self: stretch;
+}
+
 .relay-list {
     display: flex;
     flex-direction: column;

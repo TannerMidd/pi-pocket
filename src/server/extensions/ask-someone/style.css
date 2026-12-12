@@ -108,3 +108,16 @@
 .ask-buttons .button {
     min-height: 40px;
 }
+
+/* A finger's target for the status item, past its 16 px line: 24 px tall, and half the 14 px gap on each side. */
+@media (pointer: coarse) {
+    .status-line button.ext-status[data-module="ask-someone"] {
+        position: relative;
+    }
+
+    .status-line button.ext-status[data-module="ask-someone"]::before {
+        content: "";
+        position: absolute;
+        inset: -4px -7px;
+    }
+}

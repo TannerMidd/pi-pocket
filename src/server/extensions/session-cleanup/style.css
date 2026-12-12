@@ -78,8 +78,13 @@
 
 .cleanup-buttons {
     display: flex;
+    flex-wrap: wrap;
     justify-content: flex-end;
     gap: 8px;
+}
+
+.cleanup-part .cleanup-buttons {
+    justify-content: flex-start;
 }
 
 .cleanup-sheet .button {

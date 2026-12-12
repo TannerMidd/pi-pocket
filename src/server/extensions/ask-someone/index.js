@@ -58,6 +58,9 @@ export default function setup(pocket) {
     let questions = [];
     let shown = null;
     let loading = null;
+    /** Whether the questions of `shown` came at least once, and why the last read failed. */
+    let read = false;
+    let failure = null;
     const listeners = new Set();
     let status = null;
 
@@ -110,6 +113,8 @@ export default function setup(pocket) {
         // Another session: nothing of the one before shows while its questions load.
         if (conversation !== shown) {
             questions = [];
+            read = false;
+            failure = null;
             publish();
         }
 
@@ -123,12 +128,16 @@ export default function setup(pocket) {
             (answer) => {
                 if (loading === asked && shown === conversation) {
                     questions = answer.questions ?? [];
+                    read = true;
+                    failure = null;
                     publish();
                 }
             },
-            () => {
+            (error) => {
+                // The list stays as it was: an empty one would say there are no questions.
                 if (loading === asked && shown === conversation) {
-                    questions = [];
+                    read = true;
+                    failure = error?.message || "The server did not answer.";
                     publish();
                 }
             },
@@ -408,9 +417,28 @@ export default function setup(pocket) {
             return html`<p class="muted">Open a session to see its questions.</p>`;
         }
 
+        if (!read) {
+            return html`<${pocket.Loader} label="Reading the questions" />`;
+        }
+
+        const again = () => {
+            read = false;
+            failure = null;
+            publish();
+            load(shown);
+        };
+
         return html`<div class="ask-sheet">
             ${
+                failure &&
+                html`<div class="error-box">Could not read the questions: ${failure}</div>
+                    <div class="ask-buttons">
+                        <button class="button" onClick=${again}>Try again</button>
+                    </div>`
+            }
+            ${
                 list.length === 0 &&
+                !failure &&
                 html`<p class="muted">
                     No questions yet. Tap Ask someone under a reply to draft one.
                 </p>`

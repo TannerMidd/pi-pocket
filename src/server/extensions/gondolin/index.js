@@ -164,6 +164,7 @@ export default function setup(pocket) {
         const [commitMessage, setCommitMessage] = useState("");
         const [applying, setApplying] = useState(false);
         const [applied, setApplied] = useState(null);
+        const [applyError, setApplyError] = useState("");
         const [reloadCount, setReloadCount] = useState(0);
 
         useEffect(() => {
@@ -203,7 +204,7 @@ export default function setup(pocket) {
         async function handleApply(event) {
             event.preventDefault();
             setApplying(true);
-            setError("");
+            setApplyError("");
 
             try {
                 const res = await pocket.api(`sandboxes/${encodeURIComponent(sandboxId)}/apply`, {
@@ -216,7 +217,7 @@ export default function setup(pocket) {
                 setApplied(res);
                 pocket.notify("info", `Applied to new branch ${res.branch}.`);
             } catch (err) {
-                setError(err.message);
+                setApplyError(err.message);
             } finally {
                 setApplying(false);
             }
@@ -302,7 +303,8 @@ export default function setup(pocket) {
                     }
                     ${
                         data.files?.length === 0
-                            ? html`<p class="muted">No changes in /workspace.</p>`
+                            ? !(data.blocked?.length > 0) &&
+                              html`<p class="muted">No changes in /workspace.</p>`
                             : html`<div>
                                   <p class="muted">
                                       ${data.files.length} file(s) changed (+${data.totalAdded} /
@@ -364,6 +366,12 @@ export default function setup(pocket) {
                                                   onInput=${(e) => setCommitMessage(e.currentTarget.value)}
                                               />
                                           </label>
+                                          ${
+                                              applyError &&
+                                              html`<p class="gondolin-error" role="alert">
+                                                  ${applyError}
+                                              </p>`
+                                          }
                                           <button
                                               type="submit"
                                               class="gondolin-btn gondolin-primary"
@@ -400,6 +408,9 @@ export default function setup(pocket) {
         const [settingUp, setSettingUp] = useState(false);
         const [rowBusy, setRowBusy] = useState(null);
         const [error, setError] = useState("");
+        // Each error shows beside what failed: a long sheet would scroll the top one out of sight.
+        const [createError, setCreateError] = useState("");
+        const [rowError, setRowError] = useState(null);
         const [confirming, setConfirming] = useState(null);
 
         useEffect(() => {
@@ -450,7 +461,7 @@ export default function setup(pocket) {
         async function createSandbox(event) {
             event.preventDefault();
             setBusy(true);
-            setError("");
+            setCreateError("");
 
             try {
                 const res = await pocket.api("sandboxes", {
@@ -469,7 +480,7 @@ export default function setup(pocket) {
                     pocket.openConversation(res.conversationId);
                 }
             } catch (err) {
-                setError(err.message);
+                setCreateError(err.message);
             } finally {
                 setBusy(false);
             }
@@ -481,7 +492,7 @@ export default function setup(pocket) {
             }
 
             setRowBusy({ id, kind });
-            setError("");
+            setRowError(null);
 
             try {
                 await pocket.api(
@@ -492,7 +503,7 @@ export default function setup(pocket) {
                 await refresh();
                 setConfirming((was) => (was?.id === id ? null : was));
             } catch (err) {
-                setError(err.message);
+                setRowError({ id, text: err.message });
             } finally {
                 setRowBusy((was) => (was?.id === id ? null : was));
             }
@@ -654,6 +665,7 @@ export default function setup(pocket) {
                             <option value="open">Open internet (no localhost/LAN)</option>
                         </select>
                     </label>
+                    ${createError && html`<p class="gondolin-error" role="alert">${createError}</p>`}
                     <button
                         type="submit"
                         class="gondolin-btn gondolin-primary"
@@ -812,6 +824,12 @@ export default function setup(pocket) {
                                               }
                                           </div>
                                       </div>
+                                      ${
+                                          rowError?.id === sb.id &&
+                                          html`<p class="gondolin-error" role="alert">
+                                              ${rowError.text}
+                                          </p>`
+                                      }
                                   </li>`;
                               })}
                           </ul>`
