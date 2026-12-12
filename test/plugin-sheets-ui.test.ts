@@ -199,6 +199,9 @@ function fakePocket(api: (path: string, body?: unknown, options?: unknown) => Pr
     return { pocket, sheets, opened, listeners, launched, added, show };
 }
 
+/** The element that has the focus: a drawn element's `ref` gets a node whose `focus` sets it. */
+let focused: Element | undefined;
+
 /** The text of a drawn tree, and each of its elements with its own text. */
 function draw(node: unknown) {
     const elements: Element[] = [];
@@ -228,9 +231,36 @@ function draw(node: unknown) {
         }
 
         const record = { type: String(element.type), props: element.props, text: "" };
+        const from = elements.push(record);
 
-        elements.push(record);
         record.text = element.children.map(text).join("").replace(/\s+/g, " ").trim();
+
+        const ref = element.props.ref as { current: unknown } | undefined;
+
+        if (ref && typeof ref === "object") {
+            const inside = elements.slice(from);
+
+            ref.current = {
+                focus: () => {
+                    focused = record;
+                },
+                scrollIntoView: () => {},
+                // Only `[name]` selectors, and `dataset` from `data-*` props: what the sheets ask.
+                querySelectorAll: (selector: string) =>
+                    inside
+                        .filter((each) => selector.slice(1, -1) in each.props)
+                        .map((each) => ({
+                            dataset: Object.fromEntries(
+                                Object.entries(each.props)
+                                    .filter(([key]) => key.startsWith("data-"))
+                                    .map(([key, value]) => [key.slice(5), value]),
+                            ),
+                            focus: () => {
+                                focused = each;
+                            },
+                        })),
+            };
+        }
 
         return record.text;
     };
@@ -566,6 +596,72 @@ test("a failed Gondolin create, row action, or apply says so beside what failed"
     );
 });
 
+test("a Gondolin reset or delete asks with Keep first and focused, and the row's button gets the focus back", async () => {
+    const calls: unknown[][] = [];
+    const { pocket, show } = fakePocket(async (path, body, options) => {
+        calls.push([path, options]);
+
+        return {
+            check: { ok: true, lines: [] },
+            sandboxes: [
+                { id: "sb-1", name: "Map review", state: "running", networkMode: "off" },
+                { id: "sb-2", name: "Station symbols", state: "running", networkMode: "off" },
+            ],
+        };
+    });
+    const gondolin = await import(join(extensions, "gondolin", "index.js"));
+
+    gondolin.default(pocket);
+    await settle();
+
+    // The buttons of one row: the elements after its `li`, up to the next row.
+    const row = (drawn: ReturnType<typeof draw>, name: string) => {
+        const at = drawn.elements.findIndex(
+            (each) => each.type === "li" && each.text.includes(name),
+        );
+        const rest = drawn.elements.slice(at + 1);
+        const next = rest.findIndex((each) => each.type === "li");
+
+        return rest.slice(0, next < 0 ? undefined : next).filter((each) => each.type === "button");
+    };
+
+    for (const kind of ["Reset", "Delete"]) {
+        let drawn = await show("main", { close: () => {} });
+
+        press(button(row(drawn, "Station symbols"), kind)!);
+        drawn = await show("main", { close: () => {} });
+
+        const asking = row(drawn, "Station symbols");
+
+        assert.deepEqual(
+            asking.map((each) => each.text),
+            ["Keep", kind],
+            "the safe choice comes first",
+        );
+        assert.match(String(asking[1]!.props.class), /danger/);
+        assert.equal(focused?.text, "Keep", "Enter keeps the sandbox");
+
+        press(focused!);
+        drawn = await show("main", { close: () => {} });
+        assert.equal(focused?.text, kind, "the row's button gets the focus back");
+        assert.equal(focused?.props["data-sandbox"], "sb-2");
+        assert.ok(button(row(drawn, "Station symbols"), kind));
+    }
+
+    assert.equal(
+        calls.filter(([path]) => String(path).startsWith("sandboxes/")).length,
+        0,
+        "Keep resets and deletes nothing",
+    );
+
+    let drawn = await show("main", { close: () => {} });
+
+    press(button(row(drawn, "Station symbols"), "Delete")!);
+    drawn = await show("main", { close: () => {} });
+    await press(row(drawn, "Station symbols")[1]!);
+    assert.deepEqual(calls.at(-2), ["sandboxes/sb-2", { method: "DELETE" }]);
+});
+
 test("Updates offers Try again when its first read fails, and shows the read again while it runs", async () => {
     let reads = 0;
     const { pocket, show } = fakePocket(() => {
@@ -711,6 +807,11 @@ test("the plugins' styles keep a checkbox its size, let buttons wrap, and give a
         /\.gondolin-check input\[type="checkbox"\] \{[^}]*flex: none;[^}]*width: auto;/,
     );
     assert.match(css("session-cleanup"), /\.cleanup-buttons \{[^}]*flex-wrap: wrap;/);
+    assert.match(
+        css("gondolin"),
+        /@media \(max-width: 640px\) \{\s*\.gondolin-confirm-note \{\s*flex-basis: 100%;/,
+        "on a phone Keep and the danger button wrap together",
+    );
 
     for (const name of ["ask-someone", "gondolin"]) {
         const coarse = css(name).split("@media (pointer: coarse)").slice(1).join("");
