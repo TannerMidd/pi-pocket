@@ -138,6 +138,9 @@ function HintContent({ visualState }) {
     return null;
 }
 
+/** The deeper top fade shows only while words are above the fold. */
+const markAbove = (box) => box?.classList.toggle("has-above", box.scrollTop > 4);
+
 function AssistantOverlay({ snap, leaving }) {
     const stageRef = useRef(null);
     const readingRef = useRef(null);
@@ -238,6 +241,8 @@ function AssistantOverlay({ snap, leaving }) {
         if (box && pinned.current && answer.trim() !== "") {
             box.scrollTop = box.scrollHeight;
         }
+
+        markAbove(box);
     }, [answer, activity, error]);
 
     const onStageKeyDown = (event) => {
@@ -507,6 +512,7 @@ function AssistantOverlay({ snap, leaving }) {
                     const box = event.currentTarget;
 
                     pinned.current = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+                    markAbove(box);
                 }}
             >
                 <div class="assistant-col">

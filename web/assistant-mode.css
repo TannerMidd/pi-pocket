@@ -427,6 +427,24 @@ canvas.assistant-line {
     padding: 12px 0 24px;
 }
 
+/* Words above the fold: a deeper fade at the top says that the answer goes on above. */
+.assistant-reading.has-above {
+    -webkit-mask-image: linear-gradient(
+        to bottom,
+        transparent,
+        black 56px,
+        black calc(100% - 24px),
+        transparent
+    );
+    mask-image: linear-gradient(
+        to bottom,
+        transparent,
+        black 56px,
+        black calc(100% - 24px),
+        transparent
+    );
+}
+
 .assistant-reading::-webkit-scrollbar {
     display: none;
 }
