@@ -455,6 +455,105 @@ test("Questions shows its read while it runs, and a failed read with Try again, 
     assert.match(drawn.text, /No questions yet/);
 });
 
+test("Questions asks before a Delete, with Keep first and focused, and moves the focus after it", async () => {
+    const draft = {
+        id: "d1",
+        conversation: 3,
+        status: "draft",
+        title: "Ferry times",
+        text: "Which ferry?",
+    };
+    const answered = {
+        id: "a2",
+        conversation: 3,
+        status: "answered",
+        title: "Map colors",
+        text: "Which color?",
+        answer: { text: "Blue for the harbor.", at: 0 },
+        used: false,
+    };
+    const ask = await import(join(extensions, "ask-someone", "index.js"));
+
+    // A sheet of its own for each list: the test's hooks go by order, not by key, so a card that goes would
+    // give its hooks to the card after it.
+    const open = async (start: Record<string, unknown>[]) => {
+        let questions = start;
+        const deleted: string[] = [];
+        const { pocket, show, listeners } = fakePocket(async (path, body, options) => {
+            if ((options as { method?: string } | undefined)?.method === "DELETE") {
+                const id = path.split("/").at(-1)!;
+
+                deleted.push(id);
+                questions = questions.filter((each) => each.id !== id);
+
+                return {};
+            }
+
+            return { questions };
+        });
+
+        ask.default(pocket);
+        listeners.conversation!(3);
+        await settle();
+
+        return { deleted, show: () => show("questions", { close: () => {} }) };
+    };
+
+    // The buttons of one card: the elements after it, up to the next card.
+    const card = (drawn: ReturnType<typeof draw>, id: string) => {
+        const at = drawn.elements.findIndex((each) => each.props["data-question"] === id);
+        const rest = drawn.elements.slice(at + 1);
+        const next = rest.findIndex((each) => "data-question" in each.props);
+
+        return rest.slice(0, next < 0 ? undefined : next).filter((each) => each.type === "button");
+    };
+
+    const two = await open([draft, answered]);
+    let drawn = await two.show();
+
+    press(button(card(drawn, "a2"), "Delete")!);
+    drawn = await two.show();
+    assert.deepEqual(two.deleted, [], "Delete asks first");
+    assert.match(drawn.text, /Delete this question and its answer\? They cannot be restored\./);
+    assert.deepEqual(
+        card(drawn, "a2").map((each) => each.text),
+        ["Keep", "Delete"],
+    );
+    assert.match(String(card(drawn, "a2")[1]!.props.class), /danger/);
+    assert.equal(focused?.text, "Keep", "Enter keeps the question");
+
+    press(focused!);
+    drawn = await two.show();
+    assert.equal(
+        focused?.props.ref,
+        button(card(drawn, "a2"), "Delete")!.props.ref,
+        "Keep gives the focus back to the card's Delete",
+    );
+    assert.deepEqual(two.deleted, []);
+
+    press(button(card(drawn, "a2"), "Delete")!);
+    drawn = await two.show();
+    await press(card(drawn, "a2")[1]!);
+    await settle();
+    await two.show();
+    assert.deepEqual(two.deleted, ["a2"]);
+    assert.equal(focused?.props["data-question"], "d1", "the focus goes to the card that is left");
+
+    const one = await open([draft]);
+
+    drawn = await one.show();
+    press(button(card(drawn, "d1"), "Delete")!);
+    drawn = await one.show();
+    assert.match(drawn.text, /Delete this draft\? It cannot be restored\./);
+    assert.equal(focused?.text, "Keep");
+    await press(card(drawn, "d1").find((each) => String(each.props.class).includes("danger"))!);
+    await settle();
+    drawn = await one.show();
+    assert.deepEqual(one.deleted, ["d1"]);
+    assert.match(drawn.text, /No questions yet/);
+    assert.equal(focused?.props.class, "ask-sheet", "with no card left, the sheet has the focus");
+});
+
 test("a Gondolin patch blocked for its size does not say that nothing changed", async () => {
     const blocked = {
         ok: false,
