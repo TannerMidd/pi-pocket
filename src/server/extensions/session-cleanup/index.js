@@ -561,7 +561,11 @@ export default function setup(pocket) {
                             disabled=${going.length === 0 || working}
                             onClick=${() => setConfirming(true)}
                         >
-                            ${`Remove ${plural(going.length, "session")}…`}
+                            ${
+                                going.length === 0
+                                    ? "Remove sessions…"
+                                    : `Remove ${plural(going.length, "session")}…`
+                            }
                         </button>
                     </section>`
             }
