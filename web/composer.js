@@ -305,6 +305,8 @@ export function Composer({ focusOnOpen = true }) {
     const [searching, setSearching] = useState(null);
     const searchKept = useRef(null);
 
+    searchKept.current = searching;
+
     // Left in the middle of a search (another session, a reload): the draft is kept, not the search words.
     useEffect(() => {
         const id = conversationId;
@@ -323,7 +325,6 @@ export function Composer({ focusOnOpen = true }) {
         return () => {
             removeEventListener("pagehide", keep);
             keep();
-            searchKept.current = null;
         };
     }, [conversationId]);
     const [inlineFiles, setInlineFiles] = useState(() => localStorage.getItem(INLINE_KEY) === "1");
@@ -1233,8 +1234,7 @@ export function Composer({ focusOnOpen = true }) {
         const kept = browsing ?? { draft: text, pieces: piecesNow.current };
 
         setBrowsing(null);
-        searchKept.current = { draft: kept.draft, pieces: kept.pieces };
-        setSearching(searchKept.current);
+        setSearching({ draft: kept.draft, pieces: kept.pieces });
         recall("");
     };
 
@@ -1242,7 +1242,6 @@ export function Composer({ focusOnOpen = true }) {
     const closeSearch = () => {
         const kept = searching;
 
-        searchKept.current = null;
         setSearching(null);
 
         if (kept) {
@@ -1256,7 +1255,6 @@ export function Composer({ focusOnOpen = true }) {
         const kept = searching;
         const index = sentHistory(historyScope).lastIndexOf(value);
 
-        searchKept.current = null;
         setSearching(null);
         recall(value);
 
