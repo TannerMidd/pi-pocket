@@ -647,6 +647,36 @@ function placeOf(scroller, column, anchor) {
     );
 }
 
+const FOLLOW_DISTANCE = 60;
+
+// The question can start above the viewport even when both answers fit. Measure its
+// layout position, not the transform of a card that is still appearing.
+function openingQuestion(element, column) {
+    const question = column?.querySelector(":scope > .ask .ask-question");
+
+    if (!question || element.contains(document.activeElement)) {
+        return false;
+    }
+
+    let top = 0;
+
+    for (let node = question; node && node !== element; node = node.offsetParent) {
+        top += node.offsetTop;
+    }
+
+    const end = column.offsetHeight - element.clientHeight;
+
+    if (top >= end) {
+        return false;
+    }
+
+    // Leave room above the prompt for its heading. In a short pane, the docked
+    // shortcut can also move the top of the transcript above the window.
+    element.scrollTop = Math.min(top - 44, end - FOLLOW_DISTANCE);
+
+    return true;
+}
+
 export function Transcript() {
     const { view, missing, history, transcriptFrom, holding } = store.state;
     // A kept session that changed while the tab was away, behind the loading screen until its changes come.
@@ -656,6 +686,7 @@ export function Transcript() {
     const column = useRef(null);
     // A kept session opens where the reader was in it (`transcriptPlace`), or at the bottom.
     const stick = useRef(store.state.transcriptPlace === null);
+    const opening = useRef(true);
     const touching = useRef(false);
     const pendingFollow = useRef(false);
     /** A jump to a message is under way: the reader has not scrolled or tapped since. */
@@ -714,6 +745,16 @@ export function Transcript() {
             return;
         }
 
+        if (opening.current && element.clientHeight && store.state.me) {
+            opening.current = false;
+
+            if (view.approvals?.length === 1 && openingQuestion(element, column.current)) {
+                readPosition(element);
+
+                return;
+            }
+        }
+
         element.scrollTop = endOf(element, column.current, glide.current, glideBase.current);
     };
 
@@ -746,7 +787,7 @@ export function Transcript() {
         // Not what a catch-up's glide has still to go: the reader is at the bottom it glides to.
         const atBottom =
             endOf(element, column.current, glide.current, glideBase.current) - element.scrollTop <
-            60;
+            FOLLOW_DISTANCE;
 
         stick.current = atBottom && !jumping.current;
         place(element);
@@ -761,7 +802,11 @@ export function Transcript() {
     // A session from the device can draw while #app is hidden. Leave its position for the
     // ResizeObserver until the scroller has a height, including when a pane stays hidden.
     function restore(element) {
-        if (element.clientHeight) {
+        opening.current = false;
+
+        // A cached Ask has no fields until the tab knows who can answer. Restoring
+        // against that shorter placeholder would clamp the saved position to zero.
+        if (element.clientHeight && (store.state.me || !element.querySelector("form.ask"))) {
             element.scrollTop = rowsHeight(element) - keep.current;
             keep.current = null;
             // Restoring to the very top fires no scroll event to show the way back down.

@@ -4021,6 +4021,30 @@ pre.diff .del {
         font-size: 14px;
     }
 
+    /* On a short phone, fit the question above the answers without shrinking the tap targets. */
+    @media (max-height: 600px) {
+        .approval.ask:has(.ask-question) {
+            gap: 6px;
+            padding-block: 8px;
+            transition-property: none;
+        }
+
+        .ask-question .ask-header {
+            display: inline-block;
+            margin: 0 6px 0 0;
+        }
+
+        .ask-option {
+            padding-block: 3px;
+        }
+
+        .ask:has(.ask-question) .approval-actions {
+            margin-top: 0;
+            padding-top: 6px;
+            transition-property: none;
+        }
+    }
+
     .approval-actions {
         display: grid;
         grid-template-columns: 1fr 1fr;
@@ -4656,6 +4680,12 @@ pre.diff .del {
 /* At the end of the transcript, keep the answer buttons above the waiting line in view. */
 .pane > .scroller[data-approval] {
     min-height: calc(6rem + 44px);
+}
+
+/* The shortcut measures the question before paint. Even a 1ms transition of order
+ * would put the shortcut above the scroller for that measurement. */
+.pane[data-short-dock] > .scroller:has(> .transcript > .ask) {
+    transition-property: none;
 }
 
 .pane[data-short-dock] > .peek-strip {
