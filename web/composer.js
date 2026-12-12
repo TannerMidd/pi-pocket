@@ -67,6 +67,7 @@ import {
 import {
     backKey,
     beginSend,
+    brokenPastes,
     chipOf,
     endSend,
     ended,
@@ -82,6 +83,8 @@ import {
     PASTE_CHARS,
     PASTE_LINES,
     PASTED,
+    pasteLabel,
+    pasteTokens,
     requestKey,
     saveAttached,
     savePastes,
@@ -277,6 +280,8 @@ export function Composer({ focusOnOpen = true }) {
     const piecesNow = useRef(pieces);
     const removed = useRef([]);
     const [marked, setMarked] = useState(null);
+    // The paste whose placeholder a first Backspace or Delete selected whole, by its number: the second takes it out.
+    const [armedPaste, setArmedPaste] = useState(null);
     // The passages Reply put in strips over the box instead (`loadStrips`).
     const [strips, setStrips] = useState(() => loadStrips(conversationId));
     // ↑ through what was sent before: where in that list, and the draft ↓ comes back to, with its pieces. Ctrl+R
@@ -783,6 +788,7 @@ export function Composer({ focusOnOpen = true }) {
 
         setText(value);
         setMarked(null);
+        setArmedPaste(null);
         setCaret(at);
         drafts.set(conversationId, value);
         setPick(0);
@@ -834,6 +840,8 @@ export function Composer({ focusOnOpen = true }) {
     const pasted = PASTED.test(text);
 
     PASTED.lastIndex = 0;
+    // Placeholders an edit the box could not hold back cut (an input method's): their pastes would not go.
+    const broken = brokenPastes(text, pastes);
     // The @path being typed at the caret, and the files that match it. Slash command names come first.
     // The quotes of the box that are pieces: drawn under its text, and each kept whole. An @ in one is the passage's.
     const quoted = piecesIn(text, pieces);
@@ -1023,6 +1031,13 @@ export function Composer({ focusOnOpen = true }) {
             (parsed || shell || template || text.trimStart().startsWith("/skill:"))
         ) {
             return notify("info", "A quote cannot go with a command. Remove the quotes to run it.");
+        }
+
+        if (broken.length > 0) {
+            return notify(
+                "error",
+                `Pasted text #${broken[0].n} lost part of its placeholder, so it would not go. Put it back or remove it first.`,
+            );
         }
 
         // What shows is what goes: words still coming would land in the emptied box.
@@ -1217,9 +1232,13 @@ export function Composer({ focusOnOpen = true }) {
             return;
         }
 
-        // A quote marked by a first Backspace waits only for the second.
+        // A quote marked by a first Backspace waits only for the second; a placeholder, for Backspace or Delete.
         if (event.key !== "Backspace" && !/^(Shift|Control|Alt|Meta)$/.test(event.key)) {
             setMarked(null);
+        }
+
+        if (!/^(Backspace|Delete|Shift|Control|Alt|Meta)$/.test(event.key)) {
+            setArmedPaste(null);
         }
 
         // A module's key (`pocket.composerKey`) comes first: it may take any key, the box's own too.
@@ -1428,23 +1447,179 @@ export function Composer({ focusOnOpen = true }) {
 
         event.preventDefault();
         const n = Math.max(0, ...Object.keys(pastes).map(Number)) + 1;
-        const label = `[Pasted text #${n} · ${lines > 1 ? `${lines} lines` : `${value.length} characters`}]`;
+        const label = pasteLabel(n, value);
         const next = { ...pastes, [n]: value };
 
         const element = event.currentTarget;
+        // Not inside another paste's placeholder: after it, or over all of each one a selection reaches into.
+        const outside = outsidePastes(text, element.selectionStart, element.selectionEnd);
         // Like any edit, it does not write inside a quote: it goes on the line under it.
-        const place = writeAt(text, element.selectionStart, element.selectionEnd, label);
+        const place = writeAt(text, outside.start, outside.end, label);
 
         if (!place) {
             return;
         }
 
+        // Next to another placeholder, a space between them: two pastes do not run together as one.
+        const left = place.text.slice(0, place.start);
+        const right = place.text.slice(place.end);
+        const before = /\]$/.test(left) && pasteTokens(left, pastes).at(-1)?.end === left.length;
+        const after = pasteTokens(right, pastes)[0]?.start === 0;
+        const put = `${before ? " " : ""}${label}${after ? " " : ""}`;
+
         setPastes(next);
         savePastes(conversationId, next);
-        rewrite(
-            `${place.text.slice(0, place.start)}${label}${place.text.slice(place.end)}`,
-            place.start + label.length,
+        rewrite(`${left}${put}${right}`, left.length + put.length);
+        tellRemoved(outside.removed);
+    };
+
+    /**
+     * Where an edit of `start`..`end` goes so that no paste's placeholder is cut: a caret inside one moves after it, and a
+     * selection that reaches into one takes in all of it (`removed`, the placeholders it takes out).
+     */
+    const outsidePastes = (value, start, end) => {
+        const tokens = pasteTokens(value, pastes);
+
+        if (start === end) {
+            const inside = tokens.find((token) => start > token.start && start < token.end);
+
+            return inside
+                ? { start: inside.end, end: inside.end, removed: [] }
+                : { start, end, removed: [] };
+        }
+
+        const touched = tokens.filter((token) => token.start < end && token.end > start);
+
+        return {
+            start: Math.min(start, ...touched.map((token) => token.start)),
+            end: Math.max(end, ...touched.map((token) => token.end)),
+            removed: touched,
+        };
+    };
+
+    /** Say which pasted texts an edit took out, so that none goes without notice. */
+    const tellRemoved = (tokens) => {
+        if (tokens.length === 0) {
+            return;
+        }
+
+        const names = tokens.map((token) => `#${token.n}`).join(", ");
+
+        notify(
+            "info",
+            `Pasted text ${names} taken out of the message. Undo (${APPLE ? "⌘" : "Ctrl+"}Z) puts ${tokens.length === 1 ? "it" : "them"} back.`,
         );
+    };
+
+    /**
+     * A paste's placeholder is one piece, as a quote is: a first Backspace or Delete at it selects all of it, and the
+     * second takes it out (undo puts it back); words typed or dropped in it go after it; an edit across a part of it
+     * takes in all of it, and says so. True when the edit was a placeholder's.
+     */
+    const pasteEdit = (event) => {
+        const element = event.currentTarget;
+        const value = element.value;
+        const type = event.inputType ?? "";
+        const tokens = pasteTokens(value, pastes);
+
+        if (tokens.length === 0 || !event.cancelable || type.startsWith("history")) {
+            return false;
+        }
+
+        const start = element.selectionStart;
+        const end = element.selectionEnd;
+        const back = type.startsWith("delete") && type.endsWith("Backward");
+        const forward = type.startsWith("delete") && type.endsWith("Forward");
+        const deleting = type.startsWith("delete");
+        const written = /^insert(LineBreak|Paragraph)$/.test(type)
+            ? "\n"
+            : (event.data ?? event.dataTransfer?.getData("text/plain") ?? "");
+
+        if (start === end) {
+            const token = tokens.find((each) =>
+                back
+                    ? start > each.start && start <= each.end
+                    : forward
+                      ? start >= each.start && start < each.end
+                      : start > each.start && start < each.end,
+            );
+
+            if (!token || !(deleting || type.startsWith("insert"))) {
+                return false;
+            }
+
+            event.preventDefault();
+
+            if (back || forward) {
+                element.setSelectionRange(token.start, token.end);
+                setArmedPaste(token.n);
+            } else if (!deleting) {
+                rewrite(
+                    `${value.slice(0, token.end)}${written}${value.slice(token.end)}`,
+                    token.end + written.length,
+                );
+            }
+
+            return true;
+        }
+
+        const touched = tokens.filter((token) => token.start < end && token.end > start);
+
+        if (touched.length === 0) {
+            return false;
+        }
+
+        const exact = touched.length === 1 && start === touched[0].start && end === touched[0].end;
+
+        // A placeholder selected whole: the second Backspace or Delete takes it out as the browser does, so undo has it.
+        if (exact && deleting) {
+            if (armedPaste !== touched[0].n) {
+                tellRemoved(touched);
+            }
+
+            setArmedPaste(null);
+
+            return true;
+        }
+
+        event.preventDefault();
+
+        // Typed over a placeholder selected whole: the words go after it, and the paste stays.
+        if (exact) {
+            rewrite(`${value.slice(0, end)}${written}${value.slice(end)}`, end + written.length);
+
+            return true;
+        }
+
+        const outside = outsidePastes(value, start, end);
+        const put = deleting ? "" : written;
+
+        rewrite(
+            `${value.slice(0, outside.start)}${put}${value.slice(outside.end)}`,
+            outside.start + put.length,
+        );
+        tellRemoved(outside.removed);
+
+        return true;
+    };
+
+    /** Cut across a placeholder takes all of it, onto the clipboard too: pasted back here, it is the paste again. */
+    const onCut = (event) => {
+        const element = event.currentTarget;
+        const {
+            start,
+            end,
+            removed: taken,
+        } = outsidePastes(element.value, element.selectionStart, element.selectionEnd);
+
+        if (taken.length === 0 || sending || !event.clipboardData) {
+            return;
+        }
+
+        event.preventDefault();
+        event.clipboardData.setData("text/plain", element.value.slice(start, end));
+        rewrite(`${element.value.slice(0, start)}${element.value.slice(end)}`, start);
+        tellRemoved(taken);
     };
 
     /**
@@ -1554,7 +1729,7 @@ export function Composer({ focusOnOpen = true }) {
 
     /** An edit about to change the box (`beforeinput`): what it does to a quote, as `quoteStep` says. */
     const onBeforeInput = (event) => {
-        if (rewriting.current) {
+        if (rewriting.current || pasteEdit(event)) {
             return;
         }
 
@@ -1906,8 +2081,53 @@ export function Composer({ focusOnOpen = true }) {
                     </div>`
                 }
                 ${
+                    broken.length > 0 &&
+                    html`<div class="command-hint wraps paste-broken" role="status">
+                        <span>
+                            Pasted text #${broken[0].n} lost part of its placeholder: it will not go as it is.
+                        </span>
+                        <button
+                            type="button"
+                            class="link small"
+                            onMouseDown=${(event) => event.preventDefault()}
+                            onClick=${() => {
+                                const { n, from, to } = broken[0];
+                                const label = pasteLabel(n, pastes[n]);
+
+                                rewrite(
+                                    `${text.slice(0, from)}${label}${text.slice(to)}`,
+                                    from + label.length,
+                                );
+                            }}
+                        >
+                            Put it back
+                        </button>
+                        <button
+                            type="button"
+                            class="link small"
+                            onMouseDown=${(event) => event.preventDefault()}
+                            onClick=${() => {
+                                const { from, to } = broken[0];
+
+                                rewrite(`${text.slice(0, from)}${text.slice(to)}`, from);
+                            }}
+                        >
+                            Remove it
+                        </button>
+                    </div>`
+                }
+                ${
+                    armedPaste !== null &&
+                    broken.length === 0 &&
+                    html`<div class="command-hint wraps muted" role="status">
+                        Backspace or Delete again takes out pasted text #${armedPaste}. Undo puts it back.
+                    </div>`
+                }
+                ${
                     pasted &&
                     !shell &&
+                    armedPaste === null &&
+                    broken.length === 0 &&
                     html`<div class="command-hint muted">
                         Pasted text goes out in full where its placeholder is.
                     </div>`
@@ -2181,11 +2401,13 @@ export function Composer({ focusOnOpen = true }) {
                             }
                         }}
                         onBeforeInput=${onBeforeInput}
+                        onCut=${onCut}
                         onKeyDown=${onKey}
                         onKeyUp=${(event) => setCaret(event.currentTarget.selectionStart)}
                         onClick=${(event) => {
                             setCaret(event.currentTarget.selectionStart);
                             setMarked(null);
+                            setArmedPaste(null);
                         }}
                         onFocus=${() => loadFiles({ ifMissing: true })}
                         onPaste=${onPaste}

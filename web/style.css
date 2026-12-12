@@ -5008,6 +5008,25 @@ pre.diff .del {
     text-overflow: ellipsis;
 }
 
+/* A paste's placeholder cut by an edit the box could not hold back: what is wrong, and the two ways out. */
+.command-hint.paste-broken {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 14px;
+    color: var(--warn);
+}
+
+.paste-broken > button {
+    min-height: 32px;
+}
+
+@media (pointer: coarse) {
+    .paste-broken > button {
+        min-height: 40px;
+    }
+}
+
 /* The message box: a card that takes the accent's line while it has the focus. */
 .composer {
     container: composer / inline-size;
