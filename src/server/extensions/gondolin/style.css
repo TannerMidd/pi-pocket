@@ -105,6 +105,17 @@
     color: var(--err, #dc2626);
 }
 
+/* After a delete the focus lands on a row, or on the list when none is left. */
+.gondolin-section:focus,
+.gondolin-item:focus {
+    outline: none;
+}
+
+.gondolin-item:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
 /* On a phone the question takes its own line, and Keep and the danger button wrap together below it. */
 @media (max-width: 640px) {
     .gondolin-confirm-note {

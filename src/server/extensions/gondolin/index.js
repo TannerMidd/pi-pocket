@@ -415,14 +415,18 @@ export default function setup(pocket) {
         const [rowError, setRowError] = useState(null);
         const [confirming, setConfirming] = useState(null);
         // Reset and Delete ask with Keep first and focused, so Enter keeps.
-        // The row's button gets the focus back.
+        // The row's button gets the focus back. After a delete: the row in its place, the one before, or the list.
         const keepRef = useRef(null);
         const listRef = useRef(null);
+        const sectionRef = useRef(null);
         const asked = useRef(null);
 
         useEffect(() => {
             if (confirming !== null) {
-                asked.current = confirming;
+                asked.current = {
+                    ...confirming,
+                    index: (data?.sandboxes ?? []).findIndex((each) => each.id === confirming.id),
+                };
                 keepRef.current?.focus();
 
                 return;
@@ -432,13 +436,16 @@ export default function setup(pocket) {
 
             asked.current = null;
 
-            if (was !== null) {
-                [...(listRef.current?.querySelectorAll("[data-ask]") ?? [])]
-                    .find(
-                        (each) => each.dataset.sandbox === was.id && each.dataset.ask === was.kind,
-                    )
-                    ?.focus();
+            if (was === null) {
+                return;
             }
+
+            const own = [...(listRef.current?.querySelectorAll("[data-ask]") ?? [])].find(
+                (each) => each.dataset.sandbox === was.id && each.dataset.ask === was.kind,
+            );
+            const rows = [...(listRef.current?.querySelectorAll("[data-row]") ?? [])];
+
+            (own ?? rows[was.index] ?? rows[was.index - 1] ?? sectionRef.current)?.focus();
         }, [confirming]);
 
         useEffect(() => {
@@ -711,7 +718,7 @@ export default function setup(pocket) {
                 </form>
             </section>
 
-            <section class="gondolin-section">
+            <section class="gondolin-section" ref=${sectionRef} tabindex="-1">
                 <h4>Sandboxes (${sandboxes.length})</h4>
                 ${
                     sandboxes.length === 0
@@ -721,7 +728,11 @@ export default function setup(pocket) {
                                   const isRowBusy = rowBusy?.id === sb.id;
                                   const busyKind = isRowBusy ? rowBusy.kind : null;
 
-                                  return html`<li class="gondolin-item">
+                                  return html`<li
+                                      class="gondolin-item"
+                                      tabindex="-1"
+                                      data-row=${sb.id}
+                                  >
                                       <div class="gondolin-row-between">
                                           <div>
                                               <strong>${sb.name}</strong>
