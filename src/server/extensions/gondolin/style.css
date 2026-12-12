@@ -105,6 +105,13 @@
     color: var(--err, #dc2626);
 }
 
+/* On a phone the question takes its own line, and Keep and the danger button wrap together below it. */
+@media (max-width: 640px) {
+    .gondolin-confirm-note {
+        flex-basis: 100%;
+    }
+}
+
 .gondolin-actions {
     display: flex;
     gap: 0.4rem;

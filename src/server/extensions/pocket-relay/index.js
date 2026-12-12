@@ -730,11 +730,28 @@ export default function setup(pocket) {
         </div>`;
     }
 
+    /** Gives the focus back to Remove once its question closes with Keep it. */
+    function useReturnFocus(asking) {
+        const ref = useRef(null);
+        const was = useRef(asking);
+
+        useEffect(() => {
+            if (was.current && !asking) {
+                ref.current?.focus();
+            }
+
+            was.current = asking;
+        }, [asking]);
+
+        return ref;
+    }
+
     /** A connector whose kind is not loaded: no form can show it, but it can go, or the person can go back. */
     function NotLoaded({ connector, name }) {
         const [removing, setRemoving] = useState(false);
         const [busy, setBusy] = useState(false);
         const [error, setError] = useState(null);
+        const removeRef = useReturnFocus(removing);
 
         const remove = async () => {
             setBusy(true);
@@ -766,6 +783,7 @@ export default function setup(pocket) {
                               connector &&
                               html`<button
                                   class="button ghost relay-remove"
+                                  ref=${removeRef}
                                   type="button"
                                   onClick=${() => setRemoving(true)}
                               >
@@ -791,6 +809,7 @@ export default function setup(pocket) {
         const [invalid, setInvalid] = useState(null);
         const [saving, setSaving] = useState(false);
         const [removing, setRemoving] = useState(false);
+        const removeRef = useReturnFocus(removing);
 
         // A change takes back what was wrong: the next Save checks again.
         const set = (key, value) => {
@@ -1010,6 +1029,7 @@ export default function setup(pocket) {
                               connector &&
                               html`<button
                                   class="button ghost relay-remove"
+                                  ref=${removeRef}
                                   type="button"
                                   disabled=${saving}
                                   onClick=${() => setRemoving(true)}

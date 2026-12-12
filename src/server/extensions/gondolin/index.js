@@ -12,7 +12,7 @@ function folderName(path) {
 }
 
 export default function setup(pocket) {
-    const { html, useEffect, useState } = pocket;
+    const { html, useEffect, useRef, useState } = pocket;
 
     if (typeof pocket.style === "function") {
         pocket.style("style.css");
@@ -414,6 +414,32 @@ export default function setup(pocket) {
         const [createError, setCreateError] = useState("");
         const [rowError, setRowError] = useState(null);
         const [confirming, setConfirming] = useState(null);
+        // Reset and Delete ask with Keep first and focused, so Enter keeps.
+        // The row's button gets the focus back.
+        const keepRef = useRef(null);
+        const listRef = useRef(null);
+        const asked = useRef(null);
+
+        useEffect(() => {
+            if (confirming !== null) {
+                asked.current = confirming;
+                keepRef.current?.focus();
+
+                return;
+            }
+
+            const was = asked.current;
+
+            asked.current = null;
+
+            if (was !== null) {
+                [...(listRef.current?.querySelectorAll("[data-ask]") ?? [])]
+                    .find(
+                        (each) => each.dataset.sandbox === was.id && each.dataset.ask === was.kind,
+                    )
+                    ?.focus();
+            }
+        }, [confirming]);
 
         useEffect(() => {
             if (data === null || initialized || touchedSource) {
@@ -690,7 +716,7 @@ export default function setup(pocket) {
                 ${
                     sandboxes.length === 0
                         ? html`<p class="muted">No sandboxes created yet.</p>`
-                        : html`<ul class="gondolin-list">
+                        : html`<ul class="gondolin-list" ref=${listRef}>
                               ${sandboxes.map((sb) => {
                                   const isRowBusy = rowBusy?.id === sb.id;
                                   const busyKind = isRowBusy ? rowBusy.kind : null;
@@ -714,6 +740,15 @@ export default function setup(pocket) {
                                                                         : "Delete sandbox and archive its session?"
                                                                 }
                                                             </span>
+                                                            <button
+                                                                type="button"
+                                                                class="gondolin-btn"
+                                                                ref=${keepRef}
+                                                                disabled=${isRowBusy}
+                                                                onClick=${() => setConfirming(null)}
+                                                            >
+                                                                Keep
+                                                            </button>
                                                             <button
                                                                 type="button"
                                                                 class="gondolin-btn gondolin-btn-danger"
@@ -740,17 +775,9 @@ export default function setup(pocket) {
                                                                           ? "Deleting…"
                                                                           : confirming.kind ===
                                                                               "reset"
-                                                                            ? "Confirm reset"
-                                                                            : "Confirm delete"
+                                                                            ? "Reset"
+                                                                            : "Delete"
                                                                 }
-                                                            </button>
-                                                            <button
-                                                                type="button"
-                                                                class="gondolin-btn"
-                                                                disabled=${isRowBusy}
-                                                                onClick=${() => setConfirming(null)}
-                                                            >
-                                                                Cancel
                                                             </button>`
                                                       : html`${
                                                                 data?.conversationBySandbox?.[
@@ -803,6 +830,8 @@ export default function setup(pocket) {
                                                                 type="button"
                                                                 class="gondolin-btn"
                                                                 disabled=${isRowBusy}
+                                                                data-sandbox=${sb.id}
+                                                                data-ask="reset"
                                                                 onClick=${() =>
                                                                     setConfirming({
                                                                         id: sb.id,
@@ -815,6 +844,8 @@ export default function setup(pocket) {
                                                                 type="button"
                                                                 class="gondolin-btn"
                                                                 disabled=${isRowBusy}
+                                                                data-sandbox=${sb.id}
+                                                                data-ask="delete"
                                                                 onClick=${() =>
                                                                     setConfirming({
                                                                         id: sb.id,
