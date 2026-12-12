@@ -648,6 +648,8 @@ function placeOf(scroller, column, anchor) {
 }
 
 const FOLLOW_DISTANCE = 60;
+const DESKTOP = matchMedia("(min-width: 960px) and (pointer: fine) and (hover: hover)");
+const STEP_ROOM = 144;
 
 // The question can start above the viewport even when both answers fit. Measure its
 // layout position, not the transform of a card that is still appearing.
@@ -731,6 +733,47 @@ export function Transcript() {
     const glide = useRef(null);
     const glideBase = useRef(null);
 
+    // Balance a short exchange above the desktop draft. On open or resize, leave room
+    // below for a step. Then use up that room before moving any words. Never bring them
+    // back down as a draft shrinks or a tool folds. Padding counts in the saved position.
+    const desk = useRef(null);
+
+    function fitExchange(element) {
+        const content = column.current;
+        const last = desk.current;
+
+        if (!content || !DESKTOP.matches || document.documentElement.dataset.theme !== "pocket") {
+            if (last && content) {
+                content.style.removeProperty("--exchange-inset");
+                desk.current = null;
+            }
+
+            return;
+        }
+
+        const width = element.clientWidth;
+        const height = innerHeight;
+        const resized = !last || last.width !== width || last.height !== height;
+
+        if (!element.clientHeight || (!resized && !last.inset)) {
+            return;
+        }
+
+        const used = content.offsetHeight - (last?.inset ?? 0);
+        const room = element.clientHeight - used;
+        // Anchor to the window, not to the rows: a cached view can open before its reply actions.
+        const start = resized
+            ? Math.min(Math.round(height / 4), room - STEP_ROOM)
+            : Math.min(last.inset, room);
+        const inset = Math.max(0, start);
+
+        if (inset !== (last?.inset ?? 0)) {
+            content.style.setProperty("--exchange-inset", inset ? `${inset}px` : "");
+        }
+
+        desk.current = { width, height, inset };
+    }
+
     /** Down to the bottom, the one without a glide's offset (`endOf`). */
     const toEnd = (element) => {
         if (touching.current) {
@@ -746,6 +789,8 @@ export function Transcript() {
 
             return;
         }
+
+        fitExchange(element);
 
         if (opening.current && element.clientHeight && store.state.me) {
             opening.current = false;
