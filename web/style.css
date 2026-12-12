@@ -27185,6 +27185,13 @@ pre.gallery-code {
     flex-wrap: nowrap;
 }
 
+/* A button alone in a column keeps its own width on a wide screen; on a phone it takes the width, thumb-wide. */
+@media (min-width: 700px) {
+    .surf-col > :is(.surf-btn, .surf-btn-cell) {
+        align-self: flex-start;
+    }
+}
+
 .surf-gap-s {
     gap: 6px;
 }
