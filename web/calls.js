@@ -22,7 +22,7 @@ const shown = (value) => (typeof value === "string" ? value : JSON.stringify(val
  * A call's arguments in words, for a tool with no description of its own: its one value alone, or each name with its
  * value, never the JSON Pi sent.
  */
-export function argsLine(args) {
+function argsLine(args) {
     const named = Object.entries(args ?? {}).filter(
         ([, value]) => value !== undefined && value !== null && value !== "",
     );
