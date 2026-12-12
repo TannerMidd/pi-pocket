@@ -3103,7 +3103,7 @@ button.pop-menu-row.on[data-touch-press] {
         background-color var(--t-hover) var(--ease-out);
 }
 
-.reaction > span {
+.reaction:not(.add) > span {
     font: 11.5px var(--mono);
 }
 
@@ -3156,17 +3156,8 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-/* On a mouse, leave the time and React as a cue on older answers. Reveal the whole group together,
- * and keep it visible for pins, extensions and touch screens. */
-@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
-    .reply:not(:hover, :focus-within)
-        > .answer-actions:not(.latest, .picking, :has(> .ext-reply-action, > [aria-pressed="true"]))
-        > time:first-child
-        + .reaction-host
-        ~ button.answer-tool {
-        opacity: 0;
-        transition: opacity var(--t-fade) var(--ease-out);
-    }
+.answer-actions .answer-mouse {
+    display: none;
 }
 
 .reaction-host {
@@ -3283,6 +3274,72 @@ button.pop-menu-row.on[data-touch-press] {
 
     .answer-actions > .answer-pin .icon {
         display: none;
+    }
+}
+
+/* On a mouse-only display, keep every target in place. Name the whole-answer copy next to
+ * its icon to distinguish it from Copy in a code block. Extensions keep their labels. */
+@media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+    .answer-actions .answer-mouse {
+        display: inline;
+    }
+
+    .answer-actions .answer-caption {
+        display: none;
+    }
+
+    .answer-actions > button.answer-pin {
+        min-width: 30px;
+    }
+
+    .answer-actions > .answer-pin .icon {
+        display: block;
+        width: 18px;
+        height: 18px;
+    }
+
+    .answer-actions > button.answer-copy {
+        gap: 6px;
+    }
+
+    /* A narrow dock leaves room for the label or the icon, not both. */
+    @container (320px <= width < 400px) {
+        .answer-actions .answer-copy .icon {
+            display: none;
+        }
+    }
+
+    @container (width < 320px) {
+        .answer-actions .answer-copy > span {
+            display: none;
+        }
+
+        .answer-actions > button.answer-tool,
+        .answer-actions .reaction.add {
+            min-width: 24px;
+            padding-inline: 3px;
+        }
+    }
+
+    .reply:not(:hover, :focus-within)
+        > .answer-actions:not(.latest, .picking)
+        :is(button.answer-tool, .reaction.add):not(.ext-reply-action, [aria-pressed="true"]) {
+        color: var(--muted);
+    }
+
+    .answer-actions > button.answer-pin[aria-pressed="true"]:not(:hover),
+    .answer-actions .reaction.add[aria-expanded="true"]:not(:hover) {
+        background: var(--accent-soft);
+        color: var(--accent);
+    }
+
+    .answer-pin[aria-pressed="true"] .icon {
+        fill: currentColor;
+    }
+
+    .answer-actions button:is(:disabled, [aria-disabled="true"]) {
+        opacity: 0.5;
+        background: none;
     }
 }
 

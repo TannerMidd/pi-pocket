@@ -46,22 +46,47 @@ defineItem("reply", {
     id: "core:react",
     label: "React",
     order: 100,
-    render: ({ picking, setPicking, react }) =>
-        html`<span class="reaction-host answer-tool">
+    render: ({ picking, setPicking, react, reactionButton }) =>
+        html`<span
+            class="reaction-host answer-tool"
+            onKeyDown=${(event) => {
+                if (picking && event.key === "Escape" && !event.isComposing) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setPicking(false);
+                    reactionButton.current.focus({ preventScroll: true });
+                }
+            }}
+            onBlurCapture=${(event) => {
+                const next = event.relatedTarget;
+
+                if (picking && next && !event.currentTarget.contains(next)) {
+                    setPicking(false);
+                }
+            }}
+        >
             <button
+                ref=${reactionButton}
                 class="reaction add"
                 aria-label="React"
                 aria-expanded=${picking}
                 title="React"
                 onClick=${() => setPicking(!picking)}
             >
-                ☺+
+                <${Icon}
+                    class="answer-mouse"
+                    size=${16}
+                    path="M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 10h.01M15 10h.01M8 14a5 5 0 0 0 8 0"
+                />
+                <span class="answer-caption">☺+</span>
             </button>
             ${
                 picking &&
                 html`<span class="reaction-picker">
                     ${(store.state.server?.reactions ?? []).map(
-                        (emoji) => html`<button onClick=${() => react(emoji)}>${emoji}</button>`,
+                        (emoji) => html`<button onClick=${(event) => react(emoji, event)}>
+                            ${emoji}
+                        </button>`,
                     )}
                 </span>`
             }
@@ -74,9 +99,12 @@ defineItem("reply", {
     render: ({ entry, text }) =>
         html`<button
             class="answer-tool"
+            aria-label="Discuss"
+            title="Discuss"
             onClick=${() => discuss(entry.id, plainText(text).replace(/\s+/g, " ").slice(0, 280))}
         >
-            Discuss
+            <${Icon} class="answer-mouse" name="chat" size=${16} />
+            <span class="answer-caption">Discuss</span>
         </button>`,
 });
 defineItem("reply", {
@@ -91,7 +119,8 @@ defineItem("reply", {
             title=${pinned ? "Unpin" : "Pin"}
             onClick=${() => attempt(() => actions.pin({ entryId: entry.id }))}
         >
-            <${Icon} name="pin" size=${15} />${pinned ? "Pinned" : "Pin"}
+            <${Icon} name="pin" size=${15} />
+            <span class="answer-caption">${pinned ? "Pinned" : "Pin"}</span>
         </button>`,
 });
 defineItem("reply", {
@@ -109,7 +138,8 @@ defineItem("reply", {
                     () => notify("error", "Could not copy."),
                 )}
         >
-            Copy
+            <${Icon} class="answer-mouse" name="copy" size=${16} />
+            <span>Copy<span class="answer-mouse"> answer</span></span>
         </button>`,
 });
 defineItem("reply", {
@@ -121,10 +151,12 @@ defineItem("reply", {
         html`<button
             class="answer-tool"
             aria-label="More"
-            title="Fork, retry"
+            aria-haspopup="dialog"
+            title="More: fork, retry"
             onClick=${() => openSheet({ type: "message", entryId: entry.id })}
         >
-            More
+            <${Icon} class="answer-mouse" name="more" size=${18} stroke=${3} />
+            <span class="answer-caption">More</span>
         </button>`,
 });
 
@@ -132,6 +164,7 @@ defineItem("reply", {
 function AnswerActions({ entry, latest }) {
     const { view, me, users } = store.state;
     const [picking, setPicking] = useState(false);
+    const reactionButton = useRef(null);
     const reactions = view.reactions?.[entry.id] ?? {};
     const pinned = (view.pins ?? []).some((pin) => pin.entryId === entry.id);
     const text = replyText(entry);
@@ -142,10 +175,24 @@ function AnswerActions({ entry, latest }) {
             )
             .join(", ");
 
-    const react = (emoji) => {
+    const react = (emoji, fromPicker) => {
+        if (fromPicker?.detail === 0) {
+            reactionButton.current.focus({ preventScroll: true });
+        }
+
         setPicking(false);
         attempt(() => actions.react(entry.id, emoji));
     };
+
+    const items = slotItems("reply", {
+        entry,
+        text,
+        pinned,
+        picking,
+        setPicking,
+        react,
+        reactionButton,
+    });
 
     return html`<div
         class=${`answer-actions ${latest ? "latest" : ""} ${picking ? "picking" : ""}`}
@@ -161,7 +208,7 @@ function AnswerActions({ entry, latest }) {
                     ${emoji} <span>${ids.length}</span>
                 </button>`,
         )}
-        ${slotItems("reply", { entry, text, pinned, picking, setPicking, react }).map(({ node }) => node)}
+        ${items.map(({ node }) => node)}
     </div>`;
 }
 
