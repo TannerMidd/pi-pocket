@@ -2094,19 +2094,13 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
 
         if (at >= PAGE_SIZE) {
             explorer.page = Math.floor(at / PAGE_SIZE);
-            explorer.seeking = true;
             setPage(explorer.page);
         }
     }, [sessionsLoaded]);
 
     useEffect(() => {
-        if (!explorer?.seeking || page !== explorer.page) {
-            return;
-        }
-
-        explorer.seeking = false;
         list.current
-            ?.querySelector('[data-id="' + CSS.escape(String(explorer.focus)) + '"] .session')
+            ?.querySelector('[data-id="' + CSS.escape(String(explorer?.focus)) + '"] .session')
             ?.focus();
     }, [page]);
 
