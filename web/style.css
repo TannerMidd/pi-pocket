@@ -10916,12 +10916,38 @@ div.group-head {
 }
 
 .viewer-head {
+    container: viewer-head / inline-size;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
+    gap: 4px 8px;
     min-height: 58px;
-    padding: calc(env(safe-area-inset-top) + 8px) 10px 8px 20px;
+    padding: calc(env(safe-area-inset-top) + 4px) 10px 4px 20px;
     border-bottom: 1px solid var(--hair);
+}
+
+.viewer-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: inherit;
+}
+
+/* Measure after safe areas and window controls. Keep the version, Reload and Close with the title. */
+@container viewer-head (max-width: 660px) {
+    .viewer-actions {
+        order: 1;
+        flex-basis: 100%;
+    }
+}
+
+@container viewer-head (max-width: 340px) {
+    .viewer-actions {
+        gap: 4px;
+    }
+    .viewer-actions .button.small {
+        padding-inline: 7px;
+    }
 }
 
 .artifact-grid {
@@ -11033,20 +11059,6 @@ div.group-head {
 }
 
 @media (max-width: 480px) {
-    .viewer-head {
-        flex-wrap: wrap;
-    }
-    /* The title and Close share the first row; the other buttons wrap below it. */
-    .viewer-head > * {
-        order: 2;
-    }
-    .viewer-head > .viewer-title {
-        flex-basis: calc(100% - 50px);
-        order: 0;
-    }
-    .viewer-head > .viewer-close {
-        order: 1;
-    }
     .artifact-grid {
         grid-template-columns: 1fr;
     }
@@ -11054,7 +11066,7 @@ div.group-head {
 
 .viewer-title {
     flex: 1;
-    min-width: 0;
+    min-width: min(7rem, 100%);
     display: flex;
     flex-direction: column;
 }
@@ -11068,6 +11080,12 @@ div.group-head {
 .viewer select {
     width: auto;
     padding: 0.3rem 0.4rem;
+}
+
+@media (pointer: coarse) {
+    .viewer select {
+        min-height: 40px;
+    }
 }
 
 .viewer iframe {
