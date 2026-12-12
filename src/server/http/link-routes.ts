@@ -52,7 +52,7 @@ export const LINK_HEADERS: Readonly<Record<string, string>> = {
 };
 
 /** The page for a link that answers nothing, or a failure: the same for each, so an address tells nothing of others. */
-function plainPage(title: string, text: string): string {
+export function plainPage(title: string, text: string): string {
     return `<!doctype html>
 <html lang="en">
 <head>

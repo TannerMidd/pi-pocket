@@ -15,6 +15,7 @@ import { HttpError } from "../errors.ts";
 import { ARTIFACT_INSPECT, withDeck } from "./artifact-inspect.ts";
 import { conversationId, escapeHtml, send } from "./io.ts";
 import { ARTIFACT_CSP, assetName, assetRoot, assetType, assetUser } from "./artifact-assets.ts";
+import { plainPage } from "./link-routes.ts";
 
 /**
  * A Markdown artifact's look, from a few colors: the browser's light or dark by default, the app's theme when the
@@ -26,7 +27,8 @@ const MARKDOWN_STYLE =
     "@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#fafafa;--fg:#383a42;--text:#1f2329;--accent:#2e6fd8;--code:#f0f0f1}}" +
     "body{--line:color-mix(in srgb,var(--fg) 15%,var(--bg));font:16px/1.6 system-ui,sans-serif;max-width:46rem;margin:0 auto;padding:1.2rem;color:var(--fg);background:var(--bg)}" +
     "h1,h2,h3,strong{color:var(--text)}a{color:var(--accent)}pre{background:var(--code);border:1px solid var(--line);padding:.8rem;overflow:auto}code{font-family:ui-monospace,monospace;color:var(--text)}" +
-    "table{border-collapse:collapse}td,th{border:1px solid var(--line);padding:.3rem .5rem}" +
+    "table{border-collapse:collapse;display:block;max-width:100%;overflow-x:auto}td,th{border:1px solid var(--line);padding:.3rem .5rem}" +
+    "p,li,blockquote,h1,h2,h3,h4{overflow-wrap:anywhere}" +
     "blockquote{border-left:2px solid color-mix(in srgb,var(--fg) 30%,var(--bg));margin-left:0;padding-left:.8rem;color:color-mix(in oklab,var(--fg) 70%,var(--bg))}img{max-width:100%}";
 
 const HEX = /^(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
@@ -275,6 +277,36 @@ export async function artifactResponse(
               : withBridge(found.content);
 
     return send(response, 200, content, "text/html; charset=utf-8", headers);
+}
+
+/**
+ * A browser that opens a missing, closed, or private artifact's address gets a page that says so, in the public pages'
+ * plain look, not the API's JSON. Only for a request that asks for HTML, and an error below 500; it answers whether it
+ * sent the page. The app's artifact frame can show it, so it does not refuse framing.
+ */
+export function artifactErrorPage(
+    request: IncomingMessage,
+    response: ServerResponse,
+    status: number,
+    message: string,
+): boolean {
+    if (status >= 500 || !/\btext\/html\b/.test(request.headers.accept ?? "")) {
+        return false;
+    }
+
+    send(
+        response,
+        status,
+        plainPage("This page is not available", message),
+        "text/html; charset=utf-8",
+        {
+            "content-security-policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+            "referrer-policy": "no-referrer",
+            "cache-control": "no-store",
+        },
+    );
+
+    return true;
 }
 
 export async function artifact(

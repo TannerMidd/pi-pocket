@@ -130,7 +130,7 @@ function render(text: string): string {
 const STYLE = `
 :root { color-scheme: light dark; }
 body { font: 17px/1.55 system-ui, -apple-system, sans-serif; margin: 0; padding: 32px 18px 48px; color: #1d1d1f; background: #f5f5f2; }
-main { max-width: 36rem; margin: 0 auto; }
+main { max-width: 36rem; margin: 0 auto; overflow-wrap: anywhere; }
 .from { color: #6b6b6b; font-size: 0.9rem; margin: 0 0 6px; }
 h1 { font-size: 1.35rem; line-height: 1.3; margin: 0 0 18px; }
 h3 { font-size: 1.05rem; margin: 20px 0 6px; }

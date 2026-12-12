@@ -761,6 +761,20 @@ kbd {
     line-height: 1.5;
 }
 
+/* A start that failed is what the person must read and act on: plain text at reading size, and a long error scrolls. */
+.boot.failed .boot-caption {
+    color: var(--text);
+    font-size: 0.875rem;
+}
+
+.boot.failed .boot-detail {
+    max-width: min(100%, 44ch);
+    max-height: 40dvh;
+    overflow-y: auto;
+    color: var(--body);
+    font: 0.9375rem / 1.55 var(--sans);
+}
+
 /* The inline spinner: one lit quadrant stepping around a square (▖▘▝▗), from the accent toward the spark. */
 .spinner {
     position: relative;
@@ -12348,6 +12362,11 @@ div.group-head {
     animation: toast-out var(--t-out) linear forwards;
 }
 
+/* While the account check runs, nothing of the page behind shows, even when the cover closes for a moment. */
+:root[data-account-check] body > :not(.account-cover) {
+    visibility: hidden;
+}
+
 .account-cover[open] {
     position: fixed;
     inset: 0;
@@ -12430,6 +12449,14 @@ div.group-head {
 
 body.plain-page {
     height: auto;
+}
+
+/* On a large screen, the sign-in pages sit near the eye's middle rather than against the top edge. */
+@media (min-width: 720px) and (min-height: 700px) {
+    .signin,
+    body.plain-page .plain {
+        padding-top: clamp(3rem, 18vh, 12rem);
+    }
 }
 
 /* ─── People: who is here, typing, and the side chat ───────── */

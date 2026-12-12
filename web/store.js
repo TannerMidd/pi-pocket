@@ -594,17 +594,37 @@ function coverAccount() {
         return;
     }
 
-    accountCover = document.createElement("dialog");
-    accountCover.className = "account-cover";
-    accountCover.setAttribute("aria-labelledby", "account-check-status");
-    accountCover.innerHTML = `<div class="plain">
+    const cover = document.createElement("dialog");
+
+    accountCover = cover;
+    cover.className = "account-cover";
+    cover.setAttribute("aria-labelledby", "account-check-status");
+    cover.innerHTML = `<div class="plain">
         <p id="account-check-status" role="status">Checking who is signed in…</p>
         <button type="button">Retry</button>
     </div>`;
-    accountCover.addEventListener("cancel", (event) => event.preventDefault());
-    accountCover.querySelector("button").addEventListener("click", () => void restoreAccount());
-    document.body.append(accountCover);
-    accountCover.showModal();
+    cover.addEventListener("cancel", (event) => event.preventDefault());
+    // Escape or Back closes a modal dialog in spite of `cancel` when the page had no user activation since the last
+    // time: it opens again while the check goes on. The page behind stays hidden (style.css) until the check ends.
+    cover.addEventListener("close", () => {
+        if (accountCover === cover && cover.isConnected) {
+            cover.showModal();
+        }
+    });
+    cover.querySelector("button").addEventListener("click", () => void restoreAccount());
+    document.documentElement.toggleAttribute("data-account-check", true);
+    document.body.append(cover);
+    cover.showModal();
+}
+
+/** The check ended with the same person: take the cover away, and show the page again. */
+function uncoverAccount() {
+    const cover = accountCover;
+
+    accountCover = null;
+    cover?.close();
+    cover?.remove();
+    document.documentElement.removeAttribute("data-account-check");
 }
 
 async function restoreAccount() {
@@ -639,9 +659,7 @@ async function restoreAccount() {
         }
 
         accountFailures = 0;
-        accountCover.close();
-        accountCover.remove();
-        accountCover = null;
+        uncoverAccount();
         connect();
     } catch (error) {
         if (accountRequest !== request) {
