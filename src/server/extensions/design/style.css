@@ -615,7 +615,7 @@ button.dsn-chip {
     margin-top: 14px;
 }
 
-.dsn-idea {
+.dsn-empty-state .dsn-idea {
     padding: 10px 12px;
     border: 1px solid var(--dsn-hair);
     border-radius: 10px;
@@ -889,8 +889,10 @@ button.dsn-chip {
     border-radius: 8px;
 }
 
-.dsn-comment.done {
-    opacity: 0.6;
+/* Done reads quieter with the muted text color, not opacity: faded small text fell under 3:1. */
+.dsn-comment.done .dsn-comment-head,
+.dsn-comment.done .dsn-comment-body p {
+    color: var(--muted);
 }
 
 .dsn-pin {
