@@ -426,11 +426,7 @@ function Approval({ approval }) {
         </div>`;
     }
 
-    const what = `${approval.tool ?? ""} ${approval.subject ?? ""}`.trim();
-
-    // `team-acts-what` shows only on a short screen, where the list shows this line alone (`Bar`).
     return html`<div class="team-acts">
-        ${what && html`<span class="team-acts-what" title=${what}>${what}</span>`}
         <button class="button small" disabled=${busy} onClick=${() => answer(false)}>Deny</button>
         ${
             wholeOnTile(approval)
@@ -878,32 +874,6 @@ function Bar({ rows, finished, open, held, teamSpend, onClear }) {
     const visibleRows = showAll || rows.length <= ROW_CAP ? rows : rows.slice(0, ROW_CAP);
 
     useOnScreen(box);
-
-    // On a short screen (a phone on its side) the dock gives the list a row's height or so: opened, it shows the first
-    // answer it waits for (Deny, Allow), not the top of a long command. After the dock's layout (`dock.js`).
-    useEffect(() => {
-        if (!open || !waiting) {
-            return;
-        }
-
-        let frame = requestAnimationFrame(() => {
-            frame = requestAnimationFrame(() => {
-                const list = box.current?.querySelector(".agents-list");
-                const acts = list?.querySelector(".team-row.waiting .team-acts");
-
-                if (list && acts && list.scrollHeight > list.clientHeight + 1) {
-                    const below =
-                        acts.getBoundingClientRect().bottom - list.getBoundingClientRect().bottom;
-
-                    if (below > 0) {
-                        list.scrollTop += below + 4;
-                    }
-                }
-            });
-        });
-
-        return () => cancelAnimationFrame(frame);
-    }, [open, waiting]);
 
     const tool = named?.agent?.approval?.tool;
     const namedWords =

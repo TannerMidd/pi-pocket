@@ -13,7 +13,8 @@
 //   to hand over to. Bars that still need more than the share show whole: the dock grows past it.
 // - If they still leave too little, the plan, goal, and watch bars fold into one line, with Show to open them.
 // - If the bars leave less than a quarter of the room, the dock scrolls. If even one control and a few lines cannot
-//   fit together, the window scrolls instead, with the message box at its lower edge.
+//   fit together, the window scrolls instead, with the message box at its lower edge; then a call that waits for an
+//   answer in the list shows whole, with Deny and Allow, as far as the window goes.
 //
 // CSS cannot measure the bars, so this sets the queue's and the list's heights. It does so as the dock's content changes
 // (not after every draw of the message box, which comes with each word Pi streams), and whenever the conversation's
@@ -223,8 +224,25 @@ export function fitDock(dock) {
         }
 
         const minimum = short ? Math.min(listLeast, 4 * rem) : listLeast;
+        // On a short screen (a phone on its side) a call that waits for an answer shows whole, Deny and Allow too: the
+        // window scrolls from the message box (`data-short-dock`), so the conversation gives way while it waits, up to
+        // what the window shows above the message box.
+        const acts = short ? list.querySelector(".team-row.waiting .team-acts") : null;
+        const wrap = dock.closest(".composer-wrap");
+        const answering =
+            acts && pane && wrap
+                ? Math.min(
+                      outer(acts) -
+                          height(acts) +
+                          acts.getBoundingClientRect().bottom -
+                          list.getBoundingClientRect().top +
+                          list.scrollTop +
+                          1,
+                      pane.clientHeight - (outer(wrap) - height(dock)) - fixed + rem / 2,
+                  )
+                : 0;
 
-        list.style.maxHeight = `${Math.max(minimum, listHeight)}px`;
+        list.style.maxHeight = `${Math.max(minimum, listHeight, answering)}px`;
     } else if (queue) {
         // The queue takes what the bars leave: one row at least, a few rows' height at most. A short conversation leaves
         // it more: the room the conversation does not use, so no row is cut under empty space.
