@@ -35,7 +35,7 @@ function whoWord(who, by) {
  * Why none of an open card's controls are this person's to use, or "" when some are (or it has none). The server's
  * `can` names every control, with false for those another person must use.
  */
-export function lockedFor(surface) {
+function lockedFor(surface) {
     const can = Object.values(surface.can ?? {});
 
     return surface.status === "open" && can.length > 0 && !can.includes(true)
