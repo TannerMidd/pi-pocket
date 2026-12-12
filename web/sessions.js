@@ -1961,6 +1961,37 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
     const [moved, setMoved] = useState(null);
     const [focusReview, setFocusReview] = useState(null);
     const [allNeeds, setAllNeeds] = useState(false);
+    // "Show N more" goes away as it opens the rest: the focus moves to the first row it adds, not to the page.
+    const needsFocus = useRef(null);
+
+    const showAllNeeds = (button) => {
+        const section = button.closest(".session-group");
+
+        needsFocus.current = {
+            section,
+            before: new Set(
+                [...section.querySelectorAll(".session-row[data-id]")].map((row) => row.dataset.id),
+            ),
+            keyboard: button.matches(":focus-visible"),
+        };
+        setAllNeeds(true);
+    };
+
+    useEffect(() => {
+        const wanted = needsFocus.current;
+
+        needsFocus.current = null;
+
+        if (!allNeeds || !wanted?.section.isConnected) {
+            return;
+        }
+
+        const rows = [...wanted.section.querySelectorAll(".session-row[data-id]")];
+        const added = rows.find((row) => !wanted.before.has(row.dataset.id)) ?? rows.at(-1);
+
+        added?.querySelector(".session")?.focus({ focusVisible: wanted.keyboard });
+    }, [allNeeds]);
+
     const opened = useRef({ id: null, slot: null, asked: false });
     const slotsShown = useRef(new Map());
     const askOrder = useRef([]);
@@ -3335,7 +3366,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                             html`<button
                                 class="more-needs"
                                 data-part="session-more"
-                                onClick=${() => setAllNeeds(true)}
+                                onClick=${(event) => showAllNeeds(event.currentTarget)}
                             >
                                 Show ${hidden} more
                             </button>`
@@ -3360,12 +3391,23 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                 ? "Needs attention"
                 : (tree.nodes.get(Number(explorer?.scope))?.session.title ?? "Linked sessions");
 
-    const turnPage = (next) => {
+    const turnPage = (next, button = null) => {
         explorer.page = next;
         explorer.focus = null;
         explorer.scroll = 0;
         list.current.scrollTop = 0;
         setPage(next);
+
+        // The button turns itself off on the first or last page: the focus goes to the one that still turns.
+        if (button !== null && document.activeElement === button && (next === 0 || next === last)) {
+            const pager = button.parentElement;
+
+            requestAnimationFrame(() =>
+                pager
+                    ?.querySelector(`[aria-label="${next === 0 ? "Next" : "Previous"} page"]`)
+                    ?.focus(),
+            );
+        }
     };
 
     const indexLabel = searching
@@ -3696,13 +3738,14 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         </div>
         ${
             explorer &&
+            last > 0 &&
             html`<footer class="family-pager">
             <span>Page ${at + 1} of ${last + 1}</span>
             <button
                 class="button"
                 aria-label="Previous page"
                 disabled=${at === 0}
-                onClick=${() => turnPage(at - 1)}
+                onClick=${(event) => turnPage(at - 1, event.currentTarget)}
             >
                 <${Icon} name="back" size=${16} />
             </button>
@@ -3710,7 +3753,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                 class="button"
                 aria-label="Next page"
                 disabled=${at === last}
-                onClick=${() => turnPage(at + 1)}
+                onClick=${(event) => turnPage(at + 1, event.currentTarget)}
             >
                 <${Icon} name="chevron" size=${16} />
             </button>
