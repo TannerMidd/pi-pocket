@@ -1153,6 +1153,60 @@ export function formatClock(clock) {
     return TIME.format(new Date(2000, 0, 1, hour, minute));
 }
 
+/** Days of the week a repeat can name together, Sunday as 0. */
+export const WEEKDAYS = [1, 2, 3, 4, 5];
+export const WEEKENDS = [0, 6];
+const SHORT_DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+function repeatDays(days) {
+    if (days.join() === WEEKDAYS.join()) {
+        return "weekdays";
+    }
+
+    if (days.join() === WEEKENDS.join()) {
+        return "weekends";
+    }
+
+    return days.map((day) => SHORT_DAYS[day]).join(", ");
+}
+
+function intervalText(minutes) {
+    if (minutes % 1440 === 0) {
+        return minutes === 1440 ? "every day" : `every ${minutes / 1440} days`;
+    }
+
+    if (minutes % 60 === 0) {
+        return minutes === 60 ? "every hour" : `every ${minutes / 60} hours`;
+    }
+
+    return `every ${minutes} minutes`;
+}
+
+/**
+ * A schedule's repeat in words, its times in this device's clock format so they match the next time beside them: the
+ * server's `describeRepeat`, which writes 24-hour times. Without `every`, the server's words. The Schedules sheet and
+ * Running now both say it.
+ */
+export function repeatText(schedule) {
+    const every = schedule.every;
+
+    if (every === undefined) {
+        return schedule.repeat;
+    }
+
+    if ("minutes" in every) {
+        const window = every.window;
+
+        return window === undefined
+            ? intervalText(every.minutes)
+            : `${intervalText(every.minutes)}, ${formatClock(window.from)} to ${formatClock(window.to)}${window.days === undefined ? "" : ` on ${repeatDays(window.days)}`}`;
+    }
+
+    return every.days === undefined
+        ? `every day at ${formatClock(every.at)}`
+        : `${repeatDays(every.days)} at ${formatClock(every.at)}`;
+}
+
 /**
  * How long until a time ahead, as a countdown: "12:04" under an hour (minutes and seconds), "2h 15m" under a day,
  * "1d 3h" after; "now" once it is due.

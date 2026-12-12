@@ -9,65 +9,25 @@ import {
     serverClockOffset,
     store,
 } from "../store.js";
-import { countdown, formatClock, formatWhen, html, Icon, Sheet, Switch, useSecond } from "../ui.js";
+import {
+    countdown,
+    formatClock,
+    formatWhen,
+    html,
+    Icon,
+    repeatText,
+    Sheet,
+    Switch,
+    useSecond,
+    WEEKDAYS,
+    WEEKENDS,
+} from "../ui.js";
 import { useKeepInView } from "./keep-in-view.js";
 
 const DAY_LETTERS = ["S", "M", "T", "W", "T", "F", "S"];
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
-const WEEKDAYS = [1, 2, 3, 4, 5];
-const WEEKENDS = [0, 6];
 const UNITS = { minutes: 1, hours: 60, days: 1440 };
-const SHORT_DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
-
-function repeatDays(days) {
-    if (days.join() === WEEKDAYS.join()) {
-        return "weekdays";
-    }
-
-    if (days.join() === WEEKENDS.join()) {
-        return "weekends";
-    }
-
-    return days.map((day) => SHORT_DAYS[day]).join(", ");
-}
-
-function intervalText(minutes) {
-    if (minutes % 1440 === 0) {
-        return minutes === 1440 ? "every day" : `every ${minutes / 1440} days`;
-    }
-
-    if (minutes % 60 === 0) {
-        return minutes === 60 ? "every hour" : `every ${minutes / 60} hours`;
-    }
-
-    return `every ${minutes} minutes`;
-}
-
-/**
- * A schedule's repeat in words, its times in this device's clock format so they match the next time beside them: the
- * server's `describeRepeat`, which writes 24-hour times. Without `every`, the server's words.
- */
-function repeatText(schedule) {
-    const every = schedule.every;
-
-    if (every === undefined) {
-        return schedule.repeat;
-    }
-
-    if ("minutes" in every) {
-        const window = every.window;
-
-        return window === undefined
-            ? intervalText(every.minutes)
-            : `${intervalText(every.minutes)}, ${formatClock(window.from)} to ${formatClock(window.to)}${window.days === undefined ? "" : ` on ${repeatDays(window.days)}`}`;
-    }
-
-    return every.days === undefined
-        ? `every day at ${formatClock(every.at)}`
-        : `${repeatDays(every.days)} at ${formatClock(every.at)}`;
-}
-
 const deviceZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const pad = (number) => String(number).padStart(2, "0");
 
