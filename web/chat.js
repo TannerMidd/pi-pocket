@@ -891,10 +891,7 @@ function ChatTab({ highlight, focus }) {
         });
     }, [sending]);
 
-    return html`<div class="chat-label">
-        <${Icon} name="eye" size=${12} />Side chat · hidden from Pi
-    </div>
-    <div class="chat-log" ref=${log}>
+    return html`<div class="chat-log" ref=${log}>
         ${chat.length === 0 && html`<div class="muted">No messages yet.</div>`}
         ${chat.map((message, index) => {
             const previous = chat[index - 1];
@@ -1175,13 +1172,49 @@ function NotesTab() {
     </div>`;
 }
 
-/** The session's people and the same take-turns shortcut as the menu, with its driver permissions. */
+/**
+ * The session's people and the same take-turns shortcut as the menu, with its driver permissions. Where the panel is
+ * short (a phone, a short window), both fold under one line of who is here, so the chat keeps its room: the line
+ * unfolds them, and a take-turns card that is on stays as one line.
+ */
 function PeopleRoster() {
-    const { presence, users, me, view } = store.state;
+    const { presence, users, me, view, conversationId } = store.state;
+    const [open, setOpen] = useState(false);
     const turns = view.turns;
     const driver = users.find((person) => person.id === turns?.driver)?.name ?? "No one";
     const canToggle = canToggleTurns();
+    const others = presence.filter((person) => person.id !== me?.id);
+    const foldId = `people-fold-${conversationId}`;
+    const names =
+        others.length === 0
+            ? "Only you"
+            : others.length <= 2
+              ? others.map((person) => person.name).join(", ")
+              : `${others[0].name}, ${others[1].name} +${others.length - 2}`;
 
+    return html`<button
+        type="button"
+        class="people-summary"
+        aria-expanded=${open}
+        aria-controls=${foldId}
+        onClick=${() => setOpen(!open)}
+    >
+        <span class="people-stack" aria-hidden="true">
+            ${presence
+                .slice(0, 4)
+                .map((person) => html`<${Avatar} key=${person.id} person=${person} size=${24} />`)}
+        </span>
+        <span class="people-summary-text">${names}</span>
+        <span class="people-summary-hint">${open ? "Hide" : "Show"}</span>
+        <${Icon} name="chevron" size=${12} stroke=${2.2} class="people-summary-caret" />
+    </button>
+    <div id=${foldId} class=${`people-fold ${open ? "open" : ""}`}>
+        ${PeopleList({ presence, users, me })}
+        ${PeopleTurns({ turns, driver, canToggle })}
+    </div>`;
+}
+
+function PeopleList({ presence, users, me }) {
     return html`<div class="people-roster">
         ${presence.map((person) => {
             const role = users.find((user) => user.id === person.id)?.role;
@@ -1215,10 +1248,13 @@ function PeopleRoster() {
                 <span class="people-role">${roleLabel}</span>
             </div>`;
         })}
-    </div>
-    ${
+    </div>`;
+}
+
+function PeopleTurns({ turns, driver, canToggle }) {
+    return (
         collab() &&
-        html`<div class="people-turns">
+        html`<div class=${`people-turns ${turns?.on ? "on" : ""}`}>
             <span class="grow">
                 <span class="people-turns-title">
                     ${turns?.on ? `${driver} is driving` : "Take turns"}
@@ -1237,7 +1273,7 @@ function PeopleRoster() {
                 </button>`
             }
         </div>`
-    }`;
+    );
 }
 
 /** Chat, pinned, and notes: the People sheet's on phones, the People panel's on wide screens. `ask` picks what shows first. */
@@ -1266,7 +1302,15 @@ function PeopleTabs({ ask, focus }) {
 
     return html`<div class="people-content">
         <${PeopleRoster} />
-        ${tabs}
+        <div class="people-tabs-row">
+            ${tabs}
+            ${
+                tab === "chat" &&
+                html`<div class="chat-label">
+                    <${Icon} name="eye" size=${12} />Side chat · hidden from Pi
+                </div>`
+            }
+        </div>
         ${
             tab === "chat" &&
             featured &&
