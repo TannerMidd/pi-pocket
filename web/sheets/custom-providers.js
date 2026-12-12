@@ -323,12 +323,14 @@ export function EndpointForm({ editing, onDone, onCancel }) {
     const [problem, setProblem] = useState("");
     const first = useRef(null);
 
-    // The form opens under its row: the name is the first thing to fill in.
+    // Leave room for the keyboard on touch screens, even when a long endpoint wraps in its row.
     useLayoutEffect(() => {
+        const anchor = matchMedia("(pointer: coarse)").matches
+            ? ".custom-endpoint-form"
+            : ".provider-item";
+
         first.current?.focus({ preventScroll: true });
-        first.current
-            ?.closest(".provider-item")
-            ?.scrollIntoView({ block: "start", behavior: "smooth" });
+        first.current?.closest(anchor)?.scrollIntoView({ block: "start", behavior: "smooth" });
     }, []);
 
     // A new model starts with no images, no thinking, no price, and Pi's default output; its

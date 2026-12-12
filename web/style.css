@@ -10227,19 +10227,21 @@ div.group-head {
 
 .provider {
     display: flex;
+    flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
-    gap: 16px;
+    gap: 10px 16px;
     padding: 14px 16px;
     background: var(--bg);
 }
 
 .provider-info {
-    flex: 1;
+    flex: 1 1 16rem;
     min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 3px;
+    overflow-wrap: anywhere;
 }
 
 .provider-name {
@@ -10253,14 +10255,6 @@ div.group-head {
     background: var(--warn-soft);
     font-size: 11.5px;
     font-weight: 500;
-}
-
-@media (max-width: 699px) {
-    .provider {
-        flex-direction: column;
-        align-items: stretch;
-        gap: 10px;
-    }
 }
 
 /* Providers by state: what needs a sign-in first, then what works, then the rest. */
@@ -10358,6 +10352,7 @@ div.group-head {
         min-height: 0;
         overflow-y: auto;
         overscroll-behavior: contain;
+        scroll-padding-top: 44px;
         padding-right: 6px;
     }
     .providers-sheet .providers-side {
@@ -10385,7 +10380,7 @@ div.group-head {
         max-height: none;
         background: var(--bg);
     }
-    .providers-main .search {
+    .providers-main > .search {
         position: sticky;
         top: 0;
         z-index: 2;
@@ -10398,6 +10393,7 @@ div.group-head {
 
 .provider-actions {
     display: flex;
+    margin-inline-start: auto;
     gap: 0.35rem;
     flex-wrap: wrap;
     justify-content: flex-end;
@@ -10410,8 +10406,8 @@ div.group-head {
 .provider-item {
     display: flex;
     flex-direction: column;
-    /* Opened, it scrolls to the top of the list, clear of the sticky search box. */
-    scroll-margin-top: 64px;
+    /* The provider list's scroll padding already clears the sticky search on wide screens. */
+    scroll-margin-top: 16px;
 }
 
 .provider {
@@ -10458,6 +10454,7 @@ div.group-head {
     margin: 0 16px;
     padding: 14px 0 16px;
     border-top: 1px solid var(--accent-line);
+    overflow-wrap: anywhere;
 }
 
 /* Inside a row's panel, a sign-in or a form has no card of its own: the panel is its card. */
@@ -10569,7 +10566,9 @@ div.group-head {
 
 .model-limits-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(8.5rem, 1fr));
+    /* Retain pairs on a phone and fit all four prices when there is room. */
+    grid-template-columns: repeat(auto-fit, minmax(min(8.5rem, 50% - 4px), 1fr));
+    align-items: end;
     gap: 8px;
 }
 
@@ -10764,6 +10763,8 @@ div.group-head {
 /* Every model, by provider. A long list scrolls in its own box, so the providers stay near. */
 .subagent-models-list {
     max-height: min(22rem, 45dvh);
+    /* Keep reverse Tab clear of the sticky provider name, even when it wraps. */
+    scroll-padding-top: 4rem;
     overflow-y: auto;
     overscroll-behavior: contain;
     border: 1px solid var(--hair);
@@ -10775,6 +10776,7 @@ div.group-head {
 }
 
 .subagent-models-head {
+    overflow-wrap: anywhere;
     position: sticky;
     top: 0;
     z-index: 1;
@@ -14961,9 +14963,56 @@ textarea.notes {
 
 /* ─── Appearance ───────────────────────────────────────────── */
 
+.appearance-themes,
+.appearance-settings {
+    display: flex;
+    flex-direction: column;
+    gap: inherit;
+    overflow-wrap: anywhere;
+}
+
+/* Layout stays on the sheet's scroll track, so changing Density keeps the button in place.
+   The themes alongside it can scroll independently. */
+@media (min-width: 1000px) {
+    .sheet.appearance-sheet {
+        max-width: 1220px;
+        height: 100%;
+    }
+    .appearance-sheet .sheet-body {
+        flex-direction: row;
+        align-items: flex-start;
+        column-gap: 0;
+        padding: 0;
+    }
+    .appearance-themes,
+    .appearance-settings {
+        flex: 1;
+        min-width: 0;
+        padding: calc(16px * var(--space-y)) calc(20px * var(--space-x)) calc(20px * var(--space-y));
+    }
+    .appearance-themes {
+        position: sticky;
+        top: 0;
+        max-height: 100%;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        border-inline-end: 1px solid var(--hair-2);
+    }
+    .appearance-themes > * {
+        flex-shrink: 0;
+    }
+}
+
+/* Give the track a 24px target without changing the switch or its larger touch area. */
+.appearance-sheet .switch {
+    height: 24px;
+    border-block: 1px solid transparent;
+    background-clip: padding-box;
+}
+
 .theme-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
     gap: 10px;
 }
 
@@ -15055,18 +15104,14 @@ textarea.notes {
 }
 
 .tc-name {
-    display: flex;
-    align-items: center;
-    gap: 0.35rem;
     font-size: 13px;
     font-weight: 500;
     color: var(--o-fg-bright, var(--o-fg));
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
 }
 
 .tc-name small {
+    margin-inline-start: 0.35rem;
+    white-space: nowrap;
     font-weight: 400;
     font-size: 11px;
     color: inherit;
@@ -15125,11 +15170,11 @@ textarea.notes {
 }
 
 @media (max-width: 480px) {
-    .setting-row:has(.segmented) {
+    .setting-row:has(.segmented, .text-size) {
         flex-wrap: wrap;
         gap: 8px;
     }
-    .setting-row:has(.segmented) .setting-text {
+    .setting-row:has(.segmented, .text-size) .setting-text {
         flex-basis: 100%;
     }
 }
@@ -15216,30 +15261,59 @@ textarea.notes {
     transform: scaleX(-1);
 }
 
+@media (min-width: 700px) {
+    .sheet.shortcuts-sheet {
+        max-width: 1200px;
+    }
+}
+
+/* Keep each reference group together, including when extensions add shortcuts. */
+.shortcut-groups {
+    columns: 2 420px;
+    column-gap: 40px;
+    column-rule: 1px solid var(--hair-2);
+}
+
+.shortcut-groups .group {
+    break-inside: avoid;
+    margin-bottom: calc(12px * var(--space-y));
+}
+
+.shortcut-groups .group-title {
+    margin-top: 0;
+}
+
 .shortcuts {
     display: grid;
-    grid-template-columns: 9.5rem 1fr;
-    gap: 8px 18px;
+    grid-template-columns: min(148px, 48%) minmax(0, 1fr);
+    gap: 4px 12px;
     margin: 0;
     font-size: 13.5px;
     align-items: baseline;
 }
 
-.shortcuts dt {
+.shortcuts dt,
+.shortcut-chord {
     display: flex;
-    gap: 0.2rem;
+    flex-wrap: wrap;
+    gap: 3px;
     justify-content: flex-end;
+}
+
+.shortcuts kbd {
+    flex: none;
 }
 
 .shortcuts dd {
     margin: 0;
     color: var(--body);
+    overflow-wrap: anywhere;
 }
 
 /* The theme: a card for each theme folder, in the app's own colors (a theme cannot be drawn small, as colors can). */
 .look-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
     gap: 10px;
 }
 
@@ -15298,13 +15372,21 @@ textarea.notes {
     color: var(--err);
 }
 
+.look-actions,
 .look-tools,
 .look-duplicate {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
-    margin: 10px 0 4px;
+}
+
+.look-actions {
+    justify-content: space-between;
+}
+
+.look-actions .link {
+    min-height: 44px;
 }
 
 .look-duplicate input {
@@ -15315,13 +15397,17 @@ textarea.notes {
 /* The owner's fonts for the theme in use: a menu each for words and code, ligatures, and a preview in them. */
 .font-tools {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
     gap: 8px 12px;
-    margin: 10px 0 4px;
+}
+
+.font-tools:not(:has(select)) {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .font-menu {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto 1fr;
     gap: 4px;
     font-size: 12px;
@@ -15334,6 +15420,7 @@ textarea.notes {
 
 .font-ligatures {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 10px;
 }
@@ -15377,6 +15464,7 @@ textarea.notes {
 .text-size {
     display: flex;
     flex: none;
+    max-width: 100%;
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
@@ -15397,14 +15485,9 @@ textarea.notes {
     font-family: var(--mono);
 }
 
-@media (max-width: 480px) {
-    .setting-row:has(.text-size) {
-        flex-wrap: wrap;
-        gap: 8px;
-    }
-
-    .setting-row:has(.text-size) .setting-text {
-        flex-basis: 100%;
+@media (pointer: coarse) {
+    .text-size-field input {
+        min-height: 44px;
     }
 }
 
@@ -15421,8 +15504,7 @@ textarea.notes {
     display: block;
     margin-top: 4px;
     font-family: var(--mono);
-    white-space: pre;
-    overflow-x: auto;
+    white-space: pre-wrap;
 }
 
 /* ─── Sign in: the app's screen (the server's pages are under Notices) ─── */
@@ -23287,6 +23369,7 @@ button.ft-row:active {
     min-height: 0;
 }
 .library-list {
+    container: library-list / size;
     display: flex;
     flex-direction: column;
     border-right: 1px solid var(--hair-2);
@@ -23350,6 +23433,22 @@ button.ft-row:active {
     inset: 8px 4px;
     border-radius: var(--r-tag);
     background: var(--accent-soft);
+}
+/* Leave room for results in landscape or above the keyboard. */
+@container library-list (height < 260px) {
+    .library-tools {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding-top: 8px;
+    }
+    .library-search {
+        flex: 1;
+        min-width: 0;
+    }
+    .library-filters {
+        margin-top: 0;
+    }
 }
 .library-groups,
 .library-detail {
@@ -23580,8 +23679,22 @@ button.ft-row:active {
     margin-top: 10px;
 }
 .ext-inspector-details .ext-settings {
+    container: inspector-fields / inline-size;
     border: 0;
     padding: 0;
+}
+/* Keep the field and its Default button together when the label moves above them. */
+.ext-inspector-details .setting.wrap > .grow {
+    flex-basis: 10rem;
+}
+.ext-inspector-details :is(.ext-setting-input, select) {
+    flex: 1 1 10rem;
+    min-width: 0;
+}
+@container inspector-fields (width < 27rem) {
+    .ext-inspector-details .setting.wrap:has(input, select) > .grow {
+        flex-basis: 100%;
+    }
 }
 .ext-inspector-details .ext-step-actions {
     flex-wrap: wrap;
@@ -23639,6 +23752,9 @@ button.ft-row:active {
     }
     .library-search kbd {
         display: none;
+    }
+    .library-search input {
+        padding-inline-end: 8px;
     }
 }
 
