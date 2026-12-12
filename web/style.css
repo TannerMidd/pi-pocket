@@ -2868,7 +2868,7 @@ button.pop-menu-row.on[data-touch-press] {
 @media (min-width: 960px) and (pointer: fine) and (hover: hover) {
     :root[data-theme="pocket"][data-width="comfortable"]
         .transcript
-        :is(.reply > .md, .reply > .md > .md-part)
+        :is(.reply > .md, .reply > .md > .md-part, .acard-body > .md)
         > :is(p, blockquote, ul, ol) {
         max-inline-size: 45em;
     }

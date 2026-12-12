@@ -93,7 +93,11 @@ export function AgentCard({ card, id, time, who, unknown, go, extras, onRaw, ren
             <span class="acard-who">
                 <span class="acard-kicker" data-part="acard-kicker">
                     <span class="acard-state" data-part="acard-state">${card.state}</span>
-                    <span class="acard-source">· ${card.source}</span>
+                    ${
+                        // Not the same word twice ("Webhook · Webhook").
+                        String(card.source).toLowerCase() !== String(card.state).toLowerCase() &&
+                        html`<span class="acard-source">· ${card.source}</span>`
+                    }
                     ${
                         time &&
                         html`<span class="acard-time" data-part="acard-time">· ${time}</span>`
