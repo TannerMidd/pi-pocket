@@ -395,9 +395,17 @@ const menuPaths = {
     sliders: "M4 6h6m4 0h6M4 12h10m4 0h2M4 18h3m4 0h9 M10 4v4 M16 10v4 M9 16v4",
 };
 
-export function menuRow(label, run, { icon, hint, next = false } = {}) {
+export function menuRow(label, run, { icon, iconPath, hint, next = false } = {}) {
     return html`<button type="button" class="list-item menu-row" onClick=${run}>
-        ${icon && html`<${Icon} name=${icon} path=${menuPaths[icon]} size=${19} stroke=${1.65} />`}
+        ${
+            icon &&
+            html`<${Icon}
+                name=${icon}
+                path=${iconPath ?? menuPaths[icon]}
+                size=${19}
+                stroke=${1.65}
+            />`
+        }
         <span class="menu-row-label">
             <span class="menu-name">${label}</span>${hint && html`<small>${hint}</small>`}
         </span>
@@ -480,7 +488,11 @@ function overview(places) {
                 // A module's session rows (`pocket.menu` with `group: "session"`) show here, one tap from the menu.
                 ...(conversation.kind === "session"
                     ? extensionMenuItems("session").map((each) =>
-                          menuRow(each.label, each.run, { icon: "grid", hint: each.hint }),
+                          menuRow(each.label, each.run, {
+                              icon: "grid",
+                              iconPath: each.iconPath,
+                              hint: each.hint,
+                          }),
                       )
                     : []),
                 sectionRow("commands", "more", "More session commands"),
@@ -510,7 +522,11 @@ function overview(places) {
             }),
             // A module's app rows (`pocket.menu`), one tap from the menu, with or without a session.
             ...extensionMenuItems().map((each) =>
-                menuRow(each.label, each.run, { icon: "grid", hint: each.hint }),
+                menuRow(each.label, each.run, {
+                    icon: "grid",
+                    iconPath: each.iconPath,
+                    hint: each.hint,
+                }),
             ),
         ]),
     ];

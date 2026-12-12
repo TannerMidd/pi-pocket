@@ -2360,6 +2360,7 @@ export function extensionMenuItems(group = "app") {
             key: `${record.module}:${spec.id}`,
             label: spec.label,
             hint: spec.hint ?? "",
+            iconPath: pathOf(spec),
             run: () => {
                 // A page or panel shows under the menu, which closes; a sheet takes the menu's place.
                 if (spec.sheet === undefined) {
