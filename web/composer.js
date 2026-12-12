@@ -201,8 +201,24 @@ export function Composer() {
     // again when its width changes, which can come after the window's resize (the Peek column becoming a strip).
     const [setBox] = useState(() => {
         let width = -1;
-        // A new width only (fitting changes the box's height, which this hears too), fitted a frame later.
+        let height = 0;
         const observer = new ResizeObserver(([entry]) => {
+            const element = entry.target;
+            const next = entry.borderBoxSize?.[0]?.blockSize ?? element.offsetHeight;
+
+            // A keyboard can cover the last lines without moving the caret. Follow it only if the
+            // end was in view before the box shrank, never when reading or selecting further up.
+            if (
+                next < height &&
+                document.activeElement === element &&
+                element.selectionStart === element.value.length &&
+                element.scrollHeight - element.scrollTop <= height + 8
+            ) {
+                element.scrollTop = element.scrollHeight;
+            }
+
+            height = next;
+
             if (entry.contentRect.width !== width) {
                 width = entry.contentRect.width;
                 requestAnimationFrame(() => fitBox(box.current));
@@ -216,6 +232,7 @@ export function Composer() {
             requestAnimationFrame(() => fitBox(element));
             observer.disconnect();
             width = -1;
+            height = 0;
 
             if (element) {
                 observer.observe(element);
@@ -582,6 +599,7 @@ export function Composer() {
     const found = mention ? suggestFiles(mention.query) : null;
     const matches = found?.items ?? [];
     const chosenFile = matches[Math.min(pick, matches.length - 1)];
+    const optionCount = recalled.length || suggestions.length || matches.length;
 
     // A new mention checks the folder's list again, in the background; a hidden one shows again once it is gone.
     useEffect(() => {
@@ -950,6 +968,11 @@ export function Composer() {
     };
 
     const onKey = (event) => {
+        // Some IMEs clear isComposing before the Enter that accepts the candidate.
+        if (event.isComposing || event.keyCode === 229) {
+            return;
+        }
+
         // A quote marked by a first Backspace waits only for the second.
         if (event.key !== "Backspace" && !/^(Shift|Control|Alt|Meta)$/.test(event.key)) {
             setMarked(null);
@@ -982,7 +1005,7 @@ export function Composer() {
         }
 
         // While searching, these keys are the search's: with nothing found, Enter must not send the search words.
-        if (searching && !event.isComposing) {
+        if (searching) {
             const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
 
             if (move !== undefined) {
@@ -1019,7 +1042,7 @@ export function Composer() {
             }
         }
 
-        if (matches.length > 0 && !event.isComposing) {
+        if (matches.length > 0) {
             const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
 
             if (move !== undefined) {
@@ -1052,7 +1075,7 @@ export function Composer() {
             }
         }
 
-        if (suggestions.length > 0 && !event.isComposing) {
+        if (suggestions.length > 0) {
             const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
 
             if (move !== undefined) {
@@ -1092,7 +1115,6 @@ export function Composer() {
 
         if (
             (event.key === "ArrowUp" || event.key === "ArrowDown") &&
-            !event.isComposing &&
             !event.shiftKey &&
             !event.altKey &&
             !event.ctrlKey &&
@@ -1107,11 +1129,7 @@ export function Composer() {
 
         const chord = (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey;
 
-        if (
-            event.key === "Enter" &&
-            !event.isComposing &&
-            (chord || (!event.shiftKey && !coarse))
-        ) {
+        if (event.key === "Enter" && (chord || (!event.shiftKey && !coarse))) {
             event.preventDefault();
             send(chord);
         }
@@ -1576,9 +1594,11 @@ export function Composer() {
                           <${StopButton} />
                       </div>`
                   }`
-                : html`${
-                      searching &&
-                      html`<div
+                : html`<div class="composer-edit">
+                ${
+                    searching &&
+                    html`<div
+                          id="composer-options"
                           class="commands history-options"
                           role="listbox"
                           aria-label="Sent before"
@@ -1588,7 +1608,8 @@ export function Composer() {
                               History${text.trim() ? ` · “${text.trim()}”` : ""} · Enter to use · Esc to close
                           </div>
                           ${recalled.map(
-                              (each) => html`<button
+                              (each, index) => html`<button
+                                  id=${`composer-option-${index}`}
                                   class=${`command ${each === chosenRecall ? "on" : ""}`}
                                   role="option"
                                   aria-selected=${each === chosenRecall}
@@ -1610,7 +1631,7 @@ export function Composer() {
                               </div>`
                           }
                       </div>`
-                  }
+                }
                 ${
                     browsing !== null &&
                     !searching &&
@@ -1671,14 +1692,16 @@ export function Composer() {
                     mention &&
                     (matches.length > 0 || found.loading) &&
                     html`<div
+                        id="composer-options"
                         class="commands file-options"
                         role="listbox"
                         aria-label="Files"
                         ref=${list}
                     >
                         ${matches.map(
-                            (item) => html`<button
+                            (item, index) => html`<button
                                 key=${item.path}
+                                id=${`composer-option-${index}`}
                                 class=${`command file-option ${item === chosenFile ? "on" : ""}`}
                                 role="option"
                                 aria-selected=${item === chosenFile}
@@ -1710,9 +1733,16 @@ export function Composer() {
                 }
                 ${
                     suggestions.length > 0 &&
-                    html`<div class="commands" role="listbox" ref=${list}>
+                    html`<div
+                        id="composer-options"
+                        class="commands"
+                        role="listbox"
+                        aria-label="Slash commands"
+                        ref=${list}
+                    >
                         ${suggestions.map(
-                            (command) => html`<button
+                            (command, index) => html`<button
+                                id=${`composer-option-${index}`}
                                 class=${`command ${command === chosen ? "on" : ""}`}
                                 role="option"
                                 aria-selected=${command === chosen}
@@ -1775,7 +1805,7 @@ export function Composer() {
                 >
                     ${
                         files.length > 0 &&
-                        html`<div class="files">
+                        html`<div class="files" data-no-swipe aria-busy=${uploading}>
                             ${files.map(
                                 (
                                     file,
@@ -1822,7 +1852,7 @@ export function Composer() {
                     }
                     ${
                         strips.length > 0 &&
-                        html`<div class="quote-strips">
+                        html`<div class="quote-strips" data-no-swipe>
                             ${strips.map(
                                 (strip, index) =>
                                     html`<div class="quote-strip" data-part="quote-strip">
@@ -1888,6 +1918,14 @@ export function Composer() {
                         rows="1"
                         value=${text}
                         readonly=${sending}
+                        aria-label="Message to Pi"
+                        aria-autocomplete="list"
+                        aria-controls=${optionCount ? "composer-options" : undefined}
+                        aria-activedescendant=${
+                            optionCount
+                                ? `composer-option-${Math.min(pick, optionCount - 1)}`
+                                : undefined
+                        }
                         placeholder=${placeholder}
                         onInput=${(event) => {
                             setBrowsing(null);
@@ -1989,7 +2027,8 @@ export function Composer() {
                         </button>
                         ${busy && html`<${StopButton} />`}
                     <//>
-                </div>`
+                </div>
+            </div>`
         }
         <${StatusLine} />
     </footer>`;
@@ -2080,8 +2119,7 @@ const planShown = (view) => planAvailable() && view.conversation?.kind !== "suba
 const SIZES_ITSELF = globalThis.CSS?.supports?.("field-sizing", "content") ?? false;
 
 /**
- * The message box grows with what is written, to 40% of the screen; its least height (two lines, or one on a short
- * screen) is the stylesheet's, and changes with the screen. Browsers without `field-sizing` measure it here.
+ * Browsers without `field-sizing` measure the text here. CSS limits the height to the room above the keyboard.
  */
 function fitBox(element) {
     if (!element || SIZES_ITSELF || !element.isConnected) {
@@ -2089,7 +2127,7 @@ function fitBox(element) {
     }
 
     element.style.height = "auto";
-    element.style.height = `${Math.min(element.scrollHeight, innerHeight * 0.4)}px`;
+    element.style.height = `${element.scrollHeight}px`;
 }
 
 /** A model's short name for the message box: "opus 4.5" for "Claude Opus 4.5". */
