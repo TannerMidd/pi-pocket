@@ -560,8 +560,10 @@ function ToolStep({
         const parts = [];
         const toolbar = [];
 
+        // A read that failed (no such file, say) has nothing there to open.
         if (
             (call.name === "read" || call.name === "write" || call.name === "edit") &&
+            !(call.name === "read" && result?.isError) &&
             typeof args.path === "string" &&
             args.path !== ""
         ) {
