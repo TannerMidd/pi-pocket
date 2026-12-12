@@ -27,7 +27,7 @@ import {
     store,
     workspaceOrder,
 } from "./store.js";
-import { prefs, setPrefs } from "./theme.js";
+import { motionLevel, prefs, setPrefs } from "./theme.js";
 import { html, Icon, railState, shortPath, usePresence } from "./ui.js";
 
 /** Wide enough for the column beside the conversation: where People and the Browser panel dock too. */
@@ -915,9 +915,10 @@ function PeekColumn({ tiles, leaving = false }) {
     const props = tileProps(tiles, false);
     const away = useAwayWaiting(list, props.map((tile) => `${tile.key}:${tile.status}`).join());
     const reveal = (id) =>
-        list.current
-            ?.querySelector(`[data-peek="${id}"]`)
-            ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        list.current?.querySelector(`[data-peek="${id}"]`)?.scrollIntoView({
+            block: "nearest",
+            behavior: motionLevel() === "reduced" ? "instant" : "smooth",
+        });
     const verb = canSteer() ? ["needs you", "need you"] : ["waiting", "waiting"];
     const jump = (ids, arrow, pick) =>
         ids.length > 0 &&

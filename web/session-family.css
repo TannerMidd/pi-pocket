@@ -199,15 +199,15 @@
     font-family: var(--mono);
     white-space: nowrap;
 }
+.team-spend,
 .team-time {
     flex: none;
-    display: inline-flex;
-    color: var(--muted);
+    font: 12px var(--mono);
+    font-variant-numeric: tabular-nums;
 }
 .team-time {
     margin-left: auto;
-    font: 12px var(--mono);
-    font-variant-numeric: tabular-nums;
+    color: var(--muted);
 }
 .team-time + .agents-chevron {
     margin-left: 0;
@@ -324,7 +324,11 @@
     white-space: nowrap;
 }
 .team-tag.mono {
+    max-width: 100%;
+    border-radius: var(--r-control);
     font-family: var(--mono);
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 .team-acts,
 .team-confirm {
@@ -402,7 +406,7 @@
     font-size: 12px;
     overflow-wrap: anywhere;
 }
-@media (max-width: 699px) {
+@container running-board (max-width: 699px) {
     .rb-row.rb-kid {
         margin-left: calc(var(--rb-depth, 1) * 14px);
     }

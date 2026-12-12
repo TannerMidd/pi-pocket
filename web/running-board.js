@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { folderColor } from "./avatar.js";
 import { useBack } from "./back.js";
 import { api, attempt, canSteer, navigate, notify, store } from "./store.js";
+import { motionLevel } from "./theme.js";
 import { html, Icon, Spinner } from "./ui.js";
 
 /** How often the board asks again while it shows. */
@@ -482,7 +483,10 @@ export function RunningBoard() {
                             ? '[data-part="running-schedule"]'
                             : `[data-row="${schedule.session}"]`,
                     )
-                    ?.scrollIntoView({ block: "nearest", behavior: "smooth" }),
+                    ?.scrollIntoView({
+                        block: "nearest",
+                        behavior: motionLevel() === "reduced" ? "instant" : "smooth",
+                    }),
             );
         }
     };
