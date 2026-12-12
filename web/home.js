@@ -3,19 +3,22 @@
 import { folderColor } from "./avatar.js";
 import { useEffect, useRef } from "preact/hooks";
 import { finishedUnseen } from "./seen.js";
-import { needOf, sessionMark } from "./sessions.js";
+import { sessionAge, sessionMark, sessionStatus } from "./sessions.js";
 import { nameOf } from "./sheets/paths.js";
 import {
     canSteer,
+    collab,
+    isUnread,
     navigate,
     openSheet,
     scoped,
+    sessionUnread,
     store,
     toggleNavigation,
     workspaceOrder,
 } from "./store.js";
 import { lookLabel, prefs } from "./theme.js";
-import { html, Icon, Keys, shortPath, timeAgo, useMinute } from "./ui.js";
+import { html, Icon, Keys, shortPath, useMinute } from "./ui.js";
 
 const LOGO = [
     "▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖",
@@ -31,42 +34,16 @@ const LOGO = [
 // The first five also open without Alt. The rest use the same Alt shortcuts as the rail.
 const BARE_DIGITS = 5;
 
-function resumeStatus(session, mark) {
-    if (session.waiting) {
-        if (!canSteer()) {
-            return "Waiting";
-        }
-
-        if (session.approval) {
-            return session.approval.form ? "Needs an answer" : "Needs approval";
-        }
-
-        return "Needs input";
-    }
-
-    if (needOf(session) === "agents") {
-        return "Subagent failed";
-    }
-
-    if (mark.shape.startsWith("failed")) {
-        return "Failed";
-    }
-
-    if (mark.shape === "fresh") {
-        return finishedUnseen(session) ? (session.stopped ? "Stopped" : "Finished") : "Unread";
-    }
-
-    if (mark.shape === "working" || (!mark.label && session.background > 0)) {
-        return "Working";
-    }
-
-    return mark.label;
-}
-
 function ResumeRow({ session, digit }) {
     const { server, me } = store.state;
     const mark = sessionMark(session);
-    const status = resumeStatus(session, mark);
+    const unseen = finishedUnseen(session);
+    const status = sessionStatus(session, {
+        mark,
+        unseen,
+        marked: isUnread(session.id),
+        unread: collab() && sessionUnread(session),
+    });
     const title = session.title ?? "New session";
     const path = shortPath(session.cwd, server?.home);
     const folder = path.startsWith("sandbox:") ? path : nameOf(session.cwd, server?.home);
@@ -88,25 +65,39 @@ function ResumeRow({ session, digit }) {
             aria-hidden="true"
         ></span>
         <span class="splash-session">
-            <span class="splash-title">${title}</span>
             <span class="splash-folder">
-                ${source ? `worktree of ${nameOf(source, server?.home)} · ${folder}` : folder}
+                ${source ? `${nameOf(source, server?.home)} ⎇ ${folder}` : folder}
             </span>
+            <span class="splash-title">${title}</span>
         </span>
         <span class="splash-meta">
-            ${status && html`<span class="splash-status">${status}</span>`}
-            ${timeAgo(session.updatedAt)}
+            ${
+                status &&
+                html`<span class=${`splash-status ${status.alert ? "failed" : ""}`}>
+                    ${status.text}
+                </span>`
+            }
+            <span class="splash-time">${sessionAge(session, unseen)}</span>
         </span>
     </button>`;
 }
 
 /** The home screen on wide screens: what fastfetch shows for a machine, for this Pi Pocket. */
 export function Splash() {
-    const { me, sessions, models, server, guard } = store.state;
+    const { me, sessions, sessionsLoaded, models, server, guard } = store.state;
     const p = prefs();
-    const busy = sessions.filter(
-        (session) => session.busy && !session.archived && !session.waiting && !session.limited,
-    ).length;
+    const current = sessions.filter((session) => !session.archived);
+    const working = current.filter((s) => s.busy && !s.waiting && !s.limited).length;
+    const waiting = current.filter((s) => s.waiting || s.limited).length;
+    const summary = [
+        String(current.length),
+        working && `${working} working`,
+        waiting && `${waiting} waiting`,
+    ]
+        .filter(Boolean)
+        .join(" · ");
+    const start = shortPath(server?.defaultCwd, server?.home) || "~";
+    const project = start.length > 10 ? nameOf(start) : start;
     const recent = workspaceOrder().slice(0, 9);
     const splash = useRef(null);
     const canStart = canSteer() && !scoped();
@@ -159,17 +150,13 @@ export function Splash() {
                     : "Lancet Guard on"
                 : "off",
         ],
-        [
-            "sessions",
-            `${sessions.filter((session) => !session.archived).length}${busy > 0 ? `, ${busy} running` : ""}`,
-        ],
+        ["sessions", sessionsLoaded ? summary : "Loading…"],
         ["models", String(models.length)],
         ["theme", lookLabel()],
         [
             "layout",
             `${p.tiling ? "tiled windows" : "flat"}, sidebar ${p.sidebar === "rail" ? "folded" : "open"}`,
         ],
-        ...(canStart ? [["start in", shortPath(server?.defaultCwd, server?.home) || "~"]] : []),
     ];
     const colors = [
         "--o-red",
@@ -228,9 +215,12 @@ export function Splash() {
                 canStart &&
                 html`<button
                     class=${`button ${needsProvider ? "" : "primary"}`}
+                    title=${`Choose a folder · Default: ${start}`}
                     onClick=${() => openSheet({ type: "cwd", mode: "new" })}
                 >
-                    <${Icon} name="plus" size=${16} /> New session <${Keys} keys="Alt N" />
+                    <${Icon} name="plus" size=${16} /> New session
+                    <span class="splash-start">${project}</span>
+                    <${Keys} keys="Alt N" />
                 </button>`
             }
             <button
