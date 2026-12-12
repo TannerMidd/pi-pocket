@@ -693,11 +693,7 @@ function FilesTab({ changes, covering }) {
                     onClick=${(event) => {
                         setSelected(null);
 
-                        if (
-                            dock &&
-                            event.detail === 0 &&
-                            event.currentTarget === document.activeElement
-                        ) {
+                        if (event.detail === 0 && event.currentTarget === document.activeElement) {
                             followKey(`.ft-row[data-path="${CSS.escape(shown.path)}"]`);
                         }
                     }}
@@ -776,7 +772,7 @@ function FilesTab({ changes, covering }) {
                                       pick(path);
                                   }
 
-                                  if (keyboard && dock) {
+                                  if (keyboard) {
                                       followKey(
                                           dir
                                               ? `.ft-row[data-path="${CSS.escape(path)}"]`

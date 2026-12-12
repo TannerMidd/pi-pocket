@@ -307,14 +307,39 @@ test("Alt+E sends typing to Go to file and returns to the selected draft", real,
     `);
 
     assert.deepEqual(restored, [draft, 8, 13]);
+    await pickFileByKey(0);
+});
 
+test("a keyboard pick in covering Files keeps Tab in the viewer", real, async () => {
+    const id = await newSession(app);
+    const draft = "Check these steps";
+
+    await fresh();
+    await tap(row(id));
+    await reach({ path: `/s/${id}` }, "the session");
+    await page.setViewport({ ...VIEWPORTS.desktop, width: 820, height: 1000 });
+    assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+    await page.type({ selector: ".composer textarea" }, draft);
+    await page.evaluate(`document.activeElement.setSelectionRange(6, 11)`);
+    await pickFileByKey(1);
+    assert.ok(await page.waitFor({ selector: ".composer textarea:focus" }));
+    const restored = await inPage(`
+        const box = document.activeElement;
+
+        return JSON.stringify([box.value, box.selectionStart, box.selectionEnd]);
+    `);
+
+    assert.deepEqual(restored, [draft, 6, 11]);
+});
+
+async function pickFileByKey(layers: number) {
     await page.press("Alt+E");
     assert.ok(await page.waitFor({ selector: ".ft-filter:focus" }));
     await page.type(undefined, "read", { append: true });
     assert.ok(await page.waitFor({ selector: '.ft-row.match[title="README.md"]' }));
     await page.press("ArrowDown");
     await page.press("Enter");
-    await reach({ file: "README.md" }, "the match in the viewer");
+    await reach({ file: "README.md", layers }, "the match in the viewer");
     assert.ok(await page.waitFor({ selector: ".ft-view-head button:focus" }));
     assert.ok(await page.waitFor({ selector: ".ft-view .file-tools button" }));
     await page.press("Tab");
@@ -324,7 +349,7 @@ test("Alt+E sends typing to Go to file and returns to the selected draft", real,
     assert.ok(await page.waitFor({ selector: '.ft-row[data-path$="/README.md"]:focus' }));
     await page.press("Alt+E");
     await reach({ files: false }, "back from the tree");
-});
+}
 
 test("Mention returns from the file and tree to the visible draft", real, async () => {
     const id = await newSession(app);
