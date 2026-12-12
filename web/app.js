@@ -663,6 +663,19 @@ function PanelHost({ shown, panel }) {
     return html`<${panel} leaving=${leaving} />`;
 }
 
+/** An address under `/s/` that names no session (`/s/abc`): a session's or the index's are `/s/12` and `/s/index/…`. */
+const STRAY = /^\/s\/(?!index\/|\d+(?:\/|$))/;
+
+/** An address that cannot be a session's: said so, with the way home, as a session that is gone is. */
+function NotFound() {
+    return html`<main class="scroller" data-part="not-found">
+        <div class="empty">
+            <p>Session not found. No session has this address.</p>
+            <button class="button" onClick=${() => navigate(null)}>Home</button>
+        </div>
+    </main>`;
+}
+
 function App() {
     const state = store.state;
     const boardOver = useRef(null);
@@ -779,12 +792,14 @@ function App() {
                                   }
                               />`)
                     }`
-                            : sidebar
-                              ? html`<${Splash} />`
-                              : html`<div class="home-list" data-part="home-list">
-                                  <${PinnedRailShortcuts} compact=${true} />
-                                  <${SessionList} />
-                              </div>`
+                            : STRAY.test(location.pathname)
+                              ? html`<${NotFound} />`
+                              : sidebar
+                                ? html`<${Splash} />`
+                                : html`<div class="home-list" data-part="home-list">
+                                    <${PinnedRailShortcuts} compact=${true} />
+                                    <${SessionList} />
+                                </div>`
             }
         </div>
         ${
@@ -1313,6 +1328,8 @@ store.subscribe(() => {
     });
 });
 render(html`<${App} />`, root);
+// Back or forward between two addresses with no session (home and a stray one) changes nothing in the store.
+addEventListener("popstate", () => queueMicrotask(() => render(html`<${App} />`, root)));
 
 // Wait for the server's view, after the initial panel layout. A cached conversation can appear first:
 // do not put the caret in Pi's box, or take it back from someone who already chose another destination.
