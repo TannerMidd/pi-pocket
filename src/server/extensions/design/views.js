@@ -12,7 +12,8 @@ export function createViews(env, canvas) {
 
     // ─── Compare ─────────────────────────────────────────────────────────────
 
-    function ComparePane({ s, design, version, size, scale, onPick, side, onSwap }) {
+    /** One side of a compare. `other` is the version on the other side: it is off here, or both would show one page. */
+    function ComparePane({ s, design, version, other, size, scale, onPick, side, onSwap }) {
         const box = useRef(null);
 
         return html`<section class="dsn-compare-pane" aria-label=${`Version ${version}`}>
@@ -27,7 +28,10 @@ export function createViews(env, canvas) {
                         .reverse()
                         .map(
                             (each) =>
-                                html`<option value=${each.version}>
+                                html`<option
+                                    value=${each.version}
+                                    disabled=${each.version === other}
+                                >
                                     v${each.version} · ${ago(each.createdAt)}
                                 </option>`,
                         )}
@@ -78,6 +82,7 @@ export function createViews(env, canvas) {
                 s=${s}
                 design=${design}
                 version=${a}
+                other=${b}
                 size=${size}
                 scale=${scale}
                 side="Before"
@@ -88,6 +93,7 @@ export function createViews(env, canvas) {
                 s=${s}
                 design=${design}
                 version=${b}
+                other=${a}
                 size=${size}
                 scale=${scale}
                 side="After"
