@@ -14965,6 +14965,25 @@ textarea.notes {
     display: none;
 }
 
+/* More chips past an edge: that edge fades, so the row reads as one that scrolls. */
+.background-tasks[data-more-end] {
+    mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+}
+
+.background-tasks[data-more-start] {
+    mask-image: linear-gradient(to left, #000 calc(100% - 40px), transparent);
+}
+
+.background-tasks[data-more-start][data-more-end] {
+    mask-image: linear-gradient(
+        to right,
+        transparent,
+        #000 40px,
+        #000 calc(100% - 40px),
+        transparent
+    );
+}
+
 .background-task {
     display: inline-flex;
     align-items: center;
@@ -15085,6 +15104,12 @@ textarea.notes {
 .background-log > .muted {
     margin: 0;
     padding: 10px 12px;
+}
+
+/* Where the kept output starts: the note on the line the cut made. */
+.background-log > .background-cut {
+    padding-bottom: 6px;
+    border-bottom: 1px dashed var(--hair);
 }
 
 .background-end {
