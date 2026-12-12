@@ -982,6 +982,17 @@ test(
     },
 );
 
+test("a stream line cut at a read window's start is not a notice", () => {
+    const parsed = parseAgyStream(
+        [
+            '- return html`\\u003cdiv class=\\"ask-card\\"\\u003e`"},"state":"DONE"}}}',
+            "Notice: write_file denied in headless mode",
+        ].join("\n"),
+    );
+
+    assert.deepEqual(parsed.notices, ["Notice: write_file denied in headless mode"]);
+});
+
 test("a result's early end and token usage are parsed, shown, and summarized for the end message", () => {
     const stream = [
         '{"event":"init","conversation_id":"11111111-2222-4333-8444-555555555555","init":{"model":"gemini-4-neon-high","agent":"pi-worker"}}',
