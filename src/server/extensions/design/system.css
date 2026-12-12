@@ -880,10 +880,11 @@
     box-shadow: 0 0 0 2px var(--bg);
 }
 
+/* Room under the sticky head: a field that opens the editor touched its line. */
 .dsy-ramp-editor .dsy-editor {
     margin: 0;
     box-shadow: none;
-    padding-top: 0;
+    padding-top: 10px;
 }
 
 .dsy-ramp-editor-head {
