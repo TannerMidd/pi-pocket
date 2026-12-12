@@ -906,6 +906,13 @@ test("Open puts typing in the question, also when its session is already open", 
             ])`),
             ["Bike lanes", "Separate draft"],
         );
+        await page.navigate(`${base}/s/${other}`);
+        await present(".composer textarea:focus", "the other session again");
+        await page.evaluate(`(await import("/sessions.js")).toggleBoard("running")`);
+        await present(".running-board .board-need", "the question in Needs attention");
+        await page.click({ selector: ".running-board .board-need" });
+        await present(".ask-other:focus", "the answer from Running now");
+        assert.equal(await page.evaluate("return document.activeElement.value"), "Bike lanes");
         assert.equal(await exists('.ask-option[aria-pressed="true"]'), false);
         assert.equal(app.approvals.forConversation(id).length, 1);
     } finally {
