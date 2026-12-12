@@ -7,127 +7,207 @@
     margin: 0;
 }
 
-.agy-section {
-    display: grid;
-    gap: 10px;
-    padding-top: 10px;
-    border-top: 1px solid var(--line);
-}
-
-.agy-section-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-}
-
-.agy-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    flex-wrap: nowrap;
-    flex: 1 1 220px;
-    min-width: 0;
-}
-
-.agy-row select,
-.agy-row input {
-    flex: 1 1 auto;
-    min-width: 0;
-}
-
-.agy-row .button {
-    flex: none;
-}
-
-.agy-number {
-    width: 96px;
-}
-
+.agy-section-head,
+.agy-toggle,
 .agy-actions {
     display: flex;
     align-items: center;
-    gap: 10px;
-    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 12px;
 }
 
-.agy-runs {
-    display: grid;
-    gap: 8px;
+.sheet:has(> .sheet-body > .agy-defaults) {
+    max-width: 600px;
+    max-height: min(92dvh, 100%);
 }
 
-.agy-group {
+.sheet-body:has(> .agy-defaults) {
+    padding: 0;
+    overflow: hidden;
+}
+
+.agy-defaults {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-wrap: anywhere;
+    font-size: 14px;
+    line-height: 1.45;
+}
+
+.agy-fields {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 16px 20px;
+    scroll-padding-block: 16px;
+}
+
+.agy-section {
     display: grid;
-    gap: 8px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    margin-top: 12px;
+}
+
+.agy-section + .agy-section,
+.agy-advanced {
+    margin-top: 18px;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+}
+
+.agy-section h3,
+.agy-advanced summary {
+    margin: 0;
+    font-size: 15px;
+    font-weight: 600;
+    color: var(--text);
+}
+
+.agy-advanced {
+    padding-top: 6px;
+}
+
+.agy-advanced summary {
+    padding-block: 10px;
+    cursor: pointer;
+    user-select: none;
+}
+
+.agy-field {
+    display: grid;
+    align-items: center;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 5px 16px;
+}
+
+.agy-field :is(select, input) {
+    min-width: 0;
+    min-height: 40px;
+    border-radius: var(--r-control);
+    scroll-margin-block: 16px;
+}
+
+.agy-defaults label {
+    font-weight: 500;
+    color: var(--text);
+}
+
+.agy-toggle {
+    min-height: 40px;
+    cursor: pointer;
+}
+
+.agy-defaults .muted {
+    display: block;
+    font-size: 13px;
+    font-weight: 400;
+}
+
+.agy-time {
+    grid-template-columns: minmax(0, 1fr) 94px;
+}
+
+.agy-time p {
+    grid-column: 1 / -1;
+}
+
+.agy-defaults [role="alert"] {
+    font-size: 13px;
+    color: var(--err);
+}
+
+.agy-defaults [aria-invalid="true"] {
+    border-color: var(--err);
+}
+
+.agy-actions {
+    flex: none;
+    padding: 10px 20px;
+    border-top: 1px solid var(--line);
+}
+
+.agy-actions span {
+    overflow-y: auto;
+    max-height: min(12dvh, 6em);
+}
+
+.agy-defaults .button {
+    min-height: 40px;
+}
+
+@media (min-width: 700px) {
+    .agy-field:not(.agy-time) {
+        grid-template-columns: 150px minmax(0, 1fr);
+    }
+
+    .agy-field:not(.agy-time) p {
+        grid-column: 2;
+    }
+}
+
+.sheet:has(> .sheet-body > .agy-runs-sheet) {
+    max-width: 640px;
+}
+
+.agy-runs-sheet {
+    grid-template-columns: minmax(0, 1fr);
+    font-size: 13px;
+    overflow-wrap: anywhere;
 }
 
 .agy-group-title {
     margin: 0;
-    font-size: 12px;
+    font-size: 15px;
     font-weight: 600;
-    color: var(--muted);
+    color: var(--text);
 }
 
 .agy-run {
-    display: grid;
-    gap: 6px;
-    padding: 10px 12px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--card);
-}
-
-.agy-run.is-active {
-    border-color: var(--accent-line, var(--line-strong));
-}
-
-.agy-run-top {
     display: flex;
     align-items: flex-start;
-    justify-content: space-between;
-    gap: 10px;
-    flex-wrap: wrap;
+    gap: 14px;
+    padding-block: 14px;
+}
+
+.agy-run + .agy-run {
+    border-top: 1px solid var(--line);
 }
 
 .agy-run-copy {
+    flex: 1;
+    min-width: 0;
     display: grid;
     gap: 4px;
-    flex: 1 1 200px;
-    min-width: 0;
 }
 
 .agy-run-title {
-    font-size: 13.5px;
-    font-weight: 500;
+    font-size: 14px;
+    font-weight: 550;
     color: var(--text);
-    overflow-wrap: anywhere;
 }
 
 .agy-run-meta {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 4px 10px;
     flex-wrap: wrap;
 }
 
 .agy-run-actions {
     display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
+    gap: 8px;
+    flex-direction: column;
+    min-width: 120px;
 }
 
-.agy-run-actions .button {
-    min-height: 36px;
-}
-
-.agy-run-detail {
-    overflow-wrap: anywhere;
+.agy-runs-sheet .button {
+    min-height: 40px;
 }
 
 .agy-run-error {
     color: var(--err);
-    overflow-wrap: anywhere;
 }
 
 .agy-stop-btn.armed {
@@ -146,60 +226,36 @@
     border-top: 1px solid var(--line);
 }
 
-.agy-advanced summary {
-    cursor: pointer;
-    color: var(--muted);
-    user-select: none;
-}
-
-.agy-advanced[open] {
-    display: grid;
-    gap: 10px;
-}
-
 .agy-badge {
-    font-size: 11px;
-    padding: 1px 7px;
-    border-radius: 999px;
-    border: 1px solid var(--line);
+    font-size: 12px;
+    font-weight: 600;
 }
 
 .agy-badge-running {
     color: var(--accent);
-    border-color: var(--accent);
 }
 
 .agy-badge-ok {
     color: var(--ok);
-    border-color: var(--ok);
 }
 
 .agy-badge-warn {
     color: var(--warn);
-    border-color: var(--warn);
 }
 
 .agy-badge-err {
     color: var(--err);
-    border-color: var(--err);
 }
 
 @media (max-width: 699px) {
-    .agy-run-top {
+    .agy-run {
         flex-direction: column;
-        align-items: stretch;
-    }
-
-    .agy-run-copy {
-        flex: none;
+        gap: 10px;
     }
 
     .agy-run-actions {
-        width: 100%;
-    }
-
-    .agy-run-actions .button {
-        min-height: 40px;
+        flex-direction: row;
+        flex-wrap: wrap;
     }
 }
 
@@ -207,7 +263,7 @@
 /* The viewer fills the sheet: the sheet's own safe-area padding comes off its height, not the toolbar. */
 .sheet:has(> .sheet-body > .agt) {
     height: 92dvh;
-    max-height: 92dvh;
+    max-height: min(92dvh, 100%);
 }
 
 /* Wide screens: a window in the middle of the screen, as tall as a full sheet (86dvh: 7vh above it and 7vh below),
@@ -234,7 +290,8 @@
 }
 
 .agt {
-    --agt-size: 12px;
+    --agt-size: 13px;
+    container: agt / size;
     --agt-pad: 12px;
     --agt-tap: 44px;
 
@@ -247,17 +304,18 @@
     color: var(--body);
     font-family: var(--mono);
     font-size: var(--agt-size);
-    line-height: 1.65;
+    line-height: 1.55;
 }
 
 @media (min-width: 700px) {
     .agt {
-        --agt-size: 13px;
+        --agt-size: 14px;
         --agt-pad: 16px;
     }
 }
 
 .agt-loading {
+    padding: var(--agt-pad);
     align-items: center;
     justify-content: center;
 }
@@ -326,32 +384,28 @@
 .agt-banner {
     flex: none;
     display: grid;
+    align-items: center;
     grid-template-columns: auto minmax(0, 1fr);
     gap: 0 10px;
-    padding: 6px 10px;
-    margin: 10px var(--agt-pad) 0;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-card);
+    padding: 8px var(--agt-pad);
+    background: var(--card);
+    border-bottom: 1px solid var(--line);
 }
 
 .agt-banner.has-all {
     grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
 }
 
 .agt-banner-all {
     grid-column: 3;
     grid-row: 1 / span 2;
-    align-self: center;
-    min-height: 36px;
-    padding: 0 10px;
+    min-height: 40px;
+    padding: 0 12px;
     border: 1px solid var(--line-strong);
-    border-radius: var(--r-row);
+    border-radius: var(--r-control);
     background: var(--panel);
     color: var(--body);
-    font-family: var(--mono);
-    font-size: 11.5px;
-    cursor: pointer;
+    font: 500 13px var(--sans);
     white-space: nowrap;
 }
 
@@ -372,9 +426,24 @@
 }
 
 .agt-meta {
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-x: auto;
     white-space: nowrap;
+    scrollbar-width: thin;
+}
+
+.agt-model {
+    font-size: 12px;
+}
+
+@container agt (max-width: 500px) {
+    .agt-logo,
+    .agt-banner-all {
+        grid-row: 1;
+    }
+
+    .agt-model {
+        grid-column: 1 / -1;
+    }
 }
 
 .agt-user {
@@ -417,7 +486,11 @@
 }
 
 .agt-link {
+    display: inline-block;
     min-height: 0;
+    /* A taller target that keeps the line where it was. */
+    padding-block: 10px;
+    margin-block: -10px;
     text-decoration: underline;
 }
 
@@ -470,7 +543,8 @@
 }
 
 .agt-nm {
-    flex: none;
+    max-width: 45%;
+    overflow-wrap: anywhere;
     color: var(--o-cyan);
     font-weight: 600;
 }
@@ -669,11 +743,8 @@
 }
 
 .agt-legend {
-    position: absolute;
-    top: -0.85em;
-    left: 8px;
-    padding: 0 4px;
-    background: var(--code-bg);
+    margin-bottom: 8px;
+    overflow-wrap: anywhere;
     color: var(--ok);
     font-weight: 700;
 }
@@ -706,11 +777,13 @@
 }
 
 .agt-foot {
+    position: relative;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 6px;
     padding: 8px var(--agt-pad);
-    border-top: 1px solid var(--hair);
-    background: var(--code-bg);
+    border-top: 1px solid var(--line);
+    background: var(--panel);
 }
 
 .agt-prompt {
@@ -721,6 +794,10 @@
     padding: 0 4px 0 12px;
     border: 1px solid var(--line-strong);
     border-radius: var(--r-row);
+}
+
+.agt-prompt:not(.off) {
+    background: var(--code-bg);
 }
 
 .agt-prompt:focus-within {
@@ -746,13 +823,15 @@
 }
 
 .agt-prompt.off {
-    overflow: hidden;
+    min-height: 0;
+    padding: 0;
+    border: none;
+    font-size: 13px;
+    font-family: var(--sans);
 }
 
-.agt-prompt.off .agt-dim {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+.agt-prompt.off .agt-pr {
+    display: none;
 }
 
 @media (max-width: 699px) {
@@ -806,6 +885,7 @@
 
 .agt-key {
     flex: none;
+    justify-content: center;
     display: inline-flex;
     align-items: center;
     gap: 6px;
@@ -846,14 +926,46 @@
     }
 }
 
-/* A phone: the keys fit in a row, and wrap on a narrower one rather than run off its edge. */
-@media (max-width: 699px) {
+@container agt (max-width: 500px) {
     .agt-keys {
         flex-wrap: wrap;
     }
 
     .agt-key {
-        padding: 0 9px;
+        flex: 1 auto;
+        padding-inline: 6px;
+    }
+}
+
+.agt-key:focus-visible {
+    outline-offset: -3px;
+}
+
+.agt-foot [role="alert"] {
+    max-height: 4em;
+    overflow: auto;
+}
+
+/* Leave room for the log above the keyboard and in landscape. */
+@container agt (max-height: 400px) {
+    .agt-banner {
+        padding-block: 2px;
+        line-height: 1.35;
+    }
+
+    .agt-foot {
+        gap: 3px;
+        padding-block: 4px;
+    }
+
+    .agt-prompt,
+    .agt-prompt input,
+    .agt-key {
+        --agt-tap: 40px;
+    }
+
+    .agt-keys {
+        flex-wrap: nowrap;
     }
 }
 
@@ -874,7 +986,7 @@
 .agt-jump {
     position: absolute;
     right: var(--agt-pad);
-    bottom: 150px;
+    bottom: calc(100% + 8px);
     display: inline-flex;
     align-items: center;
     min-height: var(--agt-tap);
@@ -903,4 +1015,16 @@
 :root[data-motion="reduced"] .agt-spin::before {
     content: "⠿";
     animation: none;
+}
+
+.agy-load-error {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+}
+
+.agy-load-error .button {
+    min-height: 40px;
 }
