@@ -11968,9 +11968,8 @@ textarea.notes {
 }
 
 .sched-sheet .sheet-body {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
+    container: schedules / inline-size;
+    overflow-wrap: anywhere;
 }
 
 .sched-summary {
@@ -11991,6 +11990,7 @@ textarea.notes {
 
 .sched-next {
     display: flex;
+    white-space: nowrap;
     align-items: baseline;
     gap: 8px;
     font-size: 12px;
@@ -12195,17 +12195,38 @@ textarea.notes {
 }
 
 /* The editor, in a schedule's place or above the list for a new one. */
-.sched-editor {
+.sched-editor,
+.sched-when {
     display: flex;
     flex-direction: column;
     gap: 12px;
+}
+
+.sched-editor {
     padding: 14px;
     border: 1px solid var(--sched-line);
     border-radius: var(--r-card);
     background: var(--card);
 }
 
+/* Put the message beside the timing controls only when both have room. */
+.sched-fields {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 20px;
+}
+
+.sched-fields > .field {
+    flex: 1 1 260px;
+}
+
+.sched-when {
+    flex: 1 1 330px;
+    min-width: 0;
+}
+
 .sched-editor textarea {
+    flex: 1 1 auto;
     resize: vertical;
     min-height: 140px;
     font-size: 14px;
@@ -12226,9 +12247,20 @@ textarea.notes {
     gap: 8px;
 }
 
+.sched-row .switch {
+    height: 24px;
+    border-block: 1px solid transparent;
+    background-clip: padding-box;
+}
+
+.sched-when .check {
+    min-height: 24px;
+    margin-bottom: 0;
+}
+
 .sched-row input[type="date"],
 .sched-row input[type="time"] {
-    flex: 1;
+    flex: 1 1 8.5em;
     min-width: 0;
     font-family: var(--mono);
     color-scheme: inherit;
@@ -12239,14 +12271,13 @@ textarea.notes {
     flex: 1;
 }
 
-/* The window's two times: where the row is too narrow for both whole ("11:00 PM" and the clock), "and" and To go on a
- * line of their own. */
-.sched-row[data-part="schedule-window"] {
+/* Let the native pickers wrap before the date or the time gets cut off. */
+.sched-row:has(input[type="time"]) {
     flex-wrap: wrap;
 }
 
-.sched-row[data-part="schedule-window"] input[type="time"] {
-    flex-basis: 8.5em;
+.sched-row input[type="date"] {
+    flex-basis: 10.5em;
 }
 
 .sched-amount {
@@ -12355,6 +12386,66 @@ textarea.notes {
 
 .sched-actions .button.danger {
     color: var(--err);
+}
+
+@container schedules (max-width: 420px) {
+    .sched-add {
+        flex-wrap: wrap;
+    }
+    .sched-add > :first-child {
+        flex-basis: 100%;
+    }
+    .sched-card {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr);
+        gap: 4px 8px;
+        padding: 8px;
+    }
+    .sched-side {
+        grid-column: 2;
+        flex-direction: row;
+        justify-content: space-between;
+    }
+    .sched-actions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .sched-actions .grow {
+        display: none;
+    }
+    .sched-actions .button {
+        padding-inline: 8px;
+        white-space: normal;
+    }
+}
+
+@media (max-height: 760px), (max-width: 460px) {
+    .sched-sheet .sheet-body,
+    .sched-editor,
+    .sched-when {
+        gap: 8px;
+    }
+    .sched-summary {
+        padding-block: 8px;
+    }
+}
+
+@media (pointer: coarse) {
+    .sched-day {
+        min-width: 0;
+        min-height: 40px;
+    }
+    .sched-row .switch {
+        margin-inline-end: 3px;
+    }
+    .sched-when .check,
+    .sched-when .sched-kinds button,
+    .sched-row select,
+    .sched-chips .chip,
+    .sched-board,
+    .sched-quick {
+        min-height: 44px;
+    }
 }
 
 .sched-board {
@@ -18032,6 +18123,11 @@ button.ft-row:active {
 }
 
 /* Find in session. */
+.sheet[data-sheet="find"],
+.sheet[data-sheet="pi-sessions"] {
+    overflow-wrap: anywhere;
+}
+
 .find-input {
     width: 100%;
     min-height: 42px;
@@ -19155,6 +19251,7 @@ button.ft-row:active {
  * then Continue, kept in sight at the foot of the sheet.
  */
 .pi-folder {
+    flex: none;
     display: flex;
     flex-direction: column;
     gap: 0.35rem;
@@ -19226,6 +19323,10 @@ button.ft-row:active {
     border-top: 0;
 }
 
+.pi-session:focus-visible {
+    outline-offset: -2px;
+}
+
 @media (hover: hover) {
     .pi-session:hover {
         background: var(--card-2);
@@ -19249,14 +19350,17 @@ button.ft-row:active {
     min-width: 0;
 }
 
-.pi-session-title,
+.pi-session-title {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
 .pi-session-meta {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-}
-
-.pi-session-meta {
     color: var(--muted);
     font-size: 0.76rem;
 }
@@ -19309,7 +19413,10 @@ button.ft-row:active {
     overflow-wrap: anywhere;
 }
 
-.pi-results {
+.sheet-body > .pi-results:not(:empty) {
+    flex-shrink: 1;
+    min-height: 96px;
+    overflow-y: auto;
     display: flex;
     flex-direction: column;
     gap: 0.65rem;
@@ -19362,15 +19469,20 @@ button.ft-row:active {
     color: var(--body);
 }
 
-/* Continue stays in sight as the conversation scrolls under it. */
+/* Keep Continue in sight unless it would cover most of the preview. */
+@media (min-height: 500px) {
+    .pi-continue {
+        position: sticky;
+        bottom: calc(-20px * var(--space-y));
+    }
+}
+
 .pi-continue {
-    position: sticky;
-    bottom: -20px;
     display: flex;
     flex-direction: column;
     gap: 6px;
-    margin: 0 -20px -20px;
-    padding: 14px 20px 20px;
+    margin: 0 calc(-20px * var(--space-x)) calc(-20px * var(--space-y));
+    padding: 14px calc(20px * var(--space-x)) calc(20px * var(--space-y));
     background: var(--bg);
     border-top: 1px solid var(--hair);
 }

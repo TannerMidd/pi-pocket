@@ -300,7 +300,7 @@ export function FindSheet({ initial }) {
         }
     };
 
-    return html`<${Sheet} title="Find in session" onClose=${closeSheet}>
+    return html`<${Sheet} title="Find in session" onClose=${closeSheet} wide=${true}>
         <label class="search find-search">
             <${Icon} name="search" size=${16} />
             <input
