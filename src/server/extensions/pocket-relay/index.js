@@ -455,7 +455,7 @@ export default function setup(pocket) {
         </div>`;
     }
 
-    function Field({ field, value, set, onChange }) {
+    function Field({ field, value, set, onChange, wrong }) {
         const id = `relay-field-${field.name}`;
         const optional = !field.required && ["text", "textarea", "number"].includes(field.type);
         const note = field.type === "secret" && !set ? "Not set" : optional ? "(optional)" : null;
@@ -523,21 +523,23 @@ export default function setup(pocket) {
             />`;
         }
 
-        return html`<div class="relay-field">${label}${control}${about}</div>`;
+        return html`<div class="relay-field">${label}${control}${wrong}${about}</div>`;
     }
 
+    /** The first thing wrong in the form, and the id of its field, or null. */
     function problem(form, kind, connector) {
         const name = form.name.trim();
 
         if (name === "" || [...name].length > LIMITS.name) {
-            return `A name is 1 to ${LIMITS.name} characters.`;
+            return { at: "relay-name", text: `A name is 1 to ${LIMITS.name} characters.` };
         }
 
         if (form.target === "") {
-            return "Choose the session that gets the messages.";
+            return { at: "relay-target", text: "Choose the session that gets the messages." };
         }
 
         for (const field of kind.fields) {
+            const at = `relay-field-${field.name}`;
             const value = form.values[field.name];
 
             if (field.type === "secret") {
@@ -547,12 +549,12 @@ export default function setup(pocket) {
                         : value.mode === "keep" && connector?.secrets[field.name] === true;
 
                 if (field.required && !has) {
-                    return `Fill in ${field.label}.`;
+                    return { at, text: `Fill in ${field.label}.` };
                 }
             } else if (field.type === "number") {
                 if (value.trim() === "") {
                     if (field.required) {
-                        return `Fill in ${field.label}.`;
+                        return { at, text: `Fill in ${field.label}.` };
                     }
                 } else {
                     const number = Number(value);
@@ -560,39 +562,49 @@ export default function setup(pocket) {
                     const high = field.max ?? Infinity;
 
                     if (!Number.isFinite(number) || number < low || number > high) {
-                        return Number.isFinite(low) && Number.isFinite(high)
-                            ? `${field.label} is a number from ${low} to ${high}.`
-                            : `${field.label} is a number.`;
+                        return {
+                            at,
+                            text:
+                                Number.isFinite(low) && Number.isFinite(high)
+                                    ? `${field.label} is a number from ${low} to ${high}.`
+                                    : `${field.label} is a number.`,
+                        };
                     }
                 }
             } else if (field.type !== "boolean" && field.required && value.trim() === "") {
-                return `Fill in ${field.label}.`;
+                return { at, text: `Fill in ${field.label}.` };
             }
         }
 
         if ([...form.instructions].length > LIMITS.instructions) {
-            return `Instructions are ${LIMITS.instructions} characters at most.`;
+            return {
+                at: "relay-instructions",
+                text: `Instructions are ${LIMITS.instructions} characters at most.`,
+            };
         }
 
         const owners = idsOf(form.owners);
 
         if (owners.length > LIMITS.owners) {
-            return `List ${LIMITS.owners} owner IDs at most.`;
+            return { at: "relay-owners", text: `List ${LIMITS.owners} owner IDs at most.` };
         }
 
         if (owners.some((each) => [...each].length > LIMITS.owner)) {
-            return `An owner ID is ${LIMITS.owner} characters at most.`;
+            return {
+                at: "relay-owners",
+                text: `An owner ID is ${LIMITS.owner} characters at most.`,
+            };
         }
 
-        for (const [key, label] of [
-            ["perHour", "The limit per hour"],
-            ["perAuthor", "The limit per author"],
+        for (const [key, label, at] of [
+            ["perHour", "The limit per hour", "relay-per-hour"],
+            ["perAuthor", "The limit per author", "relay-author"],
         ]) {
             const number = Number(form[key]);
             const [low, high] = LIMITS[key];
 
             if (!Number.isInteger(number) || number < low || number > high) {
-                return `${label} is a whole number from ${low} to ${high}.`;
+                return { at, text: `${label} is a whole number from ${low} to ${high}.` };
             }
         }
 
@@ -775,15 +787,29 @@ export default function setup(pocket) {
     function Form({ kind, connector, sessions }) {
         const [form, setForm] = useState(() => startForm(kind, connector, sessions));
         const [error, setError] = useState(null);
+        // What is wrong in the form shows under its field, not at the foot of a long form.
+        const [invalid, setInvalid] = useState(null);
         const [saving, setSaving] = useState(false);
         const [removing, setRemoving] = useState(false);
 
-        const set = (key, value) => setForm((before) => ({ ...before, [key]: value }));
-        const setValue = (name, value) =>
+        // A change takes back what was wrong: the next Save checks again.
+        const set = (key, value) => {
+            setInvalid(null);
+            setForm((before) => ({ ...before, [key]: value }));
+        };
+
+        const setValue = (name, value) => {
+            setInvalid(null);
             setForm((before) => ({ ...before, values: { ...before.values, [name]: value } }));
+        };
+
         const choices = sessions.filter(
             (each) => !each.archived || String(each.id) === String(connector?.target),
         );
+
+        const note = (at) =>
+            invalid?.at === at &&
+            html`<div class="relay-invalid" role="alert">${invalid.text}</div>`;
 
         const save = async (event) => {
             event.preventDefault();
@@ -791,11 +817,14 @@ export default function setup(pocket) {
             const wrong = problem(form, kind, connector);
 
             if (wrong) {
-                setError(wrong);
+                setInvalid(wrong);
+                setError(null);
+                document.getElementById(wrong.at)?.focus();
 
                 return;
             }
 
+            setInvalid(null);
             setSaving(true);
             setError(null);
 
@@ -845,6 +874,7 @@ export default function setup(pocket) {
                     value=${form.name}
                     onInput=${(event) => set("name", event.currentTarget.value)}
                 />
+                ${note("relay-name")}
             </div>
             <div class="relay-field">
                 <label class="relay-label" for="relay-target">Session</label>
@@ -871,6 +901,7 @@ export default function setup(pocket) {
                             </option>`,
                     )}
                 </select>
+                ${note("relay-target")}
             </div>
             ${kind.fields.map(
                 (field) =>
@@ -880,6 +911,7 @@ export default function setup(pocket) {
                         value=${form.values[field.name]}
                         set=${connector?.secrets[field.name] === true}
                         onChange=${(value) => setValue(field.name, value)}
+                        wrong=${note(`relay-field-${field.name}`)}
                     />`,
             )}
             <div class="relay-field">
@@ -894,6 +926,7 @@ export default function setup(pocket) {
                     value=${form.instructions}
                     onInput=${(event) => set("instructions", event.currentTarget.value)}
                 ></textarea>
+                ${note("relay-instructions")}
             </div>
             <div class="relay-field">
                 <label class="relay-label" for="relay-owners">
@@ -907,6 +940,7 @@ export default function setup(pocket) {
                     value=${form.owners}
                     onInput=${(event) => set("owners", event.currentTarget.value)}
                 ></textarea>
+                ${note("relay-owners")}
                 <div class="muted small">Only authenticated account IDs match (not HTTP/RSS).</div>
             </div>
             ${
@@ -932,6 +966,7 @@ export default function setup(pocket) {
                         value=${form.perHour}
                         onInput=${(event) => set("perHour", event.currentTarget.value)}
                     />
+                    ${note("relay-per-hour")}
                 </div>
                 ${
                     (kind.authorLimit === true ||
@@ -948,6 +983,7 @@ export default function setup(pocket) {
                             value=${form.perAuthor}
                             onInput=${(event) => set("perAuthor", event.currentTarget.value)}
                         />
+                        ${note("relay-author")}
                     </div>`
                 }
             </div>

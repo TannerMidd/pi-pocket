@@ -117,6 +117,8 @@ function fakePocket(api: (path: string, body?: unknown, options?: unknown) => Pr
     const opened: unknown[][] = [];
     // The launcher's actions that the module offers now, by id.
     const launched = new Map<string, Record<string, unknown>>();
+    // The session list's chips and filter that the module added, as it updates them.
+    const added: Record<string, Record<string, unknown>> = {};
     const handle = { update: () => {}, remove: () => {} };
     const listeners: { conversation?: (id: number | null) => void } = {};
     const pocket = {
@@ -160,9 +162,17 @@ function fakePocket(api: (path: string, body?: unknown, options?: unknown) => Pr
         replyAction: () => {},
         toolCall: () => {},
         insertText: () => {},
-        sessionChips: () => handle,
+        sessionChips: (spec: Record<string, unknown>) => {
+            added.chips = spec;
+
+            return { update: (patch: object) => Object.assign(spec, patch), remove: () => {} };
+        },
         sessionSearch: () => handle,
-        sessionFilter: () => handle,
+        sessionFilter: (spec: Record<string, unknown>) => {
+            added.filter = spec;
+
+            return { update: (patch: object) => Object.assign(spec, patch), remove: () => {} };
+        },
         sessionAction: () => {},
         topbar: () => {},
         me: () => ({ role: "owner" }),
@@ -186,7 +196,7 @@ function fakePocket(api: (path: string, body?: unknown, options?: unknown) => Pr
         return once();
     };
 
-    return { pocket, sheets, opened, listeners, launched, show };
+    return { pocket, sheets, opened, listeners, launched, added, show };
 }
 
 /** The text of a drawn tree, and each of its elements with its own text. */
@@ -266,6 +276,79 @@ test("the Relay list reads the connectors again each time it opens, and says whe
     assert.equal(reads, 2, "opening the list reads it again");
     assert.match(drawn.text, /Could not read the list again: Relay is unavailable\./);
     assert.match(drawn.text, /Add connector/);
+});
+
+test("a Relay form shows what is wrong under its field, goes to that field, and takes it back on a change", async () => {
+    const slack = {
+        kind: "slack",
+        label: "Slack",
+        description: "A Slack app.",
+        reply: true,
+        mentions: true,
+        authorLimit: true,
+        fields: [
+            { name: "appToken", label: "App token", type: "secret", required: true },
+            { name: "channels", label: "Channel IDs", type: "text" },
+        ],
+    };
+    const posted: unknown[] = [];
+    const { pocket, show } = fakePocket(async (path, body) => {
+        if (body !== undefined) {
+            posted.push(body);
+        }
+
+        return {
+            connectors: [],
+            kinds: [slack],
+            sessions: [{ id: 3, title: "Prepare ferry map" }],
+        };
+    });
+    const focused: string[] = [];
+    const page = globalThis.document as unknown as { getElementById?: unknown };
+    const before = page.getElementById;
+
+    page.getElementById = (id: string) => ({ focus: () => focused.push(id) });
+
+    try {
+        const relay = await import(join(extensions, "pocket-relay", "index.js"));
+
+        relay.default(pocket);
+        await settle();
+
+        let drawn = await show("relay-add", { kind: "slack" });
+        const submit = () =>
+            (
+                drawn.elements.find((each) => each.type === "form")!.props.onSubmit as (
+                    event: unknown,
+                ) => Promise<void>
+            )({ preventDefault: () => {} });
+
+        await submit();
+        drawn = await show("relay-add", { kind: "slack" });
+
+        const field = drawn.elements.find(
+            (each) => each.props.class === "relay-field" && each.text.startsWith("App token"),
+        )!;
+
+        assert.match(field.text, /Fill in App token\./, "the message is under its field");
+        assert.deepEqual(focused, ["relay-field-appToken"]);
+        assert.equal(posted.length, 0, "nothing is sent");
+        assert.equal(
+            drawn.elements.some((each) => each.props.class === "error-box"),
+            false,
+            "no second message at the foot of the form",
+        );
+
+        const input = drawn.elements.find((each) => each.props.id === "relay-field-appToken")!;
+
+        (input.props.onInput as (event: unknown) => void)({
+            currentTarget: { value: "xapp-inert" },
+        });
+        drawn = await show("relay-add", { kind: "slack" });
+        assert.doesNotMatch(drawn.text, /Fill in App token/, "a change takes the message back");
+    } finally {
+        page.getElementById = before;
+    }
 });
 
 test("a Relay connector of a kind that is not loaded can still be removed, or left", async () => {
@@ -370,6 +453,42 @@ test("a Gondolin patch blocked for its size does not say that nothing changed", 
 
     assert.match(drawn.text, /Patch exceeds the 10 MiB limit\./);
     assert.doesNotMatch(drawn.text, /No changes in \/workspace/);
+});
+
+test('a Gondolin diff that cannot be read again drops the old one: no "No changes", no apply', async () => {
+    let reads = 0;
+    const { pocket, show, listeners } = fakePocket(async (path) => {
+        if (path === "status") {
+            return {
+                check: { ok: true, lines: [] },
+                sandboxes: [],
+                sandboxByConversation: { 7: "sb-1" },
+            };
+        }
+
+        reads++;
+
+        if (reads > 1) {
+            throw new Error("This sandbox no longer exists.");
+        }
+
+        return { ok: true, patch: "", files: [], totalAdded: 0, totalRemoved: 0 };
+    });
+    const gondolin = await import(join(extensions, "gondolin", "index.js"));
+
+    gondolin.default(pocket);
+    await settle();
+    listeners.conversation!(7);
+
+    let drawn = await show("diff");
+
+    assert.match(drawn.text, /No changes in \/workspace/);
+    press(button(drawn.elements, "Refresh")!);
+    drawn = await show("diff");
+    drawn = await show("diff");
+    assert.match(drawn.text, /This sandbox no longer exists\./);
+    assert.doesNotMatch(drawn.text, /No changes in \/workspace/);
+    assert.equal(button(drawn.elements, "Apply to new branch"), undefined);
 });
 
 test("a failed Gondolin create, row action, or apply says so beside what failed", async () => {
@@ -541,6 +660,46 @@ test("the launcher offers a session's tags and questions only while a session is
         if (name === "session-tags") {
             assert.ok(launched.has("filter"), "the tag filter stays on Home");
         }
+    }
+});
+
+test("the session list's filter note names the chosen tags", async () => {
+    const saved = { sessionStorage: globalThis.sessionStorage };
+
+    globalThis.sessionStorage = {
+        getItem: () => null,
+        setItem: () => {},
+    } as unknown as Storage;
+
+    try {
+        const { pocket, added } = fakePocket(async () => ({
+            tags: { 3: ["access", "ferry", "revised", "rush", "south"] },
+        }));
+        const tags = await import(join(extensions, "session-tags", "index.js"));
+
+        tags.default(pocket);
+        await settle();
+        assert.equal(added.filter!.title, "Filter by tag");
+
+        const chips = () =>
+            (added.chips!.chips as (session: object) => { label: string; run: () => void }[])({
+                id: 3,
+            });
+        const tap = (name: string) =>
+            chips()
+                .find((chip) => chip.label === name)!
+                .run();
+
+        tap("ferry");
+        assert.equal(added.filter!.title, "Tag: ferry");
+
+        for (const name of ["access", "rush", "south"]) {
+            tap(name);
+        }
+
+        assert.equal(added.filter!.title, "Tags: ferry, access, rush and 1 more");
+    } finally {
+        globalThis.sessionStorage = saved.sessionStorage;
     }
 });
 
