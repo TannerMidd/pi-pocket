@@ -614,8 +614,12 @@ function FilesTab({ changes, covering }) {
 
         const box = ref.current;
         const path = selected.path;
+        // While a question opens, focus on the body is reserved for the answer, not a restored file.
+        const idle = () =>
+            document.activeElement === document.body &&
+            store.state.openingAsk?.approval.conversationId !== id;
 
-        if (document.activeElement === document.body || box?.contains(document.activeElement)) {
+        if (idle() || box?.contains(document.activeElement)) {
             box?.querySelector(".ft-view:not(.leaving) .ft-view-head button")?.focus({
                 preventScroll: true,
             });
@@ -627,7 +631,7 @@ function FilesTab({ changes, covering }) {
             if (
                 !coveredNow.current &&
                 box?.isConnected &&
-                (left === document.body || box.querySelector(".ft-view")?.contains(left))
+                (idle() || box.querySelector(".ft-view")?.contains(left))
             ) {
                 box.querySelector(`.ft-row[data-path="${CSS.escape(path)}"]`)?.focus({
                     preventScroll: true,

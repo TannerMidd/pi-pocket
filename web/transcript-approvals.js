@@ -1,6 +1,7 @@
 // The cards that wait on a person: Pi asks (its picks and typed answers kept until sent) and a tool's approval.
 import { createRef } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { skipCoveringFiles } from "./panel-state.js";
 import { personStorage } from "./person-storage.js";
 import { actions, attempt, canSteer, navigate, store, viewSynced } from "./store.js";
 import { html, Icon } from "./ui.js";
@@ -10,9 +11,14 @@ export function openApproval(approval, event) {
     navigate(approval.conversationId);
 
     if (approval.form && matchMedia("(pointer: fine)").matches) {
-        store.set({
-            openingAsk: { approval, target: event.pointerType === "touch" ? null : createRef() },
-        });
+        const target = event.pointerType === "touch" ? null : createRef();
+        const { me } = store.state;
+
+        if (target && approval.at != null && me && canSteer() && approval.requestedBy === me.id) {
+            skipCoveringFiles();
+        }
+
+        store.set({ openingAsk: { approval, target } });
     }
 }
 
@@ -50,7 +56,15 @@ export function useOpeningAsk() {
 
         store.set({ openingAsk: null });
 
-        if (here && !board && !page && !sheet && !launcher && moved.current !== openingAsk) {
+        if (
+            here &&
+            !board &&
+            !page &&
+            !sheet &&
+            !launcher &&
+            moved.current !== openingAsk &&
+            !document.querySelector('.layout > [aria-modal="true"]:not(.leaving)')
+        ) {
             openingAsk.target?.current?.focus();
         }
     }, [openingAsk, waiting]);

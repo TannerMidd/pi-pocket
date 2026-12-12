@@ -11,9 +11,10 @@ import {
     say,
     scriptedModel,
     until,
+    work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -906,15 +907,48 @@ test("Open puts typing in the question, also when its session is already open", 
             ])`),
             ["Bike lanes", "Separate draft"],
         );
+        writeFileSync(join(work, "storage.ts"), "export const layer = 'Transit';");
+        await page.setViewport({ ...VIEWPORTS.desktop, width: 1280, height: 720 });
+        await page.press("Alt+E");
+        const file = '.ft-row[data-path$="/storage.ts"]';
+
+        await present(file, "the file in the tree");
+        await page.click({ selector: file });
+        await present(".ft-view-name", "the selected file");
         await page.navigate(`${base}/s/${other}`);
         await present(".composer textarea:focus", "the other session again");
         await page.evaluate(`(await import("/sessions.js")).toggleBoard("running")`);
         await present(".running-board .board-need", "the question in Needs attention");
         await page.click({ selector: ".running-board .board-need" });
-        await present(".ask-other:focus", "the answer from Running now");
+        await present(".ask-other:focus", "the answer from Running now beside Files");
+        assert.equal(await text(".ft-view-name"), "storage.ts");
         assert.equal(await page.evaluate("return document.activeElement.value"), "Bike lanes");
         assert.equal(await exists('.ask-option[aria-pressed="true"]'), false);
         assert.equal(app.approvals.forConversation(id).length, 1);
+
+        await page.setViewport({ ...VIEWPORTS.desktop, width: 1024, height: 768 });
+        await page.navigate(`${base}/s/${other}`);
+        await present(".composer textarea:focus", "the session without Files");
+        await page.press("Alt+p");
+        await present(peek, "Open where Files would cover the question");
+        assert.equal(
+            await page.evaluate(`return String(matchMedia("(pointer: fine)").matches)`),
+            "true",
+        );
+        await page.evaluate(`document.querySelector(${JSON.stringify(peek)}).focus()`);
+        await page.press("Enter");
+        await present(".ask-other:focus", "the visible answer instead of the Files dialog");
+        assert.equal(await exists(".files-tile"), false);
+        await page.type(undefined, " only", { append: true });
+        assert.equal(await page.evaluate("return document.activeElement.value"), "Bike lanes only");
+        await page.setViewport(VIEWPORTS.desktop);
+        await page.evaluate(`(await import("/store.js")).navigate(${other})`);
+        await present(".composer textarea:focus", "the ordinary session without Files");
+        await page.evaluate(`(await import("/store.js")).navigate(${id})`);
+        await present(".ft-view-name", "ordinary navigation still restores Files");
+        assert.equal(await text(".ft-view-name"), "storage.ts");
+        await page.press("Alt+E");
+        await page.press("Alt+p");
 
         // The live card has the same ID but a later creation time than the question opened from Peek.
         await page.navigate(`${base}/s/${other}`);
