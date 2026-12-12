@@ -401,7 +401,10 @@ test(
 /** Each width from 700px with a modal sheet (Invite, and the wide Gallery), each set of notices over it: what shows. */
 async function overModalSheets(
     sets: [string, string, boolean][][],
-    check: (where: string, seen: { covers: boolean; first: string }) => void,
+    check: (
+        where: string,
+        seen: { covers: boolean; coversHead: boolean; cut: boolean; hover: boolean; first: string },
+    ) => void,
 ): Promise<void> {
     await fresh();
 
@@ -450,8 +453,18 @@ async function overModalSheets(
                             return box.bottom > sheet.top + 1 && box.right > sheet.left && box.left < sheet.right;
                         });
 
+                        const head = [...document.querySelectorAll(".sheet")].at(-1).querySelector(".sheet-head").getBoundingClientRect();
+                        const text = document.querySelector(".notice:not([hidden], .leaving) .notice-text");
+
                         return JSON.stringify({
                             covers,
+                            coversHead: parts.some((part) => {
+                                const box = part.getBoundingClientRect();
+
+                                return box.top < head.bottom - 1 && head.top < box.bottom - 1 && box.right > head.left && box.left < head.right;
+                            }),
+                            cut: text ? text.scrollWidth > text.clientWidth + 1 : false,
+                            hover: matchMedia("(hover: hover)").matches,
                             first: document.querySelector(".notice:not([hidden], .leaving)")?.textContent ?? "",
                         });
                     `),
@@ -481,20 +494,188 @@ test("over any modal sheet, at every width from 700px, notices stay above it", r
     );
 });
 
-test("a notice long enough for two lines stays clear of a modal sheet", real, async () => {
-    const long =
-        "Could not turn on notifications for this device. This browser did not keep its notification sign-in. Turn notifications on again, then try once more from this sheet.";
+test(
+    "a notice long enough for two lines stays readable and clear of a modal sheet's title",
+    real,
+    async () => {
+        const long =
+            "Could not turn on notifications for this device. This browser did not keep its notification sign-in. Turn notifications on again, then try once more from this sheet.";
 
-    await overModalSheets([[["error", long, false]]], (where, seen) =>
-        assert.equal(seen.covers, false, `${where}: a long notice over the sheet`),
-    );
-});
+        // Where a pointer can hover, it takes one cut line above the sheet; on touch it shows whole, under the sheet's title
+        // row when the room above is too small. This test browser has no hover: a mouse's case is checked by hand.
+        await overModalSheets([[["error", long, false]]], (where, seen) => {
+            if (seen.hover) {
+                assert.equal(seen.covers, false, `${where}: a long notice over the sheet`);
+            } else {
+                assert.equal(seen.cut, false, `${where}: a long notice cut on touch`);
+                assert.equal(
+                    seen.coversHead,
+                    false,
+                    `${where}: a long notice over the sheet's title`,
+                );
+            }
+        });
+    },
+);
 
 test("above a modal sheet, an Undo shows before a newer notice", real, async () => {
     await overModalSheets([[UNDO, ["info", "Copied the link.", false]]], (where, seen) =>
         assert.match(seen.first, /undo/, `${where}: the Undo shows first`),
     );
 });
+
+/** Open the Invite sheet at a size, show notices over it, and say where they are against it. */
+async function overInvite(
+    viewport: { width: number; height: number; scale: number; mobile: boolean },
+    set: [string, string, boolean][],
+): Promise<{
+    over: string;
+    shown: number;
+    coversHead: boolean;
+    coversSheet: boolean;
+    cut: boolean;
+}> {
+    await page.setViewport(viewport);
+    await page.navigate(`${base}/s/${session}`);
+    await until(
+        async () =>
+            (await inPage<boolean>(
+                `return JSON.stringify(document.querySelector(".topbar .title-main")?.textContent.length > 0)`,
+            )) === true,
+        "the session",
+        20_000,
+    );
+    await page.evaluate(`(await import("/store.js")).openSheet({ type: "invite" })`);
+    await until(
+        async () =>
+            (await inPage<boolean>(
+                `return JSON.stringify(document.querySelector(".sheet-head") !== null)`,
+            )) === true,
+        "the Invite sheet",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await page.evaluate(`
+        const { notify } = await import("/notices.js");
+
+        for (const [level, message, acts] of ${JSON.stringify(set)}) {
+            notify(level, message, acts ? () => {} : undefined);
+        }
+    `);
+    await new Promise((resolve) => setTimeout(resolve, 600));
+
+    const seen = await inPage<{
+        over: string;
+        shown: number;
+        coversHead: boolean;
+        coversSheet: boolean;
+        cut: boolean;
+    }>(`
+        const sheet = [...document.querySelectorAll(".sheet")].at(-1);
+        const box = sheet.getBoundingClientRect();
+        const head = sheet.querySelector(".sheet-head").getBoundingClientRect();
+        const parts = [...document.querySelectorAll(".notice:not([hidden], .leaving), .notices-more")].map((part) =>
+            part.getBoundingClientRect(),
+        );
+        const meets = (a, b) => a.top < b.bottom - 1 && b.top < a.bottom - 1 && a.left < b.right && b.left < a.right;
+        const text = document.querySelector(".notice:not([hidden], .leaving) .notice-text");
+
+        return JSON.stringify({
+            over: document.querySelector(".notices").dataset.over ?? "",
+            shown: document.querySelectorAll(".notice:not([hidden], .leaving)").length,
+            coversHead: parts.some((part) => meets(part, head)),
+            coversSheet: parts.some((part) => meets(part, box)),
+            cut: text ? text.scrollWidth > text.clientWidth + 1 || text.scrollHeight > text.clientHeight + 1 : false,
+        });
+    `);
+
+    await clear();
+    await page.evaluate(`(await import("/store.js")).closeSheet()`);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    return seen;
+}
+
+const THREE: [string, string, boolean][] = [
+    ["error", "Could not fork: the session is busy.", false],
+    ["error", "Read-only trial.", false],
+    UNDO,
+];
+const LONG =
+    "Could not turn on notifications for this device. This browser did not keep its notification sign-in. Turn notifications on again, then try once more from this sheet.";
+
+test(
+    "a phone on its side keeps the phone's sheet rule, and a short screen keeps the sheet's title clear",
+    real,
+    async () => {
+        for (const [width, height] of [
+            [568, 320],
+            [667, 375],
+            [699, 400],
+        ]) {
+            for (const set of [[THREE[0]!], THREE, [["error", LONG, false]] as typeof THREE]) {
+                const seen = await overInvite(
+                    { width: width!, height: height!, scale: 2, mobile: true },
+                    set,
+                );
+                const where = `${width}x${height}, ${set[0]![1] === LONG ? "a long notice" : `${set.length} notices`}`;
+
+                assert.notEqual(
+                    seen.over,
+                    "sheet",
+                    `${where}: a bottom sheet taken for a modal one`,
+                );
+                assert.equal(seen.coversHead, false, `${where}: a notice over the sheet's title`);
+            }
+        }
+
+        for (const [width, height] of [
+            [700, 400],
+            [844, 390],
+        ]) {
+            for (const set of [[THREE[0]!], THREE]) {
+                const seen = await overInvite(
+                    { width: width!, height: height!, scale: 2, mobile: true },
+                    set,
+                );
+
+                assert.equal(
+                    seen.coversHead,
+                    false,
+                    `${width}x${height}, ${set.length}: over the sheet's title`,
+                );
+            }
+        }
+
+        const portrait = await overInvite(VIEWPORTS.mobile, THREE);
+
+        assert.equal(portrait.over, "", "390x844: a phone's sheet is no modal one");
+        assert.equal(portrait.coversHead, false);
+    },
+);
+
+test(
+    "on a touch tablet, a long notice by a modal sheet shows whole, clear of the sheet's title",
+    real,
+    async () => {
+        for (const [width, height] of [
+            [820, 1180],
+            [1180, 820],
+        ]) {
+            const seen = await overInvite(
+                { width: width!, height: height!, scale: 2, mobile: true },
+                [["error", LONG, false]],
+            );
+            const where = `${width}x${height}`;
+
+            assert.equal(
+                seen.cut,
+                false,
+                `${where}: the notice is cut, with no way to read it on touch`,
+            );
+            assert.equal(seen.coversHead, false, `${where}: a notice over the sheet's title`);
+        }
+    },
+);
 
 test('"+N more" is not in the live region, so it is not read out', real, async () => {
     await fresh();

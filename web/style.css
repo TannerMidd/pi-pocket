@@ -12841,17 +12841,20 @@ div.group-head {
     min-width: 0;
 }
 
-/* Above a modal sheet: the room between the window's top and the sheet, with "+N more" beside the one notice. It is
- * wider there, and a longer message takes one line, cut, until a pointer or the focus is on it. */
+/* By a modal sheet: one notice, with "+N more" beside it, above the sheet or else under its title row (notices.js). It
+ * is wider there. Where a pointer can hover, a longer message takes one line, cut, until the pointer or the focus is on
+ * it; on touch, where a tap dismisses it, it shows whole. */
 .notices[data-over="sheet"] {
     top: max(env(safe-area-inset-top), var(--notice-top, 0px));
     width: var(--notice-width);
 }
 
-.notices[data-over="sheet"]:not(.expanded) .notice:not(:hover, :focus-visible) .notice-text {
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
+@media (hover: hover) {
+    .notices[data-over="sheet"]:not(.expanded) .notice:not(:hover, :focus-visible) .notice-text {
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
 }
 
 /* "+N more" stands beside the notice, as tall as it. */

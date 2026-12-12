@@ -90,6 +90,7 @@ import {
 } from "./store.js";
 import { prefs, setPrefs, startTheme, thinkingName, toggleThinking } from "./theme.js";
 import {
+    MORE_H,
     noticeLeft,
     noticeOrder,
     noticesThatFit,
@@ -464,7 +465,7 @@ function Notices() {
     const [gone, setGone] = useState([]);
     const [fit, setFit] = useState(NOTICES_SHOWN);
     const [open, setOpen] = useState(false);
-    // Above a modal sheet there is room for one notice: "+N more" goes beside it, not below it over the sheet.
+    // Room for one notice only: "+N more" goes beside it (see the layout effect).
     const [tight, setTight] = useState(false);
     const [, remeasure] = useState(0);
     const before = useRef(notices);
@@ -523,7 +524,10 @@ function Notices() {
             setFit(next);
         }
 
-        const narrow = overSheet && order.length > 1;
+        // Room for one notice only (by a modal sheet, or a short gap such as above a phone's sheet on its side): "+N
+        // more" goes beside it, not below it over what is there.
+        const first = heights.current.get(order[0]?.id) ?? 46;
+        const narrow = order.length > 1 && (overSheet || (next === 1 && first + MORE_H > room));
 
         if (narrow !== tight) {
             setTight(narrow);
