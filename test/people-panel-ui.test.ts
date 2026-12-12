@@ -90,16 +90,17 @@ test("People panel: keyboard actions, focus after Close, tabs, driver wording, a
     await ready(`!!document.querySelector(".people-content .segmented.tabs")`);
 
     // New chat messages show as a badge on Chat, and no tab label runs past its tab.
+    const tabsQuery = `[...document.querySelectorAll(".segmented.tabs button")]`;
+
     await page.evaluate(
         `[...document.querySelectorAll(".segmented.tabs button")].find((b) => b.textContent.trim() === "Notes").click()`,
     );
     await ready(`!!document.querySelector("textarea.notes")`);
-    // Unread from here on: the live count depends on when the log's effect runs, which a headless page delays.
-    await page.evaluate(`(await import("/store.js")).store.set({ chatRead: 0 })`);
-    await ready(`document.querySelector(".tab-unread")?.textContent === "2"`);
+    await app.collab.postChat(id, mara, { text: "One more.", requestId: "m2" });
+    await ready(`document.querySelector(".tab-unread")?.textContent === "1"`);
     assert.equal(
         await value(`document.querySelector(".segmented.tabs button").getAttribute("aria-label")`),
-        "Chat, 2 new",
+        "Chat, 1 new",
     );
     assert.equal(
         await value(
@@ -108,9 +109,30 @@ test("People panel: keyboard actions, focus after Close, tabs, driver wording, a
         "true",
     );
 
+    // With the Chat tab open on a hidden page, a message stays unread until the page shows again.
+    const unread = `(() => { const { state } = window.pocketStore; return state.chat.filter((m) => m.kind !== "event" && m.userId !== state.me.id && m.at > state.chatRead).length; })()`;
+    const shown = (hidden: boolean) =>
+        page.evaluate(
+            `Object.defineProperty(document, "visibilityState", { value: "${hidden ? "hidden" : "visible"}", configurable: true }); document.dispatchEvent(new Event("visibilitychange"))`,
+        );
+
+    await page.evaluate(`window.pocketStore = (await import("/store.js")).store`);
+    await page.evaluate(`${tabsQuery}[0].click()`);
+    await ready(`${unread} === 0`);
+    await shown(true);
+    await app.collab.postChat(id, mara, { text: "While away.", requestId: "m3" });
+    await ready(`window.pocketStore.state.chat.at(-1).text === "While away."`);
+    assert.equal(await value(unread), "1");
+    await shown(false);
+    await ready(`${unread} === 0`);
+
     // The driver reads their own wording.
     await app.collab.turns(id, owner(app), { action: "on" });
     await ready(`document.querySelector(".people-content").textContent.includes("You're driving")`);
+    await app.collab.turns(id, mara, { action: "ask" });
+    await ready(
+        `document.querySelector(".people-turns-ask")?.textContent === "Mara asks to drive" && !!document.querySelector('[aria-label="Hand over to Mara"]')`,
+    );
     await app.collab.turns(id, owner(app), { action: "off" });
 
     // Allow steering asks first: a No changes nothing.

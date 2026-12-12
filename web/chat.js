@@ -42,6 +42,13 @@ export function chatUnread(state = store.state) {
     ).length;
 }
 
+/** Whether someone to mention is in this session now, as the roster says it: here, away, or nothing. */
+function whereIs(user, presence) {
+    const seen = presence.find((person) => person.id === user.id);
+
+    return !seen ? "" : seen.away ? "away" : "here";
+}
+
 /** The current name of whoever sent a message, or the name they had when they sent it. */
 function senderName(message, users) {
     return users.find((user) => user.id === message.userId)?.name ?? message.name;
@@ -162,6 +169,19 @@ export function jumpToEntry(entryId, { quiet = false } = {}) {
     return show(entryId, jump, quiet);
 }
 
+/**
+ * Why a message to jump to has no row: from before a compaction or a reset, which "Show earlier messages" at the top
+ * brings back, or no longer in the conversation at all, where that advice would point at nothing.
+ */
+function missingWhy(entryId) {
+    const { view } = store.state;
+    const first = view.entries.get(view.order[0]);
+
+    return view.order.includes(entryId) || first?.kind === "compaction" || first?.kind === "reset"
+        ? "That message is in earlier history: use “Show earlier messages” at the top."
+        : "That message is no longer in this conversation.";
+}
+
 /** The scroll and flash of a jump, once the entry is loaded. */
 function show(entryId, jump, quiet) {
     // A message above the rows the transcript shows: show from it down. The render runs before the next frame.
@@ -179,10 +199,7 @@ function show(entryId, jump, quiet) {
 
             if (!found) {
                 if (!quiet) {
-                    notify(
-                        "info",
-                        "That message is in earlier history: use “Show earlier messages” at the top.",
-                    );
+                    notify("info", missingWhy(entryId));
                 }
 
                 return resolve(false);
@@ -649,7 +666,7 @@ const chatSends = new Map();
 
 /** The chat. `focus` puts the caret in its box on desktops: not when a reload brings back the People panel. */
 function ChatTab({ highlight, focus }) {
-    const { chat, me, users, conversationId, chatQuote, view } = store.state;
+    const { chat, me, users, conversationId, chatQuote, view, presence } = store.state;
     const draftKey = `chat-${conversationId}`;
     const sendKey = `${me?.id}:${conversationId}`;
     const [text, setText] = useState(() => drafts.get(draftKey));
@@ -669,7 +686,7 @@ function ChatTab({ highlight, focus }) {
     const highlighted = useRef(false);
 
     useEffect(() => markChatRead(), [newest]);
-    useEffect(() => chatLogShown(), []);
+    useLayoutEffect(() => chatLogShown(), []);
     // Whether the log follows its newest message, and where it last put itself: a scroll to anywhere else is the reader's.
     const follow = useRef({ on: !highlight, at: -1 });
 
@@ -899,7 +916,12 @@ function ChatTab({ highlight, focus }) {
     }, [sending]);
 
     return html`<div class="chat-log" ref=${log}>
-        ${chat.length === 0 && html`<div class="muted">No messages yet.</div>`}
+        ${
+            chat.every((message) => message.kind === "event") &&
+            html`<div class="muted small chat-empty">
+                No messages yet. Talk here with the people in this session: Pi does not see this chat.
+            </div>`
+        }
         ${chat.map((message, index) => {
             const previous = chat[index - 1];
             const grouped =
@@ -952,6 +974,13 @@ function ChatTab({ highlight, focus }) {
     }
     <div class="chat-entry">
         ${
+            mention &&
+            candidates.length === 0 &&
+            html`<div class="mention-list mention-none" role="status">
+                No one matches “${mention.query}”.
+            </div>`
+        }
+        ${
             candidates.length > 0 &&
             html`<div
                 class="mention-list"
@@ -976,7 +1005,7 @@ function ChatTab({ highlight, focus }) {
                             <span>
                                 <${Avatar} person=${user} size=${20} /> ${user.name}
                             </span>
-                            <span class="muted small">${user.online ? "online" : ""}</span>
+                            <span class="muted small">${whereIs(user, presence)}</span>
                         </button>`,
                 )}
             </div>`
@@ -1170,9 +1199,9 @@ function NotesTab() {
             </button>`
         }
         <button
-            class="button small primary"
-            disabled=${!editing || saving || changedMeanwhile}
-            onClick=${() => save()}
+            class=${`button small ${editing ? "primary" : ""}`}
+            aria-disabled=${!editing || saving || changedMeanwhile ? "true" : null}
+            onClick=${() => editing && !saving && !changedMeanwhile && save()}
         >
             ${saving ? "Saving…" : "Save"}
         </button>
@@ -1188,7 +1217,6 @@ function PeopleRoster() {
     const { presence, users, me, view, conversationId } = store.state;
     const [open, setOpen] = useState(false);
     const turns = view.turns;
-    const driver = users.find((person) => person.id === turns?.driver)?.name ?? "No one";
     const canToggle = canToggleTurns();
     const others = presence.filter((person) => person.id !== me?.id);
     const foldId = `people-fold-${conversationId}`;
@@ -1217,7 +1245,7 @@ function PeopleRoster() {
     </button>
     <div id=${foldId} class=${`people-fold ${open ? "open" : ""}`}>
         ${PeopleList({ presence, users, me })}
-        ${PeopleTurns({ turns, driver, mine: turns?.driver === me?.id, canToggle })}
+        ${PeopleTurns({ turns, presence, users, me, canToggle })}
     </div>`;
 }
 
@@ -1258,20 +1286,59 @@ function PeopleList({ presence, users, me }) {
     </div>`;
 }
 
-function PeopleTurns({ turns, driver, mine, canToggle }) {
+function PeopleTurns({ turns, presence, users, me, canToggle }) {
+    const name = (id) => users.find((person) => person.id === id)?.name ?? "someone";
+    const mine = turns?.on && turns.driver === me?.id;
+    const asks = turns?.on ? (turns.asks ?? []) : [];
+    // Alone, there is no one to take turns with: the card says when it helps, and offers nothing to start.
+    const alone = !turns?.on && !presence.some((person) => person.id !== me?.id);
+    const driverHere = presence.some((person) => person.id === turns?.driver);
+    const title = !turns?.on
+        ? "Take turns"
+        : mine
+          ? "You're driving"
+          : turns.driver === undefined
+            ? "No one is driving"
+            : `${name(turns.driver)} is driving${driverHere ? "" : " (away)"}`;
+    // A request to drive shows here too: on a phone the sheet covers the composer's bar, where it also shows.
+    const ask = mine
+        ? asks.length > 0 &&
+          `${asks.map(name).join(", ")} ${asks.length === 1 ? "asks" : "ask"} to drive`
+        : asks.includes(me?.id) && "You asked to drive";
+
     return (
         collab() &&
         html`<div class=${`people-turns ${turns?.on ? "on" : ""}`}>
             <span class="grow">
-                <span class="people-turns-title">
-                    ${turns?.on ? (mine ? "You're driving" : `${driver} is driving`) : "Take turns"}
-                </span>
-                <span class="people-turns-hint">
-                    ${turns?.on ? "Only the driver can send to Pi" : "One person drives Pi at a time"}
-                </span>
+                <span class="people-turns-title">${title}</span>
+                ${
+                    ask
+                        ? html`<span class="people-turns-ask" role="status">${ask}</span>`
+                        : html`<span class="people-turns-hint">
+                              ${
+                                  turns?.on
+                                      ? "Only the driver can send to Pi"
+                                      : alone
+                                        ? "When others are here, one person drives Pi at a time"
+                                        : "One person drives Pi at a time"
+                              }
+                          </span>`
+                }
             </span>
             ${
+                mine &&
+                asks.length > 0 &&
+                html`<button
+                    class="button small primary"
+                    aria-label=${`Hand over to ${name(asks[0])}`}
+                    onClick=${() => attempt(() => actions.turns("handover", asks[0]))}
+                >
+                    Hand over
+                </button>`
+            }
+            ${
                 canToggle &&
+                !alone &&
                 html`<button
                     class=${`button small ${turns?.on ? "" : "primary"}`}
                     onClick=${() => attempt(() => actions.turns(turns?.on ? "off" : "on"))}
