@@ -49,6 +49,7 @@ import { defineItem } from "./slots.js";
 import { TeamBar } from "./team-bar.js";
 import { TrustBar } from "./trust.js";
 import { StatusLine } from "./status-line.js";
+import { fingerprint } from "./text-hash.js";
 import { prefs } from "./theme.js";
 import { MicButton, useDictation } from "./voice.js";
 import {
@@ -161,6 +162,66 @@ function queuedText(item) {
     return `from ${names.join(", ")}, on ${names.length === 1 ? "its" : "their"} way to Pi`;
 }
 
+// A session switch replaces the textarea. Keep the last 32 positions in this tab, not copies of the drafts.
+let draftPositions = new Map();
+
+addEventListener("pocket:signedOut", () => {
+    draftPositions = null;
+});
+
+// Even if another tab sends and then types the same words, that is a new draft.
+addEventListener("storage", ({ key }) => {
+    const draft = key?.match(/:draft\.(\d+)$/);
+
+    if (key === null) {
+        draftPositions?.clear();
+    } else if (draft) {
+        draftPositions?.delete(Number(draft[1]));
+    }
+});
+
+function savePosition(id, element, top) {
+    const { me } = store.state;
+
+    if (!draftPositions || !me || !canSteer() || onTheWay.has(id)) {
+        return;
+    }
+
+    const { value, selectionStart, selectionEnd, selectionDirection } = element;
+
+    if (!value || (selectionStart === value.length && !top)) {
+        return;
+    }
+
+    const range = [selectionStart, selectionEnd, selectionDirection];
+
+    draftPositions.set(id, { me, what: fingerprint(value), range, top });
+
+    if (draftPositions.size > 32) {
+        draftPositions.delete(draftPositions.keys().next().value);
+    }
+}
+
+function restorePosition(id, element) {
+    const saved = draftPositions?.get(id);
+
+    draftPositions?.delete(id);
+
+    // A change of account or role replaces `me`. An edit in another tab can replace the draft.
+    if (
+        saved &&
+        saved.me === store.state.me &&
+        !onTheWay.has(id) &&
+        saved.what === fingerprint(element.value)
+    ) {
+        element.setSelectionRange(...saved.range);
+
+        if (saved.top) {
+            element.scrollTop = saved.top;
+        }
+    }
+}
+
 export function Composer({ focusOnOpen = true }) {
     const { view, conversationId } = store.state;
     const personId = store.state.me?.id ?? null;
@@ -226,6 +287,7 @@ export function Composer({ focusOnOpen = true }) {
         let width = -1;
         let height = 0;
         let following = true;
+        let top = 0;
         let composing = false;
         let pending = false;
         const atEnd = (element) =>
@@ -234,6 +296,8 @@ export function Composer({ focusOnOpen = true }) {
         // A paste and the keyboard can resize the box in one frame. A scroll event may already
         // see the new size before the observer does. Do not mistake it for scrolling up to read.
         const scroll = ({ currentTarget: element }) => {
+            top = element.scrollTop;
+
             if (element.clientHeight === height && element.clientWidth === width) {
                 following = atEnd(element);
             }
@@ -312,11 +376,16 @@ export function Composer({ focusOnOpen = true }) {
         });
 
         return (element) => {
+            if (box.current && !composing) {
+                savePosition(conversationId, box.current, top);
+            }
+
             box.current?.removeEventListener("scroll", scroll);
             box.current?.removeEventListener("compositionstart", composition);
             box.current?.removeEventListener("compositionend", composition);
             box.current = element;
             following = true;
+            top = 0;
             composing = false;
             pending = false;
             // A frame later, not now: measuring in the middle of a render lays the whole page out early, and again for
@@ -328,6 +397,8 @@ export function Composer({ focusOnOpen = true }) {
             height = 0;
 
             if (element) {
+                // Before focus or any edit, never in a later frame that could override them.
+                restorePosition(conversationId, element);
                 element.addEventListener("scroll", scroll);
                 element.addEventListener("compositionstart", composition);
                 element.addEventListener("compositionend", composition);
@@ -511,7 +582,7 @@ export function Composer({ focusOnOpen = true }) {
 
         dictation.stop(true);
         setText(draft);
-        setCaret(draft.length);
+        setCaret(box.current?.value === draft ? box.current.selectionStart : draft.length);
         setPastes(loadPastes(conversationId));
         keepPieces(loadPieces(conversationId), conversationId, draft);
         removed.current = [];
