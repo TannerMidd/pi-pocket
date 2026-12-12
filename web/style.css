@@ -1407,6 +1407,15 @@ kbd {
     color: var(--text);
 }
 
+/* A run that failed, not read yet: the error color, and a broken bar, so not the color alone says it. */
+.tabstrip-tab[data-state="failed"] {
+    color: var(--err);
+}
+
+.tabstrip-tab[data-state="failed"] .tabstrip-bar {
+    background: repeating-linear-gradient(90deg, var(--err) 0 6px, transparent 6px 9px);
+}
+
 @media (max-width: 699px) {
     .tabstrip {
         --fade-start: 0px;
