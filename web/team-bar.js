@@ -12,6 +12,7 @@ import { fromServer } from "./seen.js";
 import { dismissFailures, needOf } from "./sessions.js";
 import { dismiss, newest, openSubagent, stateOf, SubagentModel, unresolved } from "./subagents.js";
 import { actions, api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
+import { openApproval } from "./transcript-approvals.js";
 import { clockTime, formatDuration, html, Icon, Spinner, timeAgo } from "./ui.js";
 
 /** When each session's finished work was cleared in this browser, by the server's clock: newer work shows again. */
@@ -409,7 +410,7 @@ function Approval({ approval }) {
     const open = html`<button
         class="button small primary"
         title="See it where it waits"
-        onClick=${() => navigate(approval.conversationId)}
+        onClick=${(event) => openApproval(approval, event)}
     >
         Open
     </button>`;

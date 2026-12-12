@@ -851,6 +851,69 @@ test("Back counts other waiting sessions without asking a viewer to act", real, 
     }
 });
 
+test("Open puts typing in the question, also when its session is already open", real, async () => {
+    const other = await finished("plan the route");
+    const id = await finished("choose a map layer");
+    const peek = `[data-peek="${id}"] .peek-actions [title="Answer it where it waits"]`;
+    const row = rowIn("needs", id);
+    const open = `${row} [data-part="session-ask-open"]`;
+    const answer = app.approvals.request(
+        {
+            id: "priority-ui-question",
+            conversationId: id,
+            taskId: ++calls as never,
+            callId: `call-${calls}`,
+            tool: "ask",
+            subject: "Pi asks",
+            reason: "Which layer?",
+            createdAt: Date.now(),
+            form: {
+                title: "Pi asks",
+                fields: [
+                    {
+                        name: "layer",
+                        label: "Which layer?",
+                        choices: [{ label: "Roads" }, { label: "Transit" }],
+                        other: true,
+                    },
+                ],
+                submit: "Send",
+            },
+        },
+        context,
+    );
+
+    try {
+        await page.navigate(`${base}/s/${other}`);
+        await present(".composer textarea:focus", "the ordinary session's message box");
+        await page.press("Alt+p");
+        await present(peek, "Open on the question's peek tile");
+        await page.evaluate(`document.querySelector(${JSON.stringify(peek)}).focus()`);
+        await page.press("Enter");
+        await present(".ask-other:focus", "the answer, not the message box");
+        await page.type(undefined, "Bike lanes");
+        await page.type({ selector: ".composer textarea" }, "Separate draft");
+        await page.press("Alt+p");
+        await click('.sidebar .session-tabs [data-tab="priority"]');
+        await present(`${row} [data-review]`, "Review");
+        await click(`${row} [data-review]`);
+        await present(open, "Open the same question again");
+        await page.click({ selector: open });
+        await present(".ask-other:focus", "the answer again");
+        assert.deepEqual(
+            await inPage<string[]>(`return JSON.stringify([
+                document.activeElement.value, document.querySelector(".composer textarea").value,
+            ])`),
+            ["Bike lanes", "Separate draft"],
+        );
+        assert.equal(await exists('.ask-option[aria-pressed="true"]'), false);
+        assert.equal(app.approvals.forConversation(id).length, 1);
+    } finally {
+        app.approvals.answer("priority-ui-question", { allow: false, by: "test" });
+        await answer;
+    }
+});
+
 test(
     "Escape from either Activity board keeps focus on its opener over a session",
     real,

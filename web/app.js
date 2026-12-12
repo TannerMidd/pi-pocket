@@ -90,6 +90,7 @@ import {
 } from "./store.js";
 import { prefs, setPrefs, startTheme, thinkingName, toggleThinking } from "./theme.js";
 import { Transcript } from "./transcript.js";
+import { useOpeningAsk } from "./transcript-approvals.js";
 import {
     APPLE,
     Boot,
@@ -564,6 +565,7 @@ function PanelHost({ shown, panel }) {
 function App() {
     const state = store.state;
     const boardOver = useRef(null);
+    const openingAsk = useOpeningAsk();
     const ready = state.view.conversation != null;
 
     // A board returns focus to its opener. Remounting the same message box is not a new session,
@@ -669,6 +671,7 @@ function App() {
                             : html`<${Composer}
                                   key=${state.conversationId}
                                   focusOnOpen=${
+                                      !openingAsk &&
                                       state.conversationId !== chatLaunch &&
                                       state.conversationId !== boardOver.current
                                   }
