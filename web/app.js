@@ -492,7 +492,7 @@ function Notices() {
         ...notices,
         ...gone.filter((notice) => !notices.some((each) => each.id === notice.id)),
     ].sort((a, b) => a.id - b.id);
-    const order = noticeOrder(notices);
+    const order = noticeOrder(notices, tight);
     const expanded = open && notices.length > 1;
     const shown = new Set(order.slice(0, expanded ? order.length : fit));
     const more = notices.length - shown.size;

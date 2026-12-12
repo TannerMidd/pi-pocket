@@ -233,15 +233,21 @@ export function placeNotices(stack) {
 
 /**
  * Which notices to show first: the newest, then those that offer something (Undo) from the newest, as their time to
- * act runs out, then each error from the oldest, then the others from the newest. A new notice always shows, so the
- * live region reads it out. An error that waits behind "+N more" holds its countdown until it shows.
+ * act runs out, then each error from the oldest, then the others from the newest. A new notice shows, so the live
+ * region reads it out, except where only one shows and an Undo waits. An error that waits behind "+N more" holds its
+ * countdown until it shows.
  */
-export function noticeOrder(notices) {
+export function noticeOrder(notices, one = false) {
     const newest = notices.at(-1);
     const rest = notices.filter((notice) => notice !== newest);
     const acts = rest.filter((notice) => notice.action).reverse();
     const errors = rest.filter((notice) => !notice.action && notice.level === "error");
     const others = rest.filter((notice) => !notice.action && notice.level !== "error").reverse();
+
+    // Where only `one` shows (above a modal sheet), the newest that offers something shows before a newer notice.
+    if (one && newest && !newest.action && acts.length > 0) {
+        return [acts[0], newest, ...acts.slice(1), ...errors, ...others];
+    }
 
     return newest ? [newest, ...acts, ...errors, ...others] : [];
 }

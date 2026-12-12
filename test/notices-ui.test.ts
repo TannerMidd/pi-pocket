@@ -490,6 +490,12 @@ test("a notice long enough for two lines stays clear of a modal sheet", real, as
     );
 });
 
+test("above a modal sheet, an Undo shows before a newer notice", real, async () => {
+    await overModalSheets([[UNDO, ["info", "Copied the link.", false]]], (where, seen) =>
+        assert.match(seen.first, /undo/, `${where}: the Undo shows first`),
+    );
+});
+
 test("a drag to close goes on when its element draws again as the touch starts", real, async () => {
     await fresh();
 
