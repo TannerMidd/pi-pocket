@@ -28,6 +28,11 @@ const LASTS = [
     [7 * 24 * 60, "1 week", "in a week"],
 ];
 
+/** What an owner invite gives, said before its code shows: it is the owner's own sign-in, not a guest's. */
+const OWNER_WARNING =
+    "This link signs a device in as you: it can do everything the owner can, in every session and on this " +
+    "machine. Open it only on your own device. Single-use, expires in 15 min.";
+
 /** End an invite nobody will see: one the sheet stopped showing, or one that answered too late to show. */
 const cancelInvite = (invite) => {
     // A server that says how long its invites last also ends them on request; an older one has no such route.
@@ -137,7 +142,10 @@ export function InviteSheet({ session = null }) {
         ([each]) => each === (invite ? (invite.minutes ?? 15) : minutes),
     )?.[2];
 
-    return html`<${Sheet} title="Invite someone" onClose=${closeSheet}>
+    return html`<${Sheet}
+        title=${asOwner ? "Sign in your other device" : "Invite someone"}
+        onClose=${closeSheet}
+    >
         ${
             me?.role === "owner" &&
             html`<label class="check">
@@ -214,13 +222,13 @@ export function InviteSheet({ session = null }) {
                 </div>
             </div>`
         }
-        <p class="muted small">
-            ${
-                asOwner
-                    ? "Signs the other device in as you (owner). Single-use, expires in 15 min."
-                    : `Single-use · expires ${lasting} · sees ${where}.`
-            }
-        </p>
+        ${
+            asOwner
+                ? html`<div class="error-box invite-owner-warning" role="note">
+                      <b>Full owner control.</b> ${OWNER_WARNING}
+                  </div>`
+                : html`<p class="muted small">Single-use · expires ${lasting} · sees ${where}.</p>`
+        }
         ${
             invite?.access?.url &&
             html`<p class="muted small">Other devices connect through ${invite.access.label}.</p>`
