@@ -1167,8 +1167,10 @@ kbd {
     app-region: drag;
 }
 
-/* The title's button lies over its text, and an embedder reads drag regions in page order: the whole title is no-drag. */
+/* The title's button lies over its text, and an embedder reads drag regions in page order: the whole title is no-drag.
+ * It takes its text's width, which a size container does not have: here it is no container. */
 :root:is([data-window-controls="left"], [data-window-controls="right"]) .topbar > .title {
+    container-type: normal;
     flex: 0 1 auto;
     margin-right: auto;
     app-region: no-drag;
