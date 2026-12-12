@@ -233,7 +233,7 @@ function ModelCard({
         data-tone=${tone}
         aria-labelledby=${`model-${id}-name`}
     >
-        <div class="models-card-main">
+        <div class="models-card-head">
             <span class=${`models-card-icon ${live ? "live" : ""}`} aria-hidden="true">
                 <${ModelIcon} name=${kind === "locked" ? "lock" : icon} />
             </span>
@@ -243,6 +243,8 @@ function ModelCard({
                 <${Chip} kind=${kind} id=${id} />
             </div>
             <p class="models-card-does">${does}</p>
+        </div>
+        <div class="models-card-main">
             ${
                 facts &&
                 html`<dl class="models-facts">
@@ -258,15 +260,17 @@ function ModelCard({
             ${progress && html`<${Progress} name=${name} ...${progress} />`}
             ${error && html`<div class="error-box small" role="alert">${error}</div>`}
             ${
-                note &&
-                html`<p class=${`models-note small ${noteWarn ? "warn" : "muted"}`}>${note}</p>`
-            }
-            ${
-                credit &&
-                html`<details class="models-credit small">
-                    <summary>Credits and licence</summary>
-                    <p class="muted">${credit}</p>
-                </details>`
+                (note || credit) &&
+                html`<div class="models-info small">
+                    ${note && html`<p class=${noteWarn ? "warn" : "muted"}>${note}</p>`}
+                    ${
+                        credit &&
+                        html`<details class="models-credit">
+                            <summary>Credits and licence</summary>
+                            <p class="muted">${credit}</p>
+                        </details>`
+                    }
+                </div>`
             }
             ${confirm}
         </div>
@@ -888,19 +892,20 @@ function SpokenReplies() {
 
 function Shortcut({ ready }) {
     return html`<div class="models-hero-shortcut small muted">
-        <span>Hold</span>
         <span class="models-keys">
+            Hold
             ${shortcutKeys().map((key) => html`<kbd key=${key}>${key}</kbd>`)}
+            <span>to talk</span>
         </span>
-        <span>to talk</span>
-        <span class="grow"></span>
-        ${
-            ready &&
-            html`<button type="button" class="button small ghost" onClick=${openAssistant}>
-                Try it
-            </button>`
-        }
-        <button type="button" class="models-link" onClick=${changeShortcut}>Change</button>
+        <div class="models-shortcut-actions">
+            ${
+                ready &&
+                html`<button type="button" class="button small ghost" onClick=${openAssistant}>
+                    Try it
+                </button>`
+            }
+            <button type="button" class="models-link" onClick=${changeShortcut}>Change</button>
+        </div>
     </div>`;
 }
 
@@ -991,30 +996,29 @@ function AssistantHero({ owner, focus }) {
         if (!focused.current && refreshes > opened.current) {
             focused.current = true;
             // A frame later: the app under Assistant mode's overlay stays inert until the overlay's own effects end.
-            requestAnimationFrame(() =>
-                (goRef.current ?? headRef.current)?.focus({ preventScroll: true }),
-            );
+            requestAnimationFrame(() => (goRef.current ?? headRef.current)?.focus());
         }
     }, [refreshes]);
 
     let tone = "";
     let title;
-    let body;
+    let summary;
+    let controls;
 
     if (hush === null) {
         title = "Assistant";
-        body = html`<${Loader} label="Checking" />`;
+        summary = html`<${Loader} label="Checking" />`;
     } else if (hush.state === "hidden") {
         title = "Dictation is not for viewers";
-        body = html`<p>${HIDDEN_WORDS}</p>`;
+        summary = html`<p>${HIDDEN_WORDS}</p>`;
     } else if (hush.state === "unavailable") {
         title = "Dictation is not available here";
-        body = html`<p>${hush.detail}</p>`;
+        summary = html`<p>${hush.detail}</p>`;
     } else if (working) {
         title = html`Getting ready${" "}<span class="models-hero-num">
                 ${overallPercent(steps, statuses)}%
             </span>`;
-        body = html`<${Steps} steps=${steps} statuses=${statuses} />
+        controls = html`<${Steps} steps=${steps} statuses=${statuses} />
             <p class="small muted">${owner ? CAN_CLOSE : "The owner is setting it up."}</p>`;
     } else if (failedAt) {
         tone = "err";
@@ -1022,12 +1026,13 @@ function AssistantHero({ owner, focus }) {
 
         const inCard = statuses[failedAt]?.state === "failed";
 
-        body = html`<p>${failedWords(failedAt, inCard)}</p>
+        summary = html`<p>${failedWords(failedAt, inCard)}</p>
             ${
                 !inCard &&
                 run?.error &&
                 html`<div class="error-box small" role="alert">${run.error}</div>`
-            }
+            }`;
+        controls = html`
             ${
                 owner
                     ? html`<button
@@ -1040,14 +1045,16 @@ function AssistantHero({ owner, focus }) {
                       </button>`
                     : html`<p class="small muted">${ASK_DICTATION}</p>`
             }
-            ${hushReady && pip && html`<${SpokenReplies} />`}`;
+            ${hushReady && pip && html`<${SpokenReplies} />`}
+        `;
     } else if (hushReady && pip && !talksHere) {
         title = "Dictation is ready on the server";
-        body = html`<p class="warn">${whyNotHere()}</p>
-            <${SpokenReplies} />`;
+        summary = html`<p class="warn">${whyNotHere()}</p>`;
+        controls = html`<${SpokenReplies} />`;
     } else if (hushReady) {
         title = pip && (voiceReady || owner) ? "Ready to talk" : "Dictation is ready";
-        body = html`<p>${readyWords({ hush, voiceReady, owner, pip })}</p>
+        summary = html`<p>${readyWords({ hush, voiceReady, owner, pip })}</p>`;
+        controls = html`
             ${
                 owner &&
                 !voiceReady &&
@@ -1060,10 +1067,12 @@ function AssistantHero({ owner, focus }) {
                     Set up spoken replies (≈38 MB)
                 </button>`
             }
-            ${pip && html`<${SpokenReplies} />`}`;
+            ${pip && html`<${SpokenReplies} />`}
+        `;
     } else if (owner) {
         title = "Talk to PiP, on this server";
-        body = html`<p>${ABOUT}</p>
+        summary = html`<p>${ABOUT}</p>`;
+        controls = html`
             ${
                 !voiceReady &&
                 html`<label class="check">
@@ -1084,10 +1093,11 @@ function AssistantHero({ owner, focus }) {
                 Get assistant ready
             </button>
             <p class="small muted">${downloadWords(voiceReady ? "ready" : spoken)}</p>
-            ${!pip && html`<p class="small warn">${NO_PIP}</p>`}`;
+            ${!pip && html`<p class="small warn">${NO_PIP}</p>`}
+        `;
     } else {
         title = "Dictation is not set up";
-        body = html`<p>${ASK_DICTATION}</p>`;
+        summary = html`<p>${ASK_DICTATION}</p>`;
     }
 
     return html`<section
@@ -1099,21 +1109,24 @@ function AssistantHero({ owner, focus }) {
         <div class="models-sr" role="status" aria-live="polite" aria-atomic="true">
             ${announcement(steps, run, failedAt)}
         </div>
-        <div class="models-hero-top">
-            <div class="models-duo" aria-hidden="true">
-                <span class=${hushReady ? "" : "off"}>
-                    <${ModelIcon} name="mic" size=${16} />
-                </span>
-                <span class=${voiceReady ? "" : "off"}>
-                    <${ModelIcon} name="speaker" size=${16} />
-                </span>
+        <div class="models-hero-summary">
+            <div class="models-hero-top">
+                <div class="models-duo" aria-hidden="true">
+                    <span class=${hushReady ? "" : "off"}>
+                        <${ModelIcon} name="mic" size=${16} />
+                    </span>
+                    <span class=${voiceReady ? "" : "off"}>
+                        <${ModelIcon} name="speaker" size=${16} />
+                    </span>
+                </div>
+                <div>
+                    <div class="models-kicker">Assistant</div>
+                    <h3 id="models-hero-title" ref=${headRef} tabindex="-1">${title}</h3>
+                </div>
             </div>
-            <div>
-                <div class="models-kicker">Assistant</div>
-                <h3 id="models-hero-title" ref=${headRef} tabindex="-1">${title}</h3>
-            </div>
+            ${summary}
         </div>
-        ${body}
+        ${controls && html`<div class="models-hero-controls">${controls}</div>`}
         ${pip && html`<${Shortcut} ready=${talksHere && !working} />`}
     </section>`;
 }
