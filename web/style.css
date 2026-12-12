@@ -13081,20 +13081,37 @@ textarea.notes {
     align-items: center;
     flex-wrap: wrap;
     gap: 6px 12px;
-    padding: 8px 10px 8px 14px;
-    border-bottom: 1px solid var(--hair);
+    padding-inline: 14px 10px;
 }
 
-.rb-tl-head h3 {
-    flex: none;
-    margin: 0;
+.rb-timeline.folded :is(.rb-legend, .rb-range, .rb-tl-grid) {
+    display: none;
+}
+
+.rb-disclosure {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
     font-size: 13px;
     font-weight: 600;
     color: var(--text);
+    text-align: left;
+}
+
+.rb-disclosure[aria-expanded="true"] .icon {
+    transform: rotate(90deg);
+}
+
+.rb-disclosure:hover {
+    color: var(--accent);
 }
 
 .rb-tl-next {
     flex: 1;
+    font-weight: 400;
     min-width: 0;
     font-size: 12px;
     color: var(--muted);
@@ -13140,6 +13157,7 @@ textarea.notes {
 
 .rb-tl-grid {
     display: grid;
+    border-top: 1px solid var(--hair);
     grid-template-columns: 176px minmax(0, 1fr);
 }
 
@@ -13236,11 +13254,7 @@ textarea.notes {
     top: 0;
     bottom: 0;
     left: 0;
-    background: repeating-linear-gradient(
-        135deg,
-        transparent 0 6px,
-        color-mix(in srgb, var(--muted) 8%, transparent) 6px 7px
-    );
+    background: var(--hover);
     pointer-events: none;
 }
 
@@ -13273,11 +13287,7 @@ textarea.notes {
     height: 8px;
     margin-top: -4px;
     border-radius: 4px 0 0 4px;
-    background: linear-gradient(
-        90deg,
-        transparent,
-        color-mix(in srgb, var(--muted) 35%, transparent)
-    );
+    background: var(--muted);
     pointer-events: none;
 }
 
@@ -13305,7 +13315,7 @@ textarea.notes {
 }
 
 .rb-runbar.busy {
-    background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ok) 50%, transparent));
+    background: var(--ok);
 }
 
 .rb-runbar.waiting::after {
@@ -13478,6 +13488,7 @@ textarea.notes {
 /* The matrix, and the side beside it. */
 .rb-body {
     display: flex;
+    flex-direction: row-reverse;
     align-items: flex-start;
     gap: 16px;
     padding: 12px calc(22px + var(--inset-r)) 0 calc(22px + var(--inset-l));
@@ -13494,7 +13505,7 @@ textarea.notes {
 .rb-thead,
 .rb-row {
     display: grid;
-    grid-template-columns: minmax(190px, 22%) minmax(0, 1.25fr) minmax(0, 1fr);
+    grid-template-columns: minmax(190px, 30%) 138px minmax(0, 1fr);
 }
 
 .rb-thead {
@@ -13503,7 +13514,7 @@ textarea.notes {
 }
 
 .rb-thead > div {
-    padding: 8px 14px;
+    padding: 8px calc(14px * var(--space-x));
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.06em;
@@ -13531,7 +13542,7 @@ textarea.notes {
 
 .rb-row > div {
     min-width: 0;
-    padding: 10px 14px;
+    padding: calc(10px * var(--space-y)) calc(14px * var(--space-x));
 }
 
 .rb-none {
@@ -13545,37 +13556,20 @@ textarea.notes {
 }
 
 .rb-who-title {
-    display: flex;
+    display: grid;
+    grid-template-columns: 8px minmax(0, 1fr);
     align-items: center;
-    gap: 9px;
+    gap: 2px 8px;
+    min-height: 24px;
     min-width: 0;
-    font-size: 13.5px;
-    font-weight: 500;
+    font-size: 14px;
+    font-weight: 600;
     color: var(--text);
     text-align: left;
 }
 
-@media (hover: hover) {
-    .rb-who-title:hover .rb-ellipsis {
-        color: var(--accent);
-    }
-}
-
-/* Where it works, its badges, and Stop, on one line under the title, wrapping where the column is narrow. */
-.rb-who-meta {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 8px;
-    min-width: 0;
-}
-
-.rb-who-meta {
-    padding-left: 16px;
-}
-
 .rb-who-path {
-    max-width: 100%;
+    grid-column: 2;
     font: 11px var(--mono);
     color: var(--muted);
     white-space: nowrap;
@@ -13583,82 +13577,63 @@ textarea.notes {
     text-overflow: ellipsis;
 }
 
-.rb-badges {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 4px 6px;
-}
-
-.rb-badge {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 0 7px;
-    border: 1px solid var(--hair);
-    border-radius: var(--r-pill);
-    background: var(--card-2);
-    font-size: 11px;
-    font-weight: 500;
-    line-height: 18px;
+.rb-lead {
+    padding-inline-start: 16px;
+    font-size: 12px;
     color: var(--muted);
-    white-space: nowrap;
 }
 
-.rb-badge i {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: currentcolor;
+.rb-who-meta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    font-size: 13px;
+    color: var(--body);
 }
 
-.rb-badge.ok {
-    border-color: color-mix(in srgb, var(--ok) 40%, transparent);
-    background: var(--ok-soft);
-    color: var(--ok);
+.rb-duration {
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
 }
 
-.rb-badge.warn {
-    border-color: var(--warn-line);
-    background: var(--warn-soft);
+.rb-wait {
+    font-weight: 600;
     color: var(--warn);
 }
 
-/* Stop sits with the badges, a pill of their size; its tap area reaches past its edges, as a thumb needs. */
 .rb-stop {
-    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    height: 20px;
-    padding: 0 8px;
-    border: 1px solid var(--err-line);
-    border-radius: var(--r-pill);
-    background: var(--err-soft);
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 1;
-    color: var(--err);
-    transition:
-        background-color var(--t-hover) var(--ease-out),
-        color var(--t-hover) var(--ease-out);
+    min-height: 28px;
+    margin-inline-start: -6px;
+    padding: 0 6px;
+    border-radius: var(--r-row);
+    color: var(--muted);
+    font-size: 12px;
 }
 
-.rb-stop::after {
-    content: "";
-    position: absolute;
-    inset: -8px -4px;
+.rb-stop .icon {
+    color: var(--err);
 }
 
 @media (hover: hover) {
+    .rb-who-title:hover .rb-ellipsis {
+        color: var(--accent);
+    }
+
     .rb-stop:hover {
-        background: var(--err);
-        color: var(--bg);
+        background: var(--err-soft);
+        color: var(--err);
     }
 }
 
-.rb-cell-label {
-    display: none;
+.rb-step {
+    font-size: 13.5px;
+    font-weight: 500;
+    color: var(--text);
+    margin-bottom: 4px;
 }
 
 .rb-task {
@@ -13688,6 +13663,7 @@ textarea.notes {
 
 /* Leave room for the part after a common session prefix or a subagent name. */
 .rb-task-label,
+.rb-step,
 .rb-who-title .rb-ellipsis,
 .rb-sched-text {
     display: -webkit-box;
@@ -13700,26 +13676,32 @@ textarea.notes {
 }
 
 .rb-agent {
-    font: 11px var(--mono);
-    color: var(--o-cyan);
+    max-width: 100%;
+    min-height: 24px;
+    font: 500 12px var(--mono);
+    color: var(--link, var(--accent));
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    vertical-align: middle;
+}
+
+.rb-agent:focus-visible {
+    outline-offset: -2px;
+}
+
+.rb-agent:hover {
+    text-decoration: underline;
 }
 
 .rb-status {
     flex: none;
-    padding: 1px 6px;
-    border-radius: var(--r-tag);
-    background: var(--card-2);
-    font: 10.5px var(--mono);
+    font-size: 12px;
     color: var(--muted);
 }
 
-.rb-status.ok {
-    background: var(--ok-soft);
-    color: var(--ok);
-}
-
 .rb-status.warn {
-    background: var(--warn-soft);
+    font-weight: 600;
     color: var(--warn);
 }
 
@@ -13771,12 +13753,13 @@ textarea.notes {
     color: var(--muted);
 }
 
-.rb-idle {
-    display: flex;
-    align-items: center;
-    min-height: 30px;
-    font-size: 12.5px;
-    color: var(--muted);
+.rb-foot + .rb-sched,
+.rb-task + .rb-sched {
+    margin-top: 8px;
+}
+
+.rb-foot > span {
+    overflow-wrap: anywhere;
 }
 
 .rb-sched {
@@ -13855,7 +13838,11 @@ textarea.notes {
     display: flex;
     flex-direction: column;
     gap: 14px;
-    width: 300px;
+    width: min(340px, 30%);
+}
+
+.rb-side:not(:has(.rb-panel)) {
+    display: none;
 }
 
 .rb-panel {
@@ -13991,23 +13978,17 @@ textarea.notes {
     color: var(--err);
 }
 
-.rb-phone-side {
-    padding: 12px calc(12px + var(--inset-r)) 0 calc(12px + var(--inset-l));
-}
-
-/* Narrower than a sidebar and a wide matrix: what needs you and what is next go under the matrix, side by side. */
+/* Put decisions before the rows when they cannot sit beside them. Keep upcoming schedules after. */
 @container running-board (max-width: 1023px) {
     .rb-body {
         flex-direction: column;
         align-items: stretch;
     }
-
     .rb-side {
-        position: static;
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr));
-        align-items: start;
-        width: auto;
+        display: contents;
+    }
+    .rb-side > [data-part="running-next"] {
+        order: 1;
     }
 }
 
@@ -14064,8 +14045,8 @@ textarea.notes {
     }
 
     .rb-body {
-        display: block;
-        padding: 6px calc(12px + var(--inset-r)) 0 calc(12px + var(--inset-l));
+        gap: 10px;
+        padding: 10px calc(12px + var(--inset-r)) 0 calc(12px + var(--inset-l));
     }
 }
 
@@ -14098,10 +14079,23 @@ textarea.notes {
         border-top: 1px solid var(--hair);
     }
 
-    /* The head: the title, then where it works, its badges, and Stop on one line. */
     .rb-row > .rb-who {
-        gap: 6px;
+        padding-block-end: 0;
         background: var(--card);
+    }
+
+    .rb-row > .rb-who-meta {
+        flex-flow: row wrap;
+        align-items: center;
+        gap: 0 8px;
+        border-top: 0;
+        background: var(--card);
+        padding-block: 0 4px;
+        padding-inline-start: 30px;
+    }
+
+    .rb-stop {
+        margin-inline-start: auto;
     }
 
     .rb-row > .rb-cell {
@@ -14109,17 +14103,17 @@ textarea.notes {
         padding-bottom: 8px;
     }
 
-    .rb-row > .rb-cell.empty {
+    .rb-row > .rb-cell:empty {
         display: none;
     }
 
-    /* A task's line keeps its words: the spinner says it runs, so only a wait keeps its tag, and the time is narrow. */
+    /* A running task already has a spinner. Keep words for the other states. */
     .rb-task {
         column-gap: 6px;
         min-height: 36px;
     }
 
-    .board.phone .rb-status.running {
+    .board.phone .rb-status.running:not(.warn) {
         display: none;
     }
 
@@ -14131,27 +14125,20 @@ textarea.notes {
         width: 0;
         min-width: 0;
     }
+}
 
-    .rb-cell-label {
-        display: block;
-        margin-bottom: 4px;
-        font-size: 11px;
-        font-weight: 600;
-        letter-spacing: 0.06em;
-        text-transform: uppercase;
-        color: var(--muted);
+@media (max-width: 699px), (pointer: coarse) {
+    .rb-who-title,
+    .rb-stop,
+    .rb-agent,
+    .rb-more,
+    .rb-next,
+    .rb-x {
+        min-height: 44px;
     }
-
-    .rb-x,
-    .rb-x-space {
-        min-width: 36px;
-        min-height: 36px;
-    }
-
-    .rb-stop {
-        height: 24px;
-        padding: 0 10px;
-        font-size: 12px;
+    .rb-agent,
+    .rb-x {
+        min-width: 44px;
     }
 }
 
@@ -20657,16 +20644,23 @@ button.ft-row:active {
     text-overflow: ellipsis;
 }
 
-.board-summary.waiting {
-    color: var(--warn);
+.board-live .agent-tile.working:not(.on) {
+    background: transparent;
+    border-color: transparent;
 }
 
-.board-summary.failed {
-    color: var(--err);
+@media (hover: hover) {
+    .board-live .agent-tile.working:not(.on):hover {
+        background: var(--hover);
+    }
 }
 
-.board-summary.working {
-    color: var(--accent);
+.board-live .agent-tile.working .agent-tile-name {
+    color: var(--text);
+}
+
+.board-live .agent-tile.working .agent-tile-state {
+    color: var(--muted);
 }
 
 .board-cells {
@@ -20709,7 +20703,6 @@ button.ft-row:active {
 .board-cell.on {
     outline: 2px solid var(--state);
     outline-offset: 2px;
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--state) 14%, transparent);
 }
 
 .board-cell.dim:not(:focus-visible) {
@@ -20722,15 +20715,34 @@ button.ft-row:active {
 }
 
 .board-cell-core {
-    width: 8px;
-    height: 8px;
-    border-radius: calc(var(--r-mark) - 0.5px);
+    display: grid;
+    place-items: center;
+    width: 15px;
+    height: 15px;
+    border-radius: var(--r-mark);
     background: var(--state);
-    color: var(--accent-ink);
-    font: 600 8px/1 var(--mono);
+    color: var(--bg);
+    font: 700 12px/1 var(--mono);
+}
+
+.board-cell:has(.board-cell-name) {
+    width: auto;
+    max-width: 100%;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 6px;
+    padding-inline: 8px;
+}
+
+.board-cell-name {
+    font: 500 12px var(--mono);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
 .board-cell.working .board-cell-core {
+    width: 8px;
+    height: 8px;
     animation: pulse 1.4s ease-in-out infinite;
 }
 
@@ -20822,6 +20834,7 @@ button.ft-row:active {
     grid-template-columns: 14px minmax(0, 1fr);
     align-items: center;
     gap: 0 8px;
+    min-height: 44px;
     padding: 8px;
     border-radius: var(--r-row);
     text-align: left;
@@ -20847,6 +20860,9 @@ button.ft-row:active {
 }
 
 .board-need-head {
+    display: flex;
+    gap: 8px;
+    align-items: baseline;
     font-size: 13px;
     color: var(--text);
     white-space: nowrap;
@@ -20855,6 +20871,15 @@ button.ft-row:active {
 }
 
 .board-need-head b {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-weight: 600;
+}
+
+.board-need-what {
+    flex: none;
+    font-size: 12px;
     font-weight: 600;
 }
 
@@ -21015,8 +21040,16 @@ button.ft-row:active {
 
 .board.phone .board-needs {
     gap: 2px;
-    padding: 12px 0;
+    padding: 8px 0 12px;
     border-bottom: 1px solid var(--hair);
+}
+
+.board.phone .rb-panel.board-needs {
+    padding: 10px 4px 6px;
+}
+
+.board.phone .rb-panel.board-needs .label {
+    margin-inline: 8px;
 }
 
 .board.phone .board-needs .label {
@@ -21034,7 +21067,7 @@ button.ft-row:active {
 }
 
 .board.phone .board-need-session {
-    font-size: 0.7rem;
+    font-size: 12px;
 }
 
 .board.phone .board-row {
@@ -21084,7 +21117,7 @@ button.ft-row:active {
 }
 
 .board.phone .board-session {
-    min-height: 40px;
+    min-height: 44px;
     justify-content: center;
 }
 
@@ -21096,13 +21129,6 @@ button.ft-row:active {
     font-size: 0.84rem;
 }
 
-.board.phone .board-summary {
-    flex: none;
-    margin-left: auto;
-    padding-left: 0;
-    font-size: 0.68rem;
-}
-
 .board.phone .board-cells {
     max-width: none;
     justify-content: flex-start;
@@ -21111,14 +21137,15 @@ button.ft-row:active {
 
 @media (max-width: 699px), (pointer: coarse) {
     .board-cell {
-        width: 40px;
-        height: 40px;
+        width: 44px;
+        height: 44px;
     }
 
     .board-live-more,
     .board-actions .button,
+    .board-session,
     .board-search {
-        min-height: 40px;
+        min-height: 44px;
     }
 }
 
@@ -21165,8 +21192,8 @@ button.ft-row:active {
 
 .board-bar-close {
     flex: none;
-    width: 40px;
-    height: 40px;
+    width: 44px;
+    height: 44px;
     display: grid;
     place-items: center;
     border-radius: var(--r-row);
