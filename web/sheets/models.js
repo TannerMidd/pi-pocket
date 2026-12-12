@@ -87,6 +87,7 @@ const failureText = (detail) =>
 const CHIPS = {
     loading: ["", "dot", "Checking"],
     off: ["", "dot", "Off"],
+    "pi-off": ["warn", "alert", "Off in Pi"],
     missing: ["", "dot", "Not set up"],
     waiting: ["", "clock", "Waiting"],
     installing: ["busy", "spin", "Setting up"],
@@ -576,7 +577,7 @@ function LancetCard({ owner, confirm, setConfirm }) {
               : base === "ready" && !moduleOn
                 ? "off"
                 : base === "ready" && !guard.enabled
-                  ? "off"
+                  ? "pi-off"
                   : base === "ready" && !guard.available
                     ? "failed"
                     : base;
@@ -613,13 +614,13 @@ function LancetCard({ owner, confirm, setConfirm }) {
         note=${
             kind === "missing" || kind === "unavailable"
                 ? (model?.detail ?? guard?.detail)
-                : kind === "off"
-                  ? moduleOn
-                      ? PI_OFF
-                      : "Off in Pi Pocket: tool calls run unchecked here."
-                  : null
+                : kind === "pi-off"
+                  ? PI_OFF
+                  : kind === "off"
+                    ? "Off in Pi Pocket: tool calls run unchecked here."
+                    : null
         }
-        noteWarn=${kind === "off"}
+        noteWarn=${kind === "off" || kind === "pi-off"}
         error=${
             errors.lancet ??
             (kind === "failed" ? (base === "ready" ? guard.detail : model?.detail) : null)
