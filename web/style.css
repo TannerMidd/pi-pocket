@@ -13122,6 +13122,11 @@ textarea.notes {
     color: var(--warn);
 }
 
+/* A skill's name keeps to one line: "route-check" does not break at its hyphen. */
+.trust-bar .nowrap {
+    white-space: nowrap;
+}
+
 /* An answer in the trust sheet: what it does over the folder it is about, which wraps rather than squeezes it. */
 .list-item > span.trust-choice-text {
     display: flex;

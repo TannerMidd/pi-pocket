@@ -76,6 +76,15 @@ function skillNames(skills, most = 3) {
     return `${names.slice(0, most).join(", ")}, and ${names.length - most} more`;
 }
 
+/** The skills' names as `skillNames` writes them, each kept on one line: "route-check" does not break at its hyphen. */
+function SkillNames({ skills }) {
+    return html`<span>${skillNames(skills)
+        .split(/(, (?:and \d+ more)?)/)
+        .map((part, index) =>
+            index % 2 === 0 ? html`<span class="nowrap">${part}</span>` : part,
+        )}</span>`;
+}
+
 /** Save the owner's answer, and show it: the bar goes, and the skills join the slash commands. */
 async function decide(choice) {
     const { conversationId, view, server } = store.state;
@@ -133,8 +142,11 @@ export function TrustBar() {
         <span class="grow">
             <strong>Trust this project?</strong>${" "}${
                 info.settings
-                    ? `.pi/settings.json sets model/thinking for new sessions only.${info.skills.length > 0 ? ` Also unlocks .agents/skills (${skillNames(info.skills)}).` : ""}`
-                    : `Trust to load .agents/skills (${skillNames(info.skills)}).`
+                    ? html`.pi/settings.json sets model/thinking for new sessions only.${
+                          info.skills.length > 0 &&
+                          html` Also unlocks .agents/skills (<${SkillNames} skills=${info.skills} />).`
+                      }`
+                    : html`Trust to load .agents/skills (<${SkillNames} skills=${info.skills} />).`
             }
         </span>
         <span class="trust-actions">
