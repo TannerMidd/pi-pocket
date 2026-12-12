@@ -71,6 +71,8 @@ export function FileView({
     const [running, setRunning] = useState(false);
     const [all, setAll] = useState(line !== undefined && line > FILE_LINES);
     const body = useRef(null);
+    // Show all asked for here: the first line it adds takes the focus its button had.
+    const grown = useRef(false);
     const shownPath = useRef(path);
     const { lines, colored } = useLines(file, file?.path ?? path);
     // The same element while the file and the marked line stay the same: Preact then skips its rows on every update of
@@ -120,6 +122,21 @@ export function FileView({
                 ?.scrollIntoView({ block: "center" });
         }
     }, [file, preview, line]);
+    useEffect(() => {
+        if (!all || !grown.current) {
+            return;
+        }
+
+        grown.current = false;
+
+        const next = body.current?.querySelector(`[data-line="${FILE_LINES + 1}"]`);
+        const active = document.activeElement;
+
+        if (next && (active === null || active === document.body || !active.isConnected)) {
+            next.tabIndex = -1;
+            next.focus();
+        }
+    }, [all]);
     const shown = file?.display ?? path;
     const name = shown.replace(/\/$/, "").split("/").pop() || shown;
     const { conversationId } = store.state;
@@ -234,7 +251,13 @@ export function FileView({
             ${
                 !all &&
                 lines.length > FILE_LINES &&
-                html`<button class="link" onClick=${() => setAll(true)}>
+                html`<button
+                    class="link"
+                    onClick=${() => {
+                        grown.current = true;
+                        setAll(true);
+                    }}
+                >
                     Show all ${lines.length} lines
                 </button>`
             }`
