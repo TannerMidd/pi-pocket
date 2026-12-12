@@ -123,10 +123,14 @@ const CHROME = [
 ].join(", ");
 
 const GAP = 6;
+// The layout with sheets from the bottom edge (`BOTTOM_SHEETS` in ui.js, which imports this module through store.js).
+const BOTTOM_SHEETS = matchMedia("(max-width: 699px)");
+const HOVER = matchMedia("(hover: hover)");
 // Room for one short notice and the gap below it.
 const ROOM_MIN = 56;
-// The "+N more" button and the gap above it.
-const MORE_H = 40;
+
+/** The "+N more" button and the gap above it. */
+export const MORE_H = 40;
 
 /** The element at a point, past the notices themselves. */
 function reachable(stack, element, rect) {
@@ -151,31 +155,40 @@ export function placeNotices(stack) {
     // Under an overlay (Assistant mode, a phone's sheet) the pane may have moved aside: the screen is what is left.
     const paneReached = Boolean(box && box.width > 0 && reachable(stack, pane, box));
     let [left, right] = paneReached ? [box.left, box.right] : [0, width];
-    // A modal sheet (its scrim covers the pane; not a phone's sheet, which spans the screen's width, however wide the
-    // sheet is): the notices take only the room above it, over the middle of the screen, one at a time with "+N more"
-    // beside it.
-    const modal = paneReached
-        ? null
-        : [...document.querySelectorAll(".sheet")]
-              .map((sheet) => sheet.getBoundingClientRect())
-              .find((rect) => rect.height > 0 && rect.width < width - 8);
+    // A modal sheet: its scrim covers the pane, in the layout with no bottom sheets. One notice shows at a time, with
+    // "+N more" beside it: above the sheet when it fits there, else under the sheet's title row.
+    const sheet =
+        paneReached || BOTTOM_SHEETS.matches
+            ? null
+            : [...document.querySelectorAll(".sheet")].at(-1);
+    const modal = sheet?.getBoundingClientRect();
 
-    if (modal) {
-        const top = 4;
+    if (modal && modal.height > 0) {
+        const notice = stack.querySelector(".notice:not([hidden], .leaving)");
+        // Where a pointer can hover, a long message takes one cut line above the sheet (style.css): one line is enough.
+        const tall =
+            notice && (!HOVER.matches || stack.dataset.over === "sheet") ? notice.offsetHeight : 44;
+        const above = 4 + tall < modal.top;
+        const top = above
+            ? 4
+            : (sheet.querySelector(".sheet-head")?.getBoundingClientRect().bottom ?? modal.top) +
+              GAP;
 
         stack.dataset.over = "sheet";
-        stack.style.setProperty("--notice-top", `${top}px`);
+        stack.dataset.place = above ? "above" : "under";
+        stack.style.setProperty("--notice-top", `${Math.round(top)}px`);
         stack.style.setProperty("--notice-left", `${Math.round(width / 2)}px`);
         stack.style.setProperty("--notice-width", `${Math.round(Math.min(width - 40, 760))}px`);
-        stack.style.setProperty(
-            "--notice-room",
-            `${Math.max(Math.round(modal.top - GAP - top), 0)}px`,
-        );
 
-        return Math.max(Math.round(modal.top - GAP - top), 0);
+        const room = Math.max(Math.round(above ? modal.top - GAP - top : height * 0.4), 0);
+
+        stack.style.setProperty("--notice-room", `${room}px`);
+
+        return room;
     }
 
     delete stack.dataset.over;
+    delete stack.dataset.place;
 
     // Only a sheet that docks beside a pane a person can reach moves the notices aside.
     for (const sheet of paneReached ? document.querySelectorAll(".sheet") : []) {
@@ -220,9 +233,12 @@ export function placeNotices(stack) {
         .sort((a, b) => a.top - b.top);
     let top = 0;
     let room = null;
+    // A gap takes the notices when the first of them fits in it, a long one too.
+    const first = stack.querySelector(".notice:not([hidden], .leaving)");
+    const needed = Math.max(ROOM_MIN, (first?.offsetHeight ?? 0) + GAP);
 
     for (const rect of bars) {
-        if (rect.top - top >= ROOM_MIN) {
+        if (rect.top - top >= needed) {
             room = rect.top - GAP - top;
             break;
         }
