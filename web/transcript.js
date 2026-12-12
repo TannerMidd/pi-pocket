@@ -648,6 +648,9 @@ function placeOf(scroller, column, anchor) {
 }
 
 const FOLLOW_DISTANCE = 60;
+// How long after the reader's own wheel, finger, or scroll key a scroll up is still theirs (a smooth scroll, a fling).
+const OWN_MS = 1000;
+const UP_KEYS = new Set(["PageUp", "Home", "ArrowUp"]);
 // The keys that scroll the transcript, and where they edit text instead.
 const SCROLL_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
 const EDITABLE = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
@@ -704,6 +707,10 @@ export function Transcript() {
     // Where the transcript last put the reader at the end (`toEnd`), or where they were at it: what draws late can grow
     // the end again before that scroll's event comes, and only a scroll above this place is the reader's own.
     const endTop = useRef(null);
+    // When the reader last used the scroller themselves (wheel, finger, scroll bar, scroll key), and where its last
+    // scroll left it: a scroll up just after that is theirs, however near the end it stays.
+    const ownAt = useRef(-Infinity);
+    const lastTop = useRef(null);
     /** Distance from the bottom to restore after rows are added above, so the reader stays in place. */
     const keep = useRef(store.state.transcriptPlace?.keep ?? null);
     const previewTop = useRef(null);
@@ -867,14 +874,25 @@ export function Transcript() {
         previewTop.current = null;
         element.style.removeProperty("overflow-anchor");
 
+        // The reader's own scroll up ends the follow at once, also a small one that stays near the end.
+        const up =
+            lastTop.current !== null &&
+            element.scrollTop < lastTop.current - 0.5 &&
+            // Not the end that came down to the reader because the view got taller (a keyboard closed).
+            element.scrollHeight - element.clientHeight - element.scrollTop > 1 &&
+            (touching.current || performance.now() - ownAt.current < OWN_MS);
+
+        lastTop.current = element.scrollTop;
         // Not what a catch-up's glide has still to go: the reader is at the bottom it glides to.
         const near =
+            !up &&
             endOf(element, column.current, glide.current, glideBase.current) - element.scrollTop <
-            FOLLOW_DISTANCE;
+                FOLLOW_DISTANCE;
         // Still near where the transcript put them at the end: what grew below since is no scroll of theirs.
         const atBottom =
             near ||
-            (stick.current &&
+            (!up &&
+                stick.current &&
                 endTop.current !== null &&
                 endTop.current - element.scrollTop < FOLLOW_DISTANCE);
 
@@ -1291,6 +1309,8 @@ export function Transcript() {
 
             touching.current = false;
             released = performance.now();
+            // A fling goes on after the finger lifts.
+            ownAt.current = released;
 
             // After a hold with no scroll, catch the updates that arrived under the finger, even the last one.
             if (stick.current && pendingFollow.current) {
@@ -1338,6 +1358,31 @@ export function Transcript() {
         // The reader's own wheel, touch, press, or scroll key ends a restored place's hold before its scroll shows: a
         // smooth scroll moves only in the next frame, and a hold that set the place again then would stop it.
         const own = (event) => {
+            if (
+                event.type === "wheel" ||
+                event.type === "touchstart" ||
+                (event.type === "pointerdown" && event.target === element) ||
+                (event.type === "keydown" &&
+                    SCROLL_KEYS.has(event.key) &&
+                    !event.target.closest?.(EDITABLE))
+            ) {
+                ownAt.current = performance.now();
+            }
+
+            // A wheel or a key that goes up ends the follow before its scroll shows: what grows in between must not take
+            // the reader back to the end.
+            if (
+                element.scrollTop > 0 &&
+                ((event.type === "wheel" && event.deltaY < 0 && !event.ctrlKey) ||
+                    (event.type === "keydown" &&
+                        UP_KEYS.has(event.key) &&
+                        !event.altKey &&
+                        (event.target === document.body || element.contains(event.target)) &&
+                        !event.target.closest?.(EDITABLE)))
+            ) {
+                stick.current = false;
+            }
+
             // End goes to the end and stays there while what draws late still grows it, as the way to the bottom does.
             if (
                 event.type === "keydown" &&
