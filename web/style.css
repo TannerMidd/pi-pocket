@@ -2928,6 +2928,22 @@ button.pop-menu-row.on[data-touch-press] {
     display: block;
     max-width: fit-content;
     overflow-x: auto;
+    /* A shade at an edge with more columns past it: the covers scroll with the cells, the shades stay. */
+    background:
+        linear-gradient(to right, var(--bg) 40%, transparent) left / 24px 100% no-repeat local,
+        linear-gradient(to left, var(--bg) 40%, transparent) right / 24px 100% no-repeat local,
+        radial-gradient(
+                farthest-side at 0 50%,
+                color-mix(in srgb, var(--text) 22%, transparent),
+                transparent
+            )
+            left / 12px 100% no-repeat scroll,
+        radial-gradient(
+                farthest-side at 100% 50%,
+                color-mix(in srgb, var(--text) 22%, transparent),
+                transparent
+            )
+            right / 12px 100% no-repeat scroll;
     border: 1px solid var(--hair);
     border-radius: var(--r-card);
     border-collapse: separate;
@@ -2946,7 +2962,10 @@ button.pop-menu-row.on[data-touch-press] {
     min-width: 12ch;
 }
 
+/* A heading keeps to one line: its column is at least that wide, so a crowded table scrolls instead of
+ * stacking short cells into tall rows. */
 .md table:not(.dv-table) th {
+    white-space: nowrap;
     background: var(--card);
     color: var(--text);
     font-weight: 600;
