@@ -71,6 +71,7 @@ export function InviteSheet({ session = null }) {
     const shown = useRef(null);
     // Closed (gone, or still sliding away): nothing more is made, and what was being made ends when it answers.
     const mounted = useRef(true);
+    const codeBlock = useRef(null);
     const open = () => mounted.current && store.state.sheet?.type === "invite";
     const create = ({ replacing = false } = {}) =>
         attempt(async () => {
@@ -137,6 +138,17 @@ export function InviteSheet({ session = null }) {
     const invite =
         made && made.asked === asked && (made.grant?.role === "owner") === asOwner ? made : null;
     const where = only && here ? `only “${here.title}”` : "every session";
+
+    // A made invite is the result: its code and Copy come into view, below the options on a short screen. The focus
+    // stays on the control used (New invite, or an option, which remakes the invite); a status line says it is ready.
+    useEffect(() => {
+        if (invite?.code) {
+            codeBlock.current?.scrollIntoView({
+                block: "nearest",
+                behavior: document.documentElement.dataset.motion === "reduced" ? "auto" : "smooth",
+            });
+        }
+    }, [invite?.code]);
     // As long as the invite shown lasts (a server that does not say: 15 minutes), or, while one is made, as chosen.
     const lasting = LASTS.find(
         ([each]) => each === (invite ? (invite.minutes ?? 15) : minutes),
@@ -247,7 +259,10 @@ export function InviteSheet({ session = null }) {
                     }
                     <div class="invite-details">
                     <div class="qr" dangerouslySetInnerHTML=${{ __html: invite.svg }}></div>
-                    <div class="invite-code">
+                    <p class="invite-ready" role="status">
+                        ${`Invite ready, code ${invite.code.split("").join(" ")}. Copy is below.`}
+                    </p>
+                    <div class="invite-code" ref=${codeBlock}>
                         <div class="invite-code-head">
                             <span>Invite code</span>
                             <button

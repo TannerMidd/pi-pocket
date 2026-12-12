@@ -12317,6 +12317,16 @@ div.group-head {
     border-radius: var(--r-window);
 }
 
+/* Says a made invite is ready, for a screen reader, while the focus stays on the control used. */
+.invite-ready {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+
 .invite-code {
     flex: 1;
     min-width: 0;
