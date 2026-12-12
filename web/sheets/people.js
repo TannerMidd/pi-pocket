@@ -289,21 +289,35 @@ export function InviteSheet({ session = null }) {
                     </div>
                     ${
                         invite.alternatives?.length > 0 &&
-                        html`<p class="muted small">
-                            Also reachable at: ${invite.alternatives.map(
-                                (url) => html`<span class="mono">${url} </span>`,
+                        html`<div class="muted small invite-alternatives">
+                            Also reachable at:
+                            ${invite.alternatives.map(
+                                (url) => html`<span class="invite-alternative">
+                                    <span class="mono">${url}</span>
+                                    <button
+                                        class="link small"
+                                        aria-label=${`Copy ${url}`}
+                                        onClick=${() =>
+                                            copyText(url).then(
+                                                () => notify("info", "Link copied."),
+                                                () => notify("error", "Could not copy."),
+                                            )}
+                                    >
+                                        Copy
+                                    </button>
+                                </span>`,
                             )}
-                        </p>`
+                        </div>`
                     }
                 </div>`
                 : failed
-                  ? html`<p class="muted small">No invite yet. Tap New invite to try again.</p>`
+                  ? html`<p class="muted small">No invite yet. Try again with New invite.</p>`
                   : html`<${Loader} label="Making an invite" />`
         }
         <button
             class="button wide"
-            disabled=${!invite && !failed}
-            onClick=${() => create()}
+            aria-disabled=${!invite && !failed ? "true" : null}
+            onClick=${() => (invite || failed) && create()}
         >
             New invite
         </button>

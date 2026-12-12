@@ -13364,6 +13364,19 @@ textarea.notes {
     margin-left: auto;
 }
 
+/* Each other address an invite works at, on its own line with its own Copy. */
+.invite-alternative {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 4px;
+}
+
+.invite-alternative .mono {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
 /* What each person may do now, as a status: the buttons beside it say what they change it to. */
 .person-status {
     margin-top: 3px;
