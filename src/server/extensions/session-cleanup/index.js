@@ -71,7 +71,7 @@ const WORKTREE_STAYS = {
 };
 
 export default function setup(pocket) {
-    const { html, useEffect, useState } = pocket;
+    const { html, useEffect, useRef, useState } = pocket;
 
     // An app older than 0.20.0 has no session actions.
     if (typeof pocket.sessionAction !== "function") {
@@ -253,6 +253,22 @@ export default function setup(pocket) {
         </div>`;
     }
 
+    /** Gives the focus back to the button that asked, once its question closes. */
+    function useReturnFocus(asking) {
+        const ref = useRef(null);
+        const was = useRef(asking);
+
+        useEffect(() => {
+            if (was.current && !asking) {
+                ref.current?.focus();
+            }
+
+            was.current = asking;
+        }, [asking]);
+
+        return ref;
+    }
+
     function RemoveConfirm({ plans, close, onDone }) {
         const going = plans.filter((plan) => plan.blocked === undefined);
         const staying = plans.filter((plan) => plan.blocked !== undefined);
@@ -262,6 +278,10 @@ export default function setup(pocket) {
         const size = going.reduce((total, plan) => total + freed(plan), 0);
         const ends = endsLine(going);
         const kept = going.filter((plan) => plan.uploads.kept).length;
+        // Cancel comes first and has the focus, so Enter keeps the sessions.
+        const keepRef = useRef(null);
+
+        useEffect(() => keepRef.current?.focus(), []);
 
         if (job !== null) {
             return html`<${JobProgress}
@@ -347,7 +367,7 @@ export default function setup(pocket) {
             <${Stays} plans=${staying} open=${going.length === 0} />
             ${error && html`<div class="error-box">${error}</div>`}
             <div class="cleanup-buttons">
-                <button class="button" onClick=${close}>
+                <button class="button" ref=${keepRef} onClick=${close}>
                     ${going.length === 0 ? "Close" : "Cancel"}
                 </button>
                 ${
@@ -397,6 +417,15 @@ export default function setup(pocket) {
         const [confirmCompact, setConfirmCompact] = useState(false);
         const [activeJob, setActiveJob] = useState(null);
         const [error, setError] = useState(null);
+        const removeRef = useReturnFocus(confirming);
+        const compactRef = useReturnFocus(confirmCompact);
+        const keepCompactRef = useRef(null);
+
+        useEffect(() => {
+            if (confirmCompact) {
+                keepCompactRef.current?.focus();
+            }
+        }, [confirmCompact]);
 
         const runningJob = activeJob ?? (isRunningJob(state.job) ? state.job : null);
 
@@ -558,6 +587,7 @@ export default function setup(pocket) {
                         <${Stays} plans=${plans.filter((plan) => plan.blocked !== undefined)} />
                         <button
                             class="button danger"
+                            ref=${removeRef}
                             disabled=${going.length === 0 || working}
                             onClick=${() => setConfirming(true)}
                         >
@@ -630,6 +660,7 @@ export default function setup(pocket) {
                                       ? html`<div class="cleanup-buttons">
                                             <button
                                                 class="button"
+                                                ref=${keepCompactRef}
                                                 disabled=${working}
                                                 onClick=${() => setConfirmCompact(false)}
                                             >
@@ -656,6 +687,7 @@ export default function setup(pocket) {
                                             }
                                             <button
                                                 class="button"
+                                                ref=${compactRef}
                                                 disabled=${working || lowSpace}
                                                 onClick=${() =>
                                                     storage.largeDatabase

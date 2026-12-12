@@ -662,6 +662,81 @@ test("a Gondolin reset or delete asks with Keep first and focused, and the row's
     assert.deepEqual(calls.at(-2), ["sandboxes/sb-2", { method: "DELETE" }]);
 });
 
+test("Cleanup and Relay ask with the safe choice focused, and give the focus back on a No", async () => {
+    const plan = {
+        id: 4,
+        title: "Old ferry notes",
+        uploads: { bytes: 0, kept: false },
+        logs: 1024,
+        ends: {},
+    };
+    const cleanup = fakePocket(async (path) =>
+        path === "plan"
+            ? {
+                  sessions: [plan],
+                  storage: {
+                      databaseBytes: 4e9,
+                      pendingPurge: 0,
+                      largeDatabase: true,
+                      availableBytes: 0,
+                      estimatedCompactBytes: 0,
+                  },
+              }
+            : {},
+    );
+    const sessionCleanup = await import(join(extensions, "session-cleanup", "index.js"));
+
+    sessionCleanup.default(cleanup.pocket);
+    await settle();
+
+    let drawn = await cleanup.show("cleanup", { close: () => {} });
+
+    press(button(drawn.elements, "Remove 1 session…")!);
+    drawn = await cleanup.show("cleanup", { close: () => {} });
+    assert.equal(focused?.text, "Cancel", "Enter keeps the sessions");
+    assert.ok(
+        drawn.elements.indexOf(button(drawn.elements, "Cancel")!) <
+            drawn.elements.indexOf(button(drawn.elements, "Remove 1 session")!),
+    );
+
+    press(focused!);
+    drawn = await cleanup.show("cleanup", { close: () => {} });
+    assert.equal(focused?.text, "Remove 1 session…");
+
+    press(button(drawn.elements, "Compact on next restart")!);
+    drawn = await cleanup.show("cleanup", { close: () => {} });
+    assert.equal(focused?.text, "Cancel");
+    press(focused!);
+    await cleanup.show("cleanup", { close: () => {} });
+    assert.equal(focused?.text, "Compact on next restart");
+
+    const connector = {
+        id: "c2",
+        name: "Ferry desk",
+        kind: "webhook",
+        enabled: true,
+        target: 1,
+        config: { url: "https://example.invalid/hook" },
+        status: { state: "ok", delivered: 0, dropped: 0, pending: 0 },
+    };
+    const relay = fakePocket(async () => ({
+        connectors: [connector],
+        kinds: [{ kind: "webhook", label: "HTTP", fields: [] }],
+        sessions: [],
+    }));
+    const pocketRelay = await import(join(extensions, "pocket-relay", "index.js"));
+
+    pocketRelay.default(relay.pocket);
+    await settle();
+    drawn = await relay.show("relay-edit", { id: "c2" });
+    press(button(drawn.elements, "Remove")!);
+    drawn = await relay.show("relay-edit", { id: "c2" });
+    assert.equal(focused?.text, "Keep it");
+    press(focused!);
+    await relay.show("relay-edit", { id: "c2" });
+    assert.equal(focused?.text, "Remove", "Remove gets the focus back after Keep it");
+});
+
 test("Updates offers Try again when its first read fails, and shows the read again while it runs", async () => {
     let reads = 0;
     const { pocket, show } = fakePocket(() => {
