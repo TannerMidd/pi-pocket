@@ -13146,6 +13146,7 @@ textarea.notes {
 
 .person-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 12px;
     padding: 12px 14px;
@@ -13160,8 +13161,9 @@ textarea.notes {
     }
 }
 
+/* Room for the name and status first: the actions go under them when they would squeeze them. */
 .person-main {
-    flex: 1;
+    flex: 1 1 160px;
     min-width: 0;
 }
 
@@ -13170,6 +13172,29 @@ textarea.notes {
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: 0.3rem;
+    margin-left: auto;
+}
+
+/* What each person may do now, as a status: the buttons beside it say what they change it to. */
+.person-status {
+    margin-top: 3px;
+}
+
+.person-role {
+    display: inline-block;
+    margin-right: 4px;
+    padding: 0 7px;
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-pill);
+    color: var(--body);
+    font-size: 11.5px;
+    line-height: 18px;
+    white-space: nowrap;
+}
+
+.person-role.role-owner {
+    border-color: var(--accent-line);
+    color: var(--accent);
 }
 
 .flash {
