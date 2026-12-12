@@ -126,7 +126,7 @@ after(async () => {
     cleanUp();
 });
 
-test("notices leave the top bar clear, show three, and keep an error", real, async () => {
+test("notices leave the top bar clear, show two on a phone, and keep an error", real, async () => {
     await fresh();
     await show([
         ["error", "Could not reach the server."],
@@ -142,8 +142,8 @@ test("notices leave the top bar clear, show three, and keep an error", real, asy
         '.topbar [aria-label="Menu"]',
     ]);
 
-    assert.equal(notices.length, 3);
-    assert.equal(more, "+2 more");
+    assert.equal(notices.length, 2);
+    assert.equal(more, "+3 more");
 
     for (const control of controls) {
         assert.ok(control, "the top bar's controls");
@@ -165,9 +165,75 @@ test("notices leave the top bar clear, show three, and keep an error", real, asy
 
     assert.deepEqual(error, { sign: true, word: "Error: ", hidden: false });
     await page.evaluate(`document.querySelector(".notices-more").click()`);
-    await until(async () => (await boxes([])).notices.length === 5, "all five, after +2 more");
+    await until(async () => (await boxes([])).notices.length === 5, "all five, after +3 more");
     await clear();
 });
+
+/** A fork that failed, then Fork and Archive: two errors, then notices that offer Undo and Show. */
+const forkAndArchive = `
+    const { notify } = await import("/notices.js");
+
+    notify("error", "Read-only trial.");
+    notify("error", "The session is busy.");
+    notify("info", "Forked “Measure the walk to the quay”.");
+    notify("info", "Archived “Measure the walk to the quay”. Tap to undo.", () => {});
+    notify("info", "“Measure the walk to the quay” keeps 2 repeating schedules running. Tap to see them.", () => {});
+`;
+
+/** The texts of the notices that show. */
+const shownTexts = () =>
+    inPage<string[]>(
+        `return JSON.stringify([...document.querySelectorAll(".notice:not([hidden], .leaving)")].map((each) => each.textContent))`,
+    );
+
+for (const size of ["desktop", "mobile"] as const) {
+    test(
+        `after Fork and Archive, an Undo stays in sight over older errors (${size})`,
+        real,
+        async () => {
+            await page.setViewport(VIEWPORTS[size]);
+            await page.navigate(`${base}/`);
+            await until(
+                async () =>
+                    (await inPage<boolean>(
+                        `return JSON.stringify(document.querySelector(".splash-actions, .home-list .session-tabs") !== null)`,
+                    )) === true,
+                "Home",
+                20_000,
+            );
+            await page.evaluate(forkAndArchive);
+            await new Promise((resolve) => setTimeout(resolve, 600));
+
+            const texts = await shownTexts();
+
+            assert.ok(
+                texts.some((text) => text.includes("Tap to undo")),
+                `Undo in sight: ${texts.join(" | ")}`,
+            );
+
+            const { notices, controls } = await boxes([
+                ".splash-actions",
+                ".splash-heading",
+                ".home-list .session-tabs",
+                ".home-list .sessions-head",
+            ]);
+
+            for (const control of controls.filter((each) => each !== null)) {
+                for (const notice of notices) {
+                    assert.equal(overlaps(notice, control), false, "a notice over Home's controls");
+                }
+            }
+
+            await page.evaluate(`document.querySelector(".notices-more").click()`);
+            await until(
+                async () =>
+                    (await shownTexts()).filter((text) => text.includes("Error")).length === 2,
+                "both errors, after +N more",
+            );
+            await clear();
+        },
+    );
+}
 
 test("with a sheet open, notices leave its title row clear", real, async () => {
     await fresh();

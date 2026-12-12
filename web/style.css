@@ -12333,7 +12333,7 @@ div.group-head {
 
 @media (min-width: 700px) {
     .notices {
-        width: min(var(--notice-width, 92vw), 400px);
+        width: min(var(--notice-width, 92vw), 520px);
     }
 }
 

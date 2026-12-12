@@ -89,8 +89,9 @@ export async function attempt(action) {
     }
 }
 
-/** The most notices that show at once. The rest wait behind a "+N more" button. */
+/** The most notices that show at once (two on a phone, over its session list). The rest wait behind "+N more". */
 export const NOTICES_SHOWN = 3;
+export const NOTICES_SHOWN_PHONE = 2;
 
 /** The bars at the top of the screen that a notice must leave clear: titles, tabs, Back, Close, and search fields. */
 const CHROME = [
@@ -102,6 +103,13 @@ const CHROME = [
     ".ft-tools",
     ".launcher-input",
     ".launcher-types",
+    // Home on a wide screen has no top bar: its Menu, its actions, and the heading of its recent sessions.
+    ".splash-menu",
+    ".splash-actions",
+    ".splash-heading",
+    // Running now and Subagents: the search under their title, and their filters.
+    ".board-search-row",
+    ".board-legend",
 ].join(", ");
 
 const GAP = 6;
@@ -159,7 +167,8 @@ export function placeNotices(stack) {
         [left, right] = [0, width];
     }
 
-    const across = Math.min(right - left - 20, 440);
+    // Wide enough on a wide pane that most notices take one line, so more of them fit in a short gap.
+    const across = Math.min(right - left - 20, 520);
     const middle = (left + right) / 2;
     const bars = [...document.querySelectorAll(CHROME)]
         .map((element) => [element, element.getBoundingClientRect()])
@@ -195,25 +204,26 @@ export function placeNotices(stack) {
 }
 
 /**
- * Which notices to show first: the newest, then each error from the oldest, then the others from the newest. A new
- * notice always shows, so the live region reads it out.
+ * Which notices to show first: the newest, then those that offer something (Undo) from the newest, as their time to
+ * act runs out, then each error from the oldest, then the others from the newest. A new notice always shows, so the
+ * live region reads it out. An error that waits behind "+N more" holds its countdown until it shows.
  */
 export function noticeOrder(notices) {
     const newest = notices.at(-1);
-    const errors = notices.filter((notice) => notice.level === "error" && notice !== newest);
-    const others = notices
-        .filter((notice) => notice.level !== "error" && notice !== newest)
-        .reverse();
+    const rest = notices.filter((notice) => notice !== newest);
+    const acts = rest.filter((notice) => notice.action).reverse();
+    const errors = rest.filter((notice) => !notice.action && notice.level === "error");
+    const others = rest.filter((notice) => !notice.action && notice.level !== "error").reverse();
 
-    return newest ? [newest, ...errors, ...others] : [];
+    return newest ? [newest, ...acts, ...errors, ...others] : [];
 }
 
-/** How many of `order` fit in `room` pixels, from their measured heights: one at least. */
-export function noticesThatFit(order, heights, room) {
+/** How many of `order` fit in `room` pixels, from their measured heights: one at least, `most` at most. */
+export function noticesThatFit(order, heights, room, most = NOTICES_SHOWN) {
     let used = 0;
     let fit = 0;
 
-    for (const notice of order.slice(0, NOTICES_SHOWN)) {
+    for (const notice of order.slice(0, most)) {
         const next = used + (fit > 0 ? GAP : 0) + (heights.get(notice.id) ?? 46);
         const more = fit + 1 < order.length ? MORE_H : 0;
 
