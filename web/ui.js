@@ -2453,6 +2453,8 @@ export function Switch({ on, disabled, label, onChange }) {
     // Turned off while it has focus (busy after a tap): it stays focusable, so focus does not fall to the page.
     const held =
         Boolean(disabled) && ref.current !== null && document.activeElement === ref.current;
+    // Focus that leaves it while it is off draws it again: then it is off for good, out of the Tab order.
+    const [, setLeft] = useState(0);
 
     return html`<button
         ref=${ref}
@@ -2464,6 +2466,7 @@ export function Switch({ on, disabled, label, onChange }) {
         class=${`switch ${on ? "on" : ""}`}
         disabled=${disabled && !held}
         onClick=${disabled ? undefined : onChange}
+        onBlur=${disabled ? () => setLeft((count) => count + 1) : undefined}
     >
         <span></span>
     </button>`;

@@ -901,8 +901,10 @@ test("a module switch keeps focus while its change runs", real, async () => {
         await inPage(`
             window.held = new Promise((go) => { window.release = go; });
             const real = window.fetch;
+            window.changes = 0;
             window.fetch = async (url, init) => {
                 if (init?.method === "POST" && String(url).includes("/api/extensions/fresh.ts")) {
+                    window.changes += 1;
                     await window.held;
                 }
 
@@ -922,13 +924,25 @@ test("a module switch keeps focus while its change runs", real, async () => {
         await until(() => has(`${on}[aria-disabled="true"]:focus`), "busy, and still focused");
         assert.equal(await has(`${on}:disabled`), false);
         await page.press("Space");
-        await inPage(`window.release(); return "null";`);
+        // Tabbed away while busy: it is off for good until the change ends, out of the Tab order.
+        await page.press("Tab");
         await until(
-            () =>
-                has(
-                    '.library-detail button[role="switch"][aria-checked="false"]:focus:not([aria-disabled])',
-                ),
-            "off once, with focus kept",
+            () => has(`${on}:disabled:not([aria-disabled]):not(:focus)`),
+            "natively off once focus leaves",
+        );
+        await inPage(`window.release(); return "null";`);
+        const off = '.library-detail button[role="switch"][aria-checked="false"]';
+
+        await until(
+            () => has(`${off}:not(:disabled):not([aria-disabled])`),
+            "off, and usable again",
+        );
+        await inPage(`document.querySelector('${off}').focus(); return "null";`);
+        await until(() => has(`${off}:focus`), "focusable again");
+        assert.equal(
+            await inPage<number>(`return JSON.stringify(window.changes)`),
+            1,
+            "one change, however often it was pressed",
         );
     } finally {
         await app.setExtensionEnabled(owner(app), "fresh.ts", false);
