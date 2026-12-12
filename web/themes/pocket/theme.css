@@ -249,13 +249,9 @@
 
 /* ───────────────────────────── The rail and the session list ───────────────────────────── */
 
-/* The rail is the darkest plane, the list one step up, the conversation the lightest. */
-:root {
-    --place-rail-width: 72px;
-}
-
+/* The rail is the darkest plane: its quiet text is measured against it. */
 .places-rail {
-    --place-rail-width: 72px;
+    --muted: color-mix(in oklab, var(--body) min(100%, var(--mute) + 8%), var(--desk));
     background: var(--desk);
     border-right: 0;
 }
@@ -263,51 +259,32 @@
 /* Only the side rail is spaced and sized here. The bar along the bottom of a phone keeps the app's own padding, which
    clears a notch and the home bar, and its 44px buttons. */
 .places-rail.desktop-rail {
+    --rail-gutter: 4px;
+    --rail-place-height: 52px;
     gap: 8px;
-    padding-inline: 8px;
+    padding-top: calc(env(safe-area-inset-top) + 10px);
 }
 
-.places-rail.desktop-rail .rail-pins {
-    width: calc(100% + 16px);
-    margin-inline: -8px;
-    padding-inline: 8px;
-}
-
-/* The folded sidebar holds the whole rail, which is slightly wider here than the app's 64 px: nothing of a label or a
-   badge is cut off, and a saved narrower width still gives the list the room beside it. */
-@media (min-width: 960px) {
-    .sidebar-clip > .sessions {
-        min-width: min(204px, calc(var(--sidebar-w, 432px) - 72px - 2 * var(--border)));
-    }
-
-    :root[data-rail="on"] .sidebar {
-        width: calc(73px + env(safe-area-inset-left));
-    }
-
-    :root[data-tiling="on"][data-rail="on"] .sidebar {
-        width: calc(72px + 2 * var(--border));
-    }
-}
-
-/* The rail is the darkest plane: its quiet text is measured against it. */
-.places-rail {
-    --muted: color-mix(in oklab, var(--body) min(100%, var(--mute) + 8%), var(--desk));
+/* Keep one pin reachable when the whole rail needs to scroll. */
+.desktop-rail .rail-pins {
+    min-height: calc(var(--rail-place-height) + 8px * var(--space-y) + 1px);
 }
 
 .places-rail .rail-brand {
     width: 100%;
-    margin-bottom: 4px;
+    height: 44px;
+    margin-bottom: 0;
     color: var(--brand);
 }
 
 .places-rail.desktop-rail .rail-place {
-    min-height: 52px;
+    min-height: var(--rail-place-height);
+    font-size: var(--text-xs, 0.72rem);
 }
 
 .places-rail .rail-place {
     gap: 3px;
     border-radius: var(--r-card);
-    font-size: var(--text-xs, 0.68rem);
     font-weight: 500;
     transition:
         background-color var(--t-hover) var(--ease-out),
@@ -326,7 +303,6 @@
 }
 
 .places-rail .rail-place.on::before {
-    left: -8px;
     top: 10px;
     bottom: 10px;
     height: auto;
@@ -346,6 +322,22 @@
     color: var(--bg);
     box-shadow: none;
     font-weight: 700;
+}
+
+.desktop-rail .rail-count {
+    right: 2px;
+    padding-inline: 1px;
+}
+
+/* A pinned extension may send text instead of a number. */
+.desktop-rail [data-pin^="ext:"] .rail-count {
+    display: block;
+    max-width: 20px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-align: center;
+    line-height: 16px;
 }
 
 .rail-count.attn {
