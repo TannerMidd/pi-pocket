@@ -1980,14 +1980,20 @@ button.pop-menu-row.on[data-touch-press] {
 .transcript {
     max-width: var(--transcript-width);
     margin: 0 auto;
-    padding: calc(28px * var(--space-y) + var(--exchange-inset, 0px)) calc(28px * var(--space-x))
-        calc(24px * var(--space-y));
+    padding: calc(28px * var(--space-y)) calc(28px * var(--space-x)) calc(24px * var(--space-y));
     padding-inline-start: calc(28px * var(--space-x) + var(--transcript-gutter));
     display: flex;
     flex-direction: column;
     gap: calc(16px * var(--space-y));
     font-size: var(--text-size, 15px);
     line-height: var(--leading);
+}
+
+/* While reading or selecting, fitExchange does not run to clear the previous desktop inset. */
+@media (min-width: 960px) and (pointer: fine) and (hover: hover) {
+    :root[data-theme="pocket"] .transcript {
+        padding-top: calc(28px * var(--space-y) + var(--exchange-inset, 0px));
+    }
 }
 
 /* A session opened rises into place; on a phone, where the route slides it in, the slide alone (`transcript.js`). */
