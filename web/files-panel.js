@@ -704,6 +704,7 @@ function FilesTab({ changes, covering }) {
                           line=${shown.line}
                           refresh=${shown.n}
                           onOpen=${(path) => pick(path)}
+                          afterMention=${covering ? () => setFilesOpen(false) : undefined}
                       />
                   </div>`
                 : side &&
