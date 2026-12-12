@@ -481,6 +481,15 @@ test("over any modal sheet, at every width from 700px, notices stay above it", r
     );
 });
 
+test("a notice long enough for two lines stays clear of a modal sheet", real, async () => {
+    const long =
+        "Could not turn on notifications for this device. This browser did not keep its notification sign-in. Turn notifications on again, then try once more from this sheet.";
+
+    await overModalSheets([[["error", long, false]]], (where, seen) =>
+        assert.equal(seen.covers, false, `${where}: a long notice over the sheet`),
+    );
+});
+
 test("a drag to close goes on when its element draws again as the touch starts", real, async () => {
     await fresh();
 

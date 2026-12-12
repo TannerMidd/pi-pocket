@@ -158,7 +158,7 @@ export function placeNotices(stack) {
         stack.dataset.over = "sheet";
         stack.style.setProperty("--notice-top", `${top}px`);
         stack.style.setProperty("--notice-left", `${Math.round(width / 2)}px`);
-        stack.style.setProperty("--notice-width", `${Math.round(Math.min(width - 20, 520))}px`);
+        stack.style.setProperty("--notice-width", `${Math.round(Math.min(width - 40, 760))}px`);
         stack.style.setProperty(
             "--notice-room",
             `${Math.max(Math.round(modal.top - GAP - top), 0)}px`,
