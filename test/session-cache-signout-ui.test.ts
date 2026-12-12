@@ -308,12 +308,20 @@ test("the launcher returns typing to the saved caret in a cached session", real,
         const second = await newSession(app);
 
         await say(app, first, "List the stops");
+        await say(app, second, "Plan the route");
         await app.commands.updateSession(first, owner(app), { title: "Embankment" });
         await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
         const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
         const page = await browsers.open(1);
         const draft = () =>
             page.evaluate(`return document.querySelector(".composer textarea")?.value`);
+
+        const returnToFirst = async (expected: string) => {
+            await page.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+            await page.type({ selector: ".launcher input" }, "@Embankment");
+            await page.press("Enter");
+            await until(async () => (await draft()) === expected, "the restored draft");
+        };
 
         await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
         await page.navigate(`${base}/s/${first}`);
@@ -326,12 +334,22 @@ test("the launcher returns typing to the saved caret in a cached session", real,
             await page.evaluate(`return (await import("/view-cache.js")).keptViews.has(${first})`),
             "true",
         );
-        await page.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
-        await page.type({ selector: ".launcher input" }, "@Embankment");
-        await page.press("Enter");
-        await until(async () => (await draft()) === "Check stop.", "the restored draft");
+        await returnToFirst("Check stop.");
         await page.press("s");
         assert.equal(await draft(), "Check stops.");
+
+        // The sheet must not restore focus to its opener under the closing launcher.
+        await page.click({ selector: `.sidebar [data-id="${second}"] button.session` });
+        await until(async () => (await draft()) === "", "the second session");
+        await page.evaluate(`document.querySelector(".prompt").focus()`);
+        await page.press("Enter");
+        assert.ok(await page.waitFor({ selector: ".message-actions button" }));
+        await page.evaluate(`document.querySelector(".message-actions button").click()`);
+        assert.ok(await page.waitFor({ selector: ".sheet textarea:focus" }));
+        await page.press("x");
+        await returnToFirst("Check stops.");
+        await page.press("Backspace");
+        assert.equal(await draft(), "Check stop.");
 
         // Option digits type characters in the launcher on Apple keyboards.
         if (process.platform !== "darwin") {
