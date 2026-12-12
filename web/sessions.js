@@ -3117,6 +3117,8 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
     );
     const count = useMemo(() => sessions.filter((session) => !session.archived).length, [sessions]);
     const filters = sessionFilters();
+    // The list says in words when an extension's filter narrows it: the lit button alone is easy to miss.
+    const filtersOn = filters.filter((filter) => filter.on);
     const steers = canSteer();
     // Made again only when extensions or this person's steering change.
     const extActions = useMemo(sessionActions, [extensionsRev, steers]);
@@ -3665,6 +3667,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                     key=${filter.key}
                     class=${`search-filter badge-host ${filter.on ? "on" : ""}`}
                     data-part="session-filter"
+                    data-filter=${filter.key}
                     data-state=${filter.on ? "on" : "off"}
                     title=${[filter.title, filter.badge].filter(Boolean).join(", ")}
                     aria-label=${[filter.title, filter.badge, filter.on ? "on" : ""].filter(Boolean).join(", ")}
@@ -3760,6 +3763,39 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
             )}
             <${TabMarker} tabs=${tabs} at=${`${tab}:${needCount}`} />
         </div>`
+        }
+        ${
+            filtersOn.length > 0 &&
+            html`<div class="filter-note" data-part="session-filter-note" role="status">
+                <span class="filter-note-words">Filtered by</span>
+                ${filtersOn.map(
+                    (filter) => html`<button
+                        key=${filter.key}
+                        class="filter-note-item"
+                        title=${`Change or clear: ${filter.title}`}
+                        aria-label=${`Filtered by ${filter.title}. Change or clear it`}
+                        onClick=${(event) => {
+                            const note = event.currentTarget;
+                            const field = note
+                                .closest(".sessions")
+                                ?.querySelector(
+                                    `.search-filter[data-filter="${CSS.escape(filter.key)}"]`,
+                                );
+
+                            filter.run();
+                            // Cleared, the note goes: the focus goes to the filter's own button, not the page.
+                            requestAnimationFrame(() => {
+                                if (!note.isConnected) {
+                                    field?.focus({ focusVisible: false });
+                                }
+                            });
+                        }}
+                    >
+                        <b>${filter.title}</b>
+                        <span class="filter-note-change">Change</span>
+                    </button>`,
+                )}
+            </div>`
         }
         <div
             class="session-items"

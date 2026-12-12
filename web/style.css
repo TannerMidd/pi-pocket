@@ -8423,6 +8423,49 @@ button.session-chip {
     }
 }
 
+/* An extension's filter that narrows the list says so in words over it, each a button to change or clear it. */
+.filter-note {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 8px;
+    margin: 6px 10px 2px;
+    padding: 4px 4px 4px 10px;
+    border: 1px solid var(--accent-line);
+    border-radius: var(--r-control);
+    background: var(--accent-soft, var(--card-2));
+    color: var(--muted);
+    font-size: 12px;
+}
+
+.filter-note-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 0 8px;
+    border-radius: var(--r-seg);
+    color: var(--text);
+}
+
+.filter-note-change {
+    color: var(--accent);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+@media (hover: hover) {
+    .filter-note-item:hover {
+        background: var(--hover);
+    }
+}
+
+@media (pointer: coarse) {
+    .filter-note-item {
+        min-height: 40px;
+    }
+}
+
 /* While taps select rows (after Select), a tap on a chip selects its row too. */
 .sessions.tap-selecting .session-chip {
     pointer-events: none;
