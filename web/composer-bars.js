@@ -201,6 +201,8 @@ export function DriverBar() {
         const others = presence.filter(
             (person) => person.id !== me?.id && person.role !== "viewer",
         );
+        // Each one who asked has their own Hand over: the picker is for the others.
+        const unasked = others.filter((person) => !turns.asks.includes(person.id));
 
         return html`<div class="driver-bar mine">
             <span class="driver-label"><${Icon} name="wheel" size=${14} /> You're driving</span>
@@ -211,16 +213,22 @@ export function DriverBar() {
             )}
             <span class="grow"></span>
             ${
-                others.length > 0 &&
-                html`<button class="link small" onClick=${() => setHanding(!handing)}>
-                    Hand over…
+                unasked.length > 0 &&
+                html`<button
+                    class="link small"
+                    aria-expanded=${handing}
+                    onClick=${() => setHanding(!handing)}
+                >
+                    ${turns.asks.length > 0 ? "Someone else…" : "Hand over…"}
                 </button>`
             }
             <button class="link small" onClick=${() => run("release")}>Let go</button>
             ${
                 handing &&
-                html`<div class="driver-pick">
-                    ${others.map(
+                unasked.length > 0 &&
+                html`<div class="driver-pick" role="group" aria-label="Hand over to">
+                    <span class="muted small">Hand over to</span>
+                    ${unasked.map(
                         (person) => html`<button
                             class="chip"
                             onClick=${() => run("handover", person.id)}
@@ -258,7 +266,6 @@ export function DriverBar() {
     </div>`;
 }
 
-/** Plan mode: Pi proposes and changes nothing until someone here approves its plan. */
 /**
  * The plan, goal, and watch bars in one line, for a dock with no room for them all (a phone on its side): `dock.js`
  * shows it, and folds the bars away until Show. `open` and `onToggle` are the person's choice, kept by the message box.
@@ -369,6 +376,7 @@ export function HeldBar({ blocked, onEdit }) {
     </div>`;
 }
 
+/** Plan mode: Pi proposes and changes nothing until someone here approves its plan. */
 export function PlanBar({ blocked }) {
     const { view } = store.state;
 

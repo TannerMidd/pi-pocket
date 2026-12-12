@@ -13522,7 +13522,16 @@ textarea.notes {
     flex-basis: 100%;
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 0.35rem;
+}
+
+/* On a phone, who drives has its own line (beside the dot: 7px and the 10px gap), and the buttons go together under
+ * it, at the right. */
+@media (max-width: 699px) {
+    .driver-bar:not(.mine) > .driver-label {
+        flex: 1 1 calc(100% - 17px);
+    }
 }
 
 .view-only {
