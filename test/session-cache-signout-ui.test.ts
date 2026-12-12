@@ -178,7 +178,7 @@ test("a session left just before signing out is not saved on the device after", 
 });
 
 test(
-    "session rows and launcher distinguish local drafts without exposing the text",
+    "session rows, Home and launcher distinguish local drafts without exposing the text",
     real,
     async () => {
         const app = await openApp(scriptedModel(), join(root, "drafts"));
@@ -283,6 +283,29 @@ test(
                 "a change clears the peek immediately without opening either session",
             );
             assert.ok(app.sessions(owner(app)).every((s) => !s.title?.includes("Nightjar")));
+
+            await page.navigate(`${base}/`);
+            await until(async () => (await labels(".splash")).length === 3, "Home draft labels");
+            assert.deepEqual(await labels(".splash"), [
+                "Draft",
+                "Draft · 3 words",
+                "Draft · 3 words",
+            ]);
+            assert.equal(
+                await page.evaluate(`
+                    const rows = document.querySelectorAll(".splash-row");
+
+                    return String([...rows].every(row =>
+                        document.getElementById(row.getAttribute("aria-describedby")) ===
+                        row.querySelector(".session-draft")
+                    ));
+                `),
+                "true",
+                "each shortcut describes its own draft, not a sidebar row",
+            );
+            await page.evaluate(`(await import("/store.js")).drafts.set(${named}, "")`);
+            await until(async () => (await labels(".splash")).length === 2, "Home draft cleared");
+            assert.deepEqual(await labels(".splash"), ["Draft · 3 words", "Draft · 3 words"]);
         } finally {
             await browsers.closeAll({ final: true });
             server.closeAllConnections();

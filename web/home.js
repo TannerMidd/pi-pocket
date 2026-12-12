@@ -3,6 +3,7 @@
 import { folderColor } from "./avatar.js";
 import { useEffect, useRef } from "preact/hooks";
 import { finishedUnseen } from "./seen.js";
+import { DraftLabel } from "./session-draft.js";
 import { atWork } from "./session-tree.js";
 import { needOf, sessionAge, sessionMark, sessionStatus } from "./sessions.js";
 import { nameOf } from "./sheets/paths.js";
@@ -50,25 +51,32 @@ function ResumeRow({ session, digit }) {
     const path = shortPath(session.cwd, server?.home);
     const folder = path.startsWith("sandbox:") ? path : nameOf(session.cwd, server?.home);
     const source = me?.role === "owner" && session.worktree?.source;
-    const alt = digit > BARE_DIGITS;
+    const draftId = `home-draft-${session.id}`;
+    const alt = `Alt+${digit}`;
+    const bare = digit <= BARE_DIGITS;
+    const shortcut = bare ? `${digit} or ${alt}` : alt;
 
     return html`<button
         class="splash-row"
         data-part="home-recent-row"
-        aria-keyshortcuts=${alt ? `Alt+${digit}` : String(digit)}
-        title=${me?.role === "owner" ? `${title}\n${path}` : title}
+        aria-keyshortcuts=${bare ? `${digit} ${alt}` : alt}
+        aria-describedby=${draftId}
+        title=${`${title} · ${shortcut}${me?.role === "owner" ? `\n${path}` : ""}`}
         onClick=${() => navigate(session.id)}
     >
-        <span class="splash-key" data-part="home-recent-key">${alt ? `Alt ${digit}` : digit}</span>
+        <span class="splash-key" data-part="home-recent-key">${bare ? digit : alt}</span>
         <span
             class=${`state-mark ${mark.shape}`}
             data-part="session-mark"
             style=${`--folder:${folderColor(session.cwd)}`}
             aria-hidden="true"
         ></span>
-        <span class="splash-title">${title}</span>
         <span class="splash-folder">
             ${source ? `${nameOf(source, server?.home)} ⎇ ${folder}` : folder}
+        </span>
+        <span class="splash-name">
+            <span class="splash-title">${title}</span>
+            <${DraftLabel} session=${session} labelId=${draftId} />
         </span>
         <span class="splash-meta">
             ${
@@ -91,17 +99,21 @@ export function Splash() {
     let working = 0;
     let waiting = 0;
     let pinnedOrWorking = 0;
-    let needs = 0;
+    let requests = 0;
+    let failures = 0;
 
     for (const session of current) {
         const { shape } = sessionMark(session);
+        const need = needOf(session);
 
         if (pinned.has(session.id) || atWork(session)) {
             pinnedOrWorking++;
         }
 
-        if (needOf(session)) {
-            needs++;
+        if (need === "ask") {
+            requests++;
+        } else if (need) {
+            failures++;
         }
 
         if (shape === "waiting" || shape === "limited") {
@@ -194,8 +206,11 @@ export function Splash() {
         "--o-fg",
     ];
     const needsProvider = models.length === 0 && me?.role === "owner";
+    const attention = [requests && `${requests} waiting`, failures && `${failures} failed`]
+        .filter(Boolean)
+        .join(" · ");
     const links = [
-        ["attention", "Needs attention", needs],
+        ["attention", "Needs attention", requests + failures],
         ["work", "Pinned & working", pinnedOrWorking],
         ["all", "All sessions", current.length],
     ];
@@ -266,6 +281,7 @@ export function Splash() {
                                 >
                                     ${label}
                                     <span>${count}</span>
+                                    ${scope === "attention" && html`<small>${attention}</small>`}
                                     <${Icon} name="chevron" size=${14} />
                                 </button>`,
                         )}
