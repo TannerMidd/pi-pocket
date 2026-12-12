@@ -22627,6 +22627,12 @@ button.ft-row:active {
     }
 }
 
+.pip-fresh-ask {
+    flex: none;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--hair);
+}
+
 .pip-head {
     --pip-action: 40px;
     display: grid;
@@ -23000,12 +23006,13 @@ button.ft-row:active {
     overflow: hidden;
 }
 
+/* In the middle of an empty panel, not under a tall empty band. */
 .pip-welcome {
-    margin-top: auto;
+    margin-block: auto;
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding-top: 40px;
+    padding-block: 16px;
 }
 
 .pip-hello {

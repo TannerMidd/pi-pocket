@@ -32,6 +32,7 @@ import {
 } from "./store.js";
 import { spendTap } from "./taps.js";
 import { prefs } from "./theme.js";
+import { Confirm } from "./model-confirm.js";
 import { memoryAvailable, PendingMemories } from "./sheets/memory.js";
 import { itemsOf, says, summarize } from "./turns.js";
 import {
@@ -92,6 +93,7 @@ syncDraftScope(store.state);
 const ROWS = 80;
 /** Below this width the panel is a sheet from the bottom edge; above it, a window in the corner. */
 const NARROW = matchMedia("(max-width: 699px)");
+const TOUCH = matchMedia("(pointer: coarse)");
 const SIZES_ITSELF = globalThis.CSS?.supports?.("field-sizing", "content") ?? false;
 const REPORT = "[report] ";
 /**
@@ -1331,7 +1333,7 @@ export function PipBoardBox({ children }) {
 }
 
 /** Open PiP's full conversation over the current route, so closing it returns to the session behind it. */
-function openFullView(id) {
+export function openPipFullView(id) {
     if (id === undefined) {
         return;
     }
@@ -1369,6 +1371,8 @@ function PipPanel({ leaving, scrim }) {
         waiting.length > 0 ? "needs you" : compacting ? "compacting…" : busy ? "working…" : "";
     // Where the focus was before the panel: read as it first renders, before its box takes the focus.
     const [before] = useState(() => document.activeElement);
+    // Start fresh asks first, in the panel, as Remove does in Pocket Models.
+    const [asking, setAsking] = useState(false);
 
     usePipResize(ref, me?.id);
     useDragToClose(ref, { dir: "down", onClose: closePip, enabled: NARROW.matches, scrim });
@@ -1395,17 +1399,35 @@ function PipPanel({ leaving, scrim }) {
         return () => {
             const active = document.activeElement;
 
-            if (
-                before instanceof HTMLElement &&
-                before.isConnected &&
-                (active === document.body || panel?.contains(active)) &&
-                !(
-                    matchMedia("(pointer: coarse)").matches &&
-                    before.matches("input, textarea, [contenteditable]")
-                )
-            ) {
-                before.focus({ preventScroll: true });
+            if (active !== null && active !== document.body && !panel?.contains(active)) {
+                return;
             }
+
+            // After the panel is gone, so the bubble that takes its place is there to focus. Without a place to
+            // go back to (opened from Assistant mode, or with nothing focused), go to the way back to PiP.
+            requestAnimationFrame(() => {
+                const now = document.activeElement;
+
+                if (now !== null && now !== document.body && now.isConnected) {
+                    return;
+                }
+
+                const usable = (node) =>
+                    node instanceof HTMLElement &&
+                    node !== document.body &&
+                    node.isConnected &&
+                    node.getClientRects().length > 0 &&
+                    !node.closest("[inert]") &&
+                    !(TOUCH.matches && node.matches("input, textarea, [contenteditable]"));
+                const target = [
+                    before,
+                    document.querySelector(".pip-bubble"),
+                    document.querySelector(".rail-pip"),
+                    document.querySelector('.layout [data-part="rail-button"]'),
+                ].find(usable);
+
+                target?.focus({ preventScroll: true });
+            });
         };
     }, []);
     // A new approval starts the strip even if someone scrolled down through attached files.
@@ -1508,9 +1530,8 @@ function PipPanel({ leaving, scrim }) {
                 aria-label="Start fresh"
                 title="Start fresh: PiP forgets this conversation"
                 disabled=${!ready || busy || rows.length === 0}
-                onClick=${() =>
-                    confirm("Start fresh? PiP forgets this conversation; you can still read it.") &&
-                    attempt(() => api(`c/${id}/reset`, {}))}
+                aria-expanded=${asking}
+                onClick=${() => setAsking(true)}
             >
                 <${Icon} name="reload" size=${18} />
             </button>
@@ -1519,7 +1540,7 @@ function PipPanel({ leaving, scrim }) {
                 aria-label="Open full view"
                 title="Open full view"
                 disabled=${!ready}
-                onClick=${() => openFullView(id)}
+                onClick=${() => openPipFullView(id)}
             >
                 <${Icon} name="fit" size=${18} />
             </button>
@@ -1527,6 +1548,24 @@ function PipPanel({ leaving, scrim }) {
                 <${Icon} name="close" size=${18} />
             </button>
         </header>
+        ${
+            asking &&
+            ready &&
+            html`<div class="pip-fresh-ask">
+            <${Confirm}
+                title="Start fresh?"
+                text="PiP forgets this conversation. You can still read it."
+                yes="Start fresh"
+                onNo=${() => setAsking(false)}
+                onYes=${() => {
+                    // Start fresh turns off with nothing to forget: the panel keeps the focus.
+                    ref.current?.focus({ preventScroll: true });
+                    setAsking(false);
+                    attempt(() => api(`c/${id}/reset`, {}));
+                }}
+            />
+        </div>`
+        }
         <div
             class="pip-body"
             ref=${body}
@@ -1578,7 +1617,7 @@ function PipPanel({ leaving, scrim }) {
                     <button
                         type="button"
                         class="button small"
-                        onClick=${() => openFullView(id)}
+                        onClick=${() => openPipFullView(id)}
                     >
                         Review
                     </button>

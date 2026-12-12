@@ -24,7 +24,7 @@ import {
     subscribeAssistant,
 } from "./assistant-state.js";
 import { useBack } from "./back.js";
-import { linkPipSessions, openPip, pipSessionOf } from "./pip.js";
+import { linkPipSessions, openPip, openPipFullView, pipSessionOf } from "./pip.js";
 import { unlockSpeech } from "./speech.js";
 import { navigate, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
@@ -42,6 +42,21 @@ export {
 };
 
 const touch = matchMedia("(pointer: coarse)").matches;
+
+/**
+ * Where focus lands when Assistant mode closes and the control that opened it is gone: the Assistant button, else (with
+ * a keyboard) the message box, else the first button of the navigation. Never a text field on a touch screen.
+ */
+function focusLanding() {
+    const shown = (node) => node?.isConnected && node.getClientRects().length > 0 && !node.disabled;
+    const target = [
+        document.querySelector("[data-assistant-trigger]"),
+        touch ? null : document.querySelector(".composer textarea"),
+        document.querySelector('.layout [data-part="rail-button"]'),
+    ].find(shown);
+
+    target?.focus({ preventScroll: true });
+}
 
 /** The person's shortcut as key chips, read at each draw so a new choice shows at once. */
 const ShortcutKeys = () =>
@@ -138,6 +153,9 @@ function HintContent({ visualState }) {
     return null;
 }
 
+/** The deeper top fade shows only while words are above the fold. */
+const markAbove = (box) => box?.classList.toggle("has-above", box.scrollTop > 4);
+
 function AssistantOverlay({ snap, leaving }) {
     const stageRef = useRef(null);
     const readingRef = useRef(null);
@@ -194,13 +212,19 @@ function AssistantOverlay({ snap, leaving }) {
         return () => {
             const active = document.activeElement;
 
+            if (active !== null && active !== document.body && !stage?.contains(active)) {
+                return;
+            }
+
             if (
                 returnTo instanceof HTMLElement &&
+                returnTo !== document.body &&
                 returnTo.isConnected &&
-                (active === null || active === document.body || stage?.contains(active)) &&
                 !(touch && returnTo.matches("input, textarea, [contenteditable]"))
             ) {
                 returnTo.focus({ preventScroll: true });
+            } else {
+                focusLanding();
             }
         };
     }, [snap.openSeq]);
@@ -238,6 +262,8 @@ function AssistantOverlay({ snap, leaving }) {
         if (box && pinned.current && answer.trim() !== "") {
             box.scrollTop = box.scrollHeight;
         }
+
+        markAbove(box);
     }, [answer, activity, error]);
 
     const onStageKeyDown = (event) => {
@@ -298,6 +324,26 @@ function AssistantOverlay({ snap, leaving }) {
 
         closeAssistant();
         openPip();
+    };
+
+    // The overlay never answers an approval: it leads to PiP's full view, where the person can review it.
+    const reviewInPip = () => {
+        const id = pipId ?? store.state.pip?.id;
+
+        if (id === undefined || id === null) {
+            openInPip();
+
+            return;
+        }
+
+        const appRoot = document.querySelector('.layout[data-part="app"]');
+
+        if (appRoot) {
+            appRoot.inert = false;
+        }
+
+        closeAssistant();
+        openPipFullView(id);
     };
 
     const holdDisabled = phase === "transcribing" || sending;
@@ -403,11 +449,16 @@ function AssistantOverlay({ snap, leaving }) {
 
     const activeApprovalText =
         approvals.length > 0 ? `Waiting for approval: ${approvals[0].tool}` : "";
+    // A waiting approval shows once, in its own box with a way to review it, not also in the activity line.
     const activityText =
-        visualState === "thinking"
-            ? activity || "Thinking"
-            : activeApprovalText || (isReading ? activityDone : "");
-    const activityIsLive = visualState === "thinking" || activeApprovalText !== "";
+        activeApprovalText !== ""
+            ? ""
+            : visualState === "thinking"
+              ? activity || "Thinking"
+              : isReading
+                ? activityDone
+                : "";
+    const activityIsLive = visualState === "thinking" && activeApprovalText === "";
     const holdLabel = isListening
         ? "Release to send"
         : phase === "speaking"
@@ -507,6 +558,7 @@ function AssistantOverlay({ snap, leaving }) {
                     const box = event.currentTarget;
 
                     pinned.current = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
+                    markAbove(box);
                 }}
             >
                 <div class="assistant-col">
@@ -585,9 +637,16 @@ function AssistantOverlay({ snap, leaving }) {
                                             approvals.length > 0 &&
                                             html`<div class="assistant-approval" role="status">
                                                 <${Icon} name="shield" size=${14} />
-                                                <span>
+                                                <span class="assistant-approval-text">
                                                     PiP waits for your approval: ${approvals[0].tool}
                                                 </span>
+                                                <button
+                                                    type="button"
+                                                    class="button small"
+                                                    onClick=${reviewInPip}
+                                                >
+                                                    Review in PiP
+                                                </button>
                                             </div>`
                                         }
                                     </article>`
@@ -627,7 +686,11 @@ function AssistantOverlay({ snap, leaving }) {
                                 type="button"
                                 class="assistant-stop"
                                 aria-label="Stop speaking"
-                                onClick=${stopSpeaking}
+                                onClick=${() => {
+                                    stopSpeaking();
+                                    // The button goes with the speech: focus stays in the stage, on the mic.
+                                    holdRef.current?.focus({ preventScroll: true });
+                                }}
                             >
                                 <${Icon} name="stop" size=${14} />
                                 <span>Stop</span>

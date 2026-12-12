@@ -139,6 +139,7 @@
     border: 0;
 }
 
+/* Key hints only where a keyboard is likely: a fine pointer, not the width (a phone on its side is wide). */
 .assistant-desk {
     display: none;
 }
@@ -147,7 +148,7 @@
     display: inline;
 }
 
-@media (min-width: 700px) {
+@media (any-pointer: fine) {
     .assistant-desk {
         display: inline;
     }
@@ -426,6 +427,24 @@ canvas.assistant-line {
     padding: 12px 0 24px;
 }
 
+/* Words above the fold: a deeper fade at the top says that the answer goes on above. */
+.assistant-reading.has-above {
+    -webkit-mask-image: linear-gradient(
+        to bottom,
+        transparent,
+        black 56px,
+        black calc(100% - 24px),
+        transparent
+    );
+    mask-image: linear-gradient(
+        to bottom,
+        transparent,
+        black 56px,
+        black calc(100% - 24px),
+        transparent
+    );
+}
+
 .assistant-reading::-webkit-scrollbar {
     display: none;
 }
@@ -633,6 +652,39 @@ canvas.assistant-line {
     }
 }
 
+/* A short screen (a phone on its side): the line, the question, and the mic give their height to the answer. */
+@media (max-height: 540px) {
+    canvas.assistant-line {
+        height: clamp(24px, 12dvh, 56px);
+    }
+
+    .assistant-question {
+        font-size: clamp(20px, 9dvh, var(--text-display));
+    }
+
+    .assistant-overlay.is-reading .assistant-question {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+        font-size: 16px;
+    }
+
+    .assistant-reading {
+        padding-top: 4px;
+    }
+
+    .assistant-overlay .assistant-foot {
+        padding-top: 4px;
+        padding-bottom: calc(8px + env(safe-area-inset-bottom));
+    }
+
+    .assistant-overlay .assistant-hold {
+        width: 48px;
+        height: 48px;
+    }
+}
+
 /* Give setup its natural height before the spacer takes the remaining room. If it still overflows,
    start at the action, not the top of the notice. */
 @media (max-height: 540px) {
@@ -704,9 +756,14 @@ canvas.assistant-line {
     border: var(--border) solid var(--warn-line);
     color: var(--text);
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--gap-out);
     font-size: 13px;
+}
+
+.assistant-approval .button {
+    min-height: var(--assistant-tap);
 }
 
 /* ─── Bottom hold-to-talk mic button & hint ──────────────────────── */
