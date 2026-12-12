@@ -10,7 +10,7 @@ import { workCounts, workState, workWords } from "./sessions.js";
 import { api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
 import { openApproval } from "./transcript-approvals.js";
-import { html, Icon, plainText, Spinner, splitAttachments } from "./ui.js";
+import { html, Icon, plainText, repeatText, Spinner, splitAttachments } from "./ui.js";
 import { linkedAddress, takeOutcome } from "./agent-messages.js";
 
 /** How often the board asks again while it shows. */
@@ -1167,7 +1167,7 @@ function Timeline({
                     key=${`${schedule.id}-tail`}
                     class=${`rb-pin-tail ${schedule.held ? "held" : ""}`}
                     style=${`left:${x(last)}px;width:${Math.max(0, full - x(last))}px`}
-                    title=${`Goes on ${schedule.repeat ?? ""}`}
+                    title=${`Goes on ${repeatText(schedule) ?? ""}`}
                 ></span>`);
             }
 
@@ -1629,7 +1629,7 @@ function Row({
                                   }
                               </span>
                               <span class="rb-sched-rule rb-ellipsis">
-                                  ${schedule.repeat ? `↻ ${schedule.repeat}` : "once"}
+                                  ${schedule.repeat ? `↻ ${repeatText(schedule)}` : "once"}
                               </span>
                               <span class="rb-sched-rel">
                                   ${
@@ -1727,7 +1727,7 @@ function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPaus
             <pre class="rb-message">${schedule.text}</pre>
             <dl class="rb-facts">
                 <dt>Repeats</dt>
-                <dd>${schedule.repeat ?? "no, once"}</dd>
+                <dd>${schedule.repeat ? repeatText(schedule) : "no, once"}</dd>
                 <dt>Next</dt>
                 <dd>
                     ${
