@@ -53,24 +53,32 @@ export function runStart(conversationId, entries, busy) {
     return seen.at;
 }
 
-/** Whether this person can answer one of the approvals waiting: one who can steer, and for a call not of their own asking where that needs someone else. */
-function canAnswer(approvals) {
+/** A question can be yours to answer without the call beside it being yours to allow. */
+function pendingText(approvals) {
     const { me, server, users } = store.state;
-    const owner = users?.find?.((each) => each.role === "owner")?.id;
+    const questions = approvals.some((each) => each.form);
 
-    return (
+    if (questions && approvals.some((each) => !each.form)) {
+        return "Question and approval pending";
+    }
+
+    if (questions) {
+        const yours = me && canSteer() && approvals.some((each) => each.requestedBy === me.id);
+
+        return yours ? "Waiting for your answer" : "Waiting for an answer";
+    }
+
+    const yours =
+        me &&
         canSteer() &&
-        approvals.some((approval) =>
-            // An ask (`host.ask`) is for the person Pi works for, or the owner when nobody is known.
-            approval.form
-                ? (approval.requestedBy ?? owner) === me?.id
-                : !(
-                      server?.approvalRule === "others" &&
-                      me?.role !== "owner" &&
-                      approval.requestedBy === me?.id
-                  ),
-        )
-    );
+        approvals.some(
+            ({ requestedBy, ownerOnly }) =>
+                users?.some((user) => user.id === requestedBy && user.role !== "viewer") &&
+                (me.role === "owner" ||
+                    (!ownerOnly && (server?.approvalRule !== "others" || requestedBy !== me.id))),
+        );
+
+    return yours ? "Waiting for your approval" : "Waiting for approval";
 }
 
 /**
@@ -279,16 +287,7 @@ export function LiveLine({ live, approvals, start, entries, conversationId }) {
     let state;
 
     if (waiting) {
-        // Questions from extensions (`host.ask`) wait for an answer, not an approval.
-        const asks = approvals.every((approval) => approval.form);
-
-        state = canAnswer(approvals)
-            ? asks
-                ? "Waiting for your answer"
-                : "Waiting for your approval"
-            : asks
-              ? "Waiting for an answer"
-              : "Waiting for approval";
+        state = pendingText(approvals);
     } else if (limit) {
         state = "Waiting to retry";
     } else if (retry) {

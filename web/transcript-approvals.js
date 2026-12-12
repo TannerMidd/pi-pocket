@@ -4,6 +4,21 @@ import { personStorage } from "./person-storage.js";
 import { actions, attempt, canSteer, store, viewSynced } from "./store.js";
 import { html, Icon } from "./ui.js";
 
+/** The short label for the waiting cards, on an activity group or the jump to the cards. */
+export function pendingLabel(approvals) {
+    const questions = approvals.filter((each) => each.form).length;
+
+    if (questions && questions !== approvals.length) {
+        return "Decisions pending";
+    }
+
+    if (questions) {
+        return questions === 1 ? "Question pending" : "Questions pending";
+    }
+
+    return approvals.length === 1 ? "Approval pending" : "Approvals pending";
+}
+
 function AskChoices({ field, chosen, busy, onChange }) {
     const { picked, other } = chosen;
 
