@@ -1457,6 +1457,10 @@ kbd {
     .topbar > .title {
         margin-left: -8px;
     }
+    /* The count of waiting sessions stands out past Back's arrow: the title keeps clear of it. */
+    .topbar > .topbar-back:has(> .badge) + .title {
+        margin-left: -2px;
+    }
     .topbar > .icon-button {
         width: 44px;
         min-width: 44px;
