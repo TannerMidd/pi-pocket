@@ -13898,6 +13898,11 @@ textarea.notes {
     font: 600 15px var(--mono);
 }
 
+/* "1 scheduled", "· 3 repeating" and "· 1 paused" each wrap as a whole. */
+.sched-phrase {
+    white-space: nowrap;
+}
+
 .sched-next {
     display: flex;
     white-space: nowrap;
@@ -14236,10 +14241,23 @@ textarea.notes {
         color var(--t-hover) var(--ease-out);
 }
 
+/* A chosen day is filled, as a switch that is on: a tint alone read as barely lighter than a day not chosen. */
 .sched-day.on {
-    border-color: var(--sched-line);
-    background: var(--sched-soft);
-    color: var(--sched);
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--accent-ink);
+}
+
+/* Why Schedule or Save is off, beside it. */
+.sched-why {
+    min-width: 0;
+    color: var(--muted);
+    font-size: 12px;
+}
+
+/* An archived session's schedules: said once above the list, not on every row. */
+.sched-archived {
+    margin: 0;
 }
 
 .sched-preview {
