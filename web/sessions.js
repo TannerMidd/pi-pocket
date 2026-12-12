@@ -137,6 +137,12 @@ export async function setArchived(ids, archived, { undo = true } = {}) {
     const titles = new Map(
         store.state.sessions.map((session) => [session.id, session.title ?? "New session"]),
     );
+    // Archiving does not stop a run or a call that waits: the notice says when some still go on.
+    const busy = new Set(
+        store.state.sessions
+            .filter((session) => session.busy || session.waiting)
+            .map((session) => session.id),
+    );
 
     markMoving(ids, archived);
     const results = await Promise.allSettled(
@@ -178,9 +184,17 @@ export async function setArchived(ids, archived, { undo = true } = {}) {
             ? `“${truncate(titles.get(done[0]) ?? "", 48)}”`
             : `${done.length} sessions`;
 
+    const going = archived ? done.filter((id) => busy.has(id)).length : 0;
+    const still =
+        going === 0
+            ? ""
+            : done.length === 1
+              ? " It still works or waits for you."
+              : ` ${going} of them still ${going === 1 ? "works or waits" : "work or wait"} for you.`;
+
     notify(
-        "info",
-        `${archived ? "Archived" : "Unarchived"} ${what}. ${undoWord()} to undo.`,
+        going > 0 ? "warning" : "info",
+        `${archived ? "Archived" : "Unarchived"} ${what}.${still} ${undoWord()} to undo.`,
         async () => {
             await setArchived(done, !archived, { undo: false });
 

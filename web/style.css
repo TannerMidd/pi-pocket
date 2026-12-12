@@ -9460,8 +9460,8 @@ div.group-head {
 
 .select-count {
     flex: 1 0 auto;
-    font-size: 0.76rem;
-    color: var(--muted);
+    font-size: 0.82rem;
+    color: var(--body);
     white-space: nowrap;
 }
 
