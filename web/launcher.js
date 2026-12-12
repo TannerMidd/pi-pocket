@@ -622,19 +622,23 @@ function actionItems() {
 
 /** The numbered shortcut and the result row must leave the launcher the same way. */
 export function launchSession(id) {
-    if (store.state.launcher) {
+    const { launcher, conversationId } = store.state;
+
+    // Keep the launcher in charge until navigation closes the old sheet. Otherwise the sheet
+    // restores its opener and the launcher's focus guard pulls focus back into search.
+    navigate(id);
+
+    if (launcher) {
         // A cached session mounts before the browser blurs the inert launcher. Its composer
         // must not mistake this search box for another field where the person is still typing.
         const active = document.activeElement;
 
-        if (id !== store.state.conversationId && active?.matches(".launcher input")) {
+        if (id !== conversationId && active?.matches(".launcher input")) {
             active.blur();
         }
 
         store.set({ launcher: false });
     }
-
-    navigate(id);
 }
 
 function sessionItems() {
