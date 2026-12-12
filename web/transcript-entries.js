@@ -47,7 +47,7 @@ defineItem("reply", {
     label: "React",
     order: 100,
     render: ({ picking, setPicking, react }) =>
-        html`<span class="reaction-host answer-tool answer-secondary">
+        html`<span class="reaction-host answer-tool">
             <button
                 class="reaction add"
                 aria-label="React"
@@ -73,7 +73,7 @@ defineItem("reply", {
     order: 200,
     render: ({ entry, text }) =>
         html`<button
-            class="answer-tool answer-secondary"
+            class="answer-tool"
             onClick=${() => discuss(entry.id, plainText(text).replace(/\s+/g, " ").slice(0, 280))}
         >
             Discuss
@@ -85,7 +85,7 @@ defineItem("reply", {
     order: 300,
     render: ({ entry, pinned }) =>
         html`<button
-            class=${`answer-tool answer-pin ${pinned ? "" : "answer-secondary"}`}
+            class="answer-tool answer-pin"
             aria-label="Pin"
             aria-pressed=${pinned}
             title=${pinned ? "Unpin" : "Pin"}

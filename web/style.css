@@ -3156,9 +3156,14 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-/* Reveal older answers' secondary tools on hover or focus. Never hide them on a touch screen. */
+/* On a mouse, leave the time and React as a cue on older answers. Reveal the whole group together,
+ * and keep it visible for pins, extensions and touch screens. */
 @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
-    .reply:not(:hover, :focus-within) > .answer-actions:not(.latest, .picking) > .answer-secondary {
+    .reply:not(:hover, :focus-within)
+        > .answer-actions:not(.latest, .picking, :has(> .ext-reply-action, > [aria-pressed="true"]))
+        > time:first-child
+        + .reaction-host
+        ~ button.answer-tool {
         opacity: 0;
         transition: opacity var(--t-fade) var(--ease-out);
     }
@@ -3285,6 +3290,14 @@ button.pop-menu-row.on[data-touch-press] {
 @container (max-width: 760px) {
     .answer-actions {
         position: relative;
+    }
+
+    /* Fit the actions beside a clock first. Let the date share its line only when there is room. */
+    .answer-actions > time {
+        flex: 1 1 4.75em;
+        max-width: max-content;
+        line-height: 1.25;
+        text-wrap: balance;
     }
 
     .reaction-host {
