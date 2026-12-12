@@ -17531,16 +17531,14 @@ textarea.notes {
     color: var(--ok);
 }
 
-/* Calls waiting for approval out of view: a way to them, at the column's edge. */
+/* Calls waiting for approval out of view: a way to them, at the column's edge, in a row of its own: it covers no tile. */
 .peeks-jump {
-    position: absolute;
-    left: 50%;
-    z-index: 2;
-    transform: translateX(-50%);
+    flex: none;
+    align-self: center;
+    margin: 6px 0;
     padding: 5px 12px;
     border-radius: var(--r-pill);
     background: var(--warn);
-    box-shadow: var(--pop);
     color: var(--accent-ink);
     font-size: 12px;
     font-weight: 600;
@@ -17548,22 +17546,27 @@ textarea.notes {
 }
 
 .peeks-jump.up {
-    top: 8px;
+    order: -1;
 }
 
-.peeks-jump.down {
-    bottom: 8px;
+@media (pointer: coarse) {
+    .peeks-jump {
+        min-height: 40px;
+    }
 }
 
 .peek-strip {
     position: relative;
     flex: none;
+    display: flex;
     animation: peek-strip-in var(--t-in) var(--ease-out) backwards;
     border-bottom: 1px solid var(--hair);
 }
 
 .peek-strip-list {
     position: relative;
+    flex: 1;
+    min-width: 0;
     display: flex;
     gap: 8px;
     overflow-x: auto;
@@ -17574,21 +17577,31 @@ textarea.notes {
     scrollbar-width: none;
 }
 
-/* The way to waiting tiles out of view, at the strip's edge: over the tiles' heads, not their answers. */
+/* The way to waiting tiles out of view, at the strip's edge: a narrow column of its own, the arrow over the count. */
 .peek-strip .peeks-jump {
-    top: 2px;
-    transform: none;
-    padding: 3px 10px;
-    font-size: 11px;
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    width: 40px;
+    margin: 8px 0;
+    padding: 0;
+    border: 1px solid var(--warn-line);
+    border-radius: var(--r-card);
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-size: 12px;
 }
 
 .peek-strip .peeks-jump.start {
-    left: calc(4px + var(--inset-l));
+    order: -1;
+    margin-left: calc(4px + var(--inset-l));
 }
 
 .peek-strip .peeks-jump.end {
-    left: auto;
-    right: calc(4px + var(--inset-r));
+    margin-right: calc(4px + var(--inset-r));
 }
 
 /* On short screens keep the tile heads reachable without pushing the composer under the rail.

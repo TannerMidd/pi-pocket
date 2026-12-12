@@ -954,9 +954,20 @@ function awayJumps(list, away, across) {
         const words = `${ids.length} ${verb[ids.length === 1 ? 0 : 1]}`;
         const arrow = { up: "▲", down: "▼", start: "◀", end: "▶" }[side];
 
-        return html`<button class=${`peeks-jump ${side}`} onClick=${() => reveal(pick(ids))}>
-            ${side === "end" ? `${words} ${arrow}` : `${arrow} ${words}`}
-        </button>`;
+        // The strip's is a narrow column: the arrow over the count, with the words for a screen reader and a tooltip.
+        return across
+            ? html`<button
+                  class=${`peeks-jump ${side}`}
+                  title=${words}
+                  aria-label=${words}
+                  onClick=${() => reveal(pick(ids))}
+              >
+                  <span aria-hidden="true">${arrow}</span>
+                  <span aria-hidden="true">${ids.length}</span>
+              </button>`
+            : html`<button class=${`peeks-jump ${side}`} onClick=${() => reveal(pick(ids))}>
+                  ${arrow} ${words}
+              </button>`;
     };
 
     return html`${jump(away.up, across ? "start" : "up", (ids) => ids.at(-1))}
