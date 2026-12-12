@@ -61,7 +61,15 @@ import {
 import { dismiss as dismissSubagent } from "./subagents.js";
 import { openApproval } from "./transcript-approvals.js";
 import { finishedUnseen, fromServer, markSeen, restoreSeen, seenSnapshot } from "./seen.js";
-import { isPinned, isRailPinned, prefs, setPrefs, SIDEBAR_WIDTH, togglePin } from "./theme.js";
+import {
+    isPinned,
+    isRailPinned,
+    motionLevel,
+    prefs,
+    setPrefs,
+    SIDEBAR_WIDTH,
+    togglePin,
+} from "./theme.js";
 import {
     APPLE,
     dragWidth,
@@ -4020,63 +4028,6 @@ function tileMark(title) {
     return first + second.toLowerCase();
 }
 
-/** How many tiles the folded rail hides above and below what it shows. */
-function useHiddenTiles() {
-    const [hidden, setHidden] = useState({ up: 0, down: 0 });
-    const [ref] = useState(() => {
-        let stop = null;
-
-        const watch = (element) => {
-            let frame = 0;
-
-            const update = () => {
-                frame = 0;
-                const box = element.getBoundingClientRect();
-                let up = 0;
-                let down = 0;
-
-                for (const tile of element.querySelectorAll(".ws")) {
-                    const rect = tile.getBoundingClientRect();
-
-                    if (rect.top < box.top - 1) {
-                        up++;
-                    } else if (rect.bottom > box.bottom + 1) {
-                        down++;
-                    }
-                }
-
-                setHidden((was) => (was.up === up && was.down === down ? was : { up, down }));
-            };
-
-            const later = () => {
-                frame ||= requestAnimationFrame(update);
-            };
-
-            const sizes = new ResizeObserver(later);
-            const content = new MutationObserver(later);
-
-            sizes.observe(element);
-            content.observe(element, { childList: true });
-            element.addEventListener("scroll", later, { passive: true });
-            later();
-
-            return () => {
-                cancelAnimationFrame(frame);
-                sizes.disconnect();
-                content.disconnect();
-                element.removeEventListener("scroll", later);
-            };
-        };
-
-        return (element) => {
-            stop?.();
-            stop = element ? watch(element) : null;
-        };
-    });
-
-    return [ref, hidden];
-}
-
 /** The folded sidebar's sessions, numbered like Waybar's workspaces. */
 function RailTiles() {
     const conversationId = markedOpen();
@@ -4086,36 +4037,55 @@ function RailTiles() {
     const at = order.findIndex((session) => session.id === conversationId);
     const indicator = useSlide(items, ".ws.active", "y", at);
     const more = useScrollMore();
-    const [count, hidden] = useHiddenTiles();
-    // One ref for all: the marker's slide reads the element, and the fades and the counts follow its scrolling.
+    // One ref for both: the marker's slide reads the element, and the fades follow its scrolling.
     const [ref] = useState(() => (element) => {
         items.current = element;
         more(element);
-        count(element);
+    });
+    const [hidden, setHidden] = useState({ up: 0, down: 0 });
+    const [count] = useState(() => () => {
+        const box = items.current?.getBoundingClientRect();
+        let up = 0;
+        let down = 0;
+
+        for (const tile of items.current?.querySelectorAll(".ws") ?? []) {
+            const rect = tile.getBoundingClientRect();
+
+            if (rect.top < box.top - 1) {
+                up++;
+            } else if (rect.bottom > box.bottom + 1) {
+                down++;
+            }
+        }
+
+        setHidden((was) => (was.up === up && was.down === down ? was : { up, down }));
     });
 
-    // The open session's tile stays in sight, past the ones a short window hides.
     useEffect(() => {
         const box = items.current;
-        const tile = box?.querySelector(".ws.active");
+        const sizes = new ResizeObserver(count);
 
-        if (!box || !tile) {
-            return;
-        }
+        sizes.observe(box);
+        box.addEventListener("scroll", count, { passive: true });
 
-        const top = tile.offsetTop;
-        const room = box.clientHeight - tile.offsetHeight;
+        return () => {
+            sizes.disconnect();
+            box.removeEventListener("scroll", count);
+        };
+    }, []);
 
-        if (top < box.scrollTop || top > box.scrollTop + room) {
-            box.scrollTop = Math.max(0, top - room / 2);
-        }
-    }, [at]);
+    useEffect(count);
+
+    useEffect(
+        () => items.current?.querySelector(".ws.active")?.scrollIntoView({ block: "nearest" }),
+        [at],
+    );
 
     // A page of tiles at a time, toward the ones a count says are hidden.
     const scroll = (dir) =>
         items.current?.scrollBy({
             top: dir * Math.max(36, items.current.clientHeight - 72),
-            behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+            behavior: motionLevel() === "reduced" ? "auto" : "smooth",
         });
 
     const counter = (dir, n) => {
