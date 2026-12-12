@@ -282,6 +282,36 @@ test("back closes the open file, then the Files tile, then leaves the session", 
     await reach({ path: "/" }, "back to the list");
 });
 
+test("Mention returns from the file and tree to the visible draft", real, async () => {
+    const id = await newSession(app);
+
+    await fresh();
+    await tap(row(id));
+    await reach({ path: `/s/${id}` }, "the session");
+    assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+    await page.type({ selector: ".composer textarea" }, "Read the opening of ");
+    await openFiles();
+    await tap('.ft-row[data-path$="/README.md"]');
+    await reach({ file: "README.md", layers: 2 }, "the file over the tree");
+    await tap('.file-tools [title="Mention it in the message box"]');
+    await reach({ path: `/s/${id}`, files: false, layers: 0 }, "back to the conversation");
+    await until(
+        () =>
+            inPage<boolean>(`
+                const box = document.querySelector(".composer textarea");
+                const r = box.getBoundingClientRect();
+
+                return JSON.stringify(document.activeElement === box &&
+                    document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === box &&
+                    box.value === "Read the opening of @README.md " &&
+                    box.selectionStart === box.value.length && box.selectionEnd === box.value.length);
+            `),
+        "one mention in the visible message box, with the caret after it",
+    );
+    await back();
+    await reach({ path: "/" }, "back to the list");
+});
+
 test("Assistant opens with the focused setup action in view on a short phone", real, async () => {
     await fresh();
 

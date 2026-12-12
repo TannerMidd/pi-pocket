@@ -52,7 +52,7 @@ function useLines(file, path) {
  * folder to browse, under a bar with its path and the viewer's buttons (copy, mention, preview). `line` scrolls to and
  * marks that line. `onOpen` opens an entry of a folder. `refresh` changes when the same file is asked for again.
  */
-export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
+export function FileView({ path, line, refresh, onOpen = openFile, onLoad, afterMention }) {
     const [file, setFile] = useState(null);
     const [error, setError] = useState(null);
     const markdown = isMarkdown(path);
@@ -112,6 +112,20 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
     }, [file, preview, line]);
     const shown = file?.display ?? path;
     const name = shown.replace(/\/$/, "").split("/").pop() || shown;
+    const { conversationId } = store.state;
+
+    const mention = () => {
+        if (
+            conversationId === null ||
+            conversationId !== store.state.conversationId ||
+            !canSteer()
+        ) {
+            return;
+        }
+
+        insertIntoComposer(`${mentionText(shown)} `, [], { inline: true });
+        afterMention?.();
+    };
 
     return html`<div class="file-viewer">
         <div class="file-tools">
@@ -122,7 +136,7 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
             </span>
             <${FileActions}
                 file=${file}
-                shown=${shown}
+                onMention=${mention}
                 previewable=${markdown || page}
                 preview=${preview}
                 onPreview=${setPreview}
@@ -240,7 +254,7 @@ function FileLines({ lines, colored, all, line }) {
  * The viewer's buttons: Preview or Source for Markdown and pages, Run for a previewed page (`running` is null where it
  * does not apply), Download for regular files, Copy, and @ Mention.
  */
-function FileActions({ file, shown, previewable, preview, onPreview, running, onRun }) {
+function FileActions({ file, onMention, previewable, preview, onPreview, running, onRun }) {
     return html`${
         file?.kind === "text" &&
         running !== null &&
@@ -288,7 +302,7 @@ function FileActions({ file, shown, previewable, preview, onPreview, running, on
         html`<button
             class="button small"
             title="Mention it in the message box"
-            onClick=${() => insertIntoComposer(`${mentionText(shown)} `, [], { inline: true })}
+            onClick=${onMention}
         >
             @ Mention
         </button>`
