@@ -1,0 +1,122 @@
+import {
+    cleanUp,
+    lastText,
+    newSession,
+    openApp,
+    root,
+    say,
+    scriptedModel,
+    work,
+} from "./helpers.ts";
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import { Browsers } from "../src/server/browser.ts";
+import { findBrowser } from "../src/server/browser/discovery.ts";
+import { VIEWPORTS } from "../src/server/browser/viewport.ts";
+import { createHandler } from "../src/server/http.ts";
+
+test(
+    "tool steps keep the reader's place and only a new final answer sets the reply status",
+    { skip: findBrowser() === undefined ? "Chromium not installed" : false },
+    async (t) => {
+        const path = "west_line_inspection_summary_and_outstanding_platform_repairs.csv";
+        const model = scriptedModel((request) =>
+            lastText(request as never).role === "user"
+                ? fauxAssistantMessage([fauxToolCall("read", { path })], { stopReason: "toolUse" })
+                : fauxAssistantMessage([fauxText("All platforms are accessible.")]),
+        );
+        const app = await openApp(model);
+        const host = "127.0.0.1";
+        const server = createServer(
+            createHandler({ app, listen: { host, port: 0 }, restart: () => {} }),
+        );
+        const browsers = new Browsers({
+            dataDir: join(root, "reading"),
+            load: async () => undefined,
+            save: () => {},
+        });
+
+        t.after(async () => {
+            await browsers.closeAll({ final: true });
+            server.closeAllConnections();
+            server.close();
+            await app.close();
+            cleanUp();
+        });
+        writeFileSync(join(work, path), "Central,1,level access\n".repeat(80));
+        const id = await newSession(app);
+
+        await say(app, id, "Check these stops:\n" + "Central, West End, North Park\n".repeat(40));
+        await new Promise<void>((resolve) => server.listen(0, host, resolve));
+        const base = `http://${host}:${(server.address() as { port: number }).port}`;
+        const page = await browsers.open(1);
+
+        await page.setViewport(VIEWPORTS.mobile);
+        await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+        assert.ok(await page.waitFor({ selector: ".session-row" }));
+        await page.evaluate(`
+            (await import("/theme.js")).setPrefs({ motion: "reduced" });
+            (await import("/store.js")).navigate(${Number(id)});
+        `);
+        assert.ok(await page.waitFor({ selector: ".step-head" }));
+        const state = await page.evaluate(`
+            const { store } = await import("/store.js");
+            const frame = () => new Promise(requestAnimationFrame);
+            const scroller = document.querySelector(".scroller");
+            const step = scroller.querySelector(".step-head");
+            const bottom = () => scroller.scrollHeight - scroller.clientHeight;
+
+            await document.fonts.ready;
+            await frame();
+            await frame();
+            scroller.scrollTop = bottom();
+            const before = step.getBoundingClientRect().top;
+            step.focus();
+            step.click();
+            await frame();
+            await frame();
+            store.set({ view: { ...store.state.view } });
+            await frame();
+            const toolbar = scroller.querySelector(".step-toolbar");
+            const held = step.getBoundingClientRect().top;
+            const open = bottom();
+            const jump = scroller.querySelector(".jump");
+
+            jump?.click();
+            await frame();
+            await frame();
+            return JSON.stringify({
+                drift: held - before,
+                clipped: toolbar.scrollWidth > toolbar.clientWidth,
+                offered: !!jump,
+                movedBottom: bottom() - open,
+                remaining: bottom() - scroller.scrollTop,
+            });
+        `);
+
+        assert.deepEqual(JSON.parse(state), {
+            drift: 0,
+            clipped: false,
+            offered: true,
+            movedBottom: 0,
+            remaining: 0,
+        });
+        assert.ok(await page.waitFor({ selector: '.reply-status[role="status"]:empty' }));
+        await page.evaluate(`
+            const status = document.querySelector(".reply-status");
+            window.notices = [];
+            new MutationObserver(() => {
+                if (status.textContent) window.notices.push(status.textContent);
+            }).observe(status, { childList: true, subtree: true, characterData: true });
+        `);
+        await say(app, id, "Check again.");
+        assert.ok(await page.waitFor({ selector: ".reply-status:not(:empty)" }));
+        const notices = await page.evaluate("return JSON.stringify(window.notices)");
+
+        assert.deepEqual(JSON.parse(notices), ["Pi replied."]);
+    },
+);

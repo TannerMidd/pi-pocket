@@ -2546,6 +2546,17 @@ kbd {
     margin-top: 0.35rem;
 }
 
+/* The completion signal stays in the accessibility tree without adding to the scroll height. */
+.reply-status {
+    position: absolute;
+    top: 0;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+    white-space: nowrap;
+}
+
 /* Pi's words: plain prose, without a container. */
 .reply {
     display: flex;
@@ -2568,6 +2579,7 @@ kbd {
 
 .reply > .md :is(h1, h2, h3, h4) {
     margin-top: calc(6px * var(--space-y));
+    text-wrap: balance;
 }
 
 .reply > .md li + li {
@@ -2713,6 +2725,8 @@ kbd {
 .md table:not(.dv-table) :is(td, th) {
     padding: 6px 12px;
     text-align: left;
+    vertical-align: top;
+    font-variant-numeric: tabular-nums;
     /* Words break only when longer than the cell can be, and a cell keeps room for a few words: a crowded table
      * scrolls sideways instead of crushing its columns. */
     overflow-wrap: break-word;
@@ -2794,6 +2808,10 @@ kbd {
         color: var(--text);
         background: var(--hover);
     }
+}
+
+.transcript :is(.code-head button, .code-more, .step-toolbar button):focus-visible {
+    outline-offset: -2px;
 }
 
 .md pre {
@@ -3020,6 +3038,21 @@ kbd {
         color: var(--text);
         background: var(--hover);
     }
+}
+
+.transcript
+    :is(
+        .activity-head,
+        .step-head,
+        .code-head .copy,
+        .code-head .code-fold,
+        .code-more,
+        button.answer-tool,
+        .reaction,
+        .step-toolbar button
+    ):active {
+    background-color: var(--pressed);
+    transition-duration: 0s;
 }
 
 /* Inside a card that cuts off what is past it. */
@@ -3944,6 +3977,8 @@ pre.diff .del {
     position: sticky;
     bottom: 0.8rem;
     left: 100%;
+    /* The button overlays the column. It must not move the bottom that decides when to show it. */
+    margin-top: -40px;
     margin-right: max(
         0.8rem,
         calc((100% - min(100%, var(--composer-width))) / 2 + 24px * var(--space-x))
@@ -17322,6 +17357,9 @@ textarea.notes {
 
 .tool-open {
     align-self: flex-start;
+    text-align: start;
+    word-break: break-all;
+    text-wrap: balance;
 }
 
 /* `!` commands people ran, and notes about what people did. */
@@ -17678,7 +17716,8 @@ textarea.notes {
 /* A long code block, folded to its first lines until asked for the rest. */
 .code.long:not(.open) pre {
     max-height: 22em;
-    overflow: hidden;
+    /* Fold only vertically. The visible lines still pan, rather than starting a swipe to Files. */
+    overflow-y: hidden;
     mask-image: linear-gradient(#000 75%, transparent);
 }
 
@@ -18380,11 +18419,15 @@ textarea.notes {
     }
     .code-head .copy::after,
     .rich-tabs button::after,
-    .rich-run::after,
-    .answer-actions .reaction::after {
+    .rich-run::after {
         content: "";
         position: absolute;
         inset: -12px -2px;
+    }
+    .answer-actions .reaction::after {
+        content: "";
+        position: absolute;
+        inset: -8px 0;
     }
     /* The status line's guard sits low: room below it, so its hit area stays on the screen, and above the message
      * box's bottom edge, which its hit area reaches into. */
@@ -18402,6 +18445,7 @@ textarea.notes {
         margin-block: -11px;
     }
     .answer-actions > button:not(.reaction) {
+        margin-block: -8px;
         min-width: 40px;
         justify-content: center;
         padding-inline: 6px;
@@ -18426,8 +18470,15 @@ textarea.notes {
         min-width: 40px;
         justify-content: center;
     }
+    /* Wrapped actions must clear the tap areas on the row above. At 320px make room for More:
+     * the two 6px tap extensions still meet without overlapping. */
     .answer-actions {
-        gap: 0.6rem 1rem;
+        gap: 16px 1rem;
+    }
+    @container (max-width: 360px) {
+        .answer-actions {
+            column-gap: 12px;
+        }
     }
     /* A switch and a small icon button (a chip's ×, Stop quoting) keep their size; their hit area reaches past it. */
     .switch::before,
@@ -24196,6 +24247,20 @@ button.live-why.open {
     align-items: center;
     gap: 0.65rem;
     margin-bottom: 0.35rem;
+}
+
+@media (pointer: coarse) {
+    /* The header, each wrapped row of actions, and the selectable output keep separate hit areas. */
+    .step-toolbar {
+        row-gap: 0;
+        margin-bottom: 0;
+    }
+
+    .step-toolbar .link.small {
+        min-height: 40px;
+        margin-block: 0;
+        padding-block: 4px;
+    }
 }
 
 .jump {

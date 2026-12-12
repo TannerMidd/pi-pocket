@@ -2,6 +2,7 @@
 // into one line that opens into a timeline), then Pi's reply, any approval, and the live line while Pi works.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { agyViewer } from "./agy-links.js";
+import { isAssistantOpen } from "./assistant-state.js";
 import { routeSliding } from "./back.js";
 import { markdownRevision } from "./markdown-ext.js";
 import { slotKey } from "./slots.js";
@@ -18,7 +19,7 @@ import {
     viewSynced,
 } from "./store.js";
 import { motionLevel, prefs } from "./theme.js";
-import { itemsOf, rowsBefore, STOPPED } from "./turns.js";
+import { itemsOf, rowsBefore, says, STOPPED } from "./turns.js";
 import { Boot, html, Icon, Spinner } from "./ui.js";
 import { agentsKey, COARSE, Memo, settle } from "./transcript-shared.js";
 import { ApprovalCard } from "./transcript-approvals.js";
@@ -570,6 +571,8 @@ export function Transcript() {
     const column = useRef(null);
     // A kept session opens where the reader was in it (`transcriptPlace`), or at the bottom.
     const stick = useRef(store.state.transcriptPlace === null);
+    const touching = useRef(false);
+    const pendingFollow = useRef(false);
     /** A jump to a message is under way: the reader has not scrolled or tapped since. */
     const jumping = useRef(false);
     /** Distance from the bottom to restore after rows are added above, so the reader stays in place. */
@@ -591,7 +594,8 @@ export function Transcript() {
     const entrance = useRef(null);
 
     if (entrance.current === null && view.conversation && !missing && !held) {
-        entrance.current = routeSliding() ? "" : "rising";
+        // Returning to a saved row: it should already be where the reader left it.
+        entrance.current = routeSliding() || keep.current !== null ? "" : "rising";
     }
 
     // When the catch-up began, or 0. It begins with the first view after `due`, however late that view comes.
@@ -609,8 +613,26 @@ export function Transcript() {
 
     /** Down to the bottom, the one without a glide's offset (`endOf`). */
     const toEnd = (element) => {
+        if (touching.current) {
+            pendingFollow.current = true;
+
+            return;
+        }
+
+        const selection = getSelection();
+
+        if (selection && !selection.isCollapsed && element.contains(selection.anchorNode)) {
+            readPosition(element);
+
+            return;
+        }
+
         element.scrollTop = endOf(element, column.current, glide.current, glideBase.current);
     };
+
+    // Save and restore against the rows alone. The scroller's height includes the temporary
+    // translation of a session rising or catching up while the reader scrolls.
+    const rowsHeight = (element) => column.current?.offsetHeight ?? element.scrollHeight;
 
     /**
      * Note where the reader is, for the tab to open this session there again (`transcriptPlace`, kept with its view):
@@ -621,11 +643,28 @@ export function Transcript() {
             return;
         }
 
-        const keepNow = stick.current ? null : element.scrollHeight - element.scrollTop;
+        const keepNow = stick.current ? null : rowsHeight(element) - element.scrollTop;
 
         if ((store.state.transcriptPlace?.keep ?? null) !== keepNow) {
             store.note({ transcriptPlace: keepNow === null ? null : { keep: keepNow } });
         }
+    }
+
+    // Opening a step can leave the bottom without a scroll event. Treat that the same as scrolling up.
+    function readPosition(element) {
+        // Not what a catch-up's glide has still to go: the reader is at the bottom it glides to.
+        const atBottom =
+            endOf(element, column.current, glide.current, glideBase.current) - element.scrollTop <
+            60;
+
+        stick.current = atBottom && !jumping.current;
+        place(element);
+
+        if (atBottom) {
+            setNewWhileAway(false);
+        }
+
+        setShowJump(!atBottom);
     }
 
     // Keep the snapshot's rows stable across unrelated UI updates, including scrolling the thought reading area. Only
@@ -732,7 +771,7 @@ export function Transcript() {
         }
 
         if (keep.current !== null) {
-            element.scrollTop = element.scrollHeight - keep.current;
+            element.scrollTop = rowsHeight(element) - keep.current;
             keep.current = null;
             // A restore to the very top fires no scroll event: the button back down shows from here.
             setShowJump(element.scrollHeight - element.clientHeight - element.scrollTop >= 60);
@@ -846,7 +885,7 @@ export function Transcript() {
                     glideBase.current = null;
 
                     if (stick.current) {
-                        element.scrollTop = element.scrollHeight;
+                        toEnd(element);
                     }
                 }
             },
@@ -907,18 +946,30 @@ export function Transcript() {
 
         // Not while a finger moves it, or it glides after one: where it goes is the person's, and on an iPhone a scroll
         // set from script mid-glide does not hold (see `toBottom`).
-        let touching = false;
+        let frame;
         // Never yet: the page's clock starts at 0 when it loads, so 0 would read as a finger let go just now.
         let released = -Infinity;
         let moved = -Infinity;
 
         const down = () => {
-            touching = true;
+            touching.current = true;
+            pendingFollow.current = false;
+            moved = -Infinity;
         };
 
-        const up = () => {
-            touching = false;
+        const up = (event) => {
+            touching.current = event.touches.length > 0;
             released = performance.now();
+
+            // After a hold with no scroll, catch the updates that arrived under the finger, even the last one.
+            if (!touching.current && stick.current && pendingFollow.current) {
+                cancelAnimationFrame(frame);
+                frame = requestAnimationFrame(() => {
+                    if (stick.current && !gliding()) {
+                        toEnd(element);
+                    }
+                });
+            }
         };
 
         const scrolled = () => {
@@ -926,10 +977,24 @@ export function Transcript() {
         };
 
         const gliding = () =>
-            touching ||
+            touching.current ||
             (performance.now() - released < GLIDE_MS && performance.now() - moved < 100);
-        // Nor what a tap or a key there opened (a group, a step): it unrolls in place, where the reader looks. The next
-        // draw of new rows takes them down again.
+
+        // A disclosure unrolls in place. Pause before its draw, then check the new distance before paint.
+        // The next streamed words must not carry the open step away from under the reader.
+        const disclose = (event) => {
+            if (
+                event.target.closest?.(
+                    ".activity-head, .step-head, .timeline-earlier, .code [data-more]",
+                )
+            ) {
+                stick.current = false;
+                cancelAnimationFrame(frame);
+                frame = requestAnimationFrame(() => readPosition(element));
+            }
+        };
+
+        // Other changes near a tap or a key can also be something the reader opened.
         let pressed = -Infinity;
 
         const press = () => {
@@ -948,6 +1013,7 @@ export function Transcript() {
             }
         });
 
+        element.addEventListener("click", disclose, true);
         element.addEventListener("touchstart", down, { passive: true });
         element.addEventListener("touchend", up, { passive: true });
         element.addEventListener("touchcancel", up, { passive: true });
@@ -962,6 +1028,9 @@ export function Transcript() {
 
         return () => {
             observer.disconnect();
+            cancelAnimationFrame(frame);
+            touching.current = false;
+            element.removeEventListener("click", disclose, true);
             element.removeEventListener("touchstart", down);
             element.removeEventListener("touchend", up);
             element.removeEventListener("touchcancel", up);
@@ -1018,6 +1087,34 @@ export function Transcript() {
         return () => element.removeEventListener("load", onLoad, true);
     }, [view.conversation?.id]);
 
+    // Only a new final reply, never streamed words or history. The first synced view of each
+    // connection sets the baseline, including when this session opened from the device.
+    const replyStatus = useRef(null);
+    const observed = useRef(null);
+
+    useLayoutEffect(() => {
+        const last = observed.current;
+        const newest = rows.at(-1);
+        const stream = store.state.streamId;
+
+        observed.current =
+            open && viewSynced(view.conversation?.id) ? { stream, id: newest?.id ?? 0 } : null;
+
+        if (!last || !observed.current || !replyStatus.current || !newest || newest.id <= last.id) {
+            return;
+        }
+
+        replyStatus.current.textContent =
+            last.stream === stream &&
+            !document.hidden &&
+            !isAssistantOpen() &&
+            newest.kind === "assistant" &&
+            newest.stopReason === "stop" &&
+            newest.blocks.some(says)
+                ? "Pi replied."
+                : "";
+    }, [view]);
+
     // A `!` command whose entry arrived is no longer pending.
     const shells = useMemo(() => rows.filter((row) => row.kind === "shell").length, [rows]);
     const lastRowId = rows.at(-1)?.id;
@@ -1055,24 +1152,7 @@ export function Transcript() {
         }
     }, [shells]);
 
-    const onScroll = () => {
-        const element = scroller.current;
-        // Not what a catch-up's glide has still to go: the reader is at the bottom it glides to.
-        const atBottom =
-            endOf(element, column.current, glide.current, glideBase.current) - element.scrollTop <
-            60;
-
-        stick.current = atBottom && !jumping.current;
-        place(element);
-
-        if (atBottom && newWhileAway) {
-            setNewWhileAway(false);
-        }
-
-        if (showJump === atBottom) {
-            setShowJump(!atBottom);
-        }
-    };
+    const onScroll = () => readPosition(scroller.current);
 
     if (missing) {
         return html`<main class="scroller">
@@ -1112,7 +1192,7 @@ export function Transcript() {
             return;
         }
 
-        keep.current = element.scrollHeight - element.scrollTop;
+        keep.current = rowsHeight(element) - element.scrollTop;
         stick.current = false;
     };
 
@@ -1168,6 +1248,7 @@ export function Transcript() {
             : sessions.find((each) => each.id === conversation.id && each.failed === true)?.failure;
 
     return html`<main class="scroller" ref=${scroller} onScroll=${onScroll}>
+        <span class="reply-status" role="status" aria-live="polite" ref=${replyStatus}></span>
         <div
             class=${`transcript ${entrance.current} ${catching() ? "catching" : ""}`}
             data-part="transcript"
