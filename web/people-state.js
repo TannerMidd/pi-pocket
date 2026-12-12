@@ -74,9 +74,13 @@ export function setChatReadAt(id, at) {
     });
 }
 
-/** Everything in the chat counts as read: called while the chat is open. */
+/** Everything in the chat counts as read: called while the chat is open, and only while someone can see it. */
 export function markChatRead() {
     const { chat, chatRead, conversationId } = store.state;
+
+    if (document.visibilityState === "hidden") {
+        return;
+    }
 
     for (const [id, conversation] of chatNotices) {
         if (conversation === conversationId) {
@@ -106,8 +110,9 @@ export function applyChat(data) {
 
     store.set({ chat: (data.full ? data.messages : [...state.chat, ...added]).slice(-CHAT_LIMIT) });
 
-    // The People panel stays open for long: on its Pinned or Notes tab, new messages still count and show a notice.
-    if (chatLogs > 0) {
+    // The People panel stays open for long: on its Pinned or Notes tab, new messages still count and show a notice. So
+    // do messages that come while the page is hidden, with the log open: they are read when the page shows again.
+    if (chatLogs > 0 && document.visibilityState !== "hidden") {
         markChatRead();
 
         return;
@@ -163,7 +168,17 @@ export function typing(where) {
 
 let chatLogs = 0;
 
-/** A chat log is on screen, as the People sheet's or panel's Chat tab: call when it shows, and what it returns when it goes. */
+document.addEventListener("visibilitychange", () => {
+    if (chatLogs > 0 && document.visibilityState === "visible") {
+        markChatRead();
+    }
+});
+
+/**
+ * A chat log is on screen, as the People sheet's or panel's Chat tab: call when it shows, and what it returns when it
+ * goes. Call it from a layout effect: a passive one's cleanup waits for the next frame, and a message that comes before
+ * then counts as read on the tab that replaced the log.
+ */
 export function chatLogShown() {
     chatLogs++;
 

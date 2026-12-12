@@ -669,7 +669,7 @@ function ChatTab({ highlight, focus }) {
     const highlighted = useRef(false);
 
     useEffect(() => markChatRead(), [newest]);
-    useEffect(() => chatLogShown(), []);
+    useLayoutEffect(() => chatLogShown(), []);
     // Whether the log follows its newest message, and where it last put itself: a scroll to anywhere else is the reader's.
     const follow = useRef({ on: !highlight, at: -1 });
 
