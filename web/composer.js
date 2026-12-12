@@ -2717,8 +2717,12 @@ defineItem("composer", {
             onClick=${() => openSheet({ type: "model" })}
         >
             <${Icon} name="sparkle" size=${12} class="model-spark" />
-            <span class="model-name">${agent?.available === false ? "! " : ""}${shortModel(agent)}</span>
-            ${level && html`<span class="model-level">${level}</span>`}
+            <span class="model-name">${shortModel(agent)}</span>
+            ${
+                agent?.available === false
+                    ? html`<span class="model-off">unavailable</span>`
+                    : level && html`<span class="model-level">${level}</span>`
+            }
             <${Icon} name="chevron" size=${12} stroke=${2.2} class="model-caret" />
         </button>`,
 });

@@ -5370,6 +5370,13 @@ pre.diff .del {
     color: var(--warn);
 }
 
+/* A model that cannot run says so in words, where the thinking level would be. */
+.model-chip .model-off {
+    flex: none;
+    font-size: 11px;
+    font-weight: 600;
+}
+
 /* A narrow message box (a narrow pane, or a phone) gives up the level first, then, while Pi works and Steer and Queue
  * take room, Plan and the sparkle: the model's name stays. */
 @container composer (max-width: 340px) {
