@@ -425,19 +425,9 @@ function Lesson({ lesson, data, conversationId, pendingOnly = false }) {
 }
 
 /** A group of lessons with its title, or nothing when it has none. */
-function Group({
-    title,
-    lessons,
-    data,
-    empty,
-    conversationId,
-    pendingOnly = false,
-    stale = false,
-}) {
-    return html`<div class=${`group ${stale ? "memory-stale" : ""}`}>
-        <div class="group-title">
-            ${title}${stale && html`<span class="memory-stale-tag"> · not refreshed</span>`}
-        </div>
+function Group({ title, lessons, data, empty, conversationId, pendingOnly = false }) {
+    return html`<div class="group">
+        <div class="group-title">${title}</div>
         ${lessons.length === 0 && empty && html`<p class="muted small">${empty}</p>`}
         ${
             lessons.length > 0 &&
@@ -536,9 +526,8 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
     }
 
     // A refresh that failed after an earlier load: the last list stays, marked as not refreshed, with Retry.
-    const stale = Boolean(error);
     const staleNote =
-        stale &&
+        error &&
         html`<div class="error-box small memory-error" role="alert">
             <span>Memories did not refresh. ${error} The list below is the last one loaded.</span>
             <button type="button" class="button small" onClick=${reload}>Retry</button>
@@ -616,7 +605,6 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
                           data=${data}
                           conversationId=${id}
                           pendingOnly=${true}
-                          stale=${stale}
                       />`
             }
         <//>`;
@@ -680,7 +668,6 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
                 lessons=${waitingHere}
                 data=${data}
                 conversationId=${id}
-                stale=${stale}
             />`
         }
         ${
@@ -691,7 +678,6 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
                 data=${data}
                 conversationId=${id}
                 empty="Nothing yet."
-                stale=${stale}
             />`
         }
         ${
@@ -702,7 +688,6 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
                 data=${data}
                 conversationId=${id}
                 empty="Nothing yet."
-                stale=${stale}
             />`
         }
         ${
@@ -713,7 +698,6 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
                 data=${data}
                 conversationId=${id}
                 empty=${sessionEmpty}
-                stale=${stale}
             />`
         }
     <//>`;
