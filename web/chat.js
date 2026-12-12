@@ -1353,7 +1353,32 @@ export function ChatSheet() {
     <//>`;
 }
 
-/** Esc in the panel leaves its field, and never counts toward the two that stop Pi. */
+/**
+ * Back to what shows the panel: the top bar's People button, or its Menu when the button has nothing to show (no one
+ * else here, nothing unread). The panel's own controls go as it closes, so the focus must not stay on them.
+ */
+function focusOpener() {
+    const opener = [
+        ...document.querySelectorAll(".topbar .people-button, .topbar .navigation-trigger"),
+    ].find((element) => element.offsetParent !== null);
+
+    if (opener) {
+        opener.focus();
+    } else {
+        document.activeElement?.blur();
+    }
+}
+
+/** Close the panel from inside it: the focus goes back to the top bar, as a sheet's does. */
+function closeFromPanel() {
+    closePeople();
+    requestAnimationFrame(focusOpener);
+}
+
+/**
+ * Esc in the panel leaves it for the People button, which shows and hides it, and never counts toward the two that
+ * stop Pi. The panel stays open.
+ */
 function keepEscape(event) {
     if (event.key !== "Escape" || event.defaultPrevented) {
         return;
@@ -1362,7 +1387,7 @@ function keepEscape(event) {
     event.preventDefault();
 
     if (event.currentTarget.contains(document.activeElement)) {
-        document.activeElement.blur();
+        focusOpener();
     }
 }
 
@@ -1397,7 +1422,7 @@ export function PeoplePanel({ leaving = false }) {
                 class="icon-button"
                 aria-label="Close the People panel"
                 title="Close"
-                onClick=${closePeople}
+                onClick=${closeFromPanel}
             >
                 <${Icon} name="close" />
             </button>
