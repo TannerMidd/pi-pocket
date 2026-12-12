@@ -82,10 +82,11 @@ export function PeopleButton() {
                           class=${`online-mark ${shown.away ? "away" : ""}`}
                           aria-hidden="true"
                       ></span>
+                      ${unread > 0 && html`<span class="badge">${unread}</span>`}
                   </span>
                   ${others.length > 1 && html`<span class="people-more">+${others.length - 1}</span>`}`
         }
-        ${unread > 0 && html`<span class="badge">${unread}</span>`}
+        ${others.length === 0 && unread > 0 && html`<span class="badge">${unread}</span>`}
     </button>`;
 }
 
@@ -124,6 +125,13 @@ export function TypingLine({ where }) {
 }
 
 const clock = (at) => clockTime(new Date(at));
+
+/** "just now", "31m ago", or the date of an older one: `timeAgo` alone reads as a duration ("Saved by Mara 31m"). */
+function ago(at) {
+    const short = timeAgo(at);
+
+    return short === "now" ? "just now" : /^\d+[mhd]$/.test(short) ? `${short} ago` : short;
+}
 
 /** The newest jump: an earlier one still loading gives way to it. */
 let jumps = 0;
@@ -564,10 +572,29 @@ class ChatLine extends Component {
             ${
                 message.quote &&
                 html`<button class="chat-quote" onClick=${() => jumpToEntry(message.quote.entryId)}>
-                    ${message.quote.text}
+                    <span class="chat-quote-text">${message.quote.text}</span>
                 </button>`
             }
-            <div class="chat-text" onClick=${() => collab() && onSelect(open ? null : message.id)}>
+            <div
+                class="chat-text"
+                role=${collab() ? "button" : undefined}
+                tabindex=${collab() ? 0 : undefined}
+                aria-expanded=${collab() ? open : undefined}
+                onClick=${() => collab() && onSelect(open ? null : message.id)}
+                onKeyDown=${(event) => {
+                    if (!collab() || event.target !== event.currentTarget) {
+                        return;
+                    }
+
+                    if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        onSelect(open ? null : message.id);
+                    } else if (event.key === "Escape" && open) {
+                        event.stopPropagation();
+                        onSelect(null);
+                    }
+                }}
+            >
                 <${MessageText}
                     text=${message.text}
                     mentions=${message.mentions}
@@ -871,10 +898,7 @@ function ChatTab({ highlight, focus }) {
         });
     }, [sending]);
 
-    return html`<div class="chat-label">
-        <${Icon} name="eye" size=${12} />Side chat · hidden from Pi
-    </div>
-    <div class="chat-log" ref=${log}>
+    return html`<div class="chat-log" ref=${log}>
         ${chat.length === 0 && html`<div class="muted">No messages yet.</div>`}
         ${chat.map((message, index) => {
             const previous = chat[index - 1];
@@ -1040,7 +1064,7 @@ function PinsTab({ onShowChat }) {
                             ${pin.author}
                         </span>
                         <span class="muted">
-                            ${pin.chatId ? "in chat" : "in the conversation"} · pinned by ${by(pin.by)} ${timeAgo(pin.at)}
+                            ${pin.chatId ? "in chat" : "in the conversation"} · pinned by ${by(pin.by)} ${ago(pin.at)}
                         </span>
                     </div>
                     <div class="pin-text">${pin.text}</div>
@@ -1123,9 +1147,9 @@ function NotesTab() {
         onInput=${(event) =>
             notesDrafts.edit(me.id, conversationId, event.currentTarget.value, notes.rev)}
     ></textarea>
-    <div class="row">
+    <div class=${`row notes-actions${editing ? " editing" : ""}`}>
         <span class="muted small grow">
-            ${by ? `Saved by ${by} ${timeAgo(notes.at)}` : "Not saved yet"}
+            ${by ? `Saved by ${by} ${ago(notes.at)}` : "Not saved yet"}
             ${editing ? " · unsaved changes" : ""}
         </span>
         ${
@@ -1155,13 +1179,49 @@ function NotesTab() {
     </div>`;
 }
 
-/** The session's people and the same take-turns shortcut as the menu, with its driver permissions. */
+/**
+ * The session's people and the same take-turns shortcut as the menu, with its driver permissions. Where the panel is
+ * short (a phone, a short window), both fold under one line of who is here, so the chat keeps its room: the line
+ * unfolds them, and a take-turns card that is on stays as one line.
+ */
 function PeopleRoster() {
-    const { presence, users, me, view } = store.state;
+    const { presence, users, me, view, conversationId } = store.state;
+    const [open, setOpen] = useState(false);
     const turns = view.turns;
     const driver = users.find((person) => person.id === turns?.driver)?.name ?? "No one";
     const canToggle = canToggleTurns();
+    const others = presence.filter((person) => person.id !== me?.id);
+    const foldId = `people-fold-${conversationId}`;
+    const names =
+        others.length === 0
+            ? "Only you"
+            : others.length <= 2
+              ? others.map((person) => person.name).join(", ")
+              : `${others[0].name}, ${others[1].name} +${others.length - 2}`;
 
+    return html`<button
+        type="button"
+        class="people-summary"
+        aria-expanded=${open}
+        aria-controls=${foldId}
+        onClick=${() => setOpen(!open)}
+    >
+        <span class="people-stack" aria-hidden="true">
+            ${presence
+                .slice(0, 4)
+                .map((person) => html`<${Avatar} key=${person.id} person=${person} size=${24} />`)}
+        </span>
+        <span class="people-summary-text">${names}</span>
+        <span class="people-summary-hint">${open ? "Hide" : "Show"}</span>
+        <${Icon} name="chevron" size=${12} stroke=${2.2} class="people-summary-caret" />
+    </button>
+    <div id=${foldId} class=${`people-fold ${open ? "open" : ""}`}>
+        ${PeopleList({ presence, users, me })}
+        ${PeopleTurns({ turns, driver, mine: turns?.driver === me?.id, canToggle })}
+    </div>`;
+}
+
+function PeopleList({ presence, users, me }) {
     return html`<div class="people-roster">
         ${presence.map((person) => {
             const role = users.find((user) => user.id === person.id)?.role;
@@ -1195,13 +1255,16 @@ function PeopleRoster() {
                 <span class="people-role">${roleLabel}</span>
             </div>`;
         })}
-    </div>
-    ${
+    </div>`;
+}
+
+function PeopleTurns({ turns, driver, mine, canToggle }) {
+    return (
         collab() &&
-        html`<div class="people-turns">
+        html`<div class=${`people-turns ${turns?.on ? "on" : ""}`}>
             <span class="grow">
                 <span class="people-turns-title">
-                    ${turns?.on ? `${driver} is driving` : "Take turns"}
+                    ${turns?.on ? (mine ? "You're driving" : `${driver} is driving`) : "Take turns"}
                 </span>
                 <span class="people-turns-hint">
                     ${turns?.on ? "Only the driver can send to Pi" : "One person drives Pi at a time"}
@@ -1217,7 +1280,7 @@ function PeopleRoster() {
                 </button>`
             }
         </div>`
-    }`;
+    );
 }
 
 /** Chat, pinned, and notes: the People sheet's on phones, the People panel's on wide screens. `ask` picks what shows first. */
@@ -1232,8 +1295,12 @@ function PeopleTabs({ ask, focus }) {
     const unread = tab === "chat" ? 0 : chatUnread();
     const tabs = collab()
         ? html`<div class="segmented tabs">
-            <button class=${tab === "chat" ? "on" : ""} onClick=${() => setTab("chat")}>
-                Chat${unread > 0 ? ` ${unread}` : ""}
+            <button
+                class=${tab === "chat" ? "on" : ""}
+                aria-label=${unread > 0 ? `Chat, ${unread} new` : null}
+                onClick=${() => setTab("chat")}
+            >
+                Chat${unread > 0 && html`<span class="tab-unread">${unread}</span>`}
             </button>
             <button class=${tab === "pins" ? "on" : ""} onClick=${() => setTab("pins")}>
                 Pinned${pins > 0 ? ` ${pins}` : ""}
@@ -1246,7 +1313,15 @@ function PeopleTabs({ ask, focus }) {
 
     return html`<div class="people-content">
         <${PeopleRoster} />
-        ${tabs}
+        <div class="people-tabs-row">
+            ${tabs}
+            ${
+                tab === "chat" &&
+                html`<div class="chat-label">
+                    <${Icon} name="eye" size=${12} />Side chat · hidden from Pi
+                </div>`
+            }
+        </div>
         ${
             tab === "chat" &&
             featured &&
@@ -1289,7 +1364,32 @@ export function ChatSheet() {
     <//>`;
 }
 
-/** Esc in the panel leaves its field, and never counts toward the two that stop Pi. */
+/**
+ * Back to what shows the panel: the top bar's People button, or its Menu when the button has nothing to show (no one
+ * else here, nothing unread). The panel's own controls go as it closes, so the focus must not stay on them.
+ */
+function focusOpener() {
+    const opener = [
+        ...document.querySelectorAll(".topbar .people-button, .topbar .navigation-trigger"),
+    ].find((element) => element.offsetParent !== null);
+
+    if (opener) {
+        opener.focus();
+    } else {
+        document.activeElement?.blur();
+    }
+}
+
+/** Close the panel from inside it: the focus goes back to the top bar, as a sheet's does. */
+function closeFromPanel() {
+    closePeople();
+    requestAnimationFrame(focusOpener);
+}
+
+/**
+ * Esc in the panel leaves it for the People button, which shows and hides it, and never counts toward the two that
+ * stop Pi. The panel stays open.
+ */
 function keepEscape(event) {
     if (event.key !== "Escape" || event.defaultPrevented) {
         return;
@@ -1298,7 +1398,7 @@ function keepEscape(event) {
     event.preventDefault();
 
     if (event.currentTarget.contains(document.activeElement)) {
-        document.activeElement.blur();
+        focusOpener();
     }
 }
 
@@ -1333,7 +1433,7 @@ export function PeoplePanel({ leaving = false }) {
                 class="icon-button"
                 aria-label="Close the People panel"
                 title="Close"
-                onClick=${closePeople}
+                onClick=${closeFromPanel}
             >
                 <${Icon} name="close" />
             </button>

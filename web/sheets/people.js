@@ -28,6 +28,11 @@ const LASTS = [
     [7 * 24 * 60, "1 week", "in a week"],
 ];
 
+/** What an owner invite gives, said before its code shows: it is the owner's own sign-in, not a guest's. */
+const OWNER_WARNING =
+    "This link signs a device in as you: it can do everything the owner can, in every session and on this " +
+    "machine. Open it only on your own device. Single-use, expires in 15 min.";
+
 /** End an invite nobody will see: one the sheet stopped showing, or one that answered too late to show. */
 const cancelInvite = (invite) => {
     // A server that says how long its invites last also ends them on request; an older one has no such route.
@@ -137,7 +142,10 @@ export function InviteSheet({ session = null }) {
         ([each]) => each === (invite ? (invite.minutes ?? 15) : minutes),
     )?.[2];
 
-    return html`<${Sheet} title="Invite someone" onClose=${closeSheet}>
+    return html`<${Sheet}
+        title=${asOwner ? "Sign in your other device" : "Invite someone"}
+        onClose=${closeSheet}
+    >
         ${
             me?.role === "owner" &&
             html`<label class="check">
@@ -214,13 +222,13 @@ export function InviteSheet({ session = null }) {
                 </div>
             </div>`
         }
-        <p class="muted small">
-            ${
-                asOwner
-                    ? "Signs the other device in as you (owner). Single-use, expires in 15 min."
-                    : `Single-use · expires ${lasting} · sees ${where}.`
-            }
-        </p>
+        ${
+            asOwner
+                ? html`<div class="error-box invite-owner-warning" role="note">
+                      <b>Full owner control.</b> ${OWNER_WARNING}
+                  </div>`
+                : html`<p class="muted small">Single-use · expires ${lasting} · sees ${where}.</p>`
+        }
         ${
             invite?.access?.url &&
             html`<p class="muted small">Other devices connect through ${invite.access.label}.</p>`
@@ -312,7 +320,9 @@ function lastSeen(person) {
         return "not seen yet";
     }
 
-    return `seen ${timeAgo(person.lastSeen)}${timeAgo(person.lastSeen) === "now" ? "" : " ago"}`;
+    const short = timeAgo(person.lastSeen);
+
+    return `seen ${short === "now" ? "just now" : /^\d+[mhd]$/.test(short) ? `${short} ago` : short}`;
 }
 
 /** Your own picture: choose one (cropped and shrunk here before it is sent), or take it away. */
@@ -359,8 +369,12 @@ function PeopleList() {
             Number(Boolean(b.online)) - Number(Boolean(a.online)) ||
             (b.lastSeen ?? 0) - (a.lastSeen ?? 0),
     );
-    const change = (person, patch) =>
+    // Giving more access asks once, as Remove does: steering lets Pi run commands for them on this machine.
+    const change = (person, patch, question) =>
+        (!question || confirm(question)) &&
         attempt(async () => store.set({ users: await actions.setAccess(person.id, patch) }));
+    const roleOf = (person) =>
+        person.role === "owner" ? "Owner" : person.role === "viewer" ? "View only" : "Can steer";
 
     return html`<div class="group">
         <div class="group-title">People</div>
@@ -379,9 +393,9 @@ function PeopleList() {
                         ${person.name}
                         ${person.id === me?.id ? html` <span class="muted small">(you)</span>` : ""}
                     </div>
-                    <div class="muted small">
-                        ${person.role === "owner" ? "owner" : person.role === "viewer" ? "view only" : "can steer"}
-                        ${person.sessions ? ` · only ${person.sessions.map(sessionTitle).join(", ")}` : ""} · ${lastSeen(person)}
+                    <div class="muted small person-status">
+                        <span class=${`person-role role-${person.role}`}>${roleOf(person)}</span>
+                        ${person.sessions ? ` only ${person.sessions.map(sessionTitle).join(", ")} ·` : ""} ${lastSeen(person)}
                     </div>
                 </div>
                 ${
@@ -392,10 +406,17 @@ function PeopleList() {
                             collab() &&
                             html`<button
                                 class="button small"
-                                title="Change what they can do"
-                                onClick=${() => change(person, { role: person.role === "viewer" ? "guest" : "viewer" })}
+                                aria-label=${person.role === "viewer" ? `Let ${person.name} steer Pi` : `Make ${person.name} view only`}
+                                onClick=${() =>
+                                    person.role === "viewer"
+                                        ? change(
+                                              person,
+                                              { role: "guest" },
+                                              `Let ${person.name} steer Pi? Pi can run commands on this machine for them.`,
+                                          )
+                                        : change(person, { role: "viewer" })}
                             >
-                                ${person.role === "viewer" ? "Let steer" : "View only"}
+                                ${person.role === "viewer" ? "Allow steering" : "Make view only"}
                             </button>`
                         }
                         ${
@@ -403,10 +424,15 @@ function PeopleList() {
                             person.sessions &&
                             html`<button
                                 class="button small"
-                                title="Let them see every session"
-                                onClick=${() => change(person, { sessions: null })}
+                                aria-label=${`Let ${person.name} see every session`}
+                                onClick=${() =>
+                                    change(
+                                        person,
+                                        { sessions: null },
+                                        `Let ${person.name} see every session, not only ${person.sessions.map(sessionTitle).join(", ")}?`,
+                                    )}
                             >
-                                All sessions
+                                Allow all sessions
                             </button>`
                         }
                         <button

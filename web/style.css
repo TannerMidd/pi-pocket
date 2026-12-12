@@ -12668,6 +12668,18 @@ body.plain-page {
     color: var(--muted);
 }
 
+/* The unread count sits on the avatar's top corner, and "+N" drops to its foot: neither covers the other. */
+.people-button .people-here > .badge {
+    top: -6px;
+    right: -9px;
+    z-index: 1;
+}
+
+.people-button .people-here + .people-more {
+    align-self: flex-end;
+    margin-bottom: 4px;
+}
+
 .avatar {
     display: inline-grid;
     place-items: center;
@@ -12936,9 +12948,26 @@ body.plain-page {
     flex-wrap: nowrap;
 }
 
+/* Even segments, each at least as wide as its label: "Pinned 2" must not run into "Notes". */
 .tabs button {
-    flex: 1;
+    flex: 1 0 auto;
     white-space: nowrap;
+}
+
+/* New messages on the Chat tab, as the People button shows them: a count in the accent, not a total. */
+.tab-unread {
+    display: inline-grid;
+    place-items: center;
+    min-width: 17px;
+    height: 17px;
+    margin-left: 5px;
+    padding: 0 4px;
+    border-radius: var(--radius);
+    background: var(--accent-fill);
+    color: var(--accent-ink);
+    font-size: 0.68rem;
+    font-weight: 700;
+    vertical-align: 1px;
 }
 
 .chat-event {
@@ -12953,8 +12982,21 @@ body.plain-page {
     box-shadow: inset 0 0 0 1px var(--accent-line);
 }
 
-.chat-text {
-    cursor: default;
+/* A message opens its actions (Send to Pi, Pin, Copy): a press, Enter, or Space. */
+.chat-text[role="button"] {
+    cursor: pointer;
+    transition: box-shadow var(--t-hover) var(--ease-out);
+}
+
+/* Inside the bubble: the log's edge would clip a ring outside it. */
+.chat-text[role="button"]:focus-visible {
+    outline-offset: -2px;
+}
+
+@media (hover: hover) {
+    .chat-msg:not(.open, .mentions-me) .chat-text[role="button"]:hover {
+        box-shadow: inset 0 0 0 1px var(--hair-2);
+    }
 }
 
 .chat-actions {
@@ -12962,6 +13004,20 @@ body.plain-page {
     flex-wrap: wrap;
     gap: 12px;
     padding: 2px 4px 4px;
+}
+
+/* A thumb's width as well as the height `.link.small` gets on touch screens. */
+@media (pointer: coarse) {
+    .chat-actions {
+        gap: 4px;
+        padding-inline: 0;
+    }
+
+    .chat-actions .link.small {
+        min-width: 44px;
+        padding-inline: 8px;
+        text-align: center;
+    }
 }
 
 .chat-quote {
@@ -12973,6 +13029,10 @@ body.plain-page {
     color: var(--muted);
     font-size: 12px;
     padding: 5px 10px;
+}
+
+/* Clamped inside the button's padding: clamped on the button, a fourth line would show in it. */
+.chat-quote-text {
     overflow: hidden;
     display: -webkit-box;
     -webkit-line-clamp: 3;
@@ -13266,6 +13326,7 @@ textarea.notes {
 
 .person-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 12px;
     padding: 12px 14px;
@@ -13280,8 +13341,9 @@ textarea.notes {
     }
 }
 
+/* Room for the name and status first: the actions go under them when they would squeeze them. */
 .person-main {
-    flex: 1;
+    flex: 1 1 160px;
     min-width: 0;
 }
 
@@ -13290,6 +13352,29 @@ textarea.notes {
     flex-wrap: wrap;
     justify-content: flex-end;
     gap: 0.3rem;
+    margin-left: auto;
+}
+
+/* What each person may do now, as a status: the buttons beside it say what they change it to. */
+.person-status {
+    margin-top: 3px;
+}
+
+.person-role {
+    display: inline-block;
+    margin-right: 4px;
+    padding: 0 7px;
+    border: 1px solid var(--hair-2);
+    border-radius: var(--r-pill);
+    color: var(--body);
+    font-size: 11.5px;
+    line-height: 18px;
+    white-space: nowrap;
+}
+
+.person-role.role-owner {
+    border-color: var(--accent-line);
+    color: var(--accent);
 }
 
 .flash {
@@ -16816,6 +16901,124 @@ textarea.notes {
     overflow-y: auto;
 }
 
+/* The tabs, and beside them what the chat tab is: on one line where it fits. */
+.people-tabs-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+}
+
+/* Who is here, as one line: only where the panel is short (below). The fold's own box stays out of the layout. */
+.people-summary {
+    display: none;
+}
+
+.people-fold {
+    display: contents;
+}
+
+.people-fold > * {
+    flex-shrink: 0;
+}
+
+/*
+ * A short panel (a phone, a window under 900px tall) keeps its room for the chat: the roster and an idle take-turns
+ * card fold under one line of who is here, a take-turns card that is on shrinks to a line, and the latest pin to one.
+ */
+@media (max-height: 900px), (pointer: coarse) {
+    .people-summary {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-height: 44px;
+        margin: 0 2px;
+        padding: 6px 10px 6px 8px;
+        border-radius: calc(var(--r-control) + 1px);
+        background: var(--card);
+        color: var(--body);
+        font-size: 13px;
+        text-align: left;
+    }
+
+    .people-stack {
+        display: inline-flex;
+        flex: none;
+    }
+
+    .people-stack > .avatar + .avatar {
+        margin-left: -5px;
+    }
+
+    /* Opaque where they overlap: the tint over the card, and a ring of it between them. */
+    .people-stack .avatar {
+        background:
+            linear-gradient(color-mix(in srgb, var(--who, var(--accent)) 20%, transparent) 0 0),
+            var(--card);
+        box-shadow: 0 0 0 2px var(--card);
+    }
+
+    .people-summary-text {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--text);
+    }
+
+    .people-summary-hint {
+        flex: none;
+        font-size: 12px;
+        color: var(--muted);
+    }
+
+    .people-summary-caret {
+        flex: none;
+        color: var(--muted);
+        transform: rotate(90deg);
+        transition: transform var(--t-hover) var(--ease-out);
+    }
+
+    .people-summary[aria-expanded="true"] .people-summary-caret {
+        transform: rotate(-90deg);
+    }
+
+    .people-fold:not(.open) > .people-roster,
+    .people-fold:not(.open) > .people-turns:not(.on) {
+        display: none;
+    }
+
+    .people-fold:not(.open) > .people-turns.on {
+        padding-block: 6px;
+    }
+
+    .people-fold:not(.open) > .people-turns.on .people-turns-hint {
+        display: none;
+    }
+
+    .people-content .people-pin {
+        padding-block: 7px;
+    }
+
+    .people-content .people-pin > span {
+        -webkit-line-clamp: 1;
+    }
+}
+
+@media (hover: hover) {
+    .people-summary:hover {
+        background: var(--hover);
+    }
+}
+
+/* A phone on its side: the latest pin gives its line to the chat (the Pinned tab has it). */
+@media (max-height: 500px) {
+    .people-content .people-pin {
+        display: none;
+    }
+}
+
 .people-person {
     display: flex;
     align-items: center;
@@ -16935,6 +17138,20 @@ textarea.notes {
     resize: none;
     border-radius: var(--r-card);
     font-size: 13.5px;
+}
+
+/* While editing, Save stays in view at the panel's foot, even when the keyboard leaves room for only the notes. The
+ * background is the panel's: the window's on a wide screen, the sheet's on a phone. */
+.people-content .notes-actions.editing {
+    position: sticky;
+    bottom: -10px;
+    margin: 0 -10px -10px;
+    padding: 6px 10px 10px;
+    background: var(--bg);
+}
+
+.people-sheet .people-content .notes-actions.editing {
+    background: var(--panel);
 }
 
 .people-button.on {
