@@ -2044,7 +2044,7 @@ export function Composer({ focusOnOpen = true }) {
                                 aria-expanded=${reading === item.id}
                                 onClick=${() => setReading(reading === item.id ? null : item.id)}
                             >
-                                ${queuedText(item)}
+                                <span class="queued-words">${queuedText(item)}</span>
                                 ${
                                     mine &&
                                     html`<${Icon}

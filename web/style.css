@@ -4668,6 +4668,23 @@ pre.diff .del {
     overflow-wrap: anywhere;
 }
 
+/* Closed, the words are cut short, not the › after them that says the row opens. */
+.inbox .queued-text:not(.open) {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.inbox .queued-text:not(.open) > .queued-words {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.inbox .queued-text > .queued-chev {
+    flex: none;
+}
+
 .queued:has(> .queued-text.open) {
     align-items: flex-start;
 }
