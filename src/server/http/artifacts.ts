@@ -180,6 +180,49 @@ export function withBridge(html: string): string {
 }
 
 /**
+ * What the run frame (`RUN_FRAME`) writes after a reply's HTML: it tells the app the page's height, now and as it
+ * changes. The body's content with its margins counts what overflows a body sized by the frame too. With a doctype, the
+ * root's box can be taller: it also holds a child's margin that collapses through the body, which the body's measure
+ * leaves out, so the page would scroll by that margin. A root sized by the frame (`min-height: 100vh`) stays the same
+ * amount taller than the frame however tall the frame gets: then it is not counted, or the frame would grow in a loop.
+ * Without a doctype (quirks mode), the root and body stretch to the frame, so only the body's measure is used. "fills"
+ * says the page is as tall as its frame, as a page sized by it (100vh) is.
+ */
+export const RUN_SIZE = `<script>(() => {
+    let last = null;
+
+    const post = () => {
+        const body = document.body;
+        const root = document.documentElement;
+        let height = root.scrollHeight;
+
+        if (body) {
+            const style = getComputedStyle(body);
+
+            height = body.scrollHeight + parseFloat(style.marginTop) + parseFloat(style.marginBottom);
+
+            if (document.compatMode === "CSS1Compat") {
+                const box = root.getBoundingClientRect().height;
+                const extra = Math.round(box - innerHeight);
+                const sized = last !== null && last.inner !== innerHeight && last.extra === extra;
+
+                last = { inner: innerHeight, extra };
+
+                if (!sized) {
+                    height = Math.max(height, box);
+                }
+            }
+        }
+
+        parent.postMessage({ type: "pocket-run-size", height: Math.ceil(height), fills: root.scrollHeight <= innerHeight + 1 && height >= innerHeight - 1 }, "*");
+    };
+
+    new ResizeObserver(post).observe(document.documentElement);
+    addEventListener("load", post);
+    post();
+})();</script>`;
+
+/**
  * The page a reply's HTML runs in once someone taps Run (`web/run-frame.js`). It runs only what its parent sends it, and
  * only as the app's own sandboxed frame: with an opaque origin, from a parent at the app's address. The HTML then
  * replaces the page and reports its height, so the frame fits it. Like an artifact, it can reach the network, not the
@@ -193,11 +236,7 @@ export const RUN_FRAME = `<!doctype html><html><head><meta charset="utf-8"><meta
         return;
     }
 
-    // The page's height. With a doctype, the root's box holds the body and every margin, a child's that collapses
-    // through the body too. Without one (quirks mode), the body's with its margins, as before: its box can be stretched
-    // to the frame, and a page centred in it must keep its height. "fills" says the page is as tall as its frame, as a
-    // page sized by it (100vh) is.
-    const size = '<script>(() => { const post = () => { const body = document.body; const root = document.documentElement; const style = body && getComputedStyle(body); const height = !body ? root.scrollHeight : document.compatMode === "CSS1Compat" ? root.getBoundingClientRect().height : body.scrollHeight + parseFloat(style.marginTop) + parseFloat(style.marginBottom); parent.postMessage({ type: "pocket-run-size", height: Math.ceil(height), fills: root.scrollHeight <= innerHeight + 1 && height >= innerHeight - 1 }, "*"); }; new ResizeObserver(post).observe(document.documentElement); addEventListener("load", post); post(); })();<' + '/script>';
+    const size = ${JSON.stringify(RUN_SIZE).replace(/<\//g, "<\\/")};
 
     // Only the app's own page may send it HTML. location.origin is this page's address, not its opaque origin.
     addEventListener("message", (event) => {
