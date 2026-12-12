@@ -20730,6 +20730,18 @@ button.ft-row:active {
     font-size: 13px;
 }
 
+/* A running command's Stop: a button at the end of its line, thumb-tall on a touch screen. */
+.shell-head > .shell-stop {
+    margin-inline-start: auto;
+}
+
+@media (pointer: coarse) {
+    .shell-head > .shell-stop {
+        min-height: 40px;
+        padding-inline: 16px;
+    }
+}
+
 .shell-command {
     color: var(--ok);
     overflow-wrap: anywhere;
