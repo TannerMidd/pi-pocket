@@ -62,7 +62,10 @@ function followDock(open) {
     const following =
         before?.matches(":focus-visible") && before.closest(open ? ".files-toggle" : ".files-tile");
 
-    if (!panelsBeside() || !(returning || following)) {
+    // A resize can turn the dock into a dialog. Alt+E still returns to its original opener.
+    const resized = returning && !panelsBeside() && !matchMedia("(pointer: coarse)").matches;
+
+    if (panelsBeside() ? !(returning || following) : !resized) {
         return;
     }
 
@@ -72,9 +75,9 @@ function followDock(open) {
         if (
             store.state.conversationId !== id ||
             store.state.filesOpen !== open ||
-            !panelsBeside() ||
+            (!panelsBeside() && !resized) ||
             (document.activeElement !== document.body &&
-                (document.activeElement !== before || before.getClientRects().length))
+                (document.activeElement !== before || (!resized && before.getClientRects().length)))
         ) {
             return;
         }

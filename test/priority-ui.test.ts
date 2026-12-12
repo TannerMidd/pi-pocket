@@ -979,6 +979,42 @@ test("Open puts typing in the question, also when its session is already open", 
     }
 });
 
+test("a restored Files dialog keeps typing out of the hidden draft", real, async () => {
+    const id = await finished("read the timetable");
+    const other = await finished("keep the other draft");
+    const narrow = { ...VIEWPORTS.desktop, width: 1024, height: 768 };
+    const draft = "Leave this draft alone";
+
+    try {
+        await page.navigate(`${base}/s/${id}`);
+        await present(".composer textarea:focus", "the message box");
+        await page.type(undefined, draft);
+        await page.press("Alt+E");
+        await present(".ft-filter:focus", "the dock's file search");
+        await page.setViewport(narrow);
+        await present('.files-tile[role="dialog"]', "Files over the conversation");
+        await page.press("Alt+E");
+        await present(".composer textarea:focus", "the original opener after the resize");
+        await page.press("Alt+E");
+        await present(".ft-filter:focus", "file search in the dialog");
+        await page.navigate(`${base}/s/${other}`);
+        await present(".composer textarea:focus", "the other session");
+        await page.evaluate(`(await import("/store.js")).navigate(${id})`);
+        await present(".files-tile[aria-modal=true]", "the restored Files dialog");
+        await present(".composer textarea", "the draft behind Files");
+        await page.press("x");
+        assert.equal(await exists(".files-tile:focus-within"), true);
+        assert.equal(
+            await page.evaluate(`return document.querySelector(".composer textarea").value`),
+            draft,
+        );
+        await page.press("Escape");
+        await gone(".files-tile", "the conversation again");
+    } finally {
+        await page.setViewport(VIEWPORTS.desktop);
+    }
+});
+
 test(
     "Escape from either Activity board keeps focus on its opener over a session",
     real,
