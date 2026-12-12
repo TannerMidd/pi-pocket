@@ -1110,6 +1110,9 @@ export function createRunView(pocket) {
             ),
         ];
 
+        const modelLine =
+            [meta.model, meta.agent, meta.mode].filter(Boolean).join(" · ") || "Antigravity CLI";
+
         return html`<div class="agt" data-part="agy-tui" data-state=${state.word}>
             <div
                 class=${`agt-banner ${sessionRunCount > 1 && onShowAll ? "has-all" : ""}`}
@@ -1130,9 +1133,7 @@ export function createRunView(pocket) {
                         All runs (${sessionRunCount})
                     </button>`
                 }
-                <span class="agt-dim agt-meta agt-model">
-                    ${[meta.model, meta.agent, meta.mode].filter(Boolean).join(" · ") || "Antigravity CLI"}
-                </span>
+                <span class="agt-dim agt-meta agt-model" title=${modelLine}>${modelLine}</span>
             </div>
             <div
                 class="agt-screen"
@@ -1283,7 +1284,7 @@ ${rawText.text || "It printed nothing yet."}</pre>`
                             title=${steer?.can ? "Send the update" : (steer?.reason ?? "")}
                             onClick=${sendSteer}
                         >
-                            Steer
+                            ${sending ? "Sending…" : "Steer"}
                         </button>`
                     }
                     <button

@@ -426,9 +426,9 @@
 }
 
 .agt-meta {
-    overflow-x: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
-    scrollbar-width: thin;
 }
 
 .agt-model {
