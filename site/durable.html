@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -20,74 +20,9 @@
         <meta property="og:url" content="https://tannermidd.github.io/pi-pocket/durable.html" />
         <meta property="og:image" content="https://tannermidd.github.io/pi-pocket/og.png" />
         <meta name="twitter:card" content="summary_large_image" />
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-        <link
-            href="https://fonts.googleapis.com/css2?family=Geist:wght@400..800&family=JetBrains+Mono:wght@400;500;700&display=swap"
-            rel="stylesheet"
-        />
+        <meta name="theme-color" content="#1a1b26" />
+        <link rel="preload" href="fonts/Geist.woff2" as="font" type="font/woff2" crossorigin />
         <style>
-            /* Layout: a flight-recorder ledger. Paper with a faint 24px grid, a sticky table of contents,
-   and each section ends in a "bench": a working instrument the reader operates. */
-            :root {
-                /* The light colors keep text at 4.5:1 or more, also on their own tints. */
-                --paper: #eef1f3;
-                --sheet: #f8fafb;
-                --ink: #142029;
-                --ink-2: #4a5a66;
-                --rule: #c9d2d9;
-                --grid: rgba(20, 32, 41, 0.06);
-                --commit: #d97a00;
-                --commit-ink: #874800;
-                --entry: #245c97;
-                --task: #1e6a44;
-                --doc: #7440a6;
-                --sub: #9e2a6d;
-                --crash: #ad2828;
-                --on-ink: #f8fafb;
-                --display: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
-                --body: "Geist", system-ui, -apple-system, "Segoe UI", sans-serif;
-                --mono:
-                    "JetBrains Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
-                --r: 6px;
-            }
-            @media (prefers-color-scheme: dark) {
-                :root:not([data-theme="light"]) {
-                    --paper: #0f151a;
-                    --sheet: #161e25;
-                    --ink: #e3e9ed;
-                    --ink-2: #93a3ae;
-                    --rule: #2a3640;
-                    --grid: rgba(227, 233, 237, 0.05);
-                    --commit: #ffa43a;
-                    --commit-ink: #ffb55c;
-                    --entry: #63a4f0;
-                    --task: #4fc08d;
-                    --doc: #b88ceb;
-                    --sub: #ee77b8;
-                    --crash: #ff6b6b;
-                    --on-ink: #0f151a;
-                    color-scheme: dark;
-                }
-            }
-            :root[data-theme="dark"] {
-                --paper: #0f151a;
-                --sheet: #161e25;
-                --ink: #e3e9ed;
-                --ink-2: #93a3ae;
-                --rule: #2a3640;
-                --grid: rgba(227, 233, 237, 0.05);
-                --commit: #ffa43a;
-                --commit-ink: #ffb55c;
-                --entry: #63a4f0;
-                --task: #4fc08d;
-                --doc: #b88ceb;
-                --sub: #ee77b8;
-                --crash: #ff6b6b;
-                --on-ink: #0f151a;
-                color-scheme: dark;
-            }
-
             * {
                 box-sizing: border-box;
             }
@@ -108,10 +43,6 @@
             body {
                 margin: 0;
                 background-color: var(--paper);
-                background-image:
-                    linear-gradient(var(--grid) 1px, transparent 1px),
-                    linear-gradient(90deg, var(--grid) 1px, transparent 1px);
-                background-size: 24px 24px;
                 color: var(--ink);
                 font: 17px/1.6 var(--body);
                 -webkit-font-smoothing: antialiased;
@@ -185,7 +116,6 @@
             .toc a .n {
                 font: 500 11px var(--mono);
                 color: var(--ink-2);
-                opacity: 0.7;
                 min-width: 18px;
             }
             .toc a:hover {
@@ -194,8 +124,8 @@
             }
             .toc a.on {
                 color: var(--ink);
-                border-left-color: var(--commit);
-                background: color-mix(in srgb, var(--commit) 9%, transparent);
+                border-left-color: var(--entry);
+                background: var(--color-accent-soft);
             }
             .toc .part2 {
                 margin-top: 22px;
@@ -259,7 +189,7 @@
                     padding: 6px 8px;
                 }
                 .toc a.on {
-                    border-bottom-color: var(--commit);
+                    border-bottom-color: var(--entry);
                     background: none;
                 }
             }
@@ -538,7 +468,7 @@
                 display: flex;
                 flex-direction: column;
             }
-            .pane > h4 {
+            .pane > h3 {
                 margin: 0;
                 padding: 8px 12px;
                 font: 700 11px var(--mono);
@@ -632,13 +562,7 @@
                 max-width: 26ch;
                 text-wrap: balance;
             }
-            .thesis em {
-                font-style: normal;
-                background: linear-gradient(
-                    transparent 62%,
-                    color-mix(in srgb, var(--commit) 40%, transparent) 62%
-                );
-            }
+
             .tape {
                 margin-top: 34px;
                 border: 1px solid var(--rule);
@@ -663,9 +587,7 @@
                 overflow: hidden;
                 height: 134px;
                 align-items: stretch;
-                mask-image: linear-gradient(90deg, transparent, #000 8%, #000 100%);
-                -webkit-mask-image: linear-gradient(90deg, transparent, #000 8%, #000 100%);
-                justify-content: flex-end;
+                overflow-x: auto;
             }
             .cell {
                 flex: none;
@@ -813,7 +735,7 @@
                 border-color: var(--ink-2);
             }
             .layer[aria-pressed="true"] {
-                border-color: var(--ink);
+                border-color: var(--entry);
                 background: var(--sheet);
                 transform: translateX(6px);
                 box-shadow: -6px 0 0 var(--lc, var(--commit));
@@ -1100,11 +1022,7 @@
                 color: var(--crash);
                 font-weight: 700;
                 letter-spacing: 0.08em;
-                background: repeating-linear-gradient(
-                    45deg,
-                    color-mix(in srgb, var(--crash) 8%, transparent) 0 6px,
-                    transparent 6px 12px
-                );
+                background: color-mix(in srgb, var(--crash) 8%, transparent);
             }
             @keyframes flash {
                 from {
@@ -1595,6 +1513,7 @@
             /* ---------- extensions ---------- */
             .pipe {
                 display: grid;
+                grid-template-columns: minmax(0, 1fr);
                 gap: 14px;
             }
             .pipeline {
@@ -1747,18 +1666,10 @@
                 bottom: 0;
             }
             .gauge .zone.bg {
-                background: repeating-linear-gradient(
-                    -45deg,
-                    color-mix(in srgb, var(--commit) 14%, transparent) 0 6px,
-                    transparent 6px 12px
-                );
+                background: color-mix(in srgb, var(--commit) 14%, transparent);
             }
             .gauge .zone.rs {
-                background: repeating-linear-gradient(
-                    -45deg,
-                    color-mix(in srgb, var(--crash) 16%, transparent) 0 6px,
-                    transparent 6px 12px
-                );
+                background: color-mix(in srgb, var(--crash) 16%, transparent);
             }
             .gauge-labels {
                 position: relative;
@@ -1848,7 +1759,7 @@
                 font: 12.5px/1.45 var(--mono);
                 min-width: 0;
             }
-            .client h5 {
+            .client h3 {
                 margin: 0 0 6px;
                 font: 700 12px var(--mono);
                 display: flex;
@@ -1963,8 +1874,19 @@
                 color: var(--ink-2);
             }
         </style>
+        <link rel="stylesheet" href="ds/tokens.css" />
+        <link rel="stylesheet" href="technical.css" />
     </head>
-    <body>
+    <body class="guide durable">
+        <a class="skip" href="#top">Skip to content</a>
+        <nav class="guide-nav" aria-label="Site">
+            <a href="./" aria-label="Pi Pocket home"
+                ><img src="icon.svg" alt="" width="26" height="26" /><span>Pi Pocket</span></a
+            >
+            <a href="docs/">Docs</a>
+            <a href="engineering.html">Engineering</a>
+            <a href="architecture.html">Architecture</a>
+        </nav>
         <div class="shell">
             <nav class="toc" aria-label="Contents">
                 <a class="brand" href="#top"
@@ -1996,7 +1918,7 @@
                         <a href="#run"><span class="n">04</span>Crash recovery</a>
                     </li>
                     <li>
-                        <a href="#once"><span class="n">05</span>Exactly once</a>
+                        <a href="#once"><span class="n">05</span>Request IDs</a>
                     </li>
                     <li>
                         <a href="#inbox"><span class="n">06</span>Input during a run</a>
@@ -2028,25 +1950,19 @@
             <main id="top">
                 <!-- ================= HERO ================= -->
                 <header class="hero">
-                    <div class="crumb">
-                        <span>Earendil</span><span>/</span><span>Pi 1.0</span><span>/</span
-                        ><b>@earendil-works/pi-durable</b><span>experimental</span>
-                    </div>
+                    <div class="crumb">Agent runtime · Part 1</div>
                     <h1>Pi <span class="dur">Durable</span></h1>
-                    <p class="thesis">
-                        An agent harness that <em>stores each step before it shows the step.</em>
-                    </p>
+                    <p class="thesis">What happens if the process dies mid-answer?</p>
                     <p class="lede">
-                        Pi Durable runs conversations with language models. It writes each step to
-                        storage as an atomic commit. Clients show only committed data. If the
-                        process stops, a new process opens the same storage and continues from the
-                        last commit. Each panel on this page is a working model. Use its controls to
-                        operate it.
+                        Pi Durable runs the agent behind Pi Pocket. It records a conversation as a
+                        sequence of commits. A new process can open the same storage and resume
+                        unfinished tasks. <a href="#run">Crash the simulator</a> to see which work
+                        repeats and which text survives.
                     </p>
 
-                    <div class="tape" aria-label="Animated commit log">
+                    <div class="tape" aria-label="Sample commit log">
                         <div class="tape-head">
-                            <span>commit log &middot; one sequence of atomic commits</span>
+                            <button class="btn" id="add-commit">Next commit →</button>
                             <span class="legend">
                                 <span><i class="dot" style="--c: var(--entry)"></i>entry</span>
                                 <span><i class="dot" style="--c: var(--task)"></i>task</span>
@@ -2054,29 +1970,34 @@
                                 <span><i class="dot" style="--c: var(--sub)"></i>submission</span>
                             </span>
                         </div>
-                        <div class="tape-strip" id="tape"></div>
+                        <div
+                            class="tape-strip"
+                            id="tape"
+                            tabindex="0"
+                            aria-label="Sample commits"
+                        ></div>
                     </div>
 
                     <div class="breath">
                         <div>
-                            <b>Each step is a task.</b>
+                            <b>Tasks carry checkpoints.</b>
                             <p>
                                 A task is a small state machine. It saves a checkpoint after each
                                 step. Model calls, tool calls, and compactions are tasks.
                             </p>
                         </div>
                         <div>
-                            <b>Each change is one commit.</b>
+                            <b>Commits group changes.</b>
                             <p>
                                 One commit can add entries, change documents, and create tasks.
                                 Storage keeps all of the commit or none of it.
                             </p>
                         </div>
                         <div>
-                            <b>Clients show only commits.</b>
+                            <b>Watches follow progress.</b>
                             <p>
-                                Each client shows the committed state. A phone that connects again
-                                shows the same data as a laptop.
+                                Live text can reach a client before storage. A crash can lose the
+                                most recent updates. <a href="#watch">Try a slow connection.</a>
                             </p>
                         </div>
                     </div>
@@ -2222,10 +2143,10 @@
                     <div class="eyebrow">Crash recovery</div>
                     <h2>Stop the process during an answer</h2>
                     <p class="lede">
-                        The harness answers an input with a chain of tasks. Each task adds entries
-                        to the transcript. The list below shows the chain from the README. The
-                        simulator under the list runs the same chain. You can kill the process at
-                        any step and then open it again.
+                        Start a run, stop the process while the model is answering, then reopen the
+                        database. This simulation shortens the stream and assumes retries are
+                        available. Each flush here writes to storage. In a real run, watches can see
+                        partial text before that write.
                     </p>
 
                     <div class="flow" aria-label="One answered input">
@@ -2310,47 +2231,47 @@
                             </div>
                             <div class="sim-top">
                                 <div class="pane proc" id="sim-proc">
-                                    <h4>
+                                    <h3>
                                         <span>Process memory</span
                                         ><span class="hb" id="sim-hb"
                                             ><i></i><span>alive</span></span
                                         >
-                                    </h4>
+                                    </h3>
                                     <div class="pb" id="sim-mem"></div>
                                 </div>
                                 <div class="pane">
-                                    <h4>
+                                    <h3>
                                         <span>Storage: session.sqlite</span
                                         ><span id="sim-seq" class="k commit">seq 0</span>
-                                    </h4>
+                                    </h3>
                                     <div class="ledger" id="sim-ledger"></div>
                                 </div>
                             </div>
                             <div class="sim-view">
                                 <div class="pane">
-                                    <h4>
+                                    <h3>
                                         <span>Transcript entries</span
                                         ><span class="k entry">conversation root</span>
-                                    </h4>
+                                    </h3>
                                     <div class="pb tx" id="sim-tx"></div>
                                 </div>
                                 <div class="pane">
-                                    <h4><span>Tasks</span><span class="muted">by owner</span></h4>
+                                    <h3><span>Tasks</span><span class="muted">by owner</span></h3>
                                     <div class="pb tree" id="sim-tree"></div>
                                 </div>
                                 <div class="pane">
-                                    <h4>
+                                    <h3>
                                         <span>Documents</span
                                         ><span class="muted">built in, and the submission</span>
-                                    </h4>
+                                    </h3>
                                     <div class="pb docs" id="sim-docs"></div>
                                 </div>
                             </div>
                             <div class="narr" id="sim-narr" aria-live="polite"></div>
                             <ol class="tries">
                                 <li>
-                                    Click <b>Run</b>. Each commit goes into storage before the
-                                    transcript shows it.
+                                    Click <b>Run</b>. Compare the task checkpoints with the
+                                    transcript and the commits in storage.
                                 </li>
                                 <li>
                                     Click <b>Reset</b> and <b>Run</b>. When <code>bash</code> shows
@@ -2358,19 +2279,18 @@
                                     <b>Reopen and resume()</b>. The run continues without a click.
                                 </li>
                                 <li>
-                                    Set <code>replay: "safe"</code> on <code>bash</code> before
-                                    <code>bash</code> starts. Do step 2 again.
-                                    <code>bash</code> runs again. <code>read</code> keeps the
-                                    default value, <code>"unsafe"</code>.
+                                    Toggle <code>replay: "safe"</code> for this simulated command.
+                                    Repeat step 2. The simulator retries the tool. Do not mark a
+                                    real shell tool safe unless it can reliably repeat every
+                                    operation.
                                 </li>
                                 <li>
                                     Kill the process during the first answer, after a flush. The
                                     committed part stays in the transcript as an aborted answer.
                                 </li>
                                 <li>
-                                    Kill the process when a chunk is dashed. The harness loses only
-                                    that chunk. A chunk is approximately 100 ms of output. A chunk
-                                    of large tool output can be longer.
+                                    Kill the process when a chunk is dashed. That chunk has not
+                                    reached storage. A real crash can lose more than one chunk.
                                 </li>
                             </ol>
                         </div>
@@ -2379,13 +2299,14 @@
 
                 <!-- ================= ONCE ================= -->
                 <section class="sec" id="once">
-                    <div class="eyebrow">Exactly-once submission</div>
+                    <div class="eyebrow">Request IDs</div>
                     <h2>Retry without a duplicate</h2>
                     <p class="lede">
                         A phone sends "Deploy to staging". The server stores the message and starts
                         the work. Then the network loses the reply, so the phone sends the message
-                        again. Without an idempotency key, the agent deploys two times. With a
-                        <code>requestId</code>, the second submit finds the first submission.
+                        again. With the same <code>requestId</code>, the second submit finds the
+                        first submission. Without it, the server can accept two messages. The ID
+                        protects the submission, not any external deployment.
                     </p>
                     <div class="bench">
                         <div class="bench-head">
@@ -2404,20 +2325,20 @@
                         <div class="bench-body">
                             <div class="rid">
                                 <div class="pane">
-                                    <h4><span>Client</span><span class="muted">phone</span></h4>
+                                    <h3><span>Client</span><span class="muted">phone</span></h3>
                                     <div class="pb small" id="rid-client"></div>
                                 </div>
                                 <div class="wire" aria-hidden="true">
                                     <span class="pkt" id="rid-pkt" style="opacity: 0"></span>
                                 </div>
                                 <div class="pane">
-                                    <h4><span>Storage &middot; submissions</span></h4>
+                                    <h3><span>Storage &middot; submissions</span></h3>
                                     <div class="pb subs" id="rid-subs"></div>
                                 </div>
                             </div>
                             <div class="tally">
                                 <span><b id="rid-n-sub">0</b>submissions in storage</span
-                                ><span><b id="rid-n-run">0</b>deploys started</span>
+                                ><span><b id="rid-n-run">0</b>requests accepted</span>
                             </div>
                             <pre
                                 tabindex="0"
@@ -2466,11 +2387,11 @@
                             <div class="toast" id="ib-toast" aria-live="polite"></div>
                             <div class="inbox-grid">
                                 <div class="pane">
-                                    <h4><span>pi.inbox</span><span class="muted">queued</span></h4>
+                                    <h3><span>pi.inbox</span><span class="muted">queued</span></h3>
                                     <div class="pb" id="ib-q"></div>
                                 </div>
                                 <div class="pane">
-                                    <h4><span>Placed in the transcript</span></h4>
+                                    <h3><span>Placed in the transcript</span></h3>
                                     <div class="pb" id="ib-placed"></div>
                                 </div>
                             </div>
@@ -2539,9 +2460,9 @@
                     <p class="lede">
                         Each task has an owner. The owner is a conversation or a different task. A
                         task can create child tasks and then commit a <code>waiting</code> state. A
-                        waiting task runs no code until its child tasks are complete. The README
-                        example is a checkout that charges four cards at the same time. Click a
-                        button to run a case.
+                        waiting task can resume when the policy it specified is satisfied. In this
+                        example a checkout charges four cards. Choose a case to see how one failed
+                        payment affects the others.
                     </p>
                     <div class="bench">
                         <div class="bench-head">
@@ -2557,10 +2478,10 @@
                         </div>
                         <div class="bench-body ck">
                             <div class="pane">
-                                <h4>
+                                <h3>
                                     <span>Task tree</span
                                     ><span class="muted" id="ck-phase">idle</span>
-                                </h4>
+                                </h3>
                                 <div class="pb">
                                     <svg
                                         id="ck-svg"
@@ -2571,7 +2492,7 @@
                                 </div>
                             </div>
                             <div class="pane">
-                                <h4><span>Event log</span></h4>
+                                <h3><span>Event log</span></h3>
                                 <div class="pb ck-log" id="ck-log"></div>
                             </div>
                         </div>
@@ -2593,10 +2514,10 @@
                     </div>
                     <div class="prose">
                         <p>
-                            <b>Subagents use the same ownership model.</b> A subagent is a
-                            conversation that the task of a tool call owns. If the tool call aborts
-                            or fails, the child conversation also aborts. The parent stays busy
-                            until the child is idle.
+                            <b>Tool calls can own conversations.</b> A foreground subagent works
+                            this way: if the tool call aborts or fails, its child aborts too. Pi
+                            Pocket’s <a href="architecture.html#extensions">background subagents</a>
+                            use a separate owner task so they can outlive a parent run.
                         </p>
                         <p>
                             A task with <code>{ background: true }</code> is a boundary. The work
@@ -2654,10 +2575,10 @@
                         </div>
                         <div class="bench-body fork">
                             <div class="pane">
-                                <h4>
+                                <h3>
                                     <span>Parent transcript</span
                                     ><span class="muted">click an entry to fork at it</span>
-                                </h4>
+                                </h3>
                                 <div class="pb fx" id="fk-entries"></div>
                             </div>
                             <div
@@ -2767,14 +2688,14 @@
                         </div>
                         <div class="bench-body reload">
                             <div class="pane">
-                                <h4>
+                                <h3>
                                     <span>Registry</span
                                     ><span class="muted">in memory, not in storage</span>
-                                </h4>
+                                </h3>
                                 <div class="pb reg" id="rl-reg"></div>
                             </div>
                             <div class="pane">
-                                <h4><span>Tool calls</span></h4>
+                                <h3><span>Tool calls</span></h3>
                                 <div class="pb calls" id="rl-calls"></div>
                             </div>
                         </div>
@@ -2804,8 +2725,13 @@
                         the end of the transcript. This entry points to the first entry that the
                         task keeps. After this, the model gets the summary instead of the entries
                         before that entry. The agent continues to work during the compaction.
-                        Storage keeps the older entries. Thus your tools can still read them. Move
-                        the slider to change the number of tokens.
+                        Storage keeps the older entries. Move the slider to explore the thresholds.
+                    </p>
+                    <p class="release-note">
+                        <a href="https://github.com/TannerMidd/pi-pocket/pull/572">In 0.34</a> · Pi
+                        Pocket’s Total Recall lets Pi search and reread earlier messages after
+                        compaction. The summary is what fits in the model request, not a replacement
+                        for the stored transcript.
                     </p>
                     <div class="bench">
                         <div class="bench-head">
@@ -2869,13 +2795,11 @@
                 <!-- ================= WATCH ================= -->
                 <section class="sec" id="watch">
                     <div class="eyebrow">Observation</div>
-                    <h2>Clients show committed state</h2>
+                    <h2>A slow client catches up</h2>
                     <p class="lede">
-                        A UI gets all of its data from committed state.
-                        <code>viewState()</code> gives a live read-only view.
-                        <code>watch()</code> gives the same view and the operations of each commit,
-                        one callback at a time. A client that connects late gets the current view.
-                        The harness does not replay old commits.
+                        <code>watch()</code> starts with a window of recent entries, live progress
+                        and other conversation state. The listener gets changes one callback at a
+                        time. Slow the laptop, stream commits and connect a phone partway through.
                     </p>
                     <div class="bench">
                         <div class="bench-head">
@@ -2896,14 +2820,11 @@
                     </div>
                     <div class="prose">
                         <p>
-                            A slow watch keeps a maximum of 100 frames that it did not deliver.
-                            After that, the harness replaces these frames with one frame that
-                            contains the newest view. The harness commits partial answers and tool
-                            output a maximum of one time every 100 ms. For large tool output, the
-                            interval is longer.
-                            <code>watchEvents()</code> makes coding-agent events from commits, for
-                            example <code>message_update</code> and
-                            <code>tool_execution_start</code>.
+                            While a listener is busy, the harness folds new operations into one
+                            update with the latest view. The listener can skip intermediate frames.
+                            The default interval for partial text and tool output is 100 ms. Storage
+                            can lag behind the watch by about a second. A crash can lose that
+                            progress. A completed transcript entry is a separate, stored write.
                         </p>
                     </div>
                 </section>
@@ -2974,17 +2895,12 @@
                         <span class="go" aria-hidden="true">&rarr;</span>
                     </a>
                     <footer class="foot">
-                        Sources: the Earendil
-                        <a
-                            href="https://earendil.com/posts/pi-durable/"
-                            target="_blank"
-                            rel="noopener"
-                            >Pi Durable announcement</a
-                        >
-                        (October 1, 2026), and the README and examples of
-                        <code>@earendil-works/pi-durable</code> 1.0.2. Pi Durable is experimental.
-                        Its API can change between releases. The simulators are models for learning.
-                        They are not the real harness. <a href="./">Pi Pocket home</a> ·
+                        Source:
+                        <a href="https://www.npmjs.com/package/@earendil-works/pi-durable"
+                            >@earendil-works/pi-durable</a
+                        >, its README and examples. Pi Durable is experimental. Its API can change
+                        between releases. The simulators are models for learning. They are not the
+                        real harness. <a href="./">Pi Pocket home</a> ·
                         <a href="engineering.html">Engineering</a>
                     </footer>
                 </section>
@@ -3100,8 +3016,11 @@
                         tape.appendChild(el);
                         while (tape.children.length > 14) tape.firstChild.remove();
                     };
-                    for (let n = 0; n < 9; n++) add();
-                    if (!reduce) setInterval(add, 1300);
+                    for (let n = 0; n < 6; n++) add();
+                    $("#add-commit").onclick = () => {
+                        add();
+                        tape.scrollLeft = tape.scrollWidth;
+                    };
                 })();
 
                 /* ================= LAYERS ================= */
@@ -3121,7 +3040,7 @@
                                 "<code>Harness.open(storage, { models, registry, settings, env }, ctx)</code>",
                                 "<code>harness.root()</code>, <code>createConversation()</code>, <code>fork()</code>",
                                 "<code>conversation.submit()</code> with <code>whenBusy</code> and <code>requestId</code>",
-                                "<code>viewState()</code>, <code>watch()</code>, <code>watchEvents()</code>, <code>taskGraph()</code>",
+                                "<code>watch()</code>, <code>watchDoc()</code>, <code>watchTaskGraph()</code>",
                             ],
                         },
                         {
@@ -3310,8 +3229,7 @@
                 })();
 
                 /* ================= SIMULATOR ================= */
-                // Each commit below matches a commit of Pi Durable 1.0.2 (generation.ts, tool.ts,
-                // scheduler.ts, submissions.ts). Streams are shortened to a few chunks.
+                // This model flushes progress in short, synchronous chunks.
                 (() => {
                     const GEN1 = ["I'll run the tests ", "and read auth.ts ", "to see what fails."];
                     const OUT = [
@@ -3433,7 +3351,7 @@
                                     ],
                                 ],
                                 {
-                                    t: `Flush: the harness commits the buffered ${tool ? "output" : "text"} to pi.live. After this commit, the data stays after a crash. All clients can see it.`,
+                                    t: `Flush: the simulator writes the buffered ${tool ? "output" : "text"} to pi.live and storage together. In a real run a watch can see this update before storage does.`,
                                     api: tool
                                         ? "tool output: a minimum of 100 ms between commits"
                                         : "partial answer: a maximum of one commit every 100 ms",
@@ -3507,13 +3425,13 @@
                                     writes,
                                     partial
                                         ? {
-                                              t: 'Phase request starts again after the crash. Part of the answer is in storage. This commit stores that part as a pi.assistant entry with the mark "aborted". The partial answer stays in the transcript, but the model does not get aborted entries. Then the harness sends the same request again.',
+                                              t: "The interrupted model request counts as a failed attempt. The stored partial answer becomes an aborted pi.assistant entry. This example skips the retry delay. Without another attempt, the run would end instead.",
                                               api: "a committed partial becomes an aborted pi.assistant entry",
                                           }
                                         : rec
                                           ? {
-                                                t: "Phase request starts again after the crash. No part of the answer is in storage. Thus the harness only records that the request is in progress. Then it sends the request again.",
-                                                api: "an interrupted model request is sent again",
+                                                t: "The request failed before any partial answer reached storage. The harness can retry if an attempt remains. This example skips the delay.",
+                                                api: "settings.retry controls the next attempt",
                                             }
                                           : {
                                                 t: "Phase request first commits to pi.live that a request is in progress. Then the harness sends the request to the model.",
@@ -3640,7 +3558,7 @@
                                     ? 'the intent has replay: "safe", but the tool does not have it now. To run again, the call must have "safe" in the intent and in the tool.'
                                     : now
                                       ? 'the intent has replay: "unsafe", because the box was off when the call started. To run again, the call must have "safe" in the intent and in the tool.'
-                                      : `${t.name} does not have replay: "safe". No built-in tool has this setting. A second run can do the same work two times. Thus the harness does not run the call again.`;
+                                      : `${t.name} does not have replay: "safe". Repeating the call could duplicate its effects. Thus the harness does not run the call again.`;
                             commit(
                                 [
                                     ["entry", `+pi.tool-result ${t.name} (interrupted)`],
@@ -4024,7 +3942,7 @@
                             ? rows
                                   .map(
                                       (r) =>
-                                          `<div class="subrow ${r.dupe ? "dupe" : ""}">${chip("sub", r.id)}<span>${r.req ? "requestId " + esc(r.req) : "no requestId"}</span>${r.dupe ? chip("crash", "second deploy") : chip("task", "run started")}</div>`,
+                                          `<div class="subrow ${r.dupe ? "dupe" : ""}">${chip("sub", r.id)}<span>${r.req ? "requestId " + esc(r.req) : "no requestId"}</span>${r.dupe ? chip("crash", "duplicate input") : chip("task", "accepted")}</div>`,
                                   )
                                   .join("")
                             : `<span class="muted small">No submissions.</span>`;
@@ -4098,7 +4016,7 @@
                 })();
 
                 /* ================= INBOX ================= */
-                // Boundary rules from inbox.ts and generation.ts in Pi Durable 1.0.2.
+                // Model the inbox at the end of a tool round and at the end of an answer.
                 (() => {
                     // A run: gen, tools, gen, tools, gen (answer). Position u is measured in segments.
                     // tools: the end of the segment is a postTools boundary. end: a final boundary.
@@ -4427,7 +4345,7 @@
                             return;
                         }
                         L(
-                            "Each payment made its charge. Each one now waits in <code>runtime.sleep()</code> until the time saved in its checkpoint. The timer is in memory. The time is in storage.",
+                            "Each payment made its charge. Each one now waits in <code>runtime.sleepUntil()</code> until the time saved in its checkpoint. The timer is in memory. The time is in storage.",
                         );
                         await sleep(800);
                         if (!alive()) return;
@@ -4470,7 +4388,7 @@
                             if (!alive()) return;
                             st.pays = st.pays.map(() => "running · charge");
                             L(
-                                "Each payment runs phase <b>charge</b> again from the beginning. Then it waits until the time in its checkpoint. Because the charge can run two times, the bank call must use a key, for example <code>payment-${task.id}</code>. With the key, the bank charges each card only one time.",
+                                "Each payment resumes from its checkpoint. A crash before the checkpoint could repeat the charge phase. Use a bank API that recognizes a retry by a key such as <code>payment-${task.id}</code>.",
                             );
                             await sleep(700);
                             if (!alive()) return;
@@ -4872,117 +4790,83 @@
                 })();
 
                 /* ================= WATCH ================= */
-                // A watch queues one frame per commit and delivers them one at a time. At 100
-                // undelivered frames, the next commit replaces them with one frame of the whole
-                // newest view (observation.ts in Pi Durable 1.0.2). New frames queue behind it.
                 (() => {
-                    const MAX = 100;
-                    let seq = 0,
-                        lastSnap = -1000,
-                        clients,
-                        timerId = null;
-                    const mk = (name, kind) => ({ name, kind, seen: 0, q: [], joinedAt: null });
-                    const reset = () => {
-                        seq = 0;
-                        clients = [mk("TUI", "watch()"), mk("Laptop · web", "watch()")];
-                    };
-                    reset();
                     const slow = $("#w-slow");
-                    const isSlow = (c) => slow.checked && c.name.startsWith("Laptop");
-                    let narr =
-                        "Click Stream commits. Each client applies the operations of each commit to its view.";
-                    const draw = () => {
-                        $("#w-clients").innerHTML =
-                            clients
-                                .map((c) => {
-                                    const qs = c.q
-                                        .map((f) =>
-                                            f.snap
-                                                ? `<i class="snap" title="one frame with the whole view"></i>`
-                                                : "<i></i>",
-                                        )
-                                        .join("");
-                                    const snaps = c.q.filter((f) => f.snap).length;
-                                    return `<div class="client"><h5><span>${esc(c.name)}</span>${chip(isSlow(c) ? "crash" : "task", isSlow(c) ? "slow" : "live")}</h5>
-        <div class="muted">${esc(c.kind)}${c.joinedAt != null ? ` · joined at #${c.joinedAt}` : ""}</div>
-        <div class="q" aria-hidden="true">${qs}</div>
-        <div><span class="seen">#${c.seen}</span> <span class="muted">${c.kind.startsWith("watch") ? `view at · ${c.q.length} frame${c.q.length === 1 ? "" : "s"} in queue${snaps ? ", 1 with the whole view" : ""}` : "live read-only view"}</span></div></div>`;
-                                })
-                                .join("") +
-                            `<div class="client" style="border-style:dashed"><h5><span>Storage</span>${chip("commit", "head")}</h5><div class="muted">one sequence of commits</div><div class="q"></div><div><span class="seen">#${seq}</span></div></div>`;
-                        $("#w-narr").innerHTML = `<p>${narr}</p>`;
-                    };
-                    // Deliver the oldest queued frame.
-                    const deliver = (c) => {
-                        const f = c.q.shift();
-                        if (f) c.seen = f.seq;
-                    };
-                    const tick = () => {
+                    const client = (name) => ({ name, seen: seq, joined: seq });
+                    let seq = 0;
+                    let timer;
+                    const clients = [client("TUI"), client("Laptop · web")];
+                    let narr = "Stream commits, then slow the laptop to see updates combine.";
+
+                    function draw() {
+                        $("#w-clients").innerHTML = clients
+                            .map((c, i) => {
+                                const waiting = i === 1 && slow.checked;
+                                const pending = seq - c.seen;
+
+                                return `<div class="client">
+                                    <h3>${c.name} ${chip(waiting ? "crash" : "task", waiting ? "slow" : "live")}</h3>
+                                    <div class="muted">watch() · joined at #${c.joined}</div>
+                                    <div class="q" aria-hidden="true">${"<i></i>".repeat(pending)}</div>
+                                    <div><span class="seen">#${c.seen}</span>
+                                        <span class="muted">${pending ? pending + " pending in one update" : "current view"}</span>
+                                    </div>
+                                </div>`;
+                            })
+                            .join("");
+                        $("#w-narr").textContent = narr;
+                    }
+
+                    function pause() {
+                        clearInterval(timer);
+                        timer = null;
+                        $("#w-run").textContent = "Stream commits";
+                    }
+
+                    function tick() {
                         seq++;
-                        clients.forEach((c) => {
-                            if (!c.kind.startsWith("watch")) {
-                                c.seen = seq; // viewState(): a live read-only view, no frame queue
-                                return;
-                            }
-                            if (c.q.length >= MAX) {
-                                c.q = [{ seq, snap: true }];
-                                lastSnap = seq;
-                                narr =
-                                    "The laptop has 100 frames that it did not get. The next commit replaces them with <b>one frame that contains the whole newest view</b>. New frames go into the queue after it.";
-                            } else {
-                                c.q.push({ seq });
-                                if (isSlow(c) && c.q.length % 10 === 0 && seq - lastSnap > 40)
-                                    narr = `The laptop is ${c.q.length} frames behind. Its watch delivers the frames in sequence, one at a time.`;
-                            }
-                            if (!isSlow(c) || Math.random() < 0.12) deliver(c);
+                        clients.forEach((c, i) => {
+                            if (i === 1 && slow.checked && seq % 12) return;
+                            c.seen = seq;
                         });
-                        if (seq >= 160) {
-                            clearInterval(timerId);
-                            timerId = null;
-                            $("#w-run").textContent = "Stream commits";
+                        if (seq >= 120) {
+                            pause();
+                            narr =
+                                "All views have caught up. Stream again to start a new sequence.";
                         }
                         draw();
-                    };
+                    }
+
                     $("#w-run").onclick = () => {
-                        if (timerId) {
-                            clearInterval(timerId);
-                            timerId = null;
-                            $("#w-run").textContent = "Stream commits";
-                            return;
-                        }
-                        if (seq >= 160) {
-                            const joined = clients.length > 2;
-                            reset();
-                            if (joined) clients.push(mk("Phone · web", "viewState()"));
+                        if (timer) return pause();
+                        if (seq >= 120) {
+                            seq = 0;
+                            clients.forEach((c) => (c.joined = c.seen = 0));
                         }
                         narr =
-                            "The harness sends commits. Fast clients apply each commit when it arrives.";
+                            "Fast clients apply each commit. In this example a slow one updates every 12 commits.";
                         $("#w-run").textContent = "Pause";
-                        timerId = setInterval(tick, reduce ? 120 : 45);
+                        timer = setInterval(tick, reduce ? 350 : 135);
                     };
                     $("#w-join").onclick = () => {
-                        if (clients.some((c) => c.name.startsWith("Phone"))) {
-                            narr = "The phone is connected.";
-                            return draw();
+                        if (clients.length === 3) {
+                            clients.pop();
+                            narr = "The phone disconnected. The other watches are unchanged.";
+                            $("#w-join").textContent = "Connect a phone";
+                        } else {
+                            clients.push(client("Phone · web"));
+                            narr = `The phone starts at #${seq}. It gets the latest view without replaying earlier commits.`;
+                            $("#w-join").textContent = "Disconnect phone";
                         }
-                        const c = mk("Phone · web", "viewState()");
-                        c.seen = seq;
-                        c.joinedAt = seq;
-                        clients.push(c);
-                        narr = `The phone connects at commit #${seq}. It gets the <b>current view</b> immediately: transcript, streamed text, running tools, inbox, and usage. The harness does not replay old commits.`;
                         draw();
                     };
-                    // The slow laptop works off its queue faster than commits arrive once it is fast again.
-                    setInterval(() => {
-                        const lap = clients[1];
-                        if (!lap || isSlow(lap) || !lap.q.length) return;
-                        for (let i = 0; i < 8; i++) deliver(lap);
-                        if (!lap.q.length)
-                            narr =
-                                "The connection is normal again. The laptop got its queued frames and shows the current state.";
+                    slow.onchange = () => {
+                        if (!slow.checked) clients[1].seen = seq;
+                        narr = slow.checked
+                            ? "The laptop takes longer to draw. Commits during a callback combine into one update."
+                            : "The laptop displays the latest view, skipping intermediate frames.";
                         draw();
-                    }, 60);
-                    slow.addEventListener("change", draw);
+                    };
                     draw();
                 })();
             })();

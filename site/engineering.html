@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
     <head>
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
@@ -8,12 +8,13 @@
             name="description"
             content="How Pi Pocket is built: one Node.js process, one SQLite file through Pi Durable, and a web app with no build step. Architecture, request path, durability rules, state, extensions, and security."
         />
-        <meta name="theme-color" content="#191614" media="(prefers-color-scheme: dark)" />
-        <meta name="theme-color" content="#fbf8f3" media="(prefers-color-scheme: light)" />
+        <meta name="theme-color" content="#1a1b26" />
         <link rel="canonical" href="https://tannermidd.github.io/pi-pocket/engineering.html" />
         <link rel="icon" href="icon.svg" type="image/svg+xml" />
         <link rel="preload" href="fonts/Geist.woff2" as="font" type="font/woff2" crossorigin />
         <link rel="stylesheet" href="style.css" />
+        <link rel="stylesheet" href="ds/tokens.css" />
+        <link rel="stylesheet" href="technical.css" />
 
         <meta property="og:type" content="article" />
         <meta property="og:site_name" content="Pi Pocket" />
@@ -26,7 +27,7 @@
         <meta property="og:image" content="https://tannermidd.github.io/pi-pocket/og.png" />
         <meta name="twitter:card" content="summary_large_image" />
     </head>
-    <body>
+    <body class="engineering">
         <a class="skip" href="#main">Skip to content</a>
 
         <header class="nav">
@@ -34,15 +35,8 @@
                 <a class="logo" href="./" aria-label="Pi Pocket home"
                     ><img src="icon.svg" alt="" width="26" height="26" />Pi Pocket</a
                 >
-                <nav class="nav-links" aria-label="Sections">
-                    <a href="#architecture">Architecture</a>
-                    <a href="#message">A message</a>
-                    <a href="#durability">Durability</a>
-                    <a href="#state">State</a>
-                    <a href="#extensions">Extensions</a>
-                    <a href="#assistant">PiP</a>
-                    <a href="#practices">Practices</a>
-                    <span class="nav-sep" aria-hidden="true"></span>
+                <nav class="nav-links" aria-label="Guides">
+                    <a class="nav-guide" href="docs/">Docs</a>
                     <a class="nav-guide" href="durable.html"
                         >Durable<span class="nav-long"> guide</span></a
                     >
@@ -50,7 +44,11 @@
                         >Architecture<span class="nav-long"> guide</span></a
                     >
                 </nav>
-                <a class="btn btn-sm" href="https://github.com/TannerMidd/pi-pocket">
+                <a
+                    class="btn btn-sm"
+                    href="https://github.com/TannerMidd/pi-pocket"
+                    aria-label="GitHub"
+                >
                     <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                         <path
                             d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"
@@ -64,31 +62,30 @@
         <main id="main">
             <section class="page-head">
                 <div class="wrap">
-                    <span class="kicker">Engineering</span>
-                    <h1>How Pi Pocket <span class="grad">is built.</span></h1>
-                    <p class="lead">
-                        One Node.js process, one SQLite file, and a web app with no build step. Pi
-                        Durable runs the agent and commits every step before anyone sees it. Pi
-                        Pocket adds the people, the phone, and the ways in. This page covers the
-                        parts, how a message moves through them, and the rules that keep them
-                        consistent.
-                    </p>
-                    <div class="facts">
-                        <span>TypeScript, no build</span>
-                        <span>Preact and htm</span>
-                        <span>SQLite through Pi Durable</span>
-                        <span>Node.js 22.19+</span>
+                    <div>
+                        <span class="kicker">Engineering</span>
+                        <h1>How Pi Pocket <span class="grad">is built.</span></h1>
+                        <p class="lead">
+                            Close the tab while Pi works. The run stays on the server. Open the
+                            session on another device and the server sends its current view. What if
+                            the server stops, too?
+                        </p>
+                        <div class="cta">
+                            <a class="btn btn-primary" href="durable.html#run">Simulate a crash</a>
+                            <a class="btn" href="architecture.html">Explore the stack</a>
+                        </div>
                     </div>
-                    <div class="cta">
-                        <a
-                            class="btn btn-primary"
-                            href="https://github.com/TannerMidd/pi-pocket/blob/main/docs/map.md"
-                            >Code map</a
-                        >
-                        <a class="btn" href="https://github.com/TannerMidd/pi-pocket"
-                            >Source on GitHub</a
-                        >
-                    </div>
+                    <nav class="chapter-index" aria-label="On this page">
+                        <a href="#architecture">Architecture</a>
+                        <a href="#message">Path of a message</a>
+                        <a href="#durability">Crash recovery</a>
+                        <a href="#testing">Testing a race</a>
+                        <a href="#state">Stored state</a>
+                        <a href="#extensions">Extensions</a>
+                        <a href="#assistant">PiP and triggers</a>
+                        <a href="#security">Security</a>
+                        <a href="#practices">Development</a>
+                    </nav>
                 </div>
             </section>
 
@@ -97,13 +94,12 @@
                 <div class="wrap">
                     <div class="section-head">
                         <span class="kicker">Architecture</span>
-                        <h2>The parts.</h2>
+                        <h2>From the browser to SQLite.</h2>
                         <p>
-                            Browsers talk to one server over a JSON API and an event stream. The
-                            server keeps its state in Pi Durable's storage and rebuilds the rest
-                            from it when it starts. Most of what a browser sees is stored. A few
-                            live things are kept only in memory: who is here and typing, calls
-                            waiting for approval, and the built-in browser's pages.
+                            One Node.js server runs the agent through Pi Durable. Each tab talks to
+                            that server over a JSON API and an event stream. Pi Durable stores
+                            conversations, tasks and documents in SQLite. A restart rebuilds the
+                            session list from storage, but forgets who was typing.
                         </p>
                     </div>
 
@@ -135,11 +131,11 @@
                                     ><span>attribution</span><span>alerts</span><span>spend</span
                                     ><span>schedules</span><span>goals</span><span>shell</span
                                     ><span>memory</span><span>pip</span><span>watches</span
-                                    ><span>hooks</span><span>providers</span><span>relays</span
-                                    ><span>local classifier</span>
+                                    ><span>hooks</span><span>providers</span
+                                    ><span>linked sessions</span><span>local classifier</span>
                                 </div>
                             </div>
-                            <div class="wire">commits · commit listener</div>
+                            <div class="wire">stored commits · live conversation views</div>
                             <div class="layer">
                                 <div class="layer-head">
                                     <b>Pi Durable harness</b><code>@earendil-works/pi-durable</code>
@@ -254,8 +250,9 @@
                             <code>projection.ts</code>
                             <h3>Small updates</h3>
                             <p>
-                                Long tool output and file contents are clipped in the live view. A
-                                tab asks for the full entry when someone expands it.
+                                The first view can send shortened tool entries. The next update
+                                fills them in. While Pi types, the room sends new text instead of
+                                repeating the whole answer.
                             </p>
                         </article>
                     </div>
@@ -275,7 +272,7 @@
                     </div>
                     <ol class="trace">
                         <li>
-                            <code>web/composer.js</code>
+                            <code>web/actions.js</code>
                             <h3>Sent with an id</h3>
                             <p>
                                 The tab posts the message to <code>/api/c/:id/submit</code> with an
@@ -304,11 +301,11 @@
                         </li>
                         <li>
                             <code>app.ts</code>
-                            <h3>Heard once</h3>
+                            <h3>Count spend first</h3>
                             <p>
-                                The commit listener sees each commit, records the author, marks the
-                                session busy, counts spend, and tells the rooms watching that
-                                conversation.
+                                The commit listener counts usage before it changes attribution. A
+                                new message in the same commit must not make its author pay for the
+                                previous model request.
                             </p>
                         </li>
                         <li>
@@ -323,9 +320,9 @@
                             <code>web/store.js</code>
                             <h3>Rendered</h3>
                             <p>
-                                The store applies the update and Preact renders it. A tab that
-                                reconnects gets the whole view again, so every device shows the same
-                                thing.
+                                The store applies the update and Preact renders it. On reconnect the
+                                server checks the tab’s cached entries and sends what it lacks. If
+                                the cache no longer matches, the tab gets a fresh view.
                             </p>
                         </li>
                     </ol>
@@ -337,59 +334,57 @@
                 <div class="wrap">
                     <div class="section-head">
                         <span class="kicker">Durability</span>
-                        <h2>Rules that survive a crash.</h2>
+                        <h2>What survives a crash?</h2>
                         <p>
-                            Pi Durable provides tasks, checkpoints, and atomic commits. Pi Pocket
-                            uses them so that a restart at any moment changes nothing anyone can
-                            see.
+                            Pi Durable resumes unfinished tasks from stored checkpoints. It cannot
+                            roll back a command that already changed a file. Recovery depends on
+                            where the process stopped and which effects the tool can safely repeat.
                         </p>
                     </div>
                     <div class="grid map">
                         <article class="card">
-                            <code>commit, then show</code>
-                            <h3>Shown once stored</h3>
+                            <code>pi.live</code>
+                            <h3>Streaming ahead of storage</h3>
                             <p>
-                                Browsers render committed state only. Pi Pocket's documents change
-                                in the same commits as the transcript, so the two never disagree
-                                after a crash.
+                                The browser can show partial text and tool output before SQLite
+                                stores them. A crash can lose about a second of progress at the
+                                default setting. Completed entries are atomic writes.
                             </p>
                         </article>
                         <article class="card">
                             <code>request ids</code>
-                            <h3>Sent once</h3>
+                            <h3>Retry the same request</h3>
                             <p>
-                                Every message to Pi has a request id, which also says whose work it
-                                is. A retried send, a resend, a <code>!</code> command, a scheduled
-                                message, or a watch's message sent again after a restart finds the
-                                one already there.
+                                When the network drops a reply, the tab retries with the original
+                                request ID. The server can return the existing submission rather
+                                than create a second one. Editing the message makes a new request.
                             </p>
                         </article>
                         <article class="card">
                             <code>memos</code>
-                            <h3>Asked once</h3>
+                            <h3>Reuse a recorded answer</h3>
                             <p>
-                                A hook keeps its result in its task's memo: an approval's answer, a
-                                goal's check. After a restart the hook runs again and reads the memo
-                                instead of asking or checking again.
+                                The guard stores an approval decision in the tool task’s memo. If
+                                the hook runs again it can read that answer. A request still waiting
+                                for approval can appear again.
                             </p>
                         </article>
                         <article class="card">
                             <code>replay: "safe"</code>
-                            <h3>Rerun only when harmless</h3>
+                            <h3>Check before repeating</h3>
                             <p>
-                                A tool call cut off by a restart runs again only if running it twice
-                                is harmless, as for artifacts, schedules, memory, and PiP's tools.
-                                Otherwise the model is told it was interrupted and checks what
-                                happened. A <code>!</code> command someone ran is never run twice.
+                                The memory tool can look up a lesson by call ID. A shell command
+                                might have run before the process stopped. Pi gets an interrupted
+                                result instead of an automatic second execution.
                             </p>
                         </article>
                         <article class="card">
                             <code>durable tasks</code>
-                            <h3>Time that survives</h3>
+                            <h3>Keep the deadline</h3>
                             <p>
-                                A scheduled message is a task that sleeps in the harness. A restart
-                                while it sleeps keeps it sleeping; one after its time sends it at
-                                once, and only once.
+                                A scheduled message sleeps until a stored deadline. The task can
+                                wake after a restart. Its request ID identifies the schedule and
+                                which occurrence it is sending.
                             </p>
                         </article>
                         <article class="card">
@@ -405,17 +400,77 @@
                 </div>
             </section>
 
+            <section class="section" id="testing">
+                <div class="wrap">
+                    <div class="section-head">
+                        <span class="kicker">Testing · In 0.34</span>
+                        <h2>A message arrives during Stop.</h2>
+                        <p>
+                            Stop sets aside queued messages before it aborts the run. A scheduled
+                            message that arrived between those operations could be withdrawn by the
+                            abort. In 0.34, delivery waits for Stop to finish.
+                        </p>
+                    </div>
+                    <figure class="race">
+                        <ol>
+                            <li><code>Stop</code>Hold the existing queue.</li>
+                            <li><code>Clock +10 min</code>Two scheduled messages come due.</li>
+                            <li><code>Abort</code>Finish stopping the old run.</li>
+                            <li><code>Deliver</code>Check for one copy of each message.</li>
+                        </ol>
+                        <figcaption>
+                            <a href="https://github.com/TannerMidd/pi-pocket/pull/564/files"
+                                >Regression test · schedules-stop.test.ts</a
+                            >
+                            <a href="https://github.com/TannerMidd/pi-pocket/pull/572"
+                                >0.34 release notes</a
+                            >
+                        </figcaption>
+                    </figure>
+                    <div class="test-methods">
+                        <div>
+                            <h3>Reproduce a known race</h3>
+                            <p>
+                                The
+                                <a href="https://github.com/TannerMidd/pi-pocket/tree/main/test"
+                                    >repository tests</a
+                                >
+                                run with <code>npm test</code>. This 0.34 case advances a test clock
+                                inside the abort, then counts each message across the transcript,
+                                inbox and held queue. A missing message or a duplicate fails the
+                                test.
+                            </p>
+                        </div>
+                        <div>
+                            <h3>Look for new races</h3>
+                            <p>
+                                A separate local suite uses
+                                <a href="https://github.com/anomalyco/tear">Tear</a> to generate
+                                concurrent actions and check stored state after each round. Some
+                                tests kill a child server mid-operation. Tear reduces a failing
+                                sequence and gives it a replay token. This suite lives outside the
+                                repository and does not run with <code>npm test</code>.
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
             <!-- State -->
             <section class="section" id="state">
                 <div class="wrap">
                     <div class="section-head">
                         <span class="kicker">State</span>
-                        <h2>Where everything lives.</h2>
+                        <h2>What a fork inherits.</h2>
                         <p>
-                            Pi Pocket's documents sit beside Pi Durable's own (the transcript, the
-                            agent's settings, the inbox, the live run, usage) in
-                            <code>pocket.sqlite</code>. Their kinds are stored data, so they are
-                            never renamed.
+                            A fork sees the transcript through the selected entry. The documents
+                            alongside it in <code>pocket.sqlite</code> follow separate rules. These
+                            examples come from
+                            <a
+                                href="https://github.com/TannerMidd/pi-pocket/blob/main/src/server/docs.ts"
+                                >docs.ts</a
+                            >. <a href="architecture.html#state">Try a fork</a> to compare both
+                            sides.
                         </p>
                     </div>
                     <div class="table-wrap">
@@ -503,6 +558,16 @@
                                 <tr>
                                     <td><code>pocket.subagents</code></td>
                                     <td>Named subagents and the tasks reporting their answers</td>
+                                    <td>starts empty</td>
+                                </tr>
+                                <tr>
+                                    <td><code>pocket.held</code></td>
+                                    <td>Messages set aside when a person stops a run</td>
+                                    <td>starts empty</td>
+                                </tr>
+                                <tr>
+                                    <td><code>pocket.surfaces</code></td>
+                                    <td>Interactive cards and their values</td>
                                     <td>starts empty</td>
                                 </tr>
                                 <tr>
@@ -597,9 +662,15 @@
                         <span class="tag"><b>harness.lock</b> one server per data folder</span>
                     </div>
                     <p class="note">
-                        All of it is in <code>~/.pi-pocket/</code>, or wherever
-                        <code>PI_POCKET_DIR</code> points. The config files are written atomically
-                        with mode 0600.
+                        To use a different data folder, set <code>PI_POCKET_DIR</code>.
+                    </p>
+                    <p class="release-note">
+                        <a href="https://github.com/TannerMidd/pi-pocket/pull/572">In 0.34</a> ·
+                        Total Recall lets Pi
+                        <a href="durable.html#ctx">reread earlier messages</a> after compaction.
+                        Back up the entire data folder before upgrading. Pi 1.10 changes
+                        <code>pi.live</code> from version 3 to 4 on first write. To return to 0.33,
+                        restore the backup. The older runtime cannot open the upgraded data.
                     </p>
                 </div>
             </section>
@@ -611,9 +682,12 @@
                         <span class="kicker">Extensions</span>
                         <h2>Features are extensions.</h2>
                         <p>
-                            Much of what Pi Pocket adds around the agent is Pi Durable extensions:
-                            tools, hooks, prompt sections, and task definitions, installed in this
-                            order. Editing one reinstalls it in the running server.
+                            These are selected built-in modules. The server loads their tools,
+                            hooks, prompt sections and tasks through the
+                            <a
+                                href="https://github.com/TannerMidd/pi-pocket/blob/main/src/server/reload.ts"
+                                >extension loader</a
+                            >. Editing an enabled module reinstalls it without a server restart.
                         </p>
                     </div>
                     <ol class="ext">
@@ -703,8 +777,8 @@
                             <code>agent-teams.ts</code
                             ><span class="kinds">tools · tasks · web</span>
                             <p>
-                                Linked child sessions that parents can message, follow, and inspect
-                                as collapse-first trees or in the Family Explorer.
+                                Independent sessions that a lead can message, follow, and inspect as
+                                collapse-first trees or in the Family Explorer.
                             </p>
                         </li>
                         <li>
@@ -898,7 +972,7 @@
                 <div class="wrap">
                     <div class="section-head">
                         <span class="kicker">Practices</span>
-                        <h2>Built to be changed.</h2>
+                        <h2>Changing the running app.</h2>
                         <p>
                             Pi Pocket is often edited by Pi from inside itself, so its code has to
                             stay easy to read and safe to change while it runs.
@@ -915,12 +989,15 @@
                             </p>
                         </article>
                         <article class="card">
-                            <code>dependencies</code>
-                            <h3>Few dependencies</h3>
+                            <code>package.json</code>
+                            <h3>Runtime versions</h3>
                             <p>
-                                Earendil's Pi packages, pinned to the versions tested, plus Preact,
-                                htm, marked, DOMPurify, qrcode, undici, and jiti. Web Push is built
-                                in.
+                                Pi Pocket pins the Pi packages it uses together. The
+                                <a
+                                    href="https://github.com/TannerMidd/pi-pocket/blob/main/package.json"
+                                    >package manifest</a
+                                >
+                                lists those versions and the minimum Node.js version.
                             </p>
                         </article>
                         <article class="card">
@@ -944,7 +1021,7 @@
                         </article>
                         <article class="card">
                             <code>AGENTS.md</code>
-                            <h3>Safe to edit live</h3>
+                            <h3>When changes take effect</h3>
                             <p>
                                 Web files reload every browser, extensions reinstall in place, and
                                 anything else waits for a restart from the menu, after which running
@@ -975,6 +1052,7 @@
                 <div>
                     <nav class="footer-links" aria-label="Footer">
                         <a href="./">Home</a>
+                        <a href="docs/">Docs</a>
                         <a href="https://github.com/TannerMidd/pi-pocket">GitHub</a>
                         <a href="https://github.com/TannerMidd/pi-pocket/blob/main/docs/map.md"
                             >Code map</a
