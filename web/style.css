@@ -14922,10 +14922,21 @@ textarea.notes {
 }
 
 .rb-legend .rb-runbar {
-    position: static;
+    position: relative;
+    top: 0;
     display: inline-block;
     width: 18px;
     margin: 0;
+}
+
+/* A waiting session shows as the dot alone, as at the end of its lane. */
+.rb-legend .rb-runbar.waiting {
+    width: 12px;
+    background: none;
+}
+
+.rb-legend .rb-runbar.waiting::after {
+    right: 0;
 }
 
 .rb-range {
