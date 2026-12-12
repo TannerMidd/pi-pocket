@@ -633,6 +633,39 @@ canvas.assistant-line {
     }
 }
 
+/* A short screen (a phone on its side): the line, the question, and the mic give their height to the answer. */
+@media (max-height: 540px) {
+    canvas.assistant-line {
+        height: clamp(24px, 12dvh, 56px);
+    }
+
+    .assistant-question {
+        font-size: clamp(20px, 9dvh, var(--text-display));
+    }
+
+    .assistant-overlay.is-reading .assistant-question {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+        font-size: 16px;
+    }
+
+    .assistant-reading {
+        padding-top: 4px;
+    }
+
+    .assistant-overlay .assistant-foot {
+        padding-top: 4px;
+        padding-bottom: calc(8px + env(safe-area-inset-bottom));
+    }
+
+    .assistant-overlay .assistant-hold {
+        width: 48px;
+        height: 48px;
+    }
+}
+
 /* Give setup its natural height before the spacer takes the remaining room. If it still overflows,
    start at the action, not the top of the notice. */
 @media (max-height: 540px) {
