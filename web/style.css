@@ -18258,6 +18258,14 @@ button.ft-row:active {
     }
 }
 
+/* A picture shows at its own size, up to the viewer's width: a tiny one is not blown up into a block. */
+.ft-view .file-image,
+.file-viewer > .file-image {
+    align-self: flex-start;
+    width: auto;
+    height: auto;
+}
+
 /* ─── Extension panels ─────────────────────────────────────── */
 
 /* An extension's panel takes the Files tile's place: over the conversation below 1100px, a window beside it above. */
