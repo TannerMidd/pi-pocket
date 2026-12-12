@@ -26763,6 +26763,16 @@ textarea.surf-input {
     overflow-wrap: anywhere;
 }
 
+/* Side by side in a Row, statuses of different heights (a detail, a bar) line up at the top, and
+ * each word keeps beside its label, with the same gap, not pushed to the far end of a wide item. */
+.surf-row:has(> .surf-status) {
+    align-items: flex-start;
+}
+
+.surf-row > .surf-status .surf-status-word {
+    margin-left: 0;
+}
+
 .surf-dot {
     flex: none;
     width: 9px;
