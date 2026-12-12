@@ -8672,6 +8672,10 @@ div.group-head {
     color: var(--muted);
 }
 
+.model-menu .pop-menu-row.on .pop-menu-row-sub {
+    color: var(--text);
+}
+
 .model-menu .pop-menu-foot {
     padding: 10px 10px 12px;
     border-top: 1px solid var(--hair);
@@ -8724,6 +8728,20 @@ div.group-head {
     }
     .model-menu .pop-menu-default {
         padding-block: 2px;
+    }
+}
+
+/* A landscape phone can fit two rows and Make default above the chip without shrinking the controls. */
+@media (pointer: coarse) and (min-width: 700px) and (max-height: 480px) {
+    .model-menu:not(.free) .pop-menu-head,
+    .model-menu:not(.free) .pop-menu-default {
+        padding-block: 0;
+    }
+    .model-menu:not(.free) .pop-menu-row {
+        padding-block: 5px;
+    }
+    .model-menu:not(.free, :has(.pop-menu-search)) > .pop-menu-list:has(> :nth-child(3)) {
+        min-height: 92px;
     }
 }
 
