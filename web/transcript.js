@@ -944,6 +944,12 @@ export function Transcript() {
         }
     }
 
+    // The hold of a restored place ends: a place kept later (`keepPlace`) is no part of it.
+    function endSettle() {
+        clearTimeout(settling.current?.timer);
+        settling.current = null;
+    }
+
     // A session from the device can draw while #app is hidden. Leave its position for the
     // ResizeObserver until the scroller has a height, including when a pane stays hidden.
     function restore(element) {
@@ -959,7 +965,7 @@ export function Transcript() {
         const moved = previewTop.current !== null && element.scrollTop !== previewTop.current;
 
         if (moved || (settling.current !== null && settling.current.last !== last)) {
-            settling.current = null;
+            endSettle();
             keep.current = null;
             readPosition(element);
 
@@ -1001,6 +1007,7 @@ export function Transcript() {
             return;
         }
 
+        endSettle();
         keep.current = null;
         // Restoring to the very top fires no scroll event to show the way back down.
         readPosition(element);
@@ -1619,6 +1626,7 @@ export function Transcript() {
             return;
         }
 
+        endSettle();
         keep.current = rowsHeight(element) - element.scrollTop;
         stick.current = false;
     };
