@@ -24,7 +24,7 @@ import {
     FilesPanel,
     filesAvailable,
     setFilesOpen,
-    toggleFiles,
+    toggleFilesByKey,
 } from "./files-panel.js";
 import { closeExtPanel, ExtensionPage, ExtensionPanel, extPanelShown } from "./extension-ui.js";
 import { startEdgeBack, startSwipes, useDragToClose } from "./gestures.js";
@@ -1024,7 +1024,7 @@ addEventListener("keydown", (event) => {
 
         if (event.code === "KeyE" && !store.state.board && !store.state.page && filesAvailable()) {
             event.preventDefault();
-            toggleFiles();
+            toggleFilesByKey();
 
             return;
         }

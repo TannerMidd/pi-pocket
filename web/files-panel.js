@@ -3,7 +3,7 @@
 // covers the screen on phones. Alt+E, the menu's Files tile, the launcher, or /files show it (and the top bar's folder
 // button while it is open, or Alt+E, hides it); the top bar's count of changes opens it on Changes.
 
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
 import {
     DiffReview,
@@ -41,15 +41,28 @@ export const filesAvailable = () =>
     !isWorkspaceUri(store.state.view.agent?.cwd) &&
     !isWorkspaceUri(store.state.view.conversation?.cwd);
 
+// Only Alt+E sends typing to Go to file. Do not repeat it when a session restores its dock.
+let shortcutAsk = null;
+const dockOpeners = new WeakMap();
+
+export function toggleFilesByKey() {
+    toggleFiles();
+
+    const { filesOpen, filesTab, filesAsk, conversationId } = store.state;
+
+    shortcutAsk = filesOpen && filesTab === "files" ? { filesAsk, conversationId } : null;
+}
+
 /** A dock can hide its own button. Follow keyboard focus only when its control actually goes away. */
 function followDock(open) {
     const before = document.activeElement;
+    const opener = open ? null : dockOpeners.get(document.querySelector(".files-tile"));
+    // Choosing a match removes its row. Focus can already be on the body by the next Alt+E.
+    const returning = opener && (before === document.body || before?.closest(".files-tile"));
+    const following =
+        before?.matches(":focus-visible") && before.closest(open ? ".files-toggle" : ".files-tile");
 
-    if (
-        !panelsBeside() ||
-        !before?.matches(":focus-visible") ||
-        !before.closest(open ? ".files-toggle" : ".files-tile")
-    ) {
+    if (!panelsBeside() || !(returning || following)) {
         return;
     }
 
@@ -66,9 +79,9 @@ function followDock(open) {
             return;
         }
 
-        const target = document.querySelector(
-            open ? '.files-tabs [aria-selected="true"]' : ".files-toggle",
-        );
+        const target = opener?.getClientRects().length
+            ? opener
+            : document.querySelector(open ? '.files-tabs [aria-selected="true"]' : ".files-toggle");
 
         if (target?.getClientRects().length) {
             target.focus({ preventScroll: true });
@@ -347,7 +360,7 @@ if (savedWidth > 0) {
  * screen and is not on its way out, so back closes a file that hides the tree.
  */
 function FilesTab({ changes, covering }) {
-    const { conversationId: id, view, server, filesTarget } = store.state;
+    const { conversationId: id, view, server, filesTarget, filesAsk } = store.state;
     const root = view.agent?.cwd ?? view.conversation?.cwd ?? "";
     const [expanded, setExpanded] = useState(() => readExpanded(id));
     const [selected, setSelectedState] = useState(() => readOpen(id));
@@ -551,6 +564,36 @@ function FilesTab({ changes, covering }) {
     const coveredNow = useRef(covered);
 
     coveredNow.current = covered;
+    // Wait for the measured width: a restored file can hide the tree and make its field inert.
+    useLayoutEffect(() => {
+        if (!width || filesAsk !== shortcutAsk?.filesAsk || id !== shortcutAsk?.conversationId) {
+            return;
+        }
+
+        shortcutAsk = null;
+
+        const tree = ref.current;
+        const tile = tree?.closest(".files-tile");
+        const opener = document.activeElement;
+        const { filesTab, launcher, sheet } = store.state;
+
+        if (!tile || filesTab !== "files" || launcher || sheet) {
+            return;
+        }
+
+        if (panelsBeside() && opener !== document.body) {
+            dockOpeners.set(tile, opener);
+        }
+
+        // A covering PanelHost must record its opener first, even if it reopens mid-slide.
+        queueMicrotask(() => {
+            if (document.activeElement === opener || document.activeElement === tile) {
+                tree.querySelector(covered ? ".ft-view-head button" : ".ft-filter")?.focus({
+                    preventScroll: true,
+                });
+            }
+        });
+    }, [filesAsk, width]);
     // Focus follows the file: into its header when it covers the tree (whose row it was on goes inert), and back to
     // its row when it goes, unless something else took focus meanwhile.
     useEffect(() => {

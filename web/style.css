@@ -17954,6 +17954,7 @@ button.ft-row:active {
     inset: 0;
     z-index: 15;
     padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+    padding-bottom: env(safe-area-inset-bottom);
     display: flex;
     flex-direction: column;
     background: var(--bg);
@@ -18403,6 +18404,7 @@ button.ft-row:active {
 
 .file-tools {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.35rem;
 }
@@ -19717,19 +19719,20 @@ button.ft-row:active {
         > .files-bar {
         visibility: hidden;
     }
-}
-
-.ft:not(.side) > .ft-view > .ft-view-head {
-    padding-top: env(safe-area-inset-top);
+    /* The absolute viewer covers the tile's padding too. A docked or split viewer is already inside it. */
+    .ft:not(.side) > .ft-view {
+        padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+        padding-bottom: env(safe-area-inset-bottom);
+    }
+    .ft:not(.side) > .ft-view > .ft-view-head {
+        padding-top: env(safe-area-inset-top);
+    }
 }
 
 /* Docked beside the conversation, the tile keeps its tabs and its close button above the file. */
 @media (min-width: 1100px) {
     .layout.filing .ft {
         position: relative;
-    }
-    .layout.filing .ft:not(.side) > .ft-view > .ft-view-head {
-        padding-top: 0;
     }
 }
 

@@ -282,6 +282,33 @@ test("back closes the open file, then the Files tile, then leaves the session", 
     await reach({ path: "/" }, "back to the list");
 });
 
+test("Alt+E sends typing to Go to file and returns to the selected draft", real, async () => {
+    const id = await newSession(app);
+    const draft = "Compare these steps";
+
+    await fresh();
+    await tap(row(id));
+    await reach({ path: `/s/${id}` }, "the session");
+    await page.setViewport(VIEWPORTS.desktop);
+    assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+    await page.type({ selector: ".composer textarea" }, draft);
+    await page.evaluate(`document.activeElement.setSelectionRange(8, 13)`);
+    await page.press("Alt+E");
+    await reach({ files: true, layers: 0 }, "the Files dock");
+    await page.type(undefined, "read", { append: true });
+    assert.equal(await page.evaluate(`return document.activeElement.value`), "read");
+    assert.ok(await page.waitFor({ selector: '.ft-row.match[title="README.md"]' }));
+    await page.press("Alt+E");
+    await reach({ files: false }, "back to the draft");
+    const restored = await inPage(`
+        const box = document.activeElement;
+
+        return JSON.stringify([box.value, box.selectionStart, box.selectionEnd]);
+    `);
+
+    assert.deepEqual(restored, [draft, 8, 13]);
+});
+
 test("Mention returns from the file and tree to the visible draft", real, async () => {
     const id = await newSession(app);
 
