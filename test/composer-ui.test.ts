@@ -245,3 +245,60 @@ test("a cached box keeps its files when sign-in finishes before its effects", re
         assert.deepEqual(JSON.parse(restored), [true, "Check these notes", "notes.txt", true]);
     });
 });
+
+test("a phone resumes a selection only in the same draft", real, async () => {
+    await withComposer(async (page) => {
+        await page.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
+
+        const draft = "Please check\nthis caption.";
+
+        const revisit = async (change?: string) => {
+            await page.evaluate(`
+                const { drafts, navigate, store } = await import("/store.js");
+                const id = store.state.conversationId;
+                const changed = ${JSON.stringify(change)};
+
+                navigate(null);
+                await new Promise(requestAnimationFrame);
+
+                if (changed !== undefined) {
+                    drafts.set(id, changed);
+                }
+
+                navigate(id);
+            `);
+            await until(
+                async () =>
+                    (await page.evaluate(
+                        `return String(!!document.querySelector(".composer textarea"))`,
+                    )) === "true",
+                "the draft after reopening",
+            );
+            const state = await page.evaluate(`
+                const box = document.querySelector(".composer textarea");
+
+                return JSON.stringify([box.value, box.selectionStart, box.selectionEnd,
+                    box.selectionDirection, document.activeElement === box]);
+            `);
+
+            return JSON.parse(state);
+        };
+
+        await page.type({ selector: ".composer textarea" }, draft);
+        await page.press("Ctrl+Home");
+        await page.press("End");
+        await page.press("Shift+ArrowLeft");
+        assert.deepEqual(await revisit(), [draft, 11, 12, "backward", false]);
+
+        // A different draft of the same length must not inherit the selection.
+        const newer = draft.replace("check", "proof");
+
+        assert.deepEqual(await revisit(newer), [
+            newer,
+            newer.length,
+            newer.length,
+            "forward",
+            false,
+        ]);
+    });
+});
