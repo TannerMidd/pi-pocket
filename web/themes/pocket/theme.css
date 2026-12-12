@@ -838,8 +838,9 @@ a,
     color: var(--text);
 }
 
-/* A person's words sit above the conversation. On phones, give them the full width below the byline. */
+/* A short question can sit beside the byline. A longer one wraps below it at full width. */
 .user-row > .prompt {
+    padding-block: calc(8px * var(--space-y));
     border-radius: var(--r-window);
     border-color: transparent;
     background: var(--card-2);
@@ -853,15 +854,33 @@ a,
     background: var(--code-bg);
 }
 
-@media (max-width: 699px) {
+.prompt-body {
+    padding-left: 0;
+}
+
+@media (any-pointer: coarse) {
     .user-row > .prompt {
-        gap: calc(8px * var(--space-y));
-        padding-block: calc(10px * var(--space-y)) calc(11px * var(--space-y));
+        min-height: 44px;
+    }
+}
+
+@container (min-width: 600px) {
+    .user-row > .prompt.single-line {
+        flex-flow: row wrap;
+        align-items: center;
+        column-gap: 16px;
+        padding-block: calc(10px * var(--space-y));
     }
 
-    .prompt-body {
-        padding-left: 0;
+    .prompt.single-line > .prompt-body {
+        flex: 1 1 max-content;
     }
+}
+
+.user-row + .reply,
+.user-row + .activity,
+.activity + .reply {
+    margin-block-start: calc(-4px * var(--space-y));
 }
 
 /* An agent's or the app's message: a card edged in its tone (the second accent for an agent), no tinted fills. */

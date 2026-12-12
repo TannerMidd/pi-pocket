@@ -47,10 +47,11 @@ defineItem("reply", {
     label: "React",
     order: 100,
     render: ({ picking, setPicking, react }) =>
-        html`<span class="reaction-host answer-tool">
+        html`<span class="reaction-host answer-tool answer-secondary">
             <button
                 class="reaction add"
                 aria-label="React"
+                aria-expanded=${picking}
                 title="React"
                 onClick=${() => setPicking(!picking)}
             >
@@ -72,7 +73,7 @@ defineItem("reply", {
     order: 200,
     render: ({ entry, text }) =>
         html`<button
-            class="answer-tool"
+            class="answer-tool answer-secondary"
             onClick=${() => discuss(entry.id, plainText(text).replace(/\s+/g, " ").slice(0, 280))}
         >
             Discuss
@@ -84,10 +85,13 @@ defineItem("reply", {
     order: 300,
     render: ({ entry, pinned }) =>
         html`<button
-            class="answer-tool"
+            class=${pinned ? "answer-tool" : "answer-tool answer-secondary"}
+            aria-label="Pin"
+            aria-pressed=${pinned}
+            title=${pinned ? "Unpin" : "Pin"}
             onClick=${() => attempt(() => actions.pin({ entryId: entry.id }))}
         >
-            ${pinned ? html`<${Icon} name="pin" size=${12} /> Pinned` : "Pin"}
+            <${Icon} name="pin" size=${18} />${pinned && "Pinned"}
         </button>`,
 });
 defineItem("reply", {
@@ -96,14 +100,16 @@ defineItem("reply", {
     order: 400,
     render: ({ text }) =>
         html`<button
-            class="answer-tool"
+            class="answer-tool answer-copy"
+            aria-label="Copy answer"
+            title="Copy answer"
             onClick=${() =>
                 copyText(text).then(
                     () => notify("info", "Copied."),
                     () => notify("error", "Could not copy."),
                 )}
         >
-            Copy
+            <${Icon} name="copy" size=${16} />
         </button>`,
 });
 defineItem("reply", {
@@ -114,16 +120,17 @@ defineItem("reply", {
     render: ({ entry }) =>
         html`<button
             class="answer-tool"
+            aria-label="More"
             title="Fork, retry"
             onClick=${() => openSheet({ type: "message", entryId: entry.id })}
         >
-            More
+            <${Icon} name="more" size=${18} stroke=${2.6} />
         </button>`,
 });
 
 /** Under Pi's answers: the message time, reactions, and ways to talk about it with the people here. */
-function AnswerActions({ entry }) {
-    const { view, me, users, server } = store.state;
+function AnswerActions({ entry, latest }) {
+    const { view, me, users } = store.state;
     const [picking, setPicking] = useState(false);
     const reactions = view.reactions?.[entry.id] ?? {};
     const pinned = (view.pins ?? []).some((pin) => pin.entryId === entry.id);
@@ -140,7 +147,10 @@ function AnswerActions({ entry }) {
         attempt(() => actions.react(entry.id, emoji));
     };
 
-    return html`<div class=${`answer-actions ${picking ? "picking" : ""}`} data-part="reply-actions">
+    return html`<div
+        class=${`answer-actions ${latest ? "latest" : ""} ${picking ? "picking" : ""}`}
+        data-part="reply-actions"
+    >
         ${Object.entries(reactions).map(
             ([emoji, ids]) =>
                 html`<button
@@ -281,7 +291,7 @@ function AnswerEnd({ entry, latest = false, busy = false }) {
             ${latest && !busy && html`<${TurnRecovery} kind="stopped" />`}
         </div>`
     }
-    ${answer && html`<${AnswerActions} entry=${entry} />`}`;
+    ${answer && html`<${AnswerActions} entry=${entry} latest=${latest} />`}`;
 }
 
 /** A run of Pi's words: plain prose, and how the answer ended when they are its last. */
