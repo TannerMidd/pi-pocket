@@ -24874,9 +24874,16 @@ button.ft-row:active {
     font: inherit;
 }
 
+/* The field an error names, in the error's color. */
+.ext-setting-input[aria-invalid="true"],
+.ext-setting-choice:has(select[aria-invalid="true"]) {
+    border-color: var(--err-line);
+}
+
 .ext-step-actions {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 8px;
 }
 

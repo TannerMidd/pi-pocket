@@ -213,6 +213,14 @@ export function ExtensionsContent({
         (wide && !selectedFile && !row ? themes.find((each) => !each.own)?.name : null);
     const item = row?.installed ?? galleryInstalled?.find((each) => each.name === theme);
     const changed = () => Promise.all([load(), item && onChanged?.()]);
+    // The shown module left the list (removed, or its file gone): focus stays in the detail that says so.
+    const gone = Boolean(selected && data && !row && !item);
+
+    useLayoutEffect(() => {
+        if (gone && !detail.current.contains(document.activeElement)) {
+            detail.current.focus({ preventScroll: true });
+        }
+    }, [gone]);
 
     function changeList(nextQuery, nextFilter) {
         if (nextQuery === query && nextFilter === filter) {

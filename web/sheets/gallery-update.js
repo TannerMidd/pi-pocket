@@ -255,7 +255,13 @@ export function GalleryUpdateSheet({ name }) {
             html`<p class="gallery-warn small">It is on: the new code runs as soon as it is in place.</p>`
         }
         <div class="gallery-actions">
-            <button class="button primary" disabled=${busy} onClick=${apply}>Apply update</button>
+            <button
+                class="button primary"
+                aria-disabled=${busy ? "true" : undefined}
+                onClick=${apply}
+            >
+                ${busy ? "Applying…" : "Apply update"}
+            </button>
         </div>
     <//>`;
 }

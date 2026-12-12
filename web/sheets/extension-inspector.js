@@ -39,7 +39,7 @@ function guardNote(module, guard) {
 }
 
 /** One-click on-demand setup for `specpi-lancet-guard` and its pinned LANCET Nano model. */
-function GuardModel({ owner, model, onStart }) {
+function GuardModel({ owner, busy, model, onStart }) {
     if (!model || model.state === "ready") {
         return null;
     }
@@ -64,8 +64,20 @@ function GuardModel({ owner, model, onStart }) {
                 ? html`<${Loader} label="Setting up" />`
                 : !unavailable &&
                   owner &&
-                  html`<button class="button small primary" onClick=${onStart}>
-                      ${model.state === "failed" ? "Try again" : needsInstall ? "Set up" : "Download"}
+                  html`<button
+                      class="button small primary"
+                      aria-disabled=${busy ? "true" : undefined}
+                      onClick=${() => !busy && onStart()}
+                  >
+                      ${
+                          busy
+                              ? "Starting…"
+                              : model.state === "failed"
+                                ? "Try again"
+                                : needsInstall
+                                  ? "Set up"
+                                  : "Download"
+                      }
                   </button>`
         }
     </div>`;
@@ -97,13 +109,20 @@ function ApprovalRule({ owner, onChanged }) {
 }
 
 // A native select clips a long value to one line. Let the label wrap beneath the native control.
-function SettingChoice({ id, field, value, disabled, onChange }) {
+function SettingChoice({ id, field, value, disabled, invalid, describedBy, onChange }) {
     const selected = field.choices.find((choice) => choice.value === value);
 
     return html`<div class="ext-setting-choice">
         <span aria-hidden="true">${selected?.label ?? value}</span>
         <${Icon} name="down" size=${16} />
-        <select id=${id} disabled=${disabled} value=${value} onChange=${onChange}>
+        <select
+            id=${id}
+            disabled=${disabled}
+            value=${value}
+            aria-invalid=${invalid ? "true" : undefined}
+            aria-describedby=${describedBy}
+            onChange=${onChange}
+        >
             ${field.choices.map(
                 (choice) => html`<option value=${choice.value}>${choice.label}</option>`,
             )}
@@ -120,7 +139,18 @@ function ModuleSettings({ module, onChanged }) {
     const [draft, setDraft] = useState({});
     const [error, setError] = useState(null);
     const [busy, setBusy] = useState(false);
+    const [saved, setSaved] = useState(false);
+    // The field an error is about: marked, and focused, so the owner lands where the fix goes.
+    const [invalid, setInvalid] = useState(null);
     const path = `extension-settings/${encodeURIComponent(module)}`;
+    const errorId = `ext-settings-error-${module}`;
+    const fieldId = (name) => `ext-setting-${module}-${name}`;
+
+    useEffect(() => {
+        if (invalid !== null) {
+            document.getElementById(fieldId(invalid))?.focus();
+        }
+    }, [invalid, error]);
 
     useEffect(() => {
         // Only the answer for the module shown now: a slower one for another module never takes its place.
@@ -156,7 +186,10 @@ function ModuleSettings({ module, onChanged }) {
         return draft[field.name] === null ? (field.default ?? "") : draft[field.name];
     };
 
-    const set = (name, next) => setDraft({ ...draft, [name]: next });
+    const set = (name, next) => {
+        setSaved(false);
+        setDraft({ ...draft, [name]: next });
+    };
 
     const undo = (name) => {
         const next = { ...draft };
@@ -165,8 +198,15 @@ function ModuleSettings({ module, onChanged }) {
         setDraft(next);
     };
 
+    // Save stays focusable while it works and after it saved (aria-disabled, not disabled): focus does not fall out.
     const save = async () => {
+        if (busy || Object.keys(draft).length === 0) {
+            return;
+        }
+
         setError(null);
+        setInvalid(null);
+        setSaved(false);
 
         // A number is typed as text ("-", "1."), and becomes a number only now; an empty one puts the default back.
         const unreadable = shown.fields.find(
@@ -179,6 +219,7 @@ function ModuleSettings({ module, onChanged }) {
 
         if (unreadable !== undefined) {
             setError(`${unreadable.label} must be a number.`);
+            setInvalid(unreadable.name);
 
             return;
         }
@@ -200,9 +241,16 @@ function ModuleSettings({ module, onChanged }) {
         try {
             setShown(await api(path, change, { method: "PUT" }));
             setDraft({});
+            setSaved(true);
             await onChanged();
         } catch (failure) {
+            // The server names the field it refused first (`extension-settings.ts`).
+            const field = shown.fields.find((each) =>
+                failure.message?.startsWith(`${each.label} `),
+            );
+
             setError(failure.message);
+            setInvalid(field?.name ?? null);
         } finally {
             setBusy(false);
         }
@@ -212,7 +260,8 @@ function ModuleSettings({ module, onChanged }) {
         ${shown.fields.map((field) => {
             const secret = field.type === "text" && field.secret;
             const cleared = secret && draft[field.name] === null;
-            const id = `ext-setting-${module}-${field.name}`;
+            const id = fieldId(field.name);
+            const wrong = invalid === field.name;
             const range =
                 field.type === "number" && (field.min !== undefined || field.max !== undefined)
                     ? `From ${field.min ?? "any"} to ${field.max ?? "any"}`
@@ -245,6 +294,8 @@ function ModuleSettings({ module, onChanged }) {
                                 field=${field}
                                 disabled=${busy}
                                 value=${value(field)}
+                                invalid=${wrong}
+                                describedBy=${wrong ? errorId : undefined}
                                 onChange=${(event) => set(field.name, event.currentTarget.value)}
                             />`
                           : html`<input
@@ -256,6 +307,8 @@ function ModuleSettings({ module, onChanged }) {
                                 autocomplete="off"
                                 placeholder=${hint}
                                 value=${secret ? (draft[field.name] ?? "") : value(field)}
+                                aria-invalid=${wrong ? "true" : undefined}
+                                aria-describedby=${wrong ? errorId : undefined}
                                 title=${range}
                                 onInput=${(event) => set(field.name, event.currentTarget.value)}
                             />`
@@ -282,15 +335,16 @@ function ModuleSettings({ module, onChanged }) {
                 }
             </div>`;
         })}
-        ${error && html`<div class="error-box small" role="alert">${error}</div>`}
+        ${error && html`<div class="error-box small" id=${errorId} role="alert">${error}</div>`}
         <div class="ext-step-actions">
             <button
                 class="button small primary"
-                disabled=${busy || Object.keys(draft).length === 0}
+                aria-disabled=${busy || Object.keys(draft).length === 0 ? "true" : undefined}
                 onClick=${save}
             >
                 ${busy ? "Saving…" : "Save settings"}
             </button>
+            <span class="small muted ext-settings-saved" role="status">${saved ? "Saved." : ""}</span>
         </div>
     </div>`;
 }
@@ -447,7 +501,9 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
         }
     }, [showConfirm, busy]);
 
+    // Its control is off while the change runs: focus goes back to it, or to the switch that asked, when it is done.
     const mutate = (path, body) => {
+        trigger.current ??= document.activeElement;
         setBusy(true);
         setConfirm(false);
         attempt(() => api(path, body))
@@ -617,7 +673,8 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
         ${
             guard &&
             html`<${GuardModel}
-            owner=${owner && !busy}
+            owner=${owner}
+            busy=${busy}
             model=${store.state.guard?.model ?? data?.guard?.model}
             onStart=${() => mutate("guard/model", {})}
         />`

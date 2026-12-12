@@ -880,6 +880,80 @@ test("Lancet Guard stays on until its inline confirmation is accepted", real, as
 });
 
 test(
+    "module settings: an error marks and focuses its field, and Save keeps focus and says Saved",
+    real,
+    async () => {
+        await app.setExtensionEnabled(owner(app), "schedules.ts", true);
+        await page.navigate(`${base}/s/${session}`);
+        await until(() => has(".composer"), "the conversation");
+        await inPage(
+            `(await import("/store.js")).openSheet({ type: "extension-detail", file: "schedules.ts", tab: "installed" }); return "null";`,
+        );
+
+        const field = "#ext-setting-schedules-perSession";
+        const save = ".ext-settings .button.primary";
+        const type = (value: string) =>
+            inPage(`
+            const input = document.querySelector(${JSON.stringify(field)});
+            input.focus();
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
+            input.dispatchEvent(new Event("input", { bubbles: true }));
+            return "null";
+        `);
+        const state = () =>
+            inPage<{ focus: string; invalid: string | null; alert: string; status: string }>(`
+            return JSON.stringify({
+                focus: document.activeElement?.id || document.activeElement?.textContent.trim() || "",
+                invalid: document.querySelector(${JSON.stringify(field)}).getAttribute("aria-invalid"),
+                alert: document.querySelector('.ext-settings [role="alert"]')?.textContent.trim() ?? "",
+                status: document.querySelector('.ext-settings [role="status"]')?.textContent.trim() ?? "",
+            });
+        `);
+
+        await until(() => has(field), "the schedules settings");
+        await settled();
+
+        // Not a number: told in the page, the field marked and focused.
+        await type("twelve");
+        await page.click({ selector: save });
+        await until(async () => (await state()).invalid === "true", "the field marked");
+        assert.deepEqual(await state(), {
+            focus: "ext-setting-schedules-perSession",
+            invalid: "true",
+            alert: "Schedules per session must be a number.",
+            status: "",
+        });
+
+        // Out of range: the server's error names the field, which is marked and focused the same way.
+        await type("99999");
+        await page.click({ selector: save });
+        await until(async () => /from 1 to/.test((await state()).alert), "the server's error");
+        assert.equal((await state()).focus, "ext-setting-schedules-perSession");
+        assert.equal((await state()).invalid, "true");
+
+        // Saved: focus stays on Save (aria-disabled, not disabled), and a status says so.
+        await type("41");
+        await page.click({ selector: save });
+        await until(async () => (await state()).status === "Saved.", "Saved.");
+        assert.deepEqual(await state(), {
+            focus: "Save settings",
+            invalid: null,
+            alert: "",
+            status: "Saved.",
+        });
+        assert.equal(
+            await inPage<string>(
+                `return JSON.stringify(document.querySelector(${JSON.stringify(save)}).getAttribute("aria-disabled"))`,
+            ),
+            "true",
+        );
+        await inPage(
+            `await (await import("/api-client.js")).api("extension-settings/schedules", { perSession: null }, { method: "PUT" }); return "null";`,
+        );
+    },
+);
+
+test(
     "pocket.pip.ask drafts into PiP's box, sends only right after a tap, and tells a guest PiP is not there",
     real,
     async () => {

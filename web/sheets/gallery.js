@@ -582,7 +582,9 @@ export function GallerySheet({
                               ${
                                   (problem || data?.error) && offered.length === 0
                                       ? "Nothing to show while the index cannot be read. Refresh to try again."
-                                      : "Choose one to see what it does."
+                                      : tab === "updates" && matches.length === 0 && !needle
+                                        ? "No updates to review."
+                                        : "Choose one to see what it does."
                               }
                           </div>`
                 }
