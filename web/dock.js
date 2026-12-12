@@ -11,8 +11,8 @@
 // - When the bars would leave the conversation too little (a short screen with several of them), the plan, goal, and
 //   trust bars keep one line each: their words cut short, their buttons whole. Who drives keeps its own, for the people
 //   to hand over to. Bars that still need more than the share show whole: the dock grows past it.
-// - Only where even that leaves the conversation less than a quarter of the room (a phone on its side with every bar
-//   up) does the dock stop there, and scroll: the conversation always keeps a few lines.
+// - If the bars leave less than a quarter of the room, the dock scrolls. If even one control and a few lines cannot
+//   fit together, the window scrolls instead, with the message box at its lower edge.
 //
 // CSS cannot measure the bars, so this sets the queue's and the list's heights. It does so as the dock's content changes
 // (not after every draw of the message box, which comes with each word Pi streams), and whenever the conversation's
@@ -138,6 +138,12 @@ export function fitDock(dock) {
         fixed = fixedNow();
     }
 
+    // Keep a few lines of the conversation and at least one control of a scrolling list. If even that
+    // cannot fit with the fixed bars, let the window scroll instead of cutting the controls off.
+    const short = together < 6 * rem + fixed + Math.min(least, 4 * rem);
+
+    dock.closest(".pane")?.toggleAttribute("data-short-dock", short);
+
     const room = together * SHARE - fixed;
     let queueHeight = Math.min(queueAll, row);
     let folded = false;
@@ -170,7 +176,9 @@ export function fitDock(dock) {
             }
         }
 
-        list.style.maxHeight = `${Math.max(listLeast, listHeight)}px`;
+        const minimum = short ? Math.min(listLeast, 4 * rem) : listLeast;
+
+        list.style.maxHeight = `${Math.max(minimum, listHeight)}px`;
     } else if (queue) {
         // The queue takes what the bars leave: one row at least, a few rows' height at most.
         const most = Math.min(queueAll, innerHeight * 0.28, 12 * rem);
@@ -210,7 +218,7 @@ export function fitDock(dock) {
         dock.dataset.scrolledFrom = String(scrolled);
     }
 
-    if (together - height(dock) < floor) {
+    if (!short && together - height(dock) < floor) {
         dock.dataset.capped = "on";
         dock.style.maxHeight = `${Math.max(0, together - floor)}px`;
         dock.scrollTop = scrolled;
@@ -254,9 +262,9 @@ const CONTENT = {
 function watch(dock) {
     // Before the change shows: mutations are told at the end of the task that drew them.
     const content = new MutationObserver(() => fitDock(dock));
-    const scroller = dock
-        .closest(".composer-wrap")
-        ?.parentElement?.querySelector(":scope > .scroller");
+    const wrap = dock.closest(".composer-wrap");
+    const pane = wrap?.parentElement;
+    const scroller = pane?.querySelector(":scope > .scroller");
     let frame = 0;
     // A frame later: fitting changes the very heights this watches.
     const room = new ResizeObserver(() => {
@@ -264,9 +272,21 @@ function watch(dock) {
         frame = requestAnimationFrame(() => fitDock(dock));
     });
 
+    // The box can take focus with only its first line in view after a scroll back to the bars.
+    const reveal = (event) => {
+        if (pane?.hasAttribute("data-short-dock") && event.target.matches(".composer textarea")) {
+            pane.scrollTop = 0;
+        }
+    };
+
     content.observe(dock, CONTENT);
 
-    if (scroller) {
+    if (pane && scroller) {
+        // At its minimum height the transcript alone cannot tell us when room returns.
+        content.observe(pane, { childList: true });
+        wrap.addEventListener("focusin", reveal);
+        room.observe(pane);
+        room.observe(wrap);
         room.observe(scroller);
     }
 
@@ -276,6 +296,8 @@ function watch(dock) {
         cancelAnimationFrame(frame);
         content.disconnect();
         room.disconnect();
+        wrap?.removeEventListener("focusin", reveal);
+        pane?.removeAttribute("data-short-dock");
     };
 }
 

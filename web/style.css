@@ -4356,7 +4356,7 @@ pre.diff .del {
  * while editing, let the top bar go above the screen rather than put Send under the rail.
  * With room left, the transcript fills it as usual. */
 @media (pointer: coarse) {
-    .pane:has(> .composer-wrap > .composer-edit:focus-within) {
+    .pane:not([data-short-dock]):has(> .composer-wrap > .composer-edit:focus-within) {
         justify-content: flex-end;
     }
 
@@ -4416,6 +4416,45 @@ pre.diff .del {
         padding-top: min(3px + 5px * var(--space-y), 3px + var(--spare));
         padding-bottom: min(0.6rem, 3px + var(--spare));
     }
+}
+
+/* Start a short window at the message box. Unlike justify-content: flex-end, reverse flow lets
+ * the reader scroll back to the top bar. Keep the same visual and tab order as a full window. */
+.pane[data-short-dock] {
+    flex-direction: column-reverse;
+    overflow-y: auto;
+    overflow-anchor: none;
+    overscroll-behavior: contain;
+}
+
+.pane[data-short-dock] > .composer-wrap {
+    order: -1;
+    flex: none;
+}
+
+.pane[data-short-dock] > .scroller {
+    order: 1;
+    min-height: 6rem;
+}
+
+.pane[data-short-dock] > .peek-strip {
+    order: 2;
+}
+
+.pane[data-short-dock] > .family-context {
+    order: 3;
+}
+
+.pane[data-short-dock] > .topbar {
+    order: 4;
+}
+
+.pane[data-short-dock] > .tabstrip {
+    order: 5;
+}
+
+.pane[data-short-dock] :is(.scroller, .agents-list, .inbox) {
+    overscroll-behavior-y: auto;
 }
 
 /* Slash commands: suggestions while typing a name, then a hint for the one that will run. */
