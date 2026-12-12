@@ -77,6 +77,12 @@ function SpendLimit({ budget, editable, save, label }) {
         <button class="icon-button" aria-label="Cancel" onClick=${() => setDraft(null)}>
             <${Icon} name="close" size=${16} />
         </button>
+        ${
+            // Set stays off for 0 and less: say why, after the buttons.
+            draft.trim() !== "" &&
+            !(Number(draft) > 0) &&
+            html`<span class="warn small" role="status">More than $0</span>`
+        }
     </span>`;
 }
 

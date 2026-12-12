@@ -127,14 +127,36 @@ function ThinkingLevels({ id, thinking, onChange }) {
                         Defaults
                     </button>
                 </div>
-                ${
-                    tiersBad &&
-                    html`<p class="warn small" role="alert">
-                        Each level except Off needs a value to send.
-                    </p>`
-                }`
+                <${Note}
+                    warn
+                    text=${tiersBad ? "Each level except Off needs a value to send." : ""}
+                />`
         }
     </div>`;
+}
+
+/**
+ * A warning or note under what it is about. It scrolls into view when it shows or changes, also inside the model
+ * list's own scroll, so an error from Find models, Save, or a field is never out of sight.
+ */
+function Note({ text, warn = false }) {
+    const ref = useRef(null);
+
+    useEffect(() => {
+        ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }, [text]);
+
+    if (!text) {
+        return null;
+    }
+
+    return html`<p
+        ref=${ref}
+        class=${warn ? "warn small" : "muted small"}
+        role=${warn ? "alert" : null}
+    >
+        ${text}
+    </p>`;
 }
 
 /** A model's tiers are ready to save: each level but off sends something. */
@@ -190,8 +212,8 @@ const priceFrom = (cost) =>
               PRICES.map(([part]) => [part, cost[part].trim() === "" ? 0 : amountFrom(cost[part])]),
           );
 
-/** What is wrong with a model's context window, maximum output, or price; empty when nothing is. */
-function limitsProblem({ contextWindow, maxTokens, cost }) {
+/** What is wrong with a model's context window or maximum output; empty when nothing is. */
+function tokensProblem({ contextWindow, maxTokens }) {
     if (Number.isNaN(tokensFrom(contextWindow))) {
         return "The context window is a whole number of tokens.";
     }
@@ -200,6 +222,14 @@ function limitsProblem({ contextWindow, maxTokens, cost }) {
         return "The maximum output is a whole number of tokens.";
     }
 
+    return "";
+}
+
+/** What is wrong with a model's context window, maximum output, or price; empty when nothing is. */
+const limitsProblem = (limits) => tokensProblem(limits) || priceProblem(limits.cost);
+
+/** What is wrong with a model's price; empty when nothing is. */
+function priceProblem(cost) {
     const price = priceFrom(cost);
 
     if (price === null) {
@@ -239,7 +269,6 @@ function limitsSummary(limits) {
  * field is Pi's default; an empty price is no price, so the model costs nothing.
  */
 function ModelLimits({ id, limits, onChange }) {
-    const problem = limitsProblem(limits);
     const tokens = (field, label, fallback) => html`<label class="field">
         <span class="label">${label}</span>
         <input
@@ -260,6 +289,7 @@ function ModelLimits({ id, limits, onChange }) {
         <p class="muted small">
             In tokens (empty = 128k / 16k default). Keep max output within what the endpoint allows.
         </p>
+        <${Note} warn text=${tokensProblem(limits)} />
         <span class="label">Price in dollars per million tokens</span>
         <div class="model-limits-grid">
             ${PRICES.map(
@@ -280,7 +310,7 @@ function ModelLimits({ id, limits, onChange }) {
             )}
         </div>
         <p class="muted small">Used for message cost and spend limits. Empty = $0.</p>
-        ${problem && html`<p class="warn small" role="alert">${problem}</p>`}
+        <${Note} warn text=${priceProblem(limits.cost)} />
     </div>`;
 }
 
@@ -331,6 +361,19 @@ export function EndpointForm({ editing, onDone, onCancel }) {
 
         first.current?.focus({ preventScroll: true });
         first.current?.closest(anchor)?.scrollIntoView({ block: "start", behavior: "smooth" });
+
+        // A phone's keyboard, or a smaller window, can cover the focused field: bring it back.
+        const keep = () => {
+            const field = document.activeElement;
+
+            if (field?.closest(".custom-endpoint-form") && field.matches("input, select")) {
+                field.scrollIntoView({ block: "nearest" });
+            }
+        };
+
+        visualViewport?.addEventListener("resize", keep);
+
+        return () => visualViewport?.removeEventListener("resize", keep);
     }, []);
 
     // A new model starts with no images, no thinking, no price, and Pi's default output; its
@@ -376,10 +419,15 @@ export function EndpointForm({ editing, onDone, onCancel }) {
     };
 
     const addTyped = () => {
-        const ids = typed
-            .split(/[\s,]+/)
-            .map((each) => each.trim())
-            .filter(Boolean);
+        // The same ID typed twice is one model.
+        const ids = [
+            ...new Set(
+                typed
+                    .split(/[\s,]+/)
+                    .map((each) => each.trim())
+                    .filter(Boolean),
+            ),
+        ];
 
         if (ids.length > 0) {
             setChosen((was) => [...was, ...ids.filter((id) => !was.includes(id))]);
@@ -624,7 +672,7 @@ export function EndpointForm({ editing, onDone, onCancel }) {
                                 }
                             </div>`;
                         })}
-                        ${matching.length === 0 && html`<p class="muted small">No model matches.</p>`}
+                        <${Note} text=${matching.length === 0 ? "No model matches." : ""} />
                     </div>`
                 }
                 <div class="row">
@@ -645,7 +693,7 @@ export function EndpointForm({ editing, onDone, onCancel }) {
                     </button>
                 </div>
             </div>
-            ${problem && html`<p class="warn small" role="alert">${problem}</p>`}
+            <${Note} warn text=${problem} />
             <div class="row custom-endpoint-buttons">
                 <button class="button ghost" onClick=${onCancel}>Cancel</button>
                 <button class="button primary" disabled=${!ready} onClick=${save}>

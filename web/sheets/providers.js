@@ -236,6 +236,7 @@ function ClassifierModel({ providers }) {
 
     const value = asked ?? chosen ?? "";
     const listed = (models ?? []).some((model) => model.spec === value);
+    const missing = value === local?.spec ? "not downloaded" : "not signed in";
 
     const change = async (next) => {
         setAsked(next);
@@ -265,7 +266,7 @@ function ClassifierModel({ providers }) {
                 value !== "" &&
                 !listed &&
                 html`<option value=${value}>
-                    ${value} (${value === local?.spec ? "not downloaded" : "not signed in"})
+                    ${missing === "not signed in" ? "Not signed in" : "Not downloaded"}: ${value}
                 </option>`
             }
             ${(models ?? []).map(
@@ -273,6 +274,17 @@ function ClassifierModel({ providers }) {
                     html`<option value=${model.spec}>${model.name} · ${model.provider}</option>`,
             )}
         </select>
+        ${
+            // A narrow select cuts off the end of its text: say why the choice does not work under it.
+            models !== null &&
+            value !== "" &&
+            !listed &&
+            html`<p class="warn small">
+                ${value} is ${missing}. Choose another, or ${
+                    value === local?.spec ? "set it up in Pocket Models" : "sign in to its provider"
+                }.
+            </p>`
+        }
         ${
             local &&
             html`<p class="muted small">

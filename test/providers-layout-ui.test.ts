@@ -94,6 +94,15 @@ test(
         const page = await signedIn(app.config.ownerToken, VIEWPORTS.mobile);
 
         await openProviders(page);
+        // The sheet slides up as it opens: measure once it is in place.
+        await until(
+            async () =>
+                await inPage<boolean>(
+                    page,
+                    `return JSON.stringify(document.querySelector('[aria-label="Search providers"]').getBoundingClientRect().bottom < innerHeight)`,
+                ),
+            "the search in view",
+        );
 
         const shown = await inPage<{
             search: number;
