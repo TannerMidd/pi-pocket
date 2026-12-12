@@ -1554,16 +1554,19 @@ kbd {
     background: var(--folder, var(--accent));
 }
 
-/* Share the remaining space with the branch, even for a long folder in a worktree. */
+/* A very long branch must not squeeze the folder to zero. Reserve room for both actions. */
 .title-sub > .title-folder {
-    flex: 0 1 auto;
-    max-width: 55%;
+    max-width: 45%;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 
-/* A subagent's line names its parent session instead, which may take the whole line. */
-.title-sub > .title-folder.title-parent {
+.title-sub:has(.title-worktree) > .title-folder {
+    max-width: min(34%, 100% - 122px);
+}
+
+/* Without branch actions the folder (or a subagent's parent) can use all remaining space. */
+.title-sub:not(:has(.title-branch, .title-worktree)) > .title-folder {
     flex: 0 1 auto;
     max-width: none;
     min-width: 0;
@@ -1677,6 +1680,22 @@ kbd {
     }
 }
 
+.title-worktree .worktree-source {
+    display: none;
+}
+
+@container session-title (min-width: 540px) {
+    .title-sub > .title-worktree {
+        max-width: 30%;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+    }
+    .title-worktree .worktree-source {
+        display: inline;
+    }
+}
+
 /* The title's own width accounts for counts, avatars and extension buttons beside it. */
 @container session-title (max-width: 215px) {
     .title-sub {
@@ -1684,7 +1703,6 @@ kbd {
     }
     .title-sub > button.title-worktree {
         padding-inline: 2px;
-        margin-inline: -2px;
     }
 }
 
@@ -1695,7 +1713,7 @@ kbd {
     }
 }
 
-@container session-title (max-width: 103px) {
+@container session-title (max-width: 112px) {
     .title-sub > .folder-mark {
         display: none;
     }
@@ -1706,6 +1724,21 @@ kbd {
     .title-sub > .title-worktree {
         overflow: hidden;
         text-overflow: ellipsis;
+    }
+}
+
+/* Keep the same two lines at every width. Only raise the type where the pane has room. */
+@container topbar (min-width: 700px) {
+    .title-main {
+        font-size: 16px;
+        line-height: 1.25;
+    }
+    .title-sub {
+        font-size: 13px;
+    }
+    .title-sub > :is(.title-branch, .title-worktree, .title-model) {
+        font-size: 12px;
+        color: var(--body);
     }
 }
 
@@ -1794,6 +1827,26 @@ kbd {
     }
 }
 
+.changes-button .changes-caption {
+    display: none;
+}
+
+@container topbar (min-width: 900px) {
+    .changes-button {
+        height: 36px;
+        border-radius: var(--r-control);
+        font-size: 13px;
+        color: var(--body);
+    }
+    .changes-button .changes-files {
+        order: -1;
+        margin-right: 4px;
+    }
+    .changes-button .changes-caption {
+        display: inline;
+    }
+}
+
 /* Stack large counts inside their button before they can push the menu off the edge. */
 @container topbar (max-width: 557px) {
     .changes-button {
@@ -1806,6 +1859,18 @@ kbd {
         padding-inline: 6px;
         font-size: 11.5px;
         line-height: 16px;
+    }
+}
+
+@media (pointer: coarse) {
+    .changes-button {
+        position: relative;
+        min-width: 44px;
+    }
+    .changes-button::before {
+        content: "";
+        position: absolute;
+        inset: min(0px, 50% - 22px) 0;
     }
 }
 
@@ -8471,21 +8536,22 @@ div.group-head {
 
 /* ─── The home screen on wide screens: a fastfetch for Pi Pocket ─── */
 
-/* One centered column, 640px at most. */
+/* Leave the top right clear for the menu, even with the column scrolled to its start. */
 .splash {
+    container: splash / inline-size;
     flex: 1;
     min-height: 0;
     overflow-y: auto;
     align-items: center;
     justify-content: safe center;
     flex-direction: column;
-    gap: 28px;
-    padding: 40px;
+    gap: calc(12px + 12px * var(--space-y));
+    padding: calc(64px + env(safe-area-inset-top)) 24px 64px;
     position: relative;
 }
 
 .splash > * {
-    width: min(640px, 100%);
+    width: min(720px, 100%);
     flex: none;
 }
 
@@ -8499,34 +8565,31 @@ div.group-head {
 
 .fetch {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 36px;
+    gap: 28px;
 }
 
 .fetch-logo {
     margin: 0;
-    font: 13px / 1.15 var(--mono);
+    font: 10px / 1.15 var(--mono);
     color: var(--brand);
     user-select: none;
-    animation: popin 0.6s var(--ease-out) backwards;
 }
 
 .fetch-info {
     flex: 1;
-    min-width: 260px;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-}
-
-.fetch-info > * {
-    animation: rise-in 0.42s var(--ease-out) backwards;
-    animation-delay: calc(var(--i, 0) * 45ms + 120ms);
+    min-width: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 16px;
 }
 
 .fetch-title {
-    margin-bottom: 8px;
+    grid-column: 1 / -1;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    margin-bottom: 6px;
     font: 600 15px var(--mono);
     color: var(--text);
 }
@@ -8537,11 +8600,11 @@ div.group-head {
 
 .fetch-row {
     display: grid;
-    grid-template-columns: 84px minmax(0, 1fr);
+    grid-template-columns: 62px minmax(0, 1fr);
     gap: 12px;
     margin: 0;
-    font-size: 13.5px;
-    line-height: 1.75;
+    font-size: 13px;
+    line-height: 1.5;
 }
 
 .fetch-row dt {
@@ -8558,45 +8621,49 @@ div.group-head {
 
 .fetch-colors {
     display: flex;
-    gap: 6px;
-    margin-top: 10px;
+    gap: 4px;
+    align-items: center;
 }
 
 .fetch-colors span {
-    width: 16px;
-    height: 16px;
-    border-radius: var(--r-tag);
-    transition: transform var(--t-in) var(--ease-out);
+    width: 12px;
+    height: 12px;
+    border-radius: var(--r-mark);
 }
 
-@media (hover: hover) {
-    .fetch-colors span:hover {
-        transform: translateY(-3px);
-    }
-}
-
-/* New session, the launcher, and Appearance: 38px buttons, set in full here. */
+/* Keep launch and resume ready immediately, including the first time Home opens. */
 .splash-actions {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
-    animation: rise-in 0.5s var(--ease-out) 0.45s backwards;
 }
 
 .splash-actions .button {
-    height: 38px;
+    min-height: 44px;
     padding: 0 14px;
     gap: 8px;
     border: 1px solid var(--hair-2);
     border-radius: var(--r-control);
     background: var(--card);
     color: var(--text);
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 500;
 }
 
+.splash-launcher {
+    flex: auto;
+}
+
+.splash-launcher .launcher-label {
+    display: none;
+}
+
+.splash-launcher kbd:first-of-type {
+    margin-left: auto;
+}
+
 @media (hover: hover) {
-    .splash-actions .button:hover {
+    .splash-actions .button:hover:where(:not([data-touch-hover])) {
         border-color: var(--hair-2);
         background: var(--card-2);
     }
@@ -8610,7 +8677,7 @@ div.group-head {
 }
 
 @media (hover: hover) {
-    .splash-actions .button.primary:hover {
+    .splash-actions .button.primary:hover:where(:not([data-touch-hover])) {
         border-color: transparent;
         background: color-mix(in oklab, var(--accent-fill) 85%, var(--text));
     }
@@ -8623,74 +8690,122 @@ div.group-head {
     padding: 0;
     border: 0;
     background: none;
-    font: 400 11px var(--mono);
-    color: var(--faint);
+    font: 400 12px var(--mono);
+    color: var(--muted);
     opacity: 1;
 }
 
 .splash-actions .button.primary kbd {
     color: inherit;
-    opacity: 0.7;
 }
 
 /* Jump back in: a row per recent session, numbered as Alt+1…9 number them. */
 .splash-recent {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    animation: rise-in 0.5s var(--ease-out) 0.55s backwards;
 }
 
 .splash-heading {
-    padding: 0 4px 6px;
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--muted);
+    margin: 0 0 4px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--hair);
+    font-size: 18px;
+    font-weight: 600;
+    color: var(--text);
 }
 
 .splash-row {
     display: flex;
     align-items: center;
-    gap: 12px;
-    height: 40px;
-    padding: 0 12px;
+    gap: 10px;
+    min-height: calc(42px + 16px * var(--space-y));
+    padding: 4px;
     border-radius: var(--r-control);
     text-align: left;
     transition: background-color var(--t-hover) var(--ease-out);
 }
 
 @media (hover: hover) {
-    .splash-row:hover {
+    .splash-row:hover:where(:not([data-touch-hover])) {
         background: var(--hover);
     }
 }
 
 .splash-key {
     flex: none;
-    width: 20px;
-    height: 20px;
+    width: 44px;
+    height: 24px;
     display: grid;
     place-items: center;
     border: 1px solid var(--hair-2);
     border-radius: calc(var(--r-tag) + 1px);
-    font: 11px / 1 var(--mono);
-    color: var(--muted);
+    font: 12px / 1 var(--mono);
+    color: var(--body);
 }
 
-.splash-title {
+.splash-session {
     flex: 1;
     min-width: 0;
-    font-size: 14px;
-    color: var(--text);
+    display: grid;
+    gap: 2px;
+}
+
+.splash-title,
+.splash-folder {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
 }
 
+.splash-title {
+    font: 500 15px / 1.3 var(--sans);
+    color: var(--text);
+}
+
+.splash-folder,
 .splash-meta {
-    flex: none;
-    font: 11.5px var(--mono);
-    color: var(--faint);
+    font: 12px / 1.35 var(--mono);
+    color: var(--muted);
+}
+
+.splash-meta {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 2px;
+}
+
+.splash-status {
+    font: 500 13px var(--sans);
+    color: var(--body);
+}
+
+.splash-row .waiting ~ .splash-meta .splash-status {
+    color: var(--warn);
+}
+
+.splash-row .failed ~ .splash-meta .splash-status {
+    color: var(--err);
+}
+
+/* In a split window put the facts below the shortcuts rather than pushing them off screen. */
+@container splash (max-width: 639px) {
+    .fetch {
+        order: 1;
+    }
+    .fetch-info {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .splash-launcher .launcher-label {
+        display: inline;
+    }
+    .splash-launcher .launcher-purpose {
+        display: none;
+    }
+    .splash-actions .button {
+        padding-inline: 8px;
+        gap: 6px;
+    }
 }
 
 /* ─── Sheets ───────────────────────────────────────────────── */
