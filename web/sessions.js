@@ -3395,7 +3395,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                 : undefined;
 
             const head =
-                group.key !== "flat" || (needle && !explorer)
+                group.key !== "flat" || (!explorer && (needle || tab === "archived"))
                     ? html`<${foldable ? "button" : "div"}
                           class=${`group-head ${group.slot === "needs" ? "attn" : ""}`}
                           data-part="session-group-head"
