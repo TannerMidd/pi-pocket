@@ -14506,6 +14506,20 @@ textarea.notes {
     padding: 16px 14px;
 }
 
+/* A Stop asked once (`StopConfirm`), under the row it stops, across its cells. */
+.rb-row > .rb-confirm {
+    grid-column: 1 / -1;
+    margin: 0 14px 12px;
+    padding: 10px 12px;
+    border: 1px solid var(--err-line);
+}
+
+@media (pointer: coarse) {
+    .rb-confirm .button {
+        min-height: 44px;
+    }
+}
+
 .rb-who {
     display: flex;
     flex-direction: column;

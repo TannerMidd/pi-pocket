@@ -680,13 +680,19 @@ export function RunningBoard() {
                 await api(`c/${task.conversationId}/abort`, {});
             }
 
+            notify("info", `Stopped ${task.subagent ?? `“${task.label}”`}.`);
             await reload();
+
+            return true;
         });
 
-    const stopRun = (id) =>
+    const stopRun = (id, title) =>
         attempt(async () => {
             await api(`c/${id}/abort`, {});
+            notify("info", `Stopped the run in “${title}”.`);
             await reload();
+
+            return true;
         });
 
     const work = workWords(workCounts(listed));
@@ -1329,6 +1335,8 @@ function Row({
 }) {
     const run = row.run;
     const [unfolded, setUnfolded] = useState(false);
+    // The Stop asked about, as the work bar asks: once, in the row, with Keep first.
+    const [confirm, setConfirm] = useState(null);
     const tasks = run?.tasks ?? [];
     const shownTasks =
         phone && !unfolded && tasks.length > FOLDED + 1 ? tasks.slice(0, FOLDED) : tasks;
@@ -1391,7 +1399,17 @@ function Row({
                     class="rb-stop"
                     title="Stop the run"
                     aria-label=${`Stop the run in ${row.title}`}
-                    onClick=${() => onStopRun(row.id)}
+                    aria-expanded=${confirm?.key === "run"}
+                    onClick=${() =>
+                        setConfirm(
+                            confirm?.key === "run"
+                                ? null
+                                : {
+                                      key: "run",
+                                      question: `Stop “${row.title}”? Pi will be notified and won’t retry it.`,
+                                      stop: () => onStopRun(row.id, row.title),
+                                  },
+                        )}
                 >
                     <${Icon} name="stop" size=${14} />
                     <span>Stop</span>
@@ -1458,7 +1476,19 @@ function Row({
                                             class="rb-x"
                                             title="Stop"
                                             aria-label=${`Stop ${task.subagent ?? task.label}`}
-                                            onClick=${() => onStopTask(task)}
+                                            aria-expanded=${confirm?.key === task.id}
+                                            onClick=${() =>
+                                                setConfirm(
+                                                    confirm?.key === task.id
+                                                        ? null
+                                                        : {
+                                                              key: task.id,
+                                                              question: task.subagent
+                                                                  ? `Stop ${task.subagent}? Pi hears that you stopped it.`
+                                                                  : `Stop “${task.label}”? Pi hears that you stopped it.`,
+                                                              stop: () => onStopTask(task),
+                                                          },
+                                                )}
                                         >
                                             <${Icon} name="stop" size=${16} />
                                         </button>`
@@ -1523,6 +1553,48 @@ function Row({
                       )
                     : null
             }
+        </div>
+        ${
+            // What it would stop ended meanwhile: the confirm goes.
+            confirm &&
+            (confirm.key === "run" ? run?.busy : tasks.some((task) => task.id === confirm.key)) &&
+            html`<${StopConfirm}
+                key=${confirm.key}
+                question=${confirm.question}
+                stop=${confirm.stop}
+                onClose=${() => setConfirm(null)}
+            />`
+        }
+    </div>`;
+}
+
+/** A Stop asked once, as the work bar asks (`team-bar.js`): Keep has the focus, and the row's Stop opens and closes it. */
+function StopConfirm({ question, stop, onClose }) {
+    const [busy, setBusy] = useState(false);
+    const keep = useRef(null);
+
+    useEffect(() => keep.current?.focus({ preventScroll: true }), []);
+
+    const confirmed = async () => {
+        setBusy(true);
+        const done = await stop();
+
+        setBusy(false);
+
+        if (done) {
+            onClose();
+        }
+    };
+
+    return html`<div class="rb-confirm team-confirm" role="group" aria-label="Confirm Stop">
+        <p>${question}</p>
+        <div class="team-confirm-actions">
+            <button class="button small" ref=${keep} disabled=${busy} onClick=${onClose}>
+                Keep
+            </button>
+            <button class="button small danger" disabled=${busy} onClick=${confirmed}>
+                <${Icon} name="stop" size=${12} /> Stop
+            </button>
         </div>
     </div>`;
 }
