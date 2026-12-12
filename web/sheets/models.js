@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { openAssistant } from "../assistant-mode.js";
 import { shortcutKeys } from "../assistant-shortcut.js";
-import { useBack } from "../back.js";
+import { Confirm } from "../model-confirm.js";
 import { pipAvailable } from "../pip.js";
 import { safeMode } from "../safe-mode.js";
 import {
@@ -144,63 +144,6 @@ function Progress({ name, line, percent = null }) {
         <div class="models-progress-line">
             <span>${line}</span>
             ${known && html`<b>${percent}%</b>`}
-        </div>
-    </div>`;
-}
-
-/** An inline question before a step that is hard to undo: Remove, or turning Lancet Guard off. */
-function Confirm({ text, title, yes, onYes, onNo }) {
-    const ref = useRef(null);
-
-    // Back (Android's, or the browser's) answers no, as Esc does.
-    useBack(true, onNo);
-
-    // Focus moves into the question, and back to the button that asked it when the question goes. That button may be
-    // gone (Remove) or off while its action runs (Remove, Guard on): then the card's first control that takes focus,
-    // else its name.
-    useLayoutEffect(() => {
-        const trigger = document.activeElement;
-        const box = ref.current?.closest(".models-confirm");
-        const card = ref.current?.closest(".models-card");
-
-        ref.current?.focus();
-
-        return () => {
-            const active = document.activeElement;
-
-            if (active === null || active === document.body || box?.contains(active)) {
-                requestAnimationFrame(() => {
-                    const usable = (node) => node?.isConnected && !node.disabled;
-                    const target = usable(trigger)
-                        ? trigger
-                        : ([...(card?.querySelectorAll("button") ?? [])].find(usable) ??
-                          card?.querySelector("h4"));
-
-                    target?.focus();
-                });
-            }
-        };
-    }, []);
-
-    return html`<div
-        class="models-confirm"
-        role="alertdialog"
-        aria-label=${title}
-        onKeyDown=${(event) => {
-            if (event.key === "Escape" && !event.isComposing) {
-                event.preventDefault();
-                event.stopPropagation();
-                onNo();
-            }
-        }}
-    >
-        <strong>${title}</strong>
-        <span>${text}</span>
-        <div class="models-confirm-actions">
-            <button type="button" class="button small" ref=${ref} onClick=${onNo}>
-                Keep it
-            </button>
-            <button type="button" class="button small danger" onClick=${onYes}>${yes}</button>
         </div>
     </div>`;
 }
