@@ -601,7 +601,7 @@ function LancetCard({ owner, confirm, setConfirm }) {
 
     return html`<${ModelCard}
         id="lancet"
-        name="LANCET Guard"
+        name="Lancet Guard"
         icon="shield"
         does="Checks risky tool calls before they run."
         kind=${kind}
@@ -628,7 +628,7 @@ function LancetCard({ owner, confirm, setConfirm }) {
         confirm=${
             asking &&
             html`<${Confirm}
-                title="Turn off LANCET Guard?"
+                title="Turn off Lancet Guard?"
                 text=${GUARD_OFF}
                 yes="Turn off"
                 onYes=${() => {
@@ -662,7 +662,7 @@ function LancetCard({ owner, confirm, setConfirm }) {
                       ready &&
                       html`<${FootSwitch}
                           text=${moduleOn ? "Guard on" : "Guard off"}
-                          label="LANCET Guard"
+                          label="Lancet Guard"
                           on=${moduleOn}
                           disabled=${working}
                           onChange=${toggle}

@@ -50,7 +50,7 @@ function GuardModel({ owner, busy, model, onStart }) {
 
     return html`<div class="setting">
         <div class="grow">
-            <div>${needsInstall ? "LANCET Guard setup" : "LANCET model"}</div>
+            <div>${needsInstall ? "Lancet Guard setup" : "LANCET model"}</div>
             <div class=${`small ${model.state === "failed" ? "warn" : "muted"}`}>
                 ${
                     model.state === "missing" && !needsInstall
