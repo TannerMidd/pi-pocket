@@ -487,6 +487,37 @@ function needOrder(state) {
             : (b.endedAt ?? b.updatedAt) - (a.endedAt ?? a.updatedAt));
 }
 
+/** Count sessions, not calls: a single row can hold several waits or failed subagents. */
+function priorityDetail(sessions, state) {
+    let waiting = 0;
+    let single = true;
+
+    for (const session of sessions) {
+        const need = needOf(session, state);
+
+        if (!need || failing(session.subagents ?? {})) {
+            return null;
+        }
+
+        if (need === "ask") {
+            waiting++;
+            single &&= session.approval?.count === 1 && !session.card;
+        }
+    }
+
+    const failed = sessions.length - waiting;
+
+    if (!waiting || !failed) {
+        return null;
+    }
+
+    const requests = single
+        ? `${waiting} request${waiting === 1 ? "" : "s"}`
+        : `${waiting} waiting`;
+
+    return `${requests} · ${failed} failure${failed === 1 ? "" : "s"}`;
+}
+
 function priorityGroups(shown, ctx, held, tree) {
     const slots = { needs: [], ready: [], working: [], quiet: [] };
 
@@ -543,6 +574,7 @@ function priorityGroups(shown, ctx, held, tree) {
                 key: `priority:${slot}`,
                 slot,
                 label,
+                detail: slot === "needs" ? priorityDetail(slots.needs, ctx.state) : null,
                 total: rows.length,
                 rows,
                 hidden: rows,
@@ -1122,8 +1154,28 @@ function shortcutsMoreRow(more) {
     return { ...more, opener: "more-shortcuts", label: `${more.count} more ${what} ${noun}${of}` };
 }
 
-/** Name what needs attention first. A run end does not say the task succeeded. */
-function rowStatus(session, { failed, marked, unseen, unread, mark, slot }) {
+/** A run can end long after its session moved up the list. Date the wait or run when known. */
+function sessionTime(session, unseen) {
+    if (session.waiting) {
+        return session.approval?.at ?? session.card?.at ?? session.updatedAt;
+    }
+
+    if (session.busy) {
+        return session.runAt ?? session.updatedAt;
+    }
+
+    return (session.failed || unseen ? session.endedAt : undefined) ?? session.updatedAt;
+}
+
+export function sessionAge(session, unseen) {
+    return timeAgo(fromServer(sessionTime(session, unseen)));
+}
+
+/** The list and Home use the same terms. A run end does not say the task succeeded. */
+export function sessionStatus(
+    session,
+    { failed = failing(session.subagents ?? {}), marked, unseen, unread, mark, slot },
+) {
     if (session.waiting) {
         if (session.approval) {
             return session.approval.form
@@ -1173,7 +1225,7 @@ function rowStatus(session, { failed, marked, unseen, unread, mark, slot }) {
 
 /**
  * One session: its folder's color in the shape of its state, its title, then work counts, who else is there,
- * and a state or a time. Its folder and model are in its tooltip.
+ * and a state and time where they fit. Its folder and model are in its tooltip.
  * Memoized (`memo`): it reads nothing of the store as it draws, only its props, which `AllSessions` works
  * out for it. `ago` draws it again as its time ago changes, `minute` as the minute turns (only for a row that shows a
  * call's age or a limit's time), and `extensionsRev` as extensions' chips and words change.
@@ -1272,9 +1324,12 @@ function SessionRow({
             : undefined;
     const status = limit
         ? null
-        : rowStatus(session, { failed, marked, unseen, unread, mark, slot });
+        : sessionStatus(session, { failed, marked, unseen, unread, mark, slot });
     const label = status?.label ?? status?.text ?? mark.label;
-    const updated = new Date(session.updatedAt).toLocaleString();
+    const timestamp = new Date(sessionTime(session, unseen)).toLocaleString();
+    const showAge =
+        !limit &&
+        (!status || (kids === null && !fork && !person && !session.background && ago.length <= 3));
     const tip = [title, why || status?.text, ...(folders ? where.reverse() : where)]
         .filter(Boolean)
         .join(" · ");
@@ -1384,16 +1439,14 @@ function SessionRow({
                     </span>`
                 }
                 ${
-                    status
-                        ? html`<span
-                              class=${`session-status ${status.alert ? "failed" : ""}`}
-                              title=${updated}
-                              aria-hidden="true"
-                          >${status.text}</span>`
-                        : slot !== "needs" &&
-                          !limit &&
-                          html`<span class="session-time" title=${updated}>${ago}</span>`
+                    status &&
+                    html`<span
+                        class=${`session-status ${status.alert ? "failed" : ""}`}
+                        title=${timestamp}
+                        aria-hidden="true"
+                    >${status.text}</span>`
                 }
+                ${showAge && html`<span class="session-time" title=${timestamp}>${ago}</span>`}
                 ${
                     number !== undefined &&
                     number < 9 &&
@@ -1512,13 +1565,13 @@ function SessionRow({
             dismisses &&
             html`<span class="session-quick" data-part="session-quick">
                 <button
-                    class="quick-pill icon-only"
+                    class="quick-pill dismiss"
                     data-part="session-dismiss"
                     title=${`Dismiss: ${why}`}
                     aria-label=${`Dismiss: ${why}`}
                     onClick=${() => onDismiss(session.id)}
                 >
-                    <${Icon} name="close" size=${12} />
+                    <${Icon} name="close" size=${12} /><span>Dismiss</span>
                 </button>
             </span>`
         }
@@ -2987,6 +3040,7 @@ function AllSessions({ compact = false, explorer = null }) {
         }
 
         const open = session.id === conversationId;
+        const unseen = finishedUnseen(session);
         const expanded = asking === session.id && group.slot === "needs";
         const row = html`<${MemoRow}
             key=${session.id}
@@ -2996,7 +3050,7 @@ function AllSessions({ compact = false, explorer = null }) {
             trouble=${trouble}
             index=${index}
             number=${place.number}
-            ago=${timeAgo(session.updatedAt)}
+            ago=${sessionAge(session, unseen)}
             hit=${place.hit}
             needle=${place.needle}
             selected=${selected.has(session.id)}
@@ -3008,7 +3062,7 @@ function AllSessions({ compact = false, explorer = null }) {
             pinned=${isPinned(session.id)}
             marked=${isUnread(session.id)}
             unread=${collabs && !open && sessionUnread(session)}
-            unseen=${finishedUnseen(session)}
+            unseen=${unseen}
             moving=${moving[session.id] !== undefined}
             home=${home}
             meId=${me?.id}
@@ -3141,6 +3195,11 @@ function AllSessions({ compact = false, explorer = null }) {
                           <span class="group-count" data-part="session-group-count">
                               ${group.total}
                           </span>
+                          ${
+                              group.detail &&
+                              !action &&
+                              html`<span class="priority-detail">${group.detail}</span>`
+                          }
                           ${foldable && html`<${Icon} name="down" size=${11} />`}
                       <//>`
                     : null;
