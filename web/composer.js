@@ -196,8 +196,27 @@ export function Composer({ focusOnOpen = true }) {
     const [inlineFiles, setInlineFiles] = useState(() => localStorage.getItem(INLINE_KEY) === "1");
     const box = useRef(null);
     const list = useRef(null);
-    const showPick = () =>
-        list.current?.querySelector(".command.on")?.scrollIntoView({ block: "nearest" });
+
+    // Scroll only the list. During rotation, scrollIntoView can also move the short pane and
+    // leave Send behind the rail after the keyboard settles.
+    const showPick = () => {
+        const menu = list.current;
+        const option = menu?.querySelector(".command.on");
+
+        if (!option) {
+            return;
+        }
+
+        const row = option.getBoundingClientRect();
+        const top = menu.getBoundingClientRect().top + menu.clientTop;
+        const bottom = top + menu.clientHeight;
+
+        if (row.top < top) {
+            menu.scrollTop += row.top - top;
+        } else if (row.bottom > bottom) {
+            menu.scrollTop += row.bottom - bottom;
+        }
+    };
 
     // While the box makes an edit of its own (`rewrite`), its `beforeinput` is not checked again.
     const rewriting = useRef(false);
