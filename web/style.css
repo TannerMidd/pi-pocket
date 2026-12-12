@@ -2877,7 +2877,7 @@ button.pop-menu-row.on[data-touch-press] {
 @media (min-width: 960px) and (pointer: fine) and (hover: hover) {
     :root[data-theme="pocket"][data-width="comfortable"]
         .transcript
-        :is(.reply > .md, .reply > .md > .md-part)
+        :is(.reply > .md, .reply > .md > .md-part, .acard-body > .md)
         > :is(p, blockquote, ul, ol) {
         max-inline-size: 45em;
     }
@@ -4456,6 +4456,26 @@ pre.diff .del {
 
 .live-retry:hover {
     background: var(--accent-soft);
+}
+
+/* A wait at a limit: its facts on the first line, the reason and what to do under them, after the dot. */
+.live-line:has(> .live-limit) {
+    flex-wrap: wrap;
+    row-gap: 4px;
+}
+
+.live-line:has(> .live-limit)::before {
+    content: "";
+    order: 1;
+    flex-basis: 100%;
+}
+
+.live-line:has(> .live-limit) > :is(.live-why, .live-retry) {
+    order: 2;
+}
+
+.live-line:has(> .live-limit) > .live-why {
+    margin-left: 25px;
 }
 
 /* Narrow: the line wraps, so the wait's facts and Retry now stay inside the column. */
@@ -19236,6 +19256,18 @@ textarea.notes {
     position: static;
 }
 
+/* A diff in a reply has no tools or Viewed: its counts stay on the name's line, also where a narrow diff breaks it. */
+@container (max-width: 520px) {
+    .dv-block .dv-head:not(:has(.dv-tool, .dv-viewed, .dv-chip))::after {
+        content: none;
+    }
+
+    .dv-block .dv-head:not(:has(.dv-tool, .dv-viewed, .dv-chip)) > .dv-counts {
+        order: 0;
+        margin-left: 0;
+    }
+}
+
 /* ─── Review ─────────────────────────────────────────────── */
 
 .dr {
@@ -20869,6 +20901,18 @@ button.ft-row:active {
     align-items: center;
     gap: 0.3rem 0.6rem;
     font-size: 13px;
+}
+
+/* A running command's Stop: a button at the end of its line, thumb-tall on a touch screen. */
+.shell-head > .shell-stop {
+    margin-inline-start: auto;
+}
+
+@media (pointer: coarse) {
+    .shell-head > .shell-stop {
+        min-height: 40px;
+        padding-inline: 16px;
+    }
 }
 
 .shell-command {
@@ -27807,6 +27851,12 @@ pre.gallery-code {
     overflow-wrap: anywhere;
 }
 
+/* Body text shares its class name with the card's body: it takes none of that box's padding or layout. */
+.surf-text.surf-body {
+    display: block;
+    padding: 0;
+}
+
 .surf-title {
     color: var(--text);
     font-size: 16px;
@@ -28124,9 +28174,23 @@ textarea.surf-input {
         font-size: 11.5px;
     }
 
-    .surf-table td.surf-pick {
+    /* A row that can be picked keeps its box at the left of its values, not on a line alone. */
+    .surf-table tr:has(> td.surf-pick) {
+        display: grid;
+        grid-template-columns: 44px minmax(0, 1fr);
+    }
+
+    .surf-table tr:has(> td.surf-pick) > td {
+        grid-column: 2;
         width: auto;
-        padding-bottom: 0;
+    }
+
+    .surf-table tr:has(> td.surf-pick) > td.surf-pick {
+        grid-column: 1;
+        grid-row: 1 / span 20;
+        align-self: start;
+        width: auto;
+        padding: 0;
     }
 }
 

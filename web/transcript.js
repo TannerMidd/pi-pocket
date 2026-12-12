@@ -701,6 +701,9 @@ export function Transcript() {
     const pendingFollow = useRef(false);
     /** A jump to a message is under way: the reader has not scrolled or tapped since. */
     const jumping = useRef(false);
+    // Where the transcript last put the reader at the end (`toEnd`), or where they were at it: what draws late can grow
+    // the end again before that scroll's event comes, and only a scroll above this place is the reader's own.
+    const endTop = useRef(null);
     /** Distance from the bottom to restore after rows are added above, so the reader stays in place. */
     const keep = useRef(store.state.transcriptPlace?.keep ?? null);
     const previewTop = useRef(null);
@@ -817,6 +820,7 @@ export function Transcript() {
         }
 
         element.scrollTop = endOf(element, column.current, glide.current, glideBase.current);
+        endTop.current = element.scrollTop;
     };
 
     // Save and restore against the rows alone. The scroller's height includes the temporary
@@ -864,9 +868,19 @@ export function Transcript() {
         element.style.removeProperty("overflow-anchor");
 
         // Not what a catch-up's glide has still to go: the reader is at the bottom it glides to.
-        const atBottom =
+        const near =
             endOf(element, column.current, glide.current, glideBase.current) - element.scrollTop <
             FOLLOW_DISTANCE;
+        // Still near where the transcript put them at the end: what grew below since is no scroll of theirs.
+        const atBottom =
+            near ||
+            (stick.current &&
+                endTop.current !== null &&
+                endTop.current - element.scrollTop < FOLLOW_DISTANCE);
+
+        if (near) {
+            endTop.current = element.scrollTop;
+        }
 
         stick.current = atBottom && !jumping.current;
         holdJumpRow(element, atBottom);
@@ -1314,13 +1328,35 @@ export function Transcript() {
         // Other changes near a tap or a key can also be something the reader opened.
         let pressed = -Infinity;
 
-        const press = () => {
-            pressed = performance.now();
+        // Not End: it asks for the end, and what grows after it is no step the reader opened (`own`).
+        const press = (event) => {
+            if (event.key !== "End") {
+                pressed = performance.now();
+            }
         };
 
         // The reader's own wheel, touch, press, or scroll key ends a restored place's hold before its scroll shows: a
         // smooth scroll moves only in the next frame, and a hold that set the place again then would stop it.
         const own = (event) => {
+            // End goes to the end and stays there while what draws late still grows it, as the way to the bottom does.
+            if (
+                event.type === "keydown" &&
+                event.key === "End" &&
+                !event.altKey &&
+                !event.shiftKey &&
+                (event.target === document.body || element.contains(event.target)) &&
+                !event.target.closest?.(EDITABLE)
+            ) {
+                keep.current = null;
+                previewTop.current = null;
+                element.style.removeProperty("overflow-anchor");
+                jumping.current = false;
+                stick.current = true;
+                endTop.current = element.scrollTop;
+
+                return;
+            }
+
             if (
                 keep.current === null ||
                 (event.type === "keydown" &&

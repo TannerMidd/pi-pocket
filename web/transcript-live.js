@@ -336,7 +336,7 @@ export function LiveLine({ live, approvals, cardWaiting = "", start, entries, co
                 }
             </span>`
         }
-        ${start !== undefined && html`<span class="live-time" aria-hidden="true">${formatDuration(Date.now() - start)}</span>`}
+        ${start !== undefined && html`<span class="live-time" aria-hidden="true">${limit && !waiting ? "run time " : ""}${formatDuration(Date.now() - start)}</span>`}
         ${
             limit &&
             !waiting &&

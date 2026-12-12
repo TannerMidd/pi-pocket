@@ -686,7 +686,7 @@ export function PendingShells({ conversationId, rows }) {
                     <span class="mono shell-command">$ ${each.command}</span>
                     <span class="muted small"><${Spinner} /> running</span>
                     <button
-                        class="link small"
+                        class="button small shell-stop"
                         onClick=${() => attempt(() => actions.stopShell(each.taskId))}
                     >
                         Stop
