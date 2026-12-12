@@ -11759,6 +11759,15 @@ div.group-head {
     flex-direction: column;
 }
 
+/* Where Tab out of the page's frame goes round: focusable, never seen. */
+.viewer-wrap {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+}
+
 .viewer-head {
     container: viewer-head / inline-size;
     display: flex;
