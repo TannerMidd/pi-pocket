@@ -589,6 +589,9 @@
 
 .agt-diff {
     margin: 2px 0;
+}
+
+.agt-diff-lines {
     overflow-x: auto;
 }
 
@@ -898,6 +901,11 @@
     font-family: var(--mono);
     font-size: 12px;
     cursor: pointer;
+}
+
+/* Room for "Sending…", so the keys after it do not move while a steer is sent. */
+.agt-key-steer {
+    min-width: calc(8ch + 26px);
 }
 
 .agt-key:hover {
