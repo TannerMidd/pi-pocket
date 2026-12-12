@@ -11157,6 +11157,14 @@ div.group-head {
     color: var(--text);
 }
 
+/* A light theme's raised gray is too close to its track: the chosen one is the page's own color, ringed at 3:1. */
+:root[data-mode="light"] .segmented button.on {
+    background: var(--bg);
+    box-shadow:
+        inset 0 0 0 1px var(--faint),
+        var(--press-shadow, 0 0 transparent);
+}
+
 /* Neighboring segments meet with no gap. The ring belongs to just one of them. */
 .segmented button:focus-visible {
     outline-offset: -2px;
