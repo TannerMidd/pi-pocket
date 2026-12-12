@@ -17308,6 +17308,11 @@ textarea.notes {
     color: var(--ok);
 }
 
+.peek.failed .peek-status,
+.peek.failed-seen .peek-status {
+    color: var(--err);
+}
+
 /* The command a tile asks about opens its session too, as the rest of the tile does: there it shows whole. */
 .peek-ask-host {
     display: contents;

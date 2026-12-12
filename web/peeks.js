@@ -709,6 +709,8 @@ const SHAPES = {
     waiting: "waiting",
     limited: "limited",
     working: "working",
+    failed: "failed",
+    "failed-seen": "failed seen",
     done: "fresh",
     idle: "seen",
 };
@@ -772,7 +774,7 @@ class PeekTile extends Component {
         return html`<div
             class=${`peek ${status}`}
             data-part="peek-tile"
-            data-state=${status}
+            data-state=${status === "failed-seen" ? "failed" : status}
             data-peek=${session.id}
         >
             <button class="peek-head" title=${`Open ${title}`} onClick=${open}>
@@ -822,7 +824,7 @@ class PeekTile extends Component {
                     />`
                 }
                 ${
-                    status === "done" &&
+                    (status === "done" || status === "failed") &&
                     html`<button
                         class="icon-button peek-seen"
                         title="Mark as seen"
@@ -855,9 +857,13 @@ function tileProps(tiles, compact) {
                   ? "limited"
                   : session.busy || (session.subagents?.working ?? 0) > 0
                     ? "working"
-                    : finishedUnseen(session, state)
-                      ? "done"
-                      : "idle";
+                    : session.failed
+                      ? finishedUnseen(session, state)
+                          ? "failed"
+                          : "failed-seen"
+                      : finishedUnseen(session, state)
+                        ? "done"
+                        : "idle";
         // Where only its subagents keep a session waiting or working, the column's label says so. A session waits
         // while one of its subagents does too: its peek says whose calls wait.
         const waitingAgents = session.subagents?.waiting ?? 0;
@@ -885,9 +891,13 @@ function tileProps(tiles, compact) {
                         : `${someAgents(workingAgents)} working`
                     : status === "done"
                       ? "done · new"
-                      : session.id === lastLeft
-                        ? "just left"
-                        : "pinned";
+                      : status === "failed"
+                        ? "failed · new"
+                        : status === "failed-seen"
+                          ? "failed"
+                          : session.id === lastLeft
+                            ? "just left"
+                            : "pinned";
 
         return {
             key: session.id,
