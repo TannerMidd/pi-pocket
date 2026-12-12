@@ -18260,6 +18260,17 @@ textarea.notes {
     background: var(--warn-soft);
 }
 
+/* The strip's tiles are narrow: the name over what it does, each on its own line, so neither is cut to a stub. */
+.peek-strip .agent-tiles .agent-tile {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+}
+
+.peek-strip .agent-tiles .agent-tile-head {
+    max-width: 100%;
+}
+
 /* The rest, counted: the board shows them all. */
 .agent-more {
     display: flex;
@@ -18487,6 +18498,8 @@ textarea.notes {
     flex: 1;
     min-width: 0;
     display: flex;
+    /* Each tile as tall as what it shows, not the tallest one's height. */
+    align-items: flex-start;
     gap: 8px;
     overflow-x: auto;
     overscroll-behavior-x: contain;
