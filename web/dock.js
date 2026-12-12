@@ -11,6 +11,7 @@
 // - When the bars would leave the conversation too little (a short screen with several of them), the plan, goal, and
 //   trust bars keep one line each: their words cut short, their buttons whole. Who drives keeps its own, for the people
 //   to hand over to. Bars that still need more than the share show whole: the dock grows past it.
+// - If they still leave too little, the plan, goal, and watch bars fold into one line, with Show to open them.
 // - If the bars leave less than a quarter of the room, the dock scrolls. If even one control and a few lines cannot
 //   fit together, the window scrolls instead, with the message box at its lower edge.
 //
@@ -43,6 +44,23 @@ function outer(element) {
 
 const height = (element) => element?.getBoundingClientRect().height ?? 0;
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
+
+/** How tall the conversation's content is, a few lines at least: less than its room when it is short. */
+function conversationHeight(pane, rem) {
+    const scroller = pane?.querySelector(":scope > .scroller");
+
+    if (!scroller) {
+        return Infinity;
+    }
+
+    let sum = 0;
+
+    for (const child of scroller.children) {
+        sum += outer(child);
+    }
+
+    return Math.max(sum, 6 * rem);
+}
 
 /**
  * The room the conversation and the dock have together: their window, less what else is in it (the top bar, peek
@@ -140,6 +158,7 @@ export function fitDock(dock) {
 
     delete dock.dataset.compact;
     delete dock.dataset.capped;
+    delete dock.dataset.bars;
     dock.style.maxHeight = "";
     let fixed = fixedNow();
     const pane = dock.closest(".pane");
@@ -153,9 +172,21 @@ export function fitDock(dock) {
         fixed = fixedNow();
     }
 
+    // Still too little: the plan, goal, and watch bars fold into their one-line summary, unless the person opened them.
+    // Folded, a few lines of the conversation are enough: the window keeps its top bar instead of scrolling.
+    let leastRoom = minimumRoom;
+
+    if (together < minimumRoom + fixed && dock.querySelector(":scope > .bars-summary") !== null) {
+        const open = dock.classList.contains("bars-open");
+
+        dock.dataset.bars = open ? "open" : "folded";
+        fixed = fixedNow();
+        leastRoom = open || answer ? minimumRoom : 3 * rem + Math.min(least, 4 * rem);
+    }
+
     // Keep a few lines of the conversation and at least one control of a scrolling list. If even that
     // cannot fit with the fixed bars, let the window scroll instead of cutting the controls off.
-    const short = together < minimumRoom + fixed;
+    const short = together < leastRoom + fixed;
 
     pane?.toggleAttribute("data-short-dock", short);
 
@@ -195,13 +226,29 @@ export function fitDock(dock) {
 
         list.style.maxHeight = `${Math.max(minimum, listHeight)}px`;
     } else if (queue) {
-        // The queue takes what the bars leave: one row at least, a few rows' height at most.
-        const most = Math.min(queueAll, innerHeight * 0.28, 12 * rem);
+        // The queue takes what the bars leave: one row at least, a few rows' height at most. A short conversation leaves
+        // it more: the room the conversation does not use, so no row is cut under empty space.
+        const spare = Math.max(0, together - fixed - conversationHeight(pane, rem) - queueMargin);
+        const most = Math.max(
+            Math.min(queueAll, innerHeight * 0.28, 12 * rem),
+            Math.min(queueAll, spare),
+        );
 
-        queueHeight = clamp(room - queueMargin, row, most);
+        queueHeight = clamp(Math.max(room, spare) - queueMargin, row, most);
 
         if (queueHeight < queueAll - 1) {
-            queueHeight = clamp(room - queueMargin - countHeight, row, most);
+            queueHeight = clamp(Math.max(room, spare) - queueMargin - countHeight, row, most);
+        }
+
+        // A row tapped open shows whole, with its buttons, as far as the room goes.
+        const opened = rows.find((each) => each.querySelector(":scope > .queued-text.open"));
+
+        if (opened) {
+            const reach =
+                opened.getBoundingClientRect().bottom - rows[0].getBoundingClientRect().top;
+            const limit = together - fixed - queueMargin - countHeight - 3 * rem;
+
+            queueHeight = Math.max(queueHeight, Math.min(reach, queueAll, limit));
         }
     }
 
@@ -212,6 +259,20 @@ export function fitDock(dock) {
 
         queue.style.maxHeight = all ? "none" : `${folded ? 0 : Math.ceil(queueHeight)}px`;
         queue.style.overflowY = all ? "visible" : "auto";
+
+        // The row tapped open in sight in the queue, as much of it as fits, its start first.
+        const opened = rows.find((each) => each.querySelector(":scope > .queued-text.open"));
+
+        if (opened && !all && !folded) {
+            const box = queue.getBoundingClientRect();
+            const it = opened.getBoundingClientRect();
+
+            if (it.bottom > box.bottom) {
+                queue.scrollTop += Math.min(it.bottom - box.bottom, it.top - box.top);
+            } else if (it.top < box.top) {
+                queue.scrollTop -= box.top - it.top;
+            }
+        }
     }
 
     if (folded) {

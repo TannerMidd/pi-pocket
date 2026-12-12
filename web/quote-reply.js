@@ -17,8 +17,8 @@ const buttons = () => ({
 
 const coarse = matchMedia("(pointer: coarse)").matches;
 const REPLY_WIDTH = 84;
-// The orb, and the line between it and Reply.
-const PIP_WIDTH = 41;
+// The orb and its name, and the line between it and Reply.
+const PIP_WIDTH = 98;
 const HEIGHT = 32;
 
 const QUOTE_ROOT = ".reply, .step-body, .shell-card, .prompt-body";
@@ -200,11 +200,11 @@ export function QuoteReplyButton() {
             html`<button
                 type="button"
                 class="quote-reply-action quote-reply-pip"
-                aria-label="Ask PiP"
-                title="Ask PiP"
+                title="Ask PiP about this passage"
                 onClick=${askPip}
             >
                 <${Icon} name="pip" size=${16} />
+                <span>Ask PiP</span>
             </button>`
         }
     </div>`;

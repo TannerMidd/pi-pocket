@@ -4544,6 +4544,14 @@ pre.diff .del {
     font-size: 12px;
 }
 
+/* A viewer's count of what waits: the queue itself is for the people who steer. */
+.queue-count {
+    margin: 0 0 0.25rem 0.1rem;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.25rem;
+}
+
 /* How many wait, when the queue does not show them all. */
 .dock[data-count="on"] > .inbox-count {
     display: block;
@@ -4585,6 +4593,58 @@ pre.diff .del {
 
 .dock[data-compact] .trust-actions {
     gap: 0.5rem;
+}
+
+/* The plan, goal, and watch bars in one line: only when the dock has no room for them all (`dock.js`). */
+.bars-summary {
+    display: none;
+}
+
+.dock[data-bars] > .bars-summary {
+    --tone: var(--accent);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 2px 10px 2px 14px;
+    margin-bottom: 5px;
+    background: var(--card);
+    border: 1px solid var(--hair);
+    border-radius: var(--r-card);
+    font-size: 13px;
+    line-height: 1.4;
+}
+
+.dock[data-bars] > .bars-summary::before {
+    content: "";
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--tone);
+}
+
+.bars-summary > .grow {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.bars-summary > button {
+    flex: none;
+    min-height: 32px;
+}
+
+@media (pointer: coarse) {
+    .bars-summary > button {
+        min-height: 40px;
+        padding-inline: 8px;
+    }
+}
+
+.dock[data-bars="folded"] > :is(.plan-bar, .goal-bar, .watch-bar) {
+    display: none;
 }
 
 /* Messages waiting for Pi: a few rows' height at most, so the conversation stays in view; more scroll inside. */
@@ -4638,6 +4698,23 @@ pre.diff .del {
     padding: 8px 0;
     white-space: pre-wrap;
     overflow-wrap: anywhere;
+}
+
+/* Closed, the words are cut short, not the › after them that says the row opens. */
+.inbox .queued-text:not(.open) {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.inbox .queued-text:not(.open) > .queued-words {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.inbox .queued-text > .queued-chev {
+    flex: none;
 }
 
 .queued:has(> .queued-text.open) {
@@ -4985,6 +5062,23 @@ pre.diff .del {
     text-overflow: ellipsis;
 }
 
+/* On a phone, what a command does goes under its name, on up to two lines: one line cut it short. */
+@media (max-width: 699px) {
+    .slash-options .command {
+        flex-wrap: wrap;
+        row-gap: 1px;
+    }
+
+    .slash-options .command-description {
+        flex: 1 0 100%;
+        white-space: normal;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        font-size: 12.5px;
+    }
+}
+
 /* File mentions: an icon, the name with what matched marked, then its folder. */
 .file-option {
     align-items: center;
@@ -5007,7 +5101,8 @@ pre.diff .del {
     white-space: nowrap;
 }
 
-.file-option mark {
+.file-option mark,
+.history-text mark {
     background: none;
     color: var(--accent);
     font-weight: 700;
@@ -5030,6 +5125,25 @@ pre.diff .del {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+/* A paste's placeholder cut by an edit the box could not hold back: what is wrong, and the two ways out. */
+.command-hint.paste-broken {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px 14px;
+    color: var(--warn);
+}
+
+.paste-broken > button {
+    min-height: 32px;
+}
+
+@media (pointer: coarse) {
+    .paste-broken > button {
+        min-height: 40px;
+    }
 }
 
 /* The message box: a card that takes the accent's line while it has the focus. */
@@ -5073,6 +5187,19 @@ pre.diff .del {
 
 .composer .files .chip-name {
     color: var(--text);
+}
+
+/* A file that did not upload: its chip stays, in the failure color, with Retry beside its ×. */
+.composer .files .chip.failed {
+    border-color: var(--err);
+}
+
+.chip-failed {
+    color: var(--err);
+}
+
+.chip-retry {
+    flex: none;
 }
 
 .composer .files .chip button:focus-visible {
@@ -5307,6 +5434,13 @@ pre.diff .del {
 
 .model-chip.warn {
     color: var(--warn);
+}
+
+/* A model that cannot run says so in words, where the thinking level would be. */
+.model-chip .model-off {
+    flex: none;
+    font-size: 11px;
+    font-weight: 600;
 }
 
 /* A narrow message box (a narrow pane, or a phone) gives up the level first, then, while Pi works and Steer and Queue
@@ -13250,6 +13384,15 @@ textarea.notes {
 
 .trust-choice-text {
     flex: 1;
+}
+
+.trust-warning {
+    color: var(--warn);
+}
+
+/* A skill's name keeps to one line: "route-check" does not break at its hyphen. */
+.trust-bar .nowrap {
+    white-space: nowrap;
 }
 
 /* An answer in the trust sheet: what it does over the folder it is about, which wraps rather than squeezes it. */
@@ -26376,8 +26519,8 @@ pre.gallery-code {
 }
 
 .quote-reply-action.quote-reply-pip {
-    min-width: 40px;
-    padding: 0 12px;
+    min-width: 97px;
+    padding: 0 12px 0 10px;
 }
 
 .quote-reply-action .icon {
@@ -26631,11 +26774,18 @@ pre.gallery-code {
     }
 }
 
+/* On a touch screen, a layer past the × takes a thumb's tap, about 40px: in the room the box keeps clear for it. */
 @media (pointer: coarse) {
     .quote-remove {
         width: 26px;
         height: 26px;
         margin-top: -1px;
+    }
+
+    .quote-remove::before {
+        content: "";
+        position: absolute;
+        inset: -7px;
     }
 }
 

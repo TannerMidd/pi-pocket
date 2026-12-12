@@ -9,6 +9,7 @@ import {
     parseTemplate,
     planAvailable,
     suggestCommands,
+    templatesKnown,
 } from "./commands.js";
 import { QuoteLayer, quoteStyleOf } from "./quote-box.js";
 import {
@@ -53,6 +54,7 @@ import { fingerprint } from "./text-hash.js";
 import { prefs } from "./theme.js";
 import { MicButton, useDictation } from "./voice.js";
 import {
+    BarsSummary,
     DriverBar,
     FROM,
     GoalBar,
@@ -67,6 +69,7 @@ import {
 import {
     backKey,
     beginSend,
+    brokenPastes,
     chipOf,
     endSend,
     ended,
@@ -82,6 +85,8 @@ import {
     PASTE_CHARS,
     PASTE_LINES,
     PASTED,
+    pasteLabel,
+    pasteTokens,
     requestKey,
     saveAttached,
     savePastes,
@@ -109,6 +114,22 @@ const coarse = matchMedia("(pointer: coarse)").matches;
 let openedByAlt = null;
 
 export const openingByAlt = (id) => (openedByAlt = APPLE ? id : null);
+
+/** Where each of the search's words is in `line`, as `Marked` takes them: every letter of every place it is. */
+function wordHits(line, query) {
+    const lower = line.toLowerCase();
+    const hits = [];
+
+    for (const word of query.toLowerCase().split(/\s+/).filter(Boolean)) {
+        for (let at = lower.indexOf(word); at !== -1; at = lower.indexOf(word, at + word.length)) {
+            for (let index = at; index < at + word.length; index++) {
+                hits.push(index);
+            }
+        }
+    }
+
+    return hits;
+}
 
 /** Sent messages longer than this are not kept for ↑: a long paste would crowd out the rest. */
 const REMEMBER_CHARS = 20_000;
@@ -263,6 +284,8 @@ export function Composer({ focusOnOpen = true }) {
     const [reading, setReading] = useState(null);
     // The queued message whose Interrupt was tapped once (`CONFIRM_INTERRUPT`).
     const [interrupting, setInterrupting] = useState(null);
+    // The plan, goal, and watch bars opened from their one-line summary, in a dock with no room for them (`dock.js`).
+    const [barsOpen, setBarsOpen] = useState(false);
     // Slash command suggestions: the highlighted one, and whether Escape hid the list.
     const [pick, setPick] = useState(0);
     const [hideCommands, setHideCommands] = useState(false);
@@ -277,12 +300,37 @@ export function Composer({ focusOnOpen = true }) {
     const piecesNow = useRef(pieces);
     const removed = useRef([]);
     const [marked, setMarked] = useState(null);
+    // The paste whose placeholder a first Backspace or Delete selected whole, by its number: the second takes it out.
+    const [armedPaste, setArmedPaste] = useState(null);
     // The passages Reply put in strips over the box instead (`loadStrips`).
     const [strips, setStrips] = useState(() => loadStrips(conversationId));
     // ↑ through what was sent before: where in that list, and the draft ↓ comes back to, with its pieces. Ctrl+R
-    // searches it.
+    // searches it, with the words typed in the emptied box: `searching` keeps the draft for Esc, or Back to draft.
     const [browsing, setBrowsing] = useState(null);
-    const [searching, setSearching] = useState(false);
+    const [searching, setSearching] = useState(null);
+    const searchKept = useRef(null);
+
+    // Left in the middle of a search (another session, a reload): the draft is kept, not the search words.
+    useEffect(() => {
+        const id = conversationId;
+
+        const keep = () => {
+            const kept = searchKept.current;
+
+            if (kept) {
+                drafts.set(id, kept.draft);
+                savePieces(id, kept.pieces);
+            }
+        };
+
+        addEventListener("pagehide", keep);
+
+        return () => {
+            removeEventListener("pagehide", keep);
+            keep();
+            searchKept.current = null;
+        };
+    }, [conversationId]);
     const [inlineFiles, setInlineFiles] = useState(() => localStorage.getItem(INLINE_KEY) === "1");
     const box = useRef(null);
     const list = useRef(null);
@@ -618,7 +666,7 @@ export function Composer({ focusOnOpen = true }) {
         setMarked(null);
         setStrips(loadStrips(conversationId));
         setBrowsing(null);
-        setSearching(false);
+        setSearching(null);
     }, [conversationId]);
     // A session opens with the caret in its message box, ready to type: not on a touch screen, where the keyboard would
     // come up over the conversation, nor after Alt+Up/Down on an Apple keyboard (`openingByAlt`), nor while another text
@@ -783,6 +831,7 @@ export function Composer({ focusOnOpen = true }) {
 
         setText(value);
         setMarked(null);
+        setArmedPaste(null);
         setCaret(at);
         drafts.set(conversationId, value);
         setPick(0);
@@ -825,6 +874,11 @@ export function Composer({ focusOnOpen = true }) {
     const chosen = suggestions[Math.min(pick, suggestions.length - 1)];
     const parsed = parseCommand(text);
     const template = parsed ? null : parseTemplate(text);
+    // A "/name" that is no command, template, or skill: it goes to Pi as words, and the box says so.
+    const unknownCommand =
+        !parsed && !template && !searching && !hideCommands && templatesKnown()
+            ? /^\/([\w:-]+)(?:\s|$)/.exec(text)?.[1]
+            : undefined;
     // `!command` runs in the session's folder and Pi sees it; `!!command`, only the people here.
     const shell = text.startsWith("!")
         ? { context: !text.startsWith("!!"), command: text.replace(/^!!?/, "").trim() }
@@ -834,6 +888,8 @@ export function Composer({ focusOnOpen = true }) {
     const pasted = PASTED.test(text);
 
     PASTED.lastIndex = 0;
+    // Placeholders an edit the box could not hold back cut (an input method's): their pastes would not go.
+    const broken = brokenPastes(text, pastes);
     // The @path being typed at the caret, and the files that match it. Slash command names come first.
     // The quotes of the box that are pieces: drawn under its text, and each kept whole. An @ in one is the passage's.
     const quoted = piecesIn(text, pieces);
@@ -1011,6 +1067,24 @@ export function Composer({ focusOnOpen = true }) {
             return;
         }
 
+        // A file that did not upload would not go: the person retries or removes it first.
+        const failed = files.find((file) => file.state === "failed");
+
+        if (failed) {
+            notify("error", `${failed.name} did not upload. Retry it or remove it first.`);
+
+            return;
+        }
+
+        // While searching, the box holds the search words, not a message: Send takes the message found, as Enter does.
+        if (searching) {
+            if (chosenRecall !== undefined) {
+                useRecall(chosenRecall);
+            }
+
+            return;
+        }
+
         // A command runs or expands only as it is: a quote with it, in strips that go first or in its own text, would
         // stop it or become part of it (a "> …" line is a redirection to a shell). A piece an edit made plain text, its
         // words still where they were (`removed`), counts too: what put them back or joined its line may have lost it.
@@ -1023,6 +1097,13 @@ export function Composer({ focusOnOpen = true }) {
             (parsed || shell || template || text.trimStart().startsWith("/skill:"))
         ) {
             return notify("info", "A quote cannot go with a command. Remove the quotes to run it.");
+        }
+
+        if (broken.length > 0) {
+            return notify(
+                "error",
+                `Pasted text #${broken[0].n} lost part of its placeholder, so it would not go. Put it back or remove it first.`,
+            );
         }
 
         // What shows is what goes: words still coming would land in the emptied box.
@@ -1152,6 +1233,43 @@ export function Composer({ focusOnOpen = true }) {
         requestAnimationFrame(() => box.current?.setSelectionRange(at, at));
     };
 
+    /** Ctrl+R: the draft (or the one ↑ left) is kept, and the box is empty for the words to search for. */
+    const openSearch = () => {
+        const kept = browsing ?? { draft: text, pieces: piecesNow.current };
+
+        setBrowsing(null);
+        searchKept.current = { draft: kept.draft, pieces: kept.pieces };
+        setSearching(searchKept.current);
+        recall("");
+    };
+
+    /** Esc, or Ctrl+R again: the search words go, and the draft comes back as it was. */
+    const closeSearch = () => {
+        const kept = searching;
+
+        searchKept.current = null;
+        setSearching(null);
+
+        if (kept) {
+            recall(kept.draft);
+            keepPieces(kept.pieces);
+        }
+    };
+
+    /** A message found: in the box, with ↓ and Back to draft to return to the draft as ↑ has them. */
+    const useRecall = (value) => {
+        const kept = searching;
+        const index = sentHistory(historyScope).lastIndexOf(value);
+
+        searchKept.current = null;
+        setSearching(null);
+        recall(value);
+
+        if (kept) {
+            setBrowsing({ index, draft: kept.draft, pieces: kept.pieces });
+        }
+    };
+
     /**
      * ↑ in an empty box, or a deliberate (non-repeat) press at caret 0, goes back through what was sent; once going
      * back, ↑ on the first line goes further and ↓ on the last line comes forward, then to the draft. Holding ↑ to
@@ -1217,9 +1335,13 @@ export function Composer({ focusOnOpen = true }) {
             return;
         }
 
-        // A quote marked by a first Backspace waits only for the second.
+        // A quote marked by a first Backspace waits only for the second; a placeholder, for Backspace or Delete.
         if (event.key !== "Backspace" && !/^(Shift|Control|Alt|Meta)$/.test(event.key)) {
             setMarked(null);
+        }
+
+        if (!/^(Backspace|Delete|Shift|Control|Alt|Meta)$/.test(event.key)) {
+            setArmedPaste(null);
         }
 
         // A module's key (`pocket.composerKey`) comes first: it may take any key, the box's own too.
@@ -1242,8 +1364,13 @@ export function Composer({ focusOnOpen = true }) {
             event.key.toLowerCase() === "r"
         ) {
             event.preventDefault();
-            setSearching(!searching);
             setPick(0);
+
+            if (searching) {
+                closeSearch();
+            } else {
+                openSearch();
+            }
 
             return;
         }
@@ -1267,7 +1394,7 @@ export function Composer({ focusOnOpen = true }) {
 
             if (event.key === "Escape") {
                 event.preventDefault();
-                setSearching(false);
+                closeSearch();
 
                 return;
             }
@@ -1275,12 +1402,9 @@ export function Composer({ focusOnOpen = true }) {
             if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
                 event.preventDefault();
 
-                if (chosenRecall === undefined) {
-                    return;
+                if (chosenRecall !== undefined) {
+                    useRecall(chosenRecall);
                 }
-
-                setSearching(false);
-                recall(chosenRecall);
 
                 return;
             }
@@ -1379,6 +1503,45 @@ export function Composer({ focusOnOpen = true }) {
         }
     };
 
+    /** Upload one file of the box's, `key`: its chip says when it is done, or that it failed, with Retry. */
+    const upload = (key, file) => {
+        actions.upload(file).then(
+            (attachment) =>
+                setFiles((current) =>
+                    current.map((each) =>
+                        each.key === key
+                            ? {
+                                  ...each,
+                                  state: "done",
+                                  attachment,
+                                  file: undefined,
+                                  error: undefined,
+                              }
+                            : each,
+                    ),
+                ),
+            (error) => {
+                notify("error", `Could not upload ${file.name}: ${error.message}`);
+                setFiles((current) =>
+                    current.map((each) =>
+                        each.key === key
+                            ? { ...each, state: "failed", error: error.message }
+                            : each,
+                    ),
+                );
+            },
+        );
+    };
+
+    const retry = (chip) => {
+        setFiles((current) =>
+            current.map((each) =>
+                each.key === chip.key ? { ...each, state: "uploading", error: undefined } : each,
+            ),
+        );
+        upload(chip.key, chip.file);
+    };
+
     const addFiles = (list) => {
         for (const file of list) {
             const key = uid();
@@ -1386,25 +1549,9 @@ export function Composer({ focusOnOpen = true }) {
 
             setFiles((current) => [
                 ...current,
-                { key, name: file.name, size: file.size, state: "uploading", preview },
+                { key, name: file.name, size: file.size, state: "uploading", preview, file },
             ]);
-            actions.upload(file).then(
-                (attachment) =>
-                    setFiles((current) =>
-                        current.map((each) =>
-                            each.key === key ? { ...each, state: "done", attachment } : each,
-                        ),
-                    ),
-                (error) => {
-                    notify("error", `Upload failed: ${error.message}`);
-
-                    if (preview) {
-                        URL.revokeObjectURL(preview);
-                    }
-
-                    setFiles((current) => current.filter((each) => each.key !== key));
-                },
-            );
+            upload(key, file);
         }
     };
 
@@ -1428,23 +1575,179 @@ export function Composer({ focusOnOpen = true }) {
 
         event.preventDefault();
         const n = Math.max(0, ...Object.keys(pastes).map(Number)) + 1;
-        const label = `[Pasted text #${n} · ${lines > 1 ? `${lines} lines` : `${value.length} characters`}]`;
+        const label = pasteLabel(n, value);
         const next = { ...pastes, [n]: value };
 
         const element = event.currentTarget;
+        // Not inside another paste's placeholder: after it, or over all of each one a selection reaches into.
+        const outside = outsidePastes(text, element.selectionStart, element.selectionEnd);
         // Like any edit, it does not write inside a quote: it goes on the line under it.
-        const place = writeAt(text, element.selectionStart, element.selectionEnd, label);
+        const place = writeAt(text, outside.start, outside.end, label);
 
         if (!place) {
             return;
         }
 
+        // Next to another placeholder, a space between them: two pastes do not run together as one.
+        const left = place.text.slice(0, place.start);
+        const right = place.text.slice(place.end);
+        const before = /\]$/.test(left) && pasteTokens(left, pastes).at(-1)?.end === left.length;
+        const after = pasteTokens(right, pastes)[0]?.start === 0;
+        const put = `${before ? " " : ""}${label}${after ? " " : ""}`;
+
         setPastes(next);
         savePastes(conversationId, next);
-        rewrite(
-            `${place.text.slice(0, place.start)}${label}${place.text.slice(place.end)}`,
-            place.start + label.length,
+        rewrite(`${left}${put}${right}`, left.length + put.length);
+        tellRemoved(outside.removed);
+    };
+
+    /**
+     * Where an edit of `start`..`end` goes so that no paste's placeholder is cut: a caret inside one moves after it, and a
+     * selection that reaches into one takes in all of it (`removed`, the placeholders it takes out).
+     */
+    const outsidePastes = (value, start, end) => {
+        const tokens = pasteTokens(value, pastes);
+
+        if (start === end) {
+            const inside = tokens.find((token) => start > token.start && start < token.end);
+
+            return inside
+                ? { start: inside.end, end: inside.end, removed: [] }
+                : { start, end, removed: [] };
+        }
+
+        const touched = tokens.filter((token) => token.start < end && token.end > start);
+
+        return {
+            start: Math.min(start, ...touched.map((token) => token.start)),
+            end: Math.max(end, ...touched.map((token) => token.end)),
+            removed: touched,
+        };
+    };
+
+    /** Say which pasted texts an edit took out, so that none goes without notice. */
+    const tellRemoved = (tokens) => {
+        if (tokens.length === 0) {
+            return;
+        }
+
+        const names = tokens.map((token) => `#${token.n}`).join(", ");
+
+        notify(
+            "info",
+            `Pasted text ${names} taken out of the message. Undo (${APPLE ? "⌘" : "Ctrl+"}Z) puts ${tokens.length === 1 ? "it" : "them"} back.`,
         );
+    };
+
+    /**
+     * A paste's placeholder is one piece, as a quote is: a first Backspace or Delete at it selects all of it, and the
+     * second takes it out (undo puts it back); words typed or dropped in it go after it; an edit across a part of it
+     * takes in all of it, and says so. True when the edit was a placeholder's.
+     */
+    const pasteEdit = (event) => {
+        const element = event.currentTarget;
+        const value = element.value;
+        const type = event.inputType ?? "";
+        const tokens = pasteTokens(value, pastes);
+
+        if (tokens.length === 0 || !event.cancelable || type.startsWith("history")) {
+            return false;
+        }
+
+        const start = element.selectionStart;
+        const end = element.selectionEnd;
+        const back = type.startsWith("delete") && type.endsWith("Backward");
+        const forward = type.startsWith("delete") && type.endsWith("Forward");
+        const deleting = type.startsWith("delete");
+        const written = /^insert(LineBreak|Paragraph)$/.test(type)
+            ? "\n"
+            : (event.data ?? event.dataTransfer?.getData("text/plain") ?? "");
+
+        if (start === end) {
+            const token = tokens.find((each) =>
+                back
+                    ? start > each.start && start <= each.end
+                    : forward
+                      ? start >= each.start && start < each.end
+                      : start > each.start && start < each.end,
+            );
+
+            if (!token || !(deleting || type.startsWith("insert"))) {
+                return false;
+            }
+
+            event.preventDefault();
+
+            if (back || forward) {
+                element.setSelectionRange(token.start, token.end);
+                setArmedPaste(token.n);
+            } else if (!deleting) {
+                rewrite(
+                    `${value.slice(0, token.end)}${written}${value.slice(token.end)}`,
+                    token.end + written.length,
+                );
+            }
+
+            return true;
+        }
+
+        const touched = tokens.filter((token) => token.start < end && token.end > start);
+
+        if (touched.length === 0) {
+            return false;
+        }
+
+        const exact = touched.length === 1 && start === touched[0].start && end === touched[0].end;
+
+        // A placeholder selected whole: the second Backspace or Delete takes it out as the browser does, so undo has it.
+        if (exact && deleting) {
+            if (armedPaste !== touched[0].n) {
+                tellRemoved(touched);
+            }
+
+            setArmedPaste(null);
+
+            return true;
+        }
+
+        event.preventDefault();
+
+        // Typed over a placeholder selected whole: the words go after it, and the paste stays.
+        if (exact) {
+            rewrite(`${value.slice(0, end)}${written}${value.slice(end)}`, end + written.length);
+
+            return true;
+        }
+
+        const outside = outsidePastes(value, start, end);
+        const put = deleting ? "" : written;
+
+        rewrite(
+            `${value.slice(0, outside.start)}${put}${value.slice(outside.end)}`,
+            outside.start + put.length,
+        );
+        tellRemoved(outside.removed);
+
+        return true;
+    };
+
+    /** Cut across a placeholder takes all of it, onto the clipboard too: pasted back here, it is the paste again. */
+    const onCut = (event) => {
+        const element = event.currentTarget;
+        const {
+            start,
+            end,
+            removed: taken,
+        } = outsidePastes(element.value, element.selectionStart, element.selectionEnd);
+
+        if (taken.length === 0 || sending || !event.clipboardData) {
+            return;
+        }
+
+        event.preventDefault();
+        event.clipboardData.setData("text/plain", element.value.slice(start, end));
+        rewrite(`${element.value.slice(0, start)}${element.value.slice(end)}`, start);
+        tellRemoved(taken);
     };
 
     /**
@@ -1554,7 +1857,7 @@ export function Composer({ focusOnOpen = true }) {
 
     /** An edit about to change the box (`beforeinput`): what it does to a quote, as `quoteStep` says. */
     const onBeforeInput = (event) => {
-        if (rewriting.current) {
+        if (rewriting.current || pasteEdit(event)) {
             return;
         }
 
@@ -1661,10 +1964,21 @@ export function Composer({ focusOnOpen = true }) {
         </footer>`;
     }
 
+    // A viewer reads what the bars say, without their buttons: what waits for Pi, plan mode, a goal, a PR watch.
     if (collab() && !canSteer()) {
         return html`<footer class="composer-wrap" data-part="composer">
-            <div class="dock" data-part="dock" ref=${dock}>
+            <div class=${`dock ${barsOpen ? "bars-open" : ""}`} data-part="dock" ref=${dock}>
                 <${TypingLine} where="pi" />
+                ${
+                    inbox.length > 0 &&
+                    html`<div class="queue-count">
+                        ${inbox.length} ${inbox.length === 1 ? "message" : "messages"} waiting for Pi
+                    </div>`
+                }
+                <${BarsSummary} open=${barsOpen} onToggle=${() => setBarsOpen(!barsOpen)} />
+                <${PlanBar} blocked=${true} />
+                <${GoalBar} />
+                <${WatchBar} />
                 <${TeamBar} />
             </div>
             <${ParentSessionButton} />
@@ -1689,24 +2003,28 @@ export function Composer({ focusOnOpen = true }) {
     const mod = APPLE ? "⌘" : "Ctrl+";
     const sendLabel = sending
         ? "Sending"
-        : !busy
-          ? "Send"
-          : sendMode === "interrupt"
-            ? "Interrupt and send"
-            : sendMode === "followUp"
-              ? "Send to queue"
-              : "Send to steer";
+        : shell
+          ? shell.context
+              ? "Run in the folder"
+              : "Run in the folder, hidden from Pi"
+          : !busy
+            ? "Send"
+            : sendMode === "interrupt"
+              ? "Interrupt and send"
+              : sendMode === "followUp"
+                ? "Send to queue"
+                : "Send to steer";
     const sendTitle =
         coarse || sending
             ? sendLabel
-            : !busy || sendMode === "interrupt"
+            : !busy || shell || sendMode === "interrupt"
               ? `${sendLabel} (Enter)`
               : sendMode === "followUp"
                 ? `Queue (Enter · ${mod}Enter to steer)`
                 : `Steer (Enter · ${mod}Enter to queue)`;
 
     return html`<footer class="composer-wrap" data-part="composer">
-        <div class="dock" data-part="dock" ref=${dock}>
+        <div class=${`dock ${barsOpen ? "bars-open" : ""}`} data-part="dock" ref=${dock}>
             <${TypingLine} where="pi" />
             <${HeldBar} blocked=${blocked} onEdit=${editHeld} />
             ${
@@ -1737,7 +2055,7 @@ export function Composer({ focusOnOpen = true }) {
                                 aria-expanded=${reading === item.id}
                                 onClick=${() => setReading(reading === item.id ? null : item.id)}
                             >
-                                ${queuedText(item)}
+                                <span class="queued-words">${queuedText(item)}</span>
                                 ${
                                     mine &&
                                     html`<${Icon}
@@ -1823,6 +2141,7 @@ export function Composer({ focusOnOpen = true }) {
                 </div>`
             }
             ${collab() && html`<${DriverBar} />`}
+            <${BarsSummary} open=${barsOpen} onToggle=${() => setBarsOpen(!barsOpen)} />
             <${PlanBar} blocked=${blocked} />
             <${GoalBar} />
             <${WatchBar} />
@@ -1850,7 +2169,11 @@ export function Composer({ focusOnOpen = true }) {
                           ref=${list}
                       >
                           <div class="file-note">
-                              History${text.trim() ? ` · “${text.trim()}”` : ""} · Enter to use · Esc to close
+                              ${
+                                  text.trim()
+                                      ? `History · “${text.trim()}” · Enter to use · Esc for your draft`
+                                      : "History · type to search · Esc for your draft"
+                              }
                           </div>
                           ${recalled.map(
                               (each, index) => html`<button
@@ -1859,13 +2182,13 @@ export function Composer({ focusOnOpen = true }) {
                                   role="option"
                                   aria-selected=${each === chosenRecall}
                                   onMouseDown=${(event) => event.preventDefault()}
-                                  onClick=${() => {
-                                      setSearching(false);
-                                      recall(each);
-                                  }}
+                                  onClick=${() => useRecall(each)}
                               >
                                   <span class="command-description history-text">
-                                      ${each.replace(/\s+/g, " ")}
+                                      <${Marked}
+                                          text=${each.replace(/\s+/g, " ")}
+                                          hits=${wordHits(each.replace(/\s+/g, " "), text)}
+                                      />
                                   </span>
                               </button>`,
                           )}
@@ -1906,8 +2229,53 @@ export function Composer({ focusOnOpen = true }) {
                     </div>`
                 }
                 ${
+                    broken.length > 0 &&
+                    html`<div class="command-hint wraps paste-broken" role="status">
+                        <span>
+                            Pasted text #${broken[0].n} lost part of its placeholder: it will not go as it is.
+                        </span>
+                        <button
+                            type="button"
+                            class="link small"
+                            onMouseDown=${(event) => event.preventDefault()}
+                            onClick=${() => {
+                                const { n, from, to } = broken[0];
+                                const label = pasteLabel(n, pastes[n]);
+
+                                rewrite(
+                                    `${text.slice(0, from)}${label}${text.slice(to)}`,
+                                    from + label.length,
+                                );
+                            }}
+                        >
+                            Put it back
+                        </button>
+                        <button
+                            type="button"
+                            class="link small"
+                            onMouseDown=${(event) => event.preventDefault()}
+                            onClick=${() => {
+                                const { from, to } = broken[0];
+
+                                rewrite(`${text.slice(0, from)}${text.slice(to)}`, from);
+                            }}
+                        >
+                            Remove it
+                        </button>
+                    </div>`
+                }
+                ${
+                    armedPaste !== null &&
+                    broken.length === 0 &&
+                    html`<div class="command-hint wraps muted" role="status">
+                        Backspace or Delete again takes out pasted text #${armedPaste}. Undo puts it back.
+                    </div>`
+                }
+                ${
                     pasted &&
                     !shell &&
+                    armedPaste === null &&
+                    broken.length === 0 &&
                     html`<div class="command-hint muted">
                         Pasted text goes out in full where its placeholder is.
                     </div>`
@@ -1931,6 +2299,18 @@ export function Composer({ focusOnOpen = true }) {
                         >
                             ${inlineFiles ? "Let Pi read them" : "Send them along"}
                         </button>
+                    </div>`
+                }
+                ${
+                    mention &&
+                    matches.length === 0 &&
+                    !found.loading &&
+                    html`<div class="command-hint wraps muted" role="status">
+                        ${
+                            mention.query
+                                ? `No file matches “${mention.query}”: the @ goes as typed.`
+                                : "No files here: the @ goes as typed."
+                        }
                     </div>`
                 }
                 ${
@@ -1980,7 +2360,7 @@ export function Composer({ focusOnOpen = true }) {
                     suggestions.length > 0 &&
                     html`<div
                         id="composer-options"
-                        class="commands"
+                        class="commands slash-options"
                         role="listbox"
                         aria-label="Slash commands"
                         ref=${list}
@@ -2013,6 +2393,13 @@ export function Composer({ focusOnOpen = true }) {
                             parsed.command.args &&
                             html` <span class="command-args">${parsed.command.args}</span>`
                         } <span class="muted">· ${parsed.command.description} · not sent to Pi</span>
+                    </div>`
+                }
+                ${
+                    suggestions.length === 0 &&
+                    unknownCommand &&
+                    html`<div class="command-hint wraps muted" role="status">
+                        No command /${unknownCommand}: it goes to Pi as words.
                     </div>`
                 }
                 ${
@@ -2052,9 +2439,10 @@ export function Composer({ focusOnOpen = true }) {
                         files.length > 0 &&
                         html`<div class="files" data-no-swipe aria-busy=${uploading}>
                             ${files.map(
-                                (
-                                    file,
-                                ) => html`<span class=${`chip ${file.preview ? "with-thumb" : ""}`}>
+                                (file) => html`<span
+                                    class=${`chip ${file.preview ? "with-thumb" : ""} ${file.state === "failed" ? "failed" : ""}`}
+                                    title=${file.state === "failed" ? `${file.name} did not upload: ${file.error}` : undefined}
+                                >
                                     ${
                                         file.preview &&
                                         html`<img
@@ -2077,7 +2465,19 @@ export function Composer({ focusOnOpen = true }) {
                                     }
                                     ${file.state === "uploading" ? html`<${Spinner} />` : file.preview ? "" : html`<${Icon} name="clip" size=${13} />`}
                                     <span class="chip-name" title=${file.name}>${file.name}</span>
-                                    <span class="muted">${formatBytes(file.size)}</span>
+                                    ${
+                                        file.state === "failed"
+                                            ? html`<span class="chip-failed">Failed</span>
+                                                  <button
+                                                      type="button"
+                                                      class="link small chip-retry"
+                                                      aria-label=${`Retry ${file.name}`}
+                                                      onClick=${() => retry(file)}
+                                                  >
+                                                      Retry
+                                                  </button>`
+                                            : html`<span class="muted">${formatBytes(file.size)}</span>`
+                                    }
                                     <button
                                         class="icon-button small"
                                         aria-label=${`Remove ${file.name}`}
@@ -2181,11 +2581,13 @@ export function Composer({ focusOnOpen = true }) {
                             }
                         }}
                         onBeforeInput=${onBeforeInput}
+                        onCut=${onCut}
                         onKeyDown=${onKey}
                         onKeyUp=${(event) => setCaret(event.currentTarget.selectionStart)}
                         onClick=${(event) => {
                             setCaret(event.currentTarget.selectionStart);
                             setMarked(null);
+                            setArmedPaste(null);
                         }}
                         onFocus=${() => loadFiles({ ifMissing: true })}
                         onPaste=${onPaste}
@@ -2256,7 +2658,7 @@ export function Composer({ focusOnOpen = true }) {
                             disabled=${sending}
                         />
                         <button
-                            class=${`send-button ${canSend ? "ready" : ""} ${busy && sendMode === "interrupt" ? "interrupt" : ""}`}
+                            class=${`send-button ${canSend ? "ready" : ""} ${busy && sendMode === "interrupt" ? "interrupt" : ""} ${shell ? "run" : ""}`}
                             data-part="send-button"
                             data-state=${canSend ? "ready" : undefined}
                             aria-label=${sendLabel}
@@ -2267,7 +2669,9 @@ export function Composer({ focusOnOpen = true }) {
                             ${
                                 sending
                                     ? html`<${Spinner} />`
-                                    : html`<${Icon} name="send" size=${16} stroke=${2.4} />`
+                                    : shell
+                                      ? html`<${Icon} name="terminal" size=${16} stroke=${2.2} />`
+                                      : html`<${Icon} name="send" size=${16} stroke=${2.4} />`
                             }
                         </button>
                         ${busy && html`<${StopButton} />`}
@@ -2324,8 +2728,12 @@ defineItem("composer", {
             onClick=${() => openSheet({ type: "model" })}
         >
             <${Icon} name="sparkle" size=${12} class="model-spark" />
-            <span class="model-name">${agent?.available === false ? "! " : ""}${shortModel(agent)}</span>
-            ${level && html`<span class="model-level">${level}</span>`}
+            <span class="model-name">${shortModel(agent)}</span>
+            ${
+                agent?.available === false
+                    ? html`<span class="model-off">unavailable</span>`
+                    : level && html`<span class="model-level">${level}</span>`
+            }
             <${Icon} name="chevron" size=${12} stroke=${2.2} class="model-caret" />
         </button>`,
 });

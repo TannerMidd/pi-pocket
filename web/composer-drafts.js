@@ -10,7 +10,66 @@ import { fileUrl } from "./ui.js";
 /** Pasted text this long goes into the box as a placeholder; the message goes out with the text in its place. */
 export const PASTE_LINES = 20;
 export const PASTE_CHARS = 2000;
-export const PASTED = /\[Pasted text #(\d+)[^\]\n]*\]/g;
+/** A paste's placeholder, exactly as `pasteLabel` writes it: a looser match would take in the person's own words. */
+export const PASTED = /\[Pasted text #(\d+) · \d+ (?:lines|characters)\]/g;
+
+/** The placeholder of paste number `n`, which holds `value`. */
+export function pasteLabel(n, value) {
+    const lines = value.replace(/\n$/, "").split("\n").length;
+
+    return `[Pasted text #${n} · ${lines > 1 ? `${lines} lines` : `${value.length} characters`}]`;
+}
+
+/** The whole placeholders in `text` of the pastes the box keeps, in order: each `{ start, end, n }`. */
+export function pasteTokens(text, pastes) {
+    return [...text.matchAll(PASTED)]
+        .filter((match) => pastes[match[1]] !== undefined)
+        .map((match) => ({ start: match.index, end: match.index + match[0].length, n: match[1] }));
+}
+
+/**
+ * The pastes whose placeholder an edit broke (an input method's, or a phone keyboard's, which the box cannot hold back):
+ * a part of it is in `text`, not the whole. Each `{ n, from, to }`, `from`..`to` being what is left of it.
+ */
+export function brokenPastes(text, pastes) {
+    const whole = pasteTokens(text, pastes);
+    const broken = [];
+
+    for (const match of text.matchAll(/Pasted text #(\d+)/g)) {
+        const n = match[1];
+
+        if (
+            pastes[n] === undefined ||
+            whole.some((token) => match.index >= token.start && match.index < token.end) ||
+            broken.some((each) => each.n === n)
+        ) {
+            continue;
+        }
+
+        const from = text[match.index - 1] === "[" ? match.index - 1 : match.index;
+        const label = pasteLabel(n, pastes[n]).slice(from === match.index ? 1 : 0);
+        let to = from;
+
+        while (to - from < label.length && text[to] === label[to - from]) {
+            to += 1;
+        }
+
+        // The rest of the label after a change in its middle, up to its "]".
+        const close = text.indexOf("]", to);
+
+        if (
+            close !== -1 &&
+            close - from <= label.length + 2 &&
+            !text.slice(to, close).includes("\n")
+        ) {
+            to = close + 1;
+        }
+
+        broken.push({ n, from, to });
+    }
+
+    return broken;
+}
 
 const pasteKey = (id) => `pastes.${id ?? "home"}`;
 
