@@ -535,3 +535,38 @@ test("Ctrl+R searches what was sent and gives the draft back", real, async () =>
         await until(async () => (await value()) === "Please check the ", "Back to draft");
     });
 });
+
+test("a phone on its side folds the bars and keeps the top bar", real, async () => {
+    await withComposer(async (page) => {
+        await page.setViewport({ width: 844, height: 390, scale: 1, mobile: true });
+        await page.evaluate(`
+            const { store } = await import("/store.js");
+
+            store.set({
+                view: {
+                    ...store.state.view,
+                    plan: { on: true },
+                    goal: { command: "npm test -- --run tests/map.test.ts", status: "working", tries: 1, max: 5 },
+                    watch: { url: "https://example.invalid/pr/482", number: 482, status: "watching", checks: "pending", sent: 0, max: 10 },
+                },
+            });
+        `);
+        const state = async () =>
+            JSON.parse(
+                await page.evaluate(`
+                    const dock = document.querySelector(".dock");
+                    const top = document.querySelector(".topbar").getBoundingClientRect().top;
+                    const shown = [...dock.querySelectorAll(":scope > :is(.goal-bar, .watch-bar)")]
+                        .filter((bar) => bar.getBoundingClientRect().height > 0).length;
+
+                    return JSON.stringify([dock.dataset.bars ?? null, Math.round(top), shown]);
+                `),
+            );
+
+        await until(async () => (await state())[0] === "folded", "the bars folded");
+        assert.deepEqual(await state(), ["folded", 0, 0]);
+        await page.click({ selector: ".bars-summary button" });
+        await until(async () => (await state())[0] === "open", "the bars shown");
+        assert.equal((await state())[2], 2);
+    });
+});

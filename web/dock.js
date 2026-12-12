@@ -11,6 +11,7 @@
 // - When the bars would leave the conversation too little (a short screen with several of them), the plan, goal, and
 //   trust bars keep one line each: their words cut short, their buttons whole. Who drives keeps its own, for the people
 //   to hand over to. Bars that still need more than the share show whole: the dock grows past it.
+// - If they still leave too little, the plan, goal, and watch bars fold into one line, with Show to open them.
 // - If the bars leave less than a quarter of the room, the dock scrolls. If even one control and a few lines cannot
 //   fit together, the window scrolls instead, with the message box at its lower edge.
 //
@@ -140,6 +141,7 @@ export function fitDock(dock) {
 
     delete dock.dataset.compact;
     delete dock.dataset.capped;
+    delete dock.dataset.bars;
     dock.style.maxHeight = "";
     let fixed = fixedNow();
     const pane = dock.closest(".pane");
@@ -153,9 +155,21 @@ export function fitDock(dock) {
         fixed = fixedNow();
     }
 
+    // Still too little: the plan, goal, and watch bars fold into their one-line summary, unless the person opened them.
+    // Folded, a few lines of the conversation are enough: the window keeps its top bar instead of scrolling.
+    let leastRoom = minimumRoom;
+
+    if (together < minimumRoom + fixed && dock.querySelector(":scope > .bars-summary") !== null) {
+        const open = dock.classList.contains("bars-open");
+
+        dock.dataset.bars = open ? "open" : "folded";
+        fixed = fixedNow();
+        leastRoom = open || answer ? minimumRoom : 3 * rem + Math.min(least, 4 * rem);
+    }
+
     // Keep a few lines of the conversation and at least one control of a scrolling list. If even that
     // cannot fit with the fixed bars, let the window scroll instead of cutting the controls off.
-    const short = together < minimumRoom + fixed;
+    const short = together < leastRoom + fixed;
 
     pane?.toggleAttribute("data-short-dock", short);
 

@@ -260,6 +260,35 @@ export function DriverBar() {
 
 /** Plan mode: Pi proposes and changes nothing until someone here approves its plan. */
 /**
+ * The plan, goal, and watch bars in one line, for a dock with no room for them all (a phone on its side): `dock.js`
+ * shows it, and folds the bars away until Show. `open` and `onToggle` are the person's choice, kept by the message box.
+ */
+export function BarsSummary({ open, onToggle }) {
+    const { view } = store.state;
+    const names = [
+        view.plan?.on && planAvailable() && "Plan mode",
+        view.goal &&
+            (view.goal.status === "met"
+                ? "Goal met"
+                : view.goal.status === "gave-up"
+                  ? "Goal stopped"
+                  : "Goal running"),
+        view.watch && `PR #${view.watch.number}`,
+    ].filter(Boolean);
+
+    if (names.length < 2) {
+        return null;
+    }
+
+    return html`<div class="bars-summary" data-part="bars-summary">
+        <span class="grow">${names.join(" · ")}</span>
+        <button class="link small" aria-expanded=${open} onClick=${onToggle}>
+            ${open ? "Hide" : "Show"}
+        </button>
+    </div>`;
+}
+
+/**
  * What a Stop held out of the queue: it waits until someone sends it. Send sends them all, in their order; Show lists
  * them, each with Edit (its sender's) and a × to withdraw it.
  */

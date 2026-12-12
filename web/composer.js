@@ -53,6 +53,7 @@ import { fingerprint } from "./text-hash.js";
 import { prefs } from "./theme.js";
 import { MicButton, useDictation } from "./voice.js";
 import {
+    BarsSummary,
     DriverBar,
     FROM,
     GoalBar,
@@ -282,6 +283,8 @@ export function Composer({ focusOnOpen = true }) {
     const [reading, setReading] = useState(null);
     // The queued message whose Interrupt was tapped once (`CONFIRM_INTERRUPT`).
     const [interrupting, setInterrupting] = useState(null);
+    // The plan, goal, and watch bars opened from their one-line summary, in a dock with no room for them (`dock.js`).
+    const [barsOpen, setBarsOpen] = useState(false);
     // Slash command suggestions: the highlighted one, and whether Escape hid the list.
     const [pick, setPick] = useState(0);
     const [hideCommands, setHideCommands] = useState(false);
@@ -1968,7 +1971,7 @@ export function Composer({ focusOnOpen = true }) {
                 : `Steer (Enter · ${mod}Enter to queue)`;
 
     return html`<footer class="composer-wrap" data-part="composer">
-        <div class="dock" data-part="dock" ref=${dock}>
+        <div class=${`dock ${barsOpen ? "bars-open" : ""}`} data-part="dock" ref=${dock}>
             <${TypingLine} where="pi" />
             <${HeldBar} blocked=${blocked} onEdit=${editHeld} />
             ${
@@ -2085,6 +2088,7 @@ export function Composer({ focusOnOpen = true }) {
                 </div>`
             }
             ${collab() && html`<${DriverBar} />`}
+            <${BarsSummary} open=${barsOpen} onToggle=${() => setBarsOpen(!barsOpen)} />
             <${PlanBar} blocked=${blocked} />
             <${GoalBar} />
             <${WatchBar} />
