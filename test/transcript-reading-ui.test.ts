@@ -393,7 +393,7 @@ test(
         const id = await newSession(app);
 
         // More rows than a transcript shows at first, so "Show earlier messages" has rows to add above.
-        for (let stop = 1; stop <= 36; stop++) {
+        for (let stop = 1; stop <= 66; stop++) {
             await say(app, id, `Stop ${stop}: check the ramp, the lift and the timetable board.`);
         }
 
@@ -469,5 +469,48 @@ test(
         `);
 
         assert.deepEqual(JSON.parse(moved), { held: true, moved: 0, anchor: "" });
+
+        // Earlier rows again, and a jump to a message during their hold: it ends the hold, also when nothing scrolls.
+        const revealed = await page.evaluate(`
+            const frame = () => new Promise(requestAnimationFrame);
+            const scroller = document.querySelector(".scroller");
+            const button = Array.from(document.querySelectorAll("button")).find((each) =>
+                each.textContent.includes("Show earlier messages"),
+            );
+
+            button.click();
+            await frame();
+            await frame();
+            const held = scroller.style.overflowAnchor === "none";
+
+            document.dispatchEvent(new Event("pocket:reveal"));
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+
+            return JSON.stringify({ held, anchor: scroller.style.overflowAnchor });
+        `);
+
+        assert.deepEqual(JSON.parse(revealed), { held: true, anchor: "" });
+
+        // The way to the bottom in this session, which was never at its end: what draws before the scroll event is
+        // followed too.
+        const jumped = await page.evaluate(`
+            const scroller = document.querySelector(".scroller");
+            const late = document.createElement("div");
+
+            document.querySelector(".transcript > :last-child").append(late);
+            await new Promise(requestAnimationFrame);
+            document.querySelector(".jump").click();
+            late.style.height = "400px";
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            const hold = document.querySelector(".transcript").style.getPropertyValue("--jump-hold");
+            const left = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+
+            return JSON.stringify({
+                left: Math.max(0, Math.round(left - (parseFloat(hold) || 0))),
+                way: !!document.querySelector(".jump-row:not([data-place='reached']) .jump"),
+            });
+        `);
+
+        assert.deepEqual(JSON.parse(jumped), { left: 0, way: false });
     },
 );
