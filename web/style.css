@@ -10603,6 +10603,14 @@ div.group-head {
     font-size: 14px;
 }
 
+/* No hover on a touch screen to show a cut name in full: a long name wraps, so its version shows. */
+@media (pointer: coarse) {
+    .model-menu .pop-menu-row-name {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+}
+
 .model-menu .pop-menu-row.current .pop-menu-row-name {
     font-weight: 600;
 }
