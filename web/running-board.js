@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { folderColor } from "./avatar.js";
 import { useBack } from "./back.js";
-import { api, attempt, canSteer, navigate, notify, store } from "./store.js";
+import { api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
 import { html, Icon, Spinner } from "./ui.js";
 
@@ -73,12 +73,18 @@ function visibleTask(task) {
 }
 
 /** A running task in the graph can be waiting at the guard. Only the oldest request identifies its conversation. */
-function boardTask(run, task) {
-    if (task.kind === "pocket.background" && task.status === "queued") {
-        return {
-            ...task,
-            label: task.label.replace(/^running in the background: /, "Background: "),
-        };
+function boardTask(run, task, listed) {
+    if (task.kind === "pocket.background") {
+        // The server supplies a command only when it found the task in this conversation.
+        const command = /^running in the background: (.+)$/.exec(task.label)?.[1];
+
+        if (command && task.status === "queued") {
+            return { ...task, label: `Background: ${command}` };
+        }
+
+        return listed && task.conversationId === run.id && task.status === "running" && command
+            ? { ...task, log: command }
+            : task;
     }
 
     const answer = task.kind === "pi.generation";
@@ -406,6 +412,17 @@ export function RunningBoard() {
     useBack(true, closeRunning);
     useBoardFocus(box);
 
+    // A job that ends while its log is open leaves no button for the sheet to return focus to.
+    useEffect(() => {
+        if (
+            !store.state.sheet &&
+            !store.state.launcher &&
+            document.activeElement === document.body
+        ) {
+            box.current?.focus({ preventScroll: true });
+        }
+    }, [store.state.sheet?.job]);
+
     // Elapsed times and countdowns tick between the board's own updates.
     useEffect(() => {
         const timer = setInterval(() => tick((n) => n + 1), 1000);
@@ -468,7 +485,8 @@ export function RunningBoard() {
 
         for (const run of board.sessions) {
             // The board draws schedules separately. Healthy internal watchers stay out of the way.
-            const tasks = run.tasks.filter(visibleTask).map((task) => boardTask(run, task));
+            const listed = sessions.has(run.id);
+            const tasks = run.tasks.filter(visibleTask).map((task) => boardTask(run, task, listed));
 
             if (tasks.length > 0 || run.busy || run.approvals > 0 || run.card !== undefined) {
                 entry(run.id, run.title).run = { ...run, tasks };
@@ -1342,18 +1360,28 @@ function Row({
                                       ? html`<${Spinner} hidden=${true} />`
                                       : html`<span class="rb-dot" aria-hidden="true">·</span>`
                               }
-                              <span class="rb-task-label">
-                                  ${
-                                      task.subagent &&
-                                      html`<button
-                                          class="rb-agent"
-                                          title=${`Open ${task.subagent}`}
-                                          onClick=${() => onOpen(task.conversationId)}
-                                      >
-                                          ${task.subagent}
-                                      </button>${" "}`
-                                  }${label}
-                              </span>
+                              ${
+                                  task.log
+                                      ? html`<button
+                                            class="rb-task-label rb-log"
+                                            onClick=${() =>
+                                                openSheet({ type: "background", job: task })}
+                                        >
+                                            View log: ${task.log}
+                                        </button>`
+                                      : html`<span class="rb-task-label">
+                                            ${
+                                                task.subagent &&
+                                                html`<button
+                                                    class="rb-agent"
+                                                    title=${`Open ${task.subagent}`}
+                                                    onClick=${() => onOpen(task.conversationId)}
+                                                >
+                                                    ${task.subagent}
+                                                </button>${" "}`
+                                            }${label}
+                                        </span>`
+                              }
                               ${task.heavy && html`<span class="rb-heavy">heavy</span>`}
                               <span
                                   class=${`rb-status ${task.stalled ? "warn" : ""} ${task.status === "queued" ? "in-queue" : task.status}`}

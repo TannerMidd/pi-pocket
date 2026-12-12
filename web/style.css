@@ -14093,10 +14093,18 @@ textarea.notes {
     vertical-align: middle;
 }
 
+.rb-log {
+    min-height: 30px;
+    color: var(--link, var(--accent));
+    text-align: start;
+}
+
+.rb-log:focus-visible,
 .rb-agent:focus-visible {
     outline-offset: -2px;
 }
 
+.rb-log:hover,
 .rb-agent:hover {
     text-decoration: underline;
 }
@@ -14537,6 +14545,7 @@ textarea.notes {
 @media (max-width: 699px), (pointer: coarse) {
     .rb-who-title,
     .rb-stop,
+    .rb-log,
     .rb-agent,
     .rb-more,
     .rb-next,

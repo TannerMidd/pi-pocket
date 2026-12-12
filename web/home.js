@@ -87,8 +87,22 @@ export function Splash() {
     const { me, sessions, sessionsLoaded, models, server, guard } = store.state;
     const p = prefs();
     const current = sessions.filter((session) => !session.archived);
-    const working = current.filter((s) => s.busy && !s.waiting && !s.limited).length;
-    const waiting = current.filter((s) => s.waiting || s.limited).length;
+    let working = 0;
+    let waiting = 0;
+
+    for (const session of current) {
+        const { shape } = sessionMark(session);
+
+        if (shape === "waiting" || shape === "limited") {
+            waiting++;
+        } else if (shape === "working" || session.background > (session.backgroundQueued ?? 0)) {
+            working++;
+        } else if (session.background > 0) {
+            // Only queued commands remain.
+            waiting++;
+        }
+    }
+
     const summary = [
         String(current.length),
         working && `${working} working`,
