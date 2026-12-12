@@ -11458,8 +11458,16 @@ body.plain-page {
     background: var(--accent-soft);
 }
 
+.chat-entry {
+    display: flex;
+    flex-direction: column;
+    max-height: 100%;
+    gap: inherit;
+}
+
 .chat-compose {
     display: flex;
+    flex: none;
     gap: 6px;
     align-items: flex-end;
     background: var(--card);
@@ -11639,6 +11647,7 @@ body.plain-page {
 }
 
 .mention-list .list-item {
+    flex: none;
     margin: 0;
     border: 0;
     border-bottom: 1px solid var(--line);
@@ -15358,7 +15367,8 @@ textarea.notes {
 .people-content .mention-list {
     border: 1px solid var(--hair-2);
     border-radius: var(--r-card);
-    overflow: hidden;
+    overflow-x: hidden;
+    overflow-y: auto;
     background: var(--bg);
     box-shadow: var(--shadow);
 }

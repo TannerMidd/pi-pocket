@@ -329,6 +329,49 @@ test(
     },
 );
 
+test("Chat keeps the active mention and the field visible in a short sheet", real, async () => {
+    await fresh();
+    await page.setViewport({ width: 568, height: 320, scale: 1, mobile: true });
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await tap(".topbar .people-button");
+    assert.ok(await page.waitFor({ selector: ".chat-compose textarea" }));
+    await page.evaluate(`
+        const { store } = await import("/store.js");
+        const names = ["Jo", "Kay", "Lia", "Max", "Noor"];
+        const users = names.map(name => ({ name, id: name, role: "guest" }));
+
+        store.set({ users: [store.state.me, ...users] });
+        await new Promise(requestAnimationFrame);
+        const box = document.querySelector(".chat-compose textarea");
+
+        box.focus();
+        box.value = "@";
+        box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    `);
+    await page.press("ArrowUp");
+    await until(
+        () =>
+            inPage<boolean>(`
+                const box = document.activeElement;
+                const option = document.getElementById(box.getAttribute("aria-activedescendant"));
+                const visible = (element) => {
+                    const r = element.getBoundingClientRect();
+
+                    return [2, r.height - 2].every(y =>
+                        element.contains(document.elementFromPoint(r.x + r.width / 2, r.top + y)));
+                };
+
+                return JSON.stringify(!!option && option.textContent.includes("Noor") &&
+                    visible(option) && visible(box) && visible(document.querySelector(".chat-compose .send")));
+            `),
+        "the last mention, Chat field and Send button",
+    );
+    await page.press("Enter");
+    assert.equal(await page.evaluate("return document.activeElement.value"), "@Noor ");
+    await fresh();
+});
+
 test("a session no longer shared is not kept, whatever the tab hears first", real, async () => {
     const other = await newSession(app);
     const theirs = await newSession(app);
