@@ -8628,6 +8628,11 @@ div.group-head {
     .overlay:has(> .sheet, > .pop-menu.free) {
         padding-top: env(safe-area-inset-top);
     }
+    /* Center the bottom sheet within the safe width before applying its own max-width. */
+    .overlay[data-for="sheet"] {
+        padding-left: var(--inset-l);
+        padding-right: var(--inset-r);
+    }
 }
 
 /* Phones: a sheet from the bottom edge, rounded on top. Wide screens: a rounded popup near the top that floats. */
