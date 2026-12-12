@@ -9,7 +9,7 @@ import {
     serverClockOffset,
     store,
 } from "../store.js";
-import { countdown, formatWhen, html, Icon, Sheet, Switch, useSecond } from "../ui.js";
+import { countdown, formatClock, formatWhen, html, Icon, Sheet, Switch, useSecond } from "../ui.js";
 import { useKeepInView } from "./keep-in-view.js";
 
 const DAY_LETTERS = ["S", "M", "T", "W", "T", "F", "S"];
@@ -18,6 +18,56 @@ const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
 const WEEKDAYS = [1, 2, 3, 4, 5];
 const WEEKENDS = [0, 6];
 const UNITS = { minutes: 1, hours: 60, days: 1440 };
+const SHORT_DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+
+function repeatDays(days) {
+    if (days.join() === WEEKDAYS.join()) {
+        return "weekdays";
+    }
+
+    if (days.join() === WEEKENDS.join()) {
+        return "weekends";
+    }
+
+    return days.map((day) => SHORT_DAYS[day]).join(", ");
+}
+
+function intervalText(minutes) {
+    if (minutes % 1440 === 0) {
+        return minutes === 1440 ? "every day" : `every ${minutes / 1440} days`;
+    }
+
+    if (minutes % 60 === 0) {
+        return minutes === 60 ? "every hour" : `every ${minutes / 60} hours`;
+    }
+
+    return `every ${minutes} minutes`;
+}
+
+/**
+ * A schedule's repeat in words, its times in this device's clock format so they match the next time beside them: the
+ * server's `describeRepeat`, which writes 24-hour times. Without `every`, the server's words.
+ */
+function repeatText(schedule) {
+    const every = schedule.every;
+
+    if (every === undefined) {
+        return schedule.repeat;
+    }
+
+    if ("minutes" in every) {
+        const window = every.window;
+
+        return window === undefined
+            ? intervalText(every.minutes)
+            : `${intervalText(every.minutes)}, ${formatClock(window.from)} to ${formatClock(window.to)}${window.days === undefined ? "" : ` on ${repeatDays(window.days)}`}`;
+    }
+
+    return every.days === undefined
+        ? `every day at ${formatClock(every.at)}`
+        : `${repeatDays(every.days)} at ${formatClock(every.at)}`;
+}
+
 const deviceZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const pad = (number) => String(number).padStart(2, "0");
 
@@ -479,7 +529,7 @@ function ScheduleEditor({ schedule, onDone }) {
                         in 2h
                     </button>
                     <button class="chip" onClick=${() => quick(tomorrowNine())}>
-                        tomorrow 9:00
+                        tomorrow ${formatClock("09:00")}
                     </button>
                 </div>`
         }
@@ -587,10 +637,10 @@ function ScheduleEditor({ schedule, onDone }) {
                 timeWrong ??
                 html`<${Icon} name="clock" size=${13} />
                     <span>
-                        ${draft.kind === "days" ? `${daysText(draft.days)} at ${draft.at} · ` : ""}
+                        ${draft.kind === "days" ? `${daysText(draft.days)} at ${formatClock(draft.at)} · ` : ""}
                         ${
                             draft.kind === "interval" && draft.windowOn
-                                ? `${daysText(draft.days)}, ${draft.from} to ${draft.to} · `
+                                ? `${daysText(draft.days)}, ${formatClock(draft.from)} to ${formatClock(draft.to)} · `
                                 : ""
                         }
                         Next ${formatWhen(next)}
@@ -703,6 +753,7 @@ const togglePause = (schedule) => {
  */
 function ScheduleRow({ schedule, now, setBy, archived, steer, onEdit }) {
     const repeat = schedule.repeat !== undefined;
+    const repeatWords = repeat ? repeatText(schedule) : undefined;
     const paused = schedule.paused !== undefined;
     const held = !paused && Boolean(schedule.held);
     const due = schedule.next <= now;
@@ -716,7 +767,7 @@ function ScheduleRow({ schedule, now, setBy, archived, steer, onEdit }) {
             class="sched-card"
             disabled=${!steer}
             onClick=${onEdit}
-            aria-label=${`${schedule.text}, ${paused ? "paused" : held ? `held: ${schedule.held}` : repeat ? schedule.repeat : formatWhen(schedule.next)}${steer ? ". Edit" : ""}`}
+            aria-label=${`${schedule.text}, ${paused ? "paused" : held ? `held: ${schedule.held}` : repeat ? repeatWords : formatWhen(schedule.next)}${steer ? ". Edit" : ""}`}
         >
             <span class=${`sched-mark ${repeat ? "repeat" : ""} ${held ? "held" : ""}`} aria-hidden="true">
                 <${Icon} name=${paused ? "pause" : held ? "shield" : repeat ? "reload" : "clock"} size=${14} />
@@ -726,9 +777,9 @@ function ScheduleRow({ schedule, now, setBy, archived, steer, onEdit }) {
                 <span class="sched-meta">
                     ${
                         paused
-                            ? `Paused by ${setBy(schedule.pausedBy)} · ${repeat ? schedule.repeat : formatWhen(schedule.next)}`
+                            ? `Paused by ${setBy(schedule.pausedBy)} · ${repeat ? repeatWords : formatWhen(schedule.next)}`
                             : repeat
-                              ? `${schedule.repeat} · next ${formatWhen(schedule.next)}`
+                              ? `${repeatWords} · next ${formatWhen(schedule.next)}`
                               : formatWhen(schedule.next)
                     }
                     ${` · set by ${setBy(schedule.by)}`}
