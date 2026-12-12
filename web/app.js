@@ -1291,8 +1291,17 @@ startSwipes((where) => {
         return {};
     }
 
+    // Back through history, where Files has its entry. Opened by the page's first gesture, a swipe and not a tap, it has
+    // none yet (`back.js` waits for a tap): history's back would leave the session, so the swipe closes Files itself.
     if (where === "files") {
-        return { right: { path: iconPath("back"), label: "Back", run: goBack } };
+        return {
+            right: {
+                path: iconPath("back"),
+                label: "Back",
+                run: () =>
+                    (history.state?.pocket?.layers ?? 0) > 0 ? goBack() : setFilesOpen(false),
+            },
+        };
     }
 
     // Back to the list, or to the session before when that is where back goes.
