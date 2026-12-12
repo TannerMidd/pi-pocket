@@ -20,6 +20,7 @@ import { assistantEnabled, openAssistant } from "./assistant-mode.js";
 import { shortcutKeys } from "./assistant-shortcut.js";
 import { openPip, pipAvailable } from "./pip.js";
 import { finishedUnseen } from "./seen.js";
+import { DraftLabel } from "./session-draft.js";
 import { markRead, setArchived, toggleBoard } from "./sessions.js";
 import { branchAvailable, headLabel } from "./sheets/branch.js";
 import { recentLabels } from "./sheets/folder.js";
@@ -631,6 +632,7 @@ function sessionItems() {
 
         return {
             kind: "session",
+            session,
             key: `session:${session.id}`,
             label: session.title ?? "New session",
             detail: shortPath(session.cwd, server?.home),
@@ -1263,6 +1265,8 @@ export function Launcher({ leaving, returnTo }) {
                                 const mine = at++;
                                 const on = mine === index;
                                 const fullDetail = item.fullDetail;
+                                const draft =
+                                    item.kind === "session" ? `${optionId(item)}-draft` : undefined;
                                 const description = [
                                     item.label,
                                     fullDetail,
@@ -1281,6 +1285,7 @@ export function Launcher({ leaving, returnTo }) {
                                     role="option"
                                     tabindex="-1"
                                     aria-label=${description}
+                                    aria-describedby=${draft}
                                     aria-selected=${on}
                                     title=${description}
                                     onFocus=${() => mine !== index && setPick(mine)}
@@ -1327,6 +1332,7 @@ export function Launcher({ leaving, returnTo }) {
                                     }
                                     <span class="main">
                                         <span class="launcher-title">
+                                            ${draft && html`<${DraftLabel} session=${item.session} labelId=${draft} />`}
                                             <${Marked} text=${item.label} hits=${item.hits} />
                                         </span>
                                         ${

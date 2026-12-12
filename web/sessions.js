@@ -1,7 +1,7 @@
 // The sidebar: the rail (Pi, the tools, and you; folded, numbered sessions too) and the session list beside it, in the
 // sidebar, the drawer, and a phone's home screen; and the order and archiving of sessions.
 import { Component } from "preact";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { useTouchHoldToTalk } from "./assistant-hold.js";
 import { assistantEnabled, openAssistant } from "./assistant-mode.js";
 import { Avatar, folderColor, initials } from "./avatar.js";
@@ -17,6 +17,7 @@ import { useDragToClose } from "./gestures.js";
 import { wholeOnTile } from "./peeks.js";
 import { pipUnread } from "./pip.js";
 import { PinnedRailShortcuts, resolvedRailPins } from "./rail-pins.js";
+import { DraftLabel } from "./session-draft.js";
 import {
     ancestorMatches,
     atWork,
@@ -329,7 +330,8 @@ function markMatches(box, needle, ranges) {
     for (const words of box.querySelectorAll(
         "section:not(.kept) :is(.session-title:not(.with-hit), .session-hit)",
     )) {
-        const text = words.firstChild;
+        const first = words.firstChild;
+        const text = first?.classList?.contains("session-draft") ? first.nextSibling : first;
         const at = text?.nodeType === Node.TEXT_NODE ? text.data.toLowerCase().indexOf(needle) : -1;
 
         // Static: a live range is kept up to date by every change to the page, hundreds of rows going included.
@@ -1283,6 +1285,8 @@ function SessionRow({
     // A finger held on it, before its actions open: the list's press sets it, and only this row draws again.
     const [pressing, setPressing] = useState(false);
     const title = session.title ?? "New session";
+    const draftId = useId();
+    const name = html`<${DraftLabel} session=${session} labelId=${draftId} />${withMark(title, needle)}`;
     const path = shortPath(session.cwd, home);
     const where = [
         session.worktree ? `${path} ⎇ ${session.worktree.branch}` : path,
@@ -1352,6 +1356,7 @@ function SessionRow({
             class=${`session ${unread ? "unread" : ""}`}
             data-part="session-button"
             aria-current=${open ? "page" : undefined}
+            aria-describedby=${draftId}
             onPointerDown=${(event) => onSelect(event, session.id, setPressing)}
             onClick=${(event) => onPick(event, session.id)}
             onContextMenu=${(event) => onMenu(event, session.id)}
@@ -1382,16 +1387,16 @@ function SessionRow({
             >
                 ${
                     hit || details
-                        ? html`<span class="session-name">${withMark(title, needle)}</span>
+                        ? html`<span class="session-name">${name}</span>
                             <span class="session-hit">
                                 ${withMark([details, hit].filter(Boolean).join(" · "), needle)}
                             </span>`
                         : crumb
-                          ? html`<span class="session-name">${title}</span>
+                          ? html`<span class="session-name">${name}</span>
                               <span class="session-hit session-crumb" data-part="session-crumb">
                                   ${crumb}
                               </span>`
-                          : withMark(title, needle)
+                          : name
                 }
             </span>
             <span class="session-side">

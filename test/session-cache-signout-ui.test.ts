@@ -177,6 +177,86 @@ test("a session left just before signing out is not saved on the device after", 
     }
 });
 
+test(
+    "session rows and launcher distinguish local drafts without exposing the text",
+    real,
+    async () => {
+        const app = await openApp(scriptedModel(), join(root, "drafts"));
+        const server = createServer(
+            createHandler({ app, listen: { host: "127.0.0.1", port: 0 }, restart: () => {} }),
+        );
+        const browsers = new Browsers({
+            dataDir: mkdtempSync(join(root, "drafts-ui-")),
+            load: async () => undefined,
+            save: () => {},
+        });
+
+        try {
+            const first = await newSession(app);
+            const second = await newSession(app);
+            const named = await newSession(app);
+
+            await app.commands.updateSession(named, owner(app), { title: "New session" });
+            await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+            const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+            const page = await browsers.open(1);
+            const labels = async (scope: string) =>
+                JSON.parse(
+                    await page.evaluate(`
+                        const scope = document.querySelector(${JSON.stringify(scope)});
+
+                        if (!scope || scope.textContent.includes("Nightjar")) {
+                            return "[]";
+                        }
+
+                        const hints = scope.querySelectorAll(".session-draft:not(:empty)");
+
+                        return JSON.stringify([...hints].map(e => e.textContent).sort());
+                    `),
+                ) as string[];
+
+            await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+            await page.navigate(`${base}/s/${first}`);
+            assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+            await page.type({ selector: ".composer textarea" }, "Nightjar");
+            await until(
+                async () => (await labels(".sidebar"))?.[0] === "Draft · 1 word",
+                "a draft",
+            );
+            await page.evaluate(`
+                const { drafts } = await import("/store.js");
+
+                drafts.set(${second}, "Nightjar at dusk");
+                drafts.set(${named}, "Nightjar at dawn");
+            `);
+            await page.reload();
+            const expected = ["Draft", "Draft · 1 word", "Draft · 3 words"];
+
+            await until(
+                async () => (await labels(".sidebar"))?.length === 3,
+                "restored draft labels",
+            );
+            assert.deepEqual(await labels(".sidebar"), expected);
+            await page.press(process.platform === "darwin" ? "Meta+k" : "Control+k");
+            await until(
+                async () => (await labels(".launcher"))?.length === 3,
+                "launcher draft labels",
+            );
+            assert.deepEqual(await labels(".launcher"), expected);
+            await page.press("Escape");
+            await page.type({ selector: ".composer textarea" }, "");
+            await until(async () => (await labels(".sidebar"))?.length === 2, "a cleared draft");
+            assert.deepEqual(await labels(".sidebar"), ["Draft", "Draft · 3 words"]);
+            assert.ok(app.sessions(owner(app)).every((s) => !s.title?.includes("Nightjar")));
+        } finally {
+            await browsers.closeAll({ final: true });
+            server.closeAllConnections();
+            server.close();
+            await app.close();
+        }
+    },
+);
+
 test("files attached to a draft are this person's, and go with their sign-out", real, async () => {
     const app = await openApp(scriptedModel());
     const server = createServer(

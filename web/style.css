@@ -7755,6 +7755,21 @@ pre.diff .del {
     transition: color var(--t-hover) var(--ease-out);
 }
 
+.session-draft:not(:empty) {
+    margin-inline-end: 7px;
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+@container sessions (max-width: 224px) {
+    .session-draft:not(:empty) {
+        margin-inline-end: 4px;
+        font-size: 11px;
+    }
+}
+
 /* A search that matched the folder or model: keep both lines legible in the same 44px row. */
 .session-title.with-hit {
     display: grid;

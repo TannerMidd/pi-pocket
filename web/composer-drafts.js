@@ -1,6 +1,7 @@
 // The message box's drafts kept in the person's storage: long pastes as placeholders, Reply's quotes and quote strips,
 // and uploaded files; and the sends on their way, each with its request id, and the queued messages taken back. The
 // message box (composer.js) reads and writes them.
+import { draftChanged } from "./composer-state.js";
 import { personStorage } from "./person-storage.js";
 import { drafts, notify, store, uid } from "./store.js";
 import { fingerprint } from "./text-hash.js";
@@ -68,7 +69,11 @@ export const savePieces = (id, pieces) =>
  * Separate), in order: kept with its draft, so that a reload keeps them. They go first in the next message.
  */
 export const loadStrips = (id) => loadList(`quoteStrips.${id ?? "home"}`);
-export const saveStrips = (id, strips) => saveList(`quoteStrips.${id ?? "home"}`, strips);
+
+export function saveStrips(id, strips) {
+    saveList(`quoteStrips.${id ?? "home"}`, strips);
+    draftChanged(id);
+}
 
 const attachedKey = (id) => `attached.${id ?? "home"}`;
 let attachmentsStopped = false;
@@ -113,6 +118,7 @@ export function saveAttached(id, files) {
     const list = files.filter((file) => file.state === "done").map((file) => file.attachment);
 
     personStorage.set(attachedKey(id), list.length === 0 ? null : JSON.stringify(list));
+    draftChanged(id);
 }
 
 export function savePastes(id, pastes) {
