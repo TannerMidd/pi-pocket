@@ -113,6 +113,22 @@ let openedByAlt = null;
 
 export const openingByAlt = (id) => (openedByAlt = APPLE ? id : null);
 
+/** Where each of the search's words is in `line`, as `Marked` takes them: every letter of every place it is. */
+function wordHits(line, query) {
+    const lower = line.toLowerCase();
+    const hits = [];
+
+    for (const word of query.toLowerCase().split(/\s+/).filter(Boolean)) {
+        for (let at = lower.indexOf(word); at !== -1; at = lower.indexOf(word, at + word.length)) {
+            for (let index = at; index < at + word.length; index++) {
+                hits.push(index);
+            }
+        }
+    }
+
+    return hits;
+}
+
 /** Sent messages longer than this are not kept for ↑: a long paste would crowd out the rest. */
 const REMEMBER_CHARS = 20_000;
 /** An @mention of a file (with a dot or a slash, unlike a person's name), for the Send files chip. */
@@ -285,9 +301,32 @@ export function Composer({ focusOnOpen = true }) {
     // The passages Reply put in strips over the box instead (`loadStrips`).
     const [strips, setStrips] = useState(() => loadStrips(conversationId));
     // ↑ through what was sent before: where in that list, and the draft ↓ comes back to, with its pieces. Ctrl+R
-    // searches it.
+    // searches it, with the words typed in the emptied box: `searching` keeps the draft for Esc, or Back to draft.
     const [browsing, setBrowsing] = useState(null);
-    const [searching, setSearching] = useState(false);
+    const [searching, setSearching] = useState(null);
+    const searchKept = useRef(null);
+
+    // Left in the middle of a search (another session, a reload): the draft is kept, not the search words.
+    useEffect(() => {
+        const id = conversationId;
+
+        const keep = () => {
+            const kept = searchKept.current;
+
+            if (kept) {
+                drafts.set(id, kept.draft);
+                savePieces(id, kept.pieces);
+            }
+        };
+
+        addEventListener("pagehide", keep);
+
+        return () => {
+            removeEventListener("pagehide", keep);
+            keep();
+            searchKept.current = null;
+        };
+    }, [conversationId]);
     const [inlineFiles, setInlineFiles] = useState(() => localStorage.getItem(INLINE_KEY) === "1");
     const box = useRef(null);
     const list = useRef(null);
@@ -623,7 +662,7 @@ export function Composer({ focusOnOpen = true }) {
         setMarked(null);
         setStrips(loadStrips(conversationId));
         setBrowsing(null);
-        setSearching(false);
+        setSearching(null);
     }, [conversationId]);
     // A session opens with the caret in its message box, ready to type: not on a touch screen, where the keyboard would
     // come up over the conversation, nor after Alt+Up/Down on an Apple keyboard (`openingByAlt`), nor while another text
@@ -1019,6 +1058,15 @@ export function Composer({ focusOnOpen = true }) {
             return;
         }
 
+        // While searching, the box holds the search words, not a message: Send takes the message found, as Enter does.
+        if (searching) {
+            if (chosenRecall !== undefined) {
+                useRecall(chosenRecall);
+            }
+
+            return;
+        }
+
         // A command runs or expands only as it is: a quote with it, in strips that go first or in its own text, would
         // stop it or become part of it (a "> …" line is a redirection to a shell). A piece an edit made plain text, its
         // words still where they were (`removed`), counts too: what put them back or joined its line may have lost it.
@@ -1167,6 +1215,43 @@ export function Composer({ focusOnOpen = true }) {
         requestAnimationFrame(() => box.current?.setSelectionRange(at, at));
     };
 
+    /** Ctrl+R: the draft (or the one ↑ left) is kept, and the box is empty for the words to search for. */
+    const openSearch = () => {
+        const kept = browsing ?? { draft: text, pieces: piecesNow.current };
+
+        setBrowsing(null);
+        searchKept.current = { draft: kept.draft, pieces: kept.pieces };
+        setSearching(searchKept.current);
+        recall("");
+    };
+
+    /** Esc, or Ctrl+R again: the search words go, and the draft comes back as it was. */
+    const closeSearch = () => {
+        const kept = searching;
+
+        searchKept.current = null;
+        setSearching(null);
+
+        if (kept) {
+            recall(kept.draft);
+            keepPieces(kept.pieces);
+        }
+    };
+
+    /** A message found: in the box, with ↓ and Back to draft to return to the draft as ↑ has them. */
+    const useRecall = (value) => {
+        const kept = searching;
+        const index = sentHistory(historyScope).lastIndexOf(value);
+
+        searchKept.current = null;
+        setSearching(null);
+        recall(value);
+
+        if (kept) {
+            setBrowsing({ index, draft: kept.draft, pieces: kept.pieces });
+        }
+    };
+
     /**
      * ↑ in an empty box, or a deliberate (non-repeat) press at caret 0, goes back through what was sent; once going
      * back, ↑ on the first line goes further and ↓ on the last line comes forward, then to the draft. Holding ↑ to
@@ -1261,8 +1346,13 @@ export function Composer({ focusOnOpen = true }) {
             event.key.toLowerCase() === "r"
         ) {
             event.preventDefault();
-            setSearching(!searching);
             setPick(0);
+
+            if (searching) {
+                closeSearch();
+            } else {
+                openSearch();
+            }
 
             return;
         }
@@ -1286,7 +1376,7 @@ export function Composer({ focusOnOpen = true }) {
 
             if (event.key === "Escape") {
                 event.preventDefault();
-                setSearching(false);
+                closeSearch();
 
                 return;
             }
@@ -1294,12 +1384,9 @@ export function Composer({ focusOnOpen = true }) {
             if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
                 event.preventDefault();
 
-                if (chosenRecall === undefined) {
-                    return;
+                if (chosenRecall !== undefined) {
+                    useRecall(chosenRecall);
                 }
-
-                setSearching(false);
-                recall(chosenRecall);
 
                 return;
             }
@@ -2025,7 +2112,11 @@ export function Composer({ focusOnOpen = true }) {
                           ref=${list}
                       >
                           <div class="file-note">
-                              History${text.trim() ? ` · “${text.trim()}”` : ""} · Enter to use · Esc to close
+                              ${
+                                  text.trim()
+                                      ? `History · “${text.trim()}” · Enter to use · Esc for your draft`
+                                      : "History · type to search · Esc for your draft"
+                              }
                           </div>
                           ${recalled.map(
                               (each, index) => html`<button
@@ -2034,13 +2125,13 @@ export function Composer({ focusOnOpen = true }) {
                                   role="option"
                                   aria-selected=${each === chosenRecall}
                                   onMouseDown=${(event) => event.preventDefault()}
-                                  onClick=${() => {
-                                      setSearching(false);
-                                      recall(each);
-                                  }}
+                                  onClick=${() => useRecall(each)}
                               >
                                   <span class="command-description history-text">
-                                      ${each.replace(/\s+/g, " ")}
+                                      <${Marked}
+                                          text=${each.replace(/\s+/g, " ")}
+                                          hits=${wordHits(each.replace(/\s+/g, " "), text)}
+                                      />
                                   </span>
                               </button>`,
                           )}

@@ -4983,7 +4983,8 @@ pre.diff .del {
     white-space: nowrap;
 }
 
-.file-option mark {
+.file-option mark,
+.history-text mark {
     background: none;
     color: var(--accent);
     font-weight: 700;

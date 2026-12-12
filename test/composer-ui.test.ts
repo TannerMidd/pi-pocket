@@ -498,3 +498,40 @@ test(
         });
     },
 );
+
+test("Ctrl+R searches what was sent and gives the draft back", real, async () => {
+    await withComposer(async (page) => {
+        await page.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
+        await page.evaluate(`
+            const { remember } = await import("/history.js");
+            const { store } = await import("/store.js");
+            const scope = { person: store.state.me.id, conversation: store.state.conversationId };
+
+            remember("Check the ferry timetable import", scope);
+            remember("Remember the keyboard focus", scope);
+        `);
+        const value = async () =>
+            await page.evaluate(`return document.querySelector(".composer textarea").value`);
+
+        await page.type({ selector: ".composer textarea" }, "Please check the ");
+        await page.press("Ctrl+r");
+        await until(async () => (await value()) === "", "the box empty for the search");
+        await page.type(undefined, "ferry", { append: true });
+        assert.ok(await page.waitFor({ text: "Check the ferry timetable import" }));
+
+        // Esc: the search words go, and the draft is back.
+        await page.press("Escape");
+        await until(async () => (await value()) === "Please check the ", "the draft back");
+
+        // A pick: in the box, with Back to draft.
+        await page.press("Ctrl+r");
+        await page.type(undefined, "ferry", { append: true });
+        await page.press("Enter");
+        await until(
+            async () => (await value()) === "Check the ferry timetable import",
+            "the message found",
+        );
+        await page.click({ selector: ".history-hint button" });
+        await until(async () => (await value()) === "Please check the ", "Back to draft");
+    });
+});
