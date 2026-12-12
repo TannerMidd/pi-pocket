@@ -225,25 +225,55 @@ export function Composer({ focusOnOpen = true }) {
     const [setBox] = useState(() => {
         let width = -1;
         let height = 0;
-        const observer = new ResizeObserver(([entry]) => {
-            const element = entry.target;
-            const next = entry.borderBoxSize?.[0]?.blockSize ?? element.offsetHeight;
+        let following = true;
+        let composing = false;
+        let pending = false;
+        const atEnd = (element) =>
+            element.scrollHeight - element.scrollTop <= element.clientHeight + 8;
 
-            // A keyboard can cover the last lines without moving the caret. Follow it only if the
-            // end was in view before the box shrank, never when reading or selecting further up.
+        // A paste and the keyboard can resize the box in one frame. A scroll event may already
+        // see the new size before the observer does. Do not mistake it for scrolling up to read.
+        const scroll = ({ currentTarget: element }) => {
+            if (element.clientHeight === height && element.clientWidth === width) {
+                following = atEnd(element);
+            }
+        };
+
+        const follow = (element) => {
             if (
-                next < height &&
+                height &&
+                following &&
                 document.activeElement === element &&
                 element.selectionStart === element.value.length &&
-                element.scrollHeight - element.scrollTop <= height + 8
+                !atEnd(element)
             ) {
                 element.scrollTop = element.scrollHeight;
             }
 
-            height = next;
+            following = atEnd(element);
+        };
 
-            if (entry.contentRect.width !== width) {
-                width = entry.contentRect.width;
+        // Let the input method finish with the selection before following a resize.
+        const composition = ({ type, currentTarget }) => {
+            composing = type === "compositionstart";
+
+            if (!composing && pending) {
+                pending = false;
+                follow(currentTarget);
+            }
+        };
+
+        const observer = new ResizeObserver(([{ target: element }]) => {
+            if (composing) {
+                pending = true;
+            } else {
+                follow(element);
+            }
+
+            height = element.clientHeight;
+
+            if (element.clientWidth !== width) {
+                width = element.clientWidth;
                 requestAnimationFrame(() => {
                     fitBox(box.current);
 
@@ -282,7 +312,13 @@ export function Composer({ focusOnOpen = true }) {
         });
 
         return (element) => {
+            box.current?.removeEventListener("scroll", scroll);
+            box.current?.removeEventListener("compositionstart", composition);
+            box.current?.removeEventListener("compositionend", composition);
             box.current = element;
+            following = true;
+            composing = false;
+            pending = false;
             // A frame later, not now: measuring in the middle of a render lays the whole page out early, and again for
             // the frame, which on a phone made opening a session freeze longer. Still before the frame is painted.
             requestAnimationFrame(() => fitBox(element));
@@ -292,7 +328,11 @@ export function Composer({ focusOnOpen = true }) {
             height = 0;
 
             if (element) {
-                observer.observe(element);
+                element.addEventListener("scroll", scroll);
+                element.addEventListener("compositionstart", composition);
+                element.addEventListener("compositionend", composition);
+                // The keyboard can change only the padding of a one-line field.
+                observer.observe(element, { box: "border-box" });
 
                 const pane = coarse && element.closest(".pane");
                 const editor = pane && element.closest(".composer-edit");
