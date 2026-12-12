@@ -541,6 +541,16 @@ export function parseCommand(text) {
 }
 
 /** The prompt template a message to Pi starts with, or null. The app's own commands come first. */
+/** Whether this session's prompt templates and skills are known yet: until then, any name can be one of them. */
+export function templatesKnown() {
+    const cached = store.state.templates;
+
+    return (
+        cached?.conversationId === store.state.conversationId &&
+        cached.cwd === store.state.view.agent?.cwd
+    );
+}
+
 export function parseTemplate(text) {
     const match = /^\/(\S+)(?:\s|$)/.exec(text.trim());
 

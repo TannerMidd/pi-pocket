@@ -9,6 +9,7 @@ import {
     parseTemplate,
     planAvailable,
     suggestCommands,
+    templatesKnown,
 } from "./commands.js";
 import { QuoteLayer, quoteStyleOf } from "./quote-box.js";
 import {
@@ -873,6 +874,11 @@ export function Composer({ focusOnOpen = true }) {
     const chosen = suggestions[Math.min(pick, suggestions.length - 1)];
     const parsed = parseCommand(text);
     const template = parsed ? null : parseTemplate(text);
+    // A "/name" that is no command, template, or skill: it goes to Pi as words, and the box says so.
+    const unknownCommand =
+        !parsed && !template && !searching && !hideCommands && templatesKnown()
+            ? /^\/([\w:-]+)(?:\s|$)/.exec(text)?.[1]
+            : undefined;
     // `!command` runs in the session's folder and Pi sees it; `!!command`, only the people here.
     const shell = text.startsWith("!")
         ? { context: !text.startsWith("!!"), command: text.replace(/^!!?/, "").trim() }
@@ -2282,6 +2288,18 @@ export function Composer({ focusOnOpen = true }) {
                 }
                 ${
                     mention &&
+                    matches.length === 0 &&
+                    !found.loading &&
+                    html`<div class="command-hint wraps muted" role="status">
+                        ${
+                            mention.query
+                                ? `No file matches “${mention.query}”: the @ goes as typed.`
+                                : "No files here: the @ goes as typed."
+                        }
+                    </div>`
+                }
+                ${
+                    mention &&
                     (matches.length > 0 || found.loading) &&
                     html`<div
                         id="composer-options"
@@ -2360,6 +2378,13 @@ export function Composer({ focusOnOpen = true }) {
                             parsed.command.args &&
                             html` <span class="command-args">${parsed.command.args}</span>`
                         } <span class="muted">· ${parsed.command.description} · not sent to Pi</span>
+                    </div>`
+                }
+                ${
+                    suggestions.length === 0 &&
+                    unknownCommand &&
+                    html`<div class="command-hint wraps muted" role="status">
+                        No command /${unknownCommand}: it goes to Pi as words.
                     </div>`
                 }
                 ${
