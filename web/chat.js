@@ -1151,20 +1151,20 @@ function NotesTab() {
     ${error && html`<div class="error-box small" role="status">${NOTES_WARNINGS[error]}</div>`}
     ${
         changedMeanwhile &&
-        html`<div class="error-box small">
-            ${by ?? "Someone"} saved the notes while you were editing. <button
-                class="link small"
-                disabled=${Boolean(saving)}
-                onClick=${discard}
-            >
-                Use theirs
-            </button> · <button
-                class="link small"
-                disabled=${Boolean(saving)}
-                onClick=${() => save(notes.rev)}
-            >
-                Keep mine
-            </button>
+        html`<div class="error-box small notes-conflict" role="status">
+            <span>${by ?? "Someone"} saved the notes while you were editing.</span>
+            <span class="notes-conflict-actions">
+                <button class="button small" disabled=${Boolean(saving)} onClick=${discard}>
+                    Use theirs
+                </button>
+                <button
+                    class="button small primary"
+                    disabled=${Boolean(saving)}
+                    onClick=${() => save(notes.rev)}
+                >
+                    Keep mine
+                </button>
+            </span>
         </div>`
     }
     <textarea

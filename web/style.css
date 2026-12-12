@@ -13852,6 +13852,20 @@ textarea.notes {
     }
 }
 
+/* Notes changed meanwhile: what happened, then the 2 ways out as buttons, not links in the text. */
+.notes-conflict {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+}
+
+.notes-conflict-actions {
+    display: flex;
+    gap: 6px;
+    margin-left: auto;
+}
+
 /* Unpin and Stop quoting: 24 px marks whose touch area reaches a full 44 px, past the 40 px of other small icons. */
 @media (pointer: coarse) {
     .pin .icon-button.small::before,
