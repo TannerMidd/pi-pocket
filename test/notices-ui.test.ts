@@ -496,6 +496,46 @@ test("above a modal sheet, an Undo shows before a newer notice", real, async () 
     );
 });
 
+test("the first swipe up puts a new notice away", real, async () => {
+    await fresh();
+    await show([["error", "Could not reach the server."]]);
+
+    // A touch also points at the notice, which holds its countdown: the drag must go on through that draw.
+    const left = await inPage<number>(`
+        const notice = document.querySelector(".notice");
+        const { left, width, bottom } = notice.getBoundingClientRect();
+        const at = (y) => new Touch({ identifier: 1, target: notice, clientX: left + width / 2, clientY: y });
+        const send = (type, y) =>
+            notice.dispatchEvent(
+                new TouchEvent(type, {
+                    touches: type === "touchend" ? [] : [at(y)],
+                    changedTouches: [at(y)],
+                    bubbles: true,
+                    cancelable: true,
+                }),
+            );
+        const frame = () => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 30)));
+
+        notice.dispatchEvent(new PointerEvent("pointerenter", { pointerType: "touch" }));
+        send("touchstart", bottom - 6);
+        await frame();
+
+        for (let step = 1; step <= 8; step++) {
+            send("touchmove", bottom - 6 - step * 8);
+            await frame();
+        }
+
+        send("touchend", bottom - 70);
+        await new Promise((resolve) => setTimeout(resolve, 600));
+
+        const { store } = await import("/store.js");
+
+        return JSON.stringify(store.state.notices.length);
+    `);
+
+    assert.equal(left, 0);
+});
+
 test("a drag to close goes on when its element draws again as the touch starts", real, async () => {
     await fresh();
 
