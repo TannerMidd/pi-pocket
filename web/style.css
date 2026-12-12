@@ -2027,12 +2027,16 @@ kbd {
 }
 
 .prompt-author {
+    font-size: 13px;
     font-weight: 600;
     color: var(--text);
 }
 
-.prompt-time {
-    color: var(--faint);
+.prompt-time,
+.answer-actions > time {
+    color: var(--muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
 }
 
 .prompt-body {
@@ -2606,8 +2610,36 @@ kbd {
 }
 
 .reply > .md :is(h1, h2, h3, h4) {
-    margin-top: calc(6px * var(--space-y));
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    line-height: 1.3;
     text-wrap: balance;
+}
+
+/* Keep the heading closer to the paragraph it introduces. A streaming part shares the same flex gap. */
+:is(.reply > .md, .reply > .md > :where(.md-part)) > :where(h1, h2, h3, h4) {
+    margin-block: calc(10px * var(--space-y)) calc(-4px * var(--space-y));
+}
+
+.reply > .md h1 {
+    font-size: 1.32em;
+}
+
+.reply > .md h2 {
+    font-size: 1.2em;
+}
+
+.reply > .md h3 {
+    font-size: 1.08em;
+}
+
+.reply > .md strong {
+    font-weight: 650;
+}
+
+.reply > .md li::marker {
+    font-size: clamp(12px, 0.93em, 14px);
+    font-weight: 600;
 }
 
 .reply > .md li + li {
@@ -2810,6 +2842,12 @@ kbd {
     color: var(--muted);
 }
 
+.reply .code-lang {
+    color: var(--body);
+    font-family: var(--mono);
+    font-weight: 600;
+}
+
 .code-lang {
     min-width: 0;
     white-space: nowrap;
@@ -2829,6 +2867,14 @@ kbd {
     transition:
         color var(--t-hover) var(--ease-out),
         background-color var(--t-hover) var(--ease-out);
+}
+
+/* The same secondary action treatment above a code block and below the answer. */
+.reply .code-head :is(.copy, .code-fold),
+.answer-actions > button.answer-tool,
+.answer-actions .reaction.add {
+    color: color-mix(in oklab, var(--body) 60%, var(--muted));
+    font-weight: 500;
 }
 
 @media (hover: hover) {
@@ -2956,7 +3002,6 @@ kbd {
     padding: 0 8px;
     border: 0;
     border-radius: var(--r-seg);
-    color: var(--muted);
     white-space: nowrap;
     transition:
         color var(--t-hover) var(--ease-out),
@@ -3109,7 +3154,7 @@ kbd {
     flex: none;
     font: 11.5px var(--mono);
     font-variant-numeric: tabular-nums;
-    color: var(--faint);
+    color: var(--muted);
 }
 
 .activity-time.live {
@@ -19059,6 +19104,9 @@ button.ft-row:active {
     @container (max-width: 360px) {
         .answer-actions {
             column-gap: 12px;
+        }
+        .answer-actions > time {
+            font-size: 11.5px;
         }
     }
     /* A switch and a small icon button (a chip's ×, Stop quoting) keep their size; their hit area reaches past it. */
