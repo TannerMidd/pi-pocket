@@ -120,6 +120,51 @@ test("the landscape keyboard leaves commands and Send reachable", real, async ()
     });
 });
 
+test("a keyboard resize follows the end caret but not a reader", real, async () => {
+    await withComposer(async (page) => {
+        const draft = "A line of the draft\n".repeat(10) + "End of draft";
+
+        // Deliver the visual resize before the browser reports the field's growth to ResizeObserver.
+        await page.evaluate(`
+            const box = document.querySelector(".composer textarea");
+
+            box.focus();
+            box.addEventListener("input", () => {
+                Object.defineProperty(visualViewport, "height", { value: 215, configurable: true });
+                visualViewport.dispatchEvent(new Event("resize"));
+            }, { once: true });
+        `);
+        await page.type(undefined, draft);
+        await until(
+            async () =>
+                (await page.evaluate(`
+                    const box = document.activeElement;
+
+                    return String(box.matches(".composer textarea") && box.scrollTop > 0 &&
+                        box.selectionStart === ${draft.length} &&
+                        getComputedStyle(box).getPropertyValue("--keyboard-viewport") === "215px" &&
+                        box.scrollHeight - box.scrollTop - box.clientHeight <= 8);
+                `)) === "true",
+            "the end caret above the keyboard",
+        );
+        const reading = await page.evaluate(`
+            const box = document.activeElement;
+            const height = box.clientHeight;
+            const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+
+            box.scrollTop = 0;
+            await frame();
+            delete visualViewport.height;
+            visualViewport.dispatchEvent(new Event("resize"));
+            await frame();
+            await frame();
+            return String(box.clientHeight > height && box.scrollTop === 0);
+        `);
+
+        assert.equal(reading, "true", "closing the keyboard must keep the reading position");
+    });
+});
+
 test("a cached box keeps its files when sign-in finishes before its effects", real, async () => {
     await withComposer(async (page) => {
         const restored = await page.evaluate(`
