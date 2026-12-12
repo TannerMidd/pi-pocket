@@ -12133,25 +12133,63 @@ div.group-head {
 
 /* ─── Notices, sign-in, plain pages ────────────────────────── */
 
-/* Notices: small tiles that hang from the top edge, a state square in their level's color (the accent, a warning's
- * yellow, an error's red) and a countdown line until they go. A tap dismisses one, or does what it offers (a chevron
- * says so); on a phone, a swipe up puts it away. */
+/* Notices: small tiles that hang from the top edge, a state square in their level's color (the accent; a warning and
+ * an error have their own sign) and a countdown line until they go. A tap dismisses one, or does what it offers (a
+ * chevron says so); on a phone, a swipe up puts it away. `placeNotices` (notices.js) puts the stack over the middle of
+ * the conversation's pane and below the bars at the top that a person can reach: `--notice-top`, `--notice-left`,
+ * `--notice-width`, and `--notice-room`, the height that is free there. */
 .notices {
     position: fixed;
-    left: 50%;
+    left: var(--notice-left, 50%);
     transform: translateX(-50%);
-    top: calc(env(safe-area-inset-top) + 0.6rem);
+    top: max(calc(env(safe-area-inset-top) + 0.6rem), var(--notice-top, 0px));
     z-index: 40;
     display: flex;
     flex-direction: column;
     gap: 6px;
-    width: min(calc(100vw - 20px), 440px);
+    width: var(--notice-width, min(calc(100vw - 20px), 440px));
+    max-height: var(--notice-room, 40dvh);
     pointer-events: none;
 }
 
 @media (min-width: 700px) {
     .notices {
-        width: min(92vw, 400px);
+        width: min(var(--notice-width, 92vw), 400px);
+    }
+}
+
+/* All of them, after "+N more": the stack scrolls in its room. */
+.notices.expanded {
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    pointer-events: auto;
+}
+
+.notices-more {
+    flex: none;
+    align-self: center;
+    min-height: 34px;
+    padding: 0 14px;
+    border-radius: var(--r-card);
+    background: var(--panel);
+    box-shadow: var(--pop);
+    color: var(--muted);
+    font-size: 12.5px;
+    font-weight: 600;
+    pointer-events: auto;
+    transition: color var(--t-hover) var(--ease-out);
+}
+
+@media (pointer: coarse) {
+    .notices-more {
+        min-height: 40px;
+        min-width: 96px;
+    }
+}
+
+@media (hover: hover) {
+    .notices-more:hover:where(:not([data-touch-hover])) {
+        color: var(--text);
     }
 }
 
@@ -12162,8 +12200,9 @@ div.group-head {
     grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: start;
     column-gap: 11px;
+    flex: none;
     min-height: 44px;
-    /* Up to four notices. Scroll the button itself so keyboard focus keeps the timer paused. */
+    /* Scroll the button itself so keyboard focus keeps the timer paused. */
     max-height: min(12lh, 25dvh - 12px);
     overflow: auto;
     padding-top: 12px;
@@ -12178,6 +12217,10 @@ div.group-head {
     pointer-events: auto;
     transition: background-color var(--t-hover) var(--ease-out);
     animation: toast-in 0.28s var(--ease-out);
+}
+
+.notice[hidden] {
+    display: none;
 }
 
 .notice.warning {
@@ -12203,6 +12246,24 @@ div.group-head {
 .notice-text {
     padding-bottom: 11px;
     overflow-wrap: anywhere;
+}
+
+/* An error's and a warning's sign, in place of the square: not told apart by color alone. */
+.notice > .icon.notice-sign {
+    position: sticky;
+    top: 2px;
+    margin: 2px -3px 0 11px;
+    color: var(--level);
+}
+
+/* The level's word, for a screen reader: the sign says it to the eye. */
+.notice-level {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+    white-space: nowrap;
 }
 
 .notice > .icon {

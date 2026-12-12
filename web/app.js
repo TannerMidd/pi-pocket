@@ -89,6 +89,7 @@ import {
     workspaceOrder,
 } from "./store.js";
 import { prefs, setPrefs, startTheme, thinkingName, toggleThinking } from "./theme.js";
+import { noticeLeft, noticeOrder, noticesThatFit, NOTICES_SHOWN, placeNotices } from "./notices.js";
 import { Transcript } from "./transcript.js";
 import { useOpeningAsk } from "./transcript-approvals.js";
 import {
@@ -376,18 +377,32 @@ function Topbar() {
     </header>`;
 }
 
+// The level of a notice, for the eye and the ear: an error and a warning each have their own sign, not only a color.
+const NOTICE_SIGNS = {
+    error: { word: "Error", path: "M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18zM12 8v5M12 16.5v.01" },
+    warning: { word: "Warning", path: "M12 4l9 16H3zM12 10v4M12 17v.01" },
+};
+
 /**
- * A notice, as a small tile: a state square in its level's color, the message, and a countdown line until it goes. A
- * tap dismisses it, or does what it offers (a chevron says so); on a phone, a swipe up puts it away.
+ * A notice, as a small tile: a state square in its level's color (an error's and a warning's sign instead), the
+ * message, and a countdown line until it goes. A tap dismisses it, or does what it offers (a chevron says so); on a
+ * phone, a swipe up puts it away. One that waits behind "+N more" is `tucked`: an error's countdown holds until it
+ * shows.
  */
-function Notice({ notice, leaving }) {
+function Notice({ notice, leaving, tucked }) {
     const ref = useRef(null);
     const [pointed, setPointed] = useState(false);
     const [focused, setFocused] = useState(false);
     const held = (pointed || focused) && !leaving;
+    const sign = NOTICE_SIGNS[notice.level];
+    // A notice that waited behind "+N more" counts down what it had left when it shows.
+    const life = useMemo(() => noticeLeft(notice.id) || notice.life, [tucked]);
 
     // Its countdown, and the line that shows it, wait while it is being read or reached for.
-    useEffect(() => holdNotice(notice.id, held), [held]);
+    useEffect(
+        () => holdNotice(notice.id, held || (tucked && notice.level === "error")),
+        [held, tucked],
+    );
 
     useDragToClose(ref, {
         dir: "up",
@@ -401,7 +416,9 @@ function Notice({ notice, leaving }) {
         ref=${ref}
         class=${`notice ${notice.level} ${notice.action ? "acts" : ""} ${held ? "held" : ""} ${leaving ? "leaving" : ""}`}
         data-part="notice"
-        style=${`--life:${notice.life ?? 4500}ms`}
+        data-notice=${notice.id}
+        hidden=${tucked}
+        style=${`--life:${life ?? 4500}ms`}
         onPointerEnter=${() => setPointed(true)}
         onPointerLeave=${() => setPointed(false)}
         onFocus=${() => setFocused(true)}
@@ -411,17 +428,31 @@ function Notice({ notice, leaving }) {
             notice.action?.();
         }}
     >
-        <span class="notice-mark" aria-hidden="true"></span>
-        <span class="notice-text">${notice.message}</span>
+        ${
+            sign
+                ? html`<${Icon} path=${sign.path} size=${16} class="notice-sign" />`
+                : html`<span class="notice-mark" aria-hidden="true"></span>`
+        }
+        <span class="notice-text">
+            ${sign && html`<span class="notice-level">${sign.word}: </span>`}${notice.message}
+        </span>
         <${Icon} name=${notice.action ? "chevron" : "close"} size=${14} />
     </button>`;
 }
 
-/** Notices: each slides in, counts down, and slides out when it goes. */
+/**
+ * Notices: each slides in, counts down, and slides out when it goes. They keep clear of the bars at the top (see
+ * `placeNotices`), and as many show as fit there, up to three: the rest wait behind "+N more".
+ */
 function Notices() {
     const { notices } = store.state;
     const [gone, setGone] = useState([]);
+    const [fit, setFit] = useState(NOTICES_SHOWN);
+    const [open, setOpen] = useState(false);
+    const [, remeasure] = useState(0);
     const before = useRef(notices);
+    const stack = useRef(null);
+    const heights = useRef(new Map());
 
     useEffect(() => {
         const removed = before.current.filter(
@@ -444,20 +475,90 @@ function Notices() {
         ...notices,
         ...gone.filter((notice) => !notices.some((each) => each.id === notice.id)),
     ].sort((a, b) => a.id - b.id);
+    const order = noticeOrder(notices);
+    const expanded = open && notices.length > 1;
+    const shown = new Set(order.slice(0, expanded ? order.length : fit));
+    const more = notices.length - shown.size;
+
+    // Where they go and how many fit, after each draw, and again when the window or a sheet or panel moves.
+    useLayoutEffect(() => {
+        if (!stack.current) {
+            return;
+        }
+
+        const room = placeNotices(stack.current);
+
+        for (const element of stack.current.querySelectorAll(".notice:not([hidden])")) {
+            heights.current.set(Number(element.dataset.notice), element.offsetHeight);
+        }
+
+        const next = noticesThatFit(order, heights.current, room);
+
+        if (next !== fit) {
+            setFit(next);
+        }
+
+        if (open && notices.length <= 1) {
+            setOpen(false);
+        }
+    });
+    useEffect(() => {
+        if (all.length === 0) {
+            return undefined;
+        }
+
+        let frame = 0;
+
+        const later = () => {
+            cancelAnimationFrame(frame);
+            frame = requestAnimationFrame(() => remeasure((n) => n + 1));
+        };
+
+        addEventListener("resize", later);
+        visualViewport?.addEventListener("resize", later);
+        document.addEventListener("transitionend", later, true);
+        document.addEventListener("animationend", later, true);
+
+        return () => {
+            cancelAnimationFrame(frame);
+            removeEventListener("resize", later);
+            visualViewport?.removeEventListener("resize", later);
+            document.removeEventListener("transitionend", later, true);
+            document.removeEventListener("animationend", later, true);
+        };
+    }, [all.length === 0]);
 
     if (all.length === 0) {
         return null;
     }
 
-    return html`<div class="notices" data-part="notices" role="status" aria-live="polite">
+    return html`<div
+        class=${`notices ${expanded ? "expanded" : ""}`}
+        data-part="notices"
+        role="status"
+        aria-live="polite"
+        ref=${stack}
+    >
         ${all.map(
             (notice) =>
                 html`<${Notice}
                     key=${notice.id}
                     notice=${notice}
                     leaving=${!notices.includes(notice)}
+                    tucked=${notices.includes(notice) && !shown.has(notice)}
                 />`,
         )}
+        ${
+            (more > 0 || expanded) &&
+            html`<button
+                class="notices-more"
+                data-part="notices-more"
+                aria-expanded=${expanded}
+                onClick=${() => setOpen(!expanded)}
+            >
+                ${expanded ? "Show fewer" : `+${more} more`}
+            </button>`
+        }
     </div>`;
 }
 

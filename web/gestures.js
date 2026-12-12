@@ -3,7 +3,7 @@
 // the Files tile; a swipe up from the message box opens the places. On an iPhone's home screen app, which has no back
 // gesture of its own, a swipe in from the left edge goes back (back.js). Each swipe shows a mark that follows the finger.
 
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { canGoBack, goBack } from "./back.js";
 
 /** How far a finger moves before a drag takes it, or leaves it to scrolling. */
@@ -62,8 +62,21 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
     const close = useRef(onClose);
 
     close.current = onClose;
+
+    // The elements as drawn. A ref is still empty while its element first draws: listening again at the next draw,
+    // which a touch on the element can cause, would let go of the drag it starts.
+    const [nodes, setNodes] = useState(null);
+
+    useLayoutEffect(() => {
+        const element = ref.current ?? null;
+        const scrim = scrimRef?.current ?? null;
+
+        if (element !== (nodes?.element ?? null) || scrim !== (nodes?.scrim ?? null)) {
+            setNodes({ element, scrim });
+        }
+    });
     useEffect(() => {
-        const element = ref.current;
+        const element = nodes?.element;
 
         if (!element || !enabled) {
             return undefined;
@@ -71,7 +84,7 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
 
         const vertical = dir === "down" || dir === "up";
         // PiP's sheet has a scrim beside it, not around it: dimming its parent would dim the whole app.
-        const scrim = scrimRef?.current ?? element.parentElement;
+        const scrim = nodes.scrim ?? element.parentElement;
         // Around the element (a sheet's overlay), the scrim's color fades, so the sheet in it stays solid; beside it
         // (PiP's), or the element itself (a notice), the whole of it does.
         const around = scrim !== element && scrim.contains(element);
@@ -249,7 +262,7 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
             scrim.style.backgroundColor = "";
             scrim.style.transition = "";
         };
-    }, [ref.current, dir, enabled, scrimRef?.current]);
+    }, [nodes, dir, enabled]);
 }
 
 // ─── Marks that follow a swipe ────────────────────────────────────────────────────
