@@ -17,9 +17,17 @@ export function notify(level, message, action) {
     const id = nextNotice++;
     const life = level === "error" ? 9000 : action ? 7000 : 4500;
 
-    store.set((state) => ({
-        notices: kept([...state.notices, { id, level, message, action, life }]),
-    }));
+    const before = store.state.notices;
+    const notices = kept([...before, { id, level, message, action, life }]);
+
+    // One pushed out goes with its countdown, which a held one (waiting behind "+N more") would keep for good.
+    for (const gone of before.filter((notice) => !notices.includes(notice))) {
+        clearTimeout(countdowns.get(gone.id)?.timer);
+        countdowns.delete(gone.id);
+        chatNotices.delete(gone.id);
+    }
+
+    store.set({ notices });
     countdowns.set(id, {
         left: life,
         since: Date.now(),

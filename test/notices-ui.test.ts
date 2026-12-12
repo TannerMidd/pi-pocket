@@ -516,6 +516,34 @@ test('"+N more" is not in the live region, so it is not read out', real, async (
     await clear();
 });
 
+test(
+    'an error pushed out while it waits behind "+N more" leaves no countdown behind',
+    real,
+    async () => {
+        await fresh();
+
+        const left = await inPage<number>(`
+        const { notify, noticeLeft } = await import("/notices.js");
+        const first = notify("error", "The first error.");
+
+        notify("error", "The second error.");
+        notify("error", "The third error.");
+        await new Promise((resolve) => setTimeout(resolve, 400));
+
+        for (let n = 4; n <= 10; n++) {
+            notify("error", "Error " + n + ".");
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 400));
+
+        return JSON.stringify(noticeLeft(first));
+    `);
+
+        assert.equal(left, 0);
+        await clear();
+    },
+);
+
 test("the first swipe up puts a new notice away", real, async () => {
     await fresh();
     await show([["error", "Could not reach the server."]]);
