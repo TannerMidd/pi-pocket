@@ -136,27 +136,23 @@ function boardTask(run, task, listed) {
  * subagent shows once. Its time counts from the model call.
  */
 function oneLineEach(tasks) {
-    const tools = new Map();
-
-    for (const task of tasks) {
-        if (task.kind === "pi.tool" && !tools.has(task.conversationId)) {
-            tools.set(task.conversationId, task);
-        }
-    }
+    const of = (kind) =>
+        new Map(
+            tasks.filter((task) => task.kind === kind).map((task) => [task.conversationId, task]),
+        );
+    const tools = of("pi.tool");
+    const asked = of("pi.generation");
 
     return tasks.flatMap((task) => {
         if (task.kind === "pi.generation" && tools.has(task.conversationId)) {
             return [];
         }
 
-        const asked = tasks.find(
-            (other) =>
-                other.kind === "pi.generation" && other.conversationId === task.conversationId,
-        );
+        const since = asked.get(task.conversationId)?.since;
 
         return [
-            task.kind === "pi.tool" && asked?.since !== undefined
-                ? { ...task, since: Math.min(asked.since, task.since ?? asked.since) }
+            task.kind === "pi.tool" && since !== undefined
+                ? { ...task, since: Math.min(since, task.since ?? since) }
                 : task,
         ];
     });
@@ -559,9 +555,11 @@ export function RunningBoard() {
     const stale = board !== null && (error !== null || Date.now() - boardAt > STALE_MS);
     const now = (stale ? boardAt : Date.now()) + offset.current;
     const staleWords =
-        stale &&
-        `Not updated since ${clock(boardAt, HERE, boardAt, { day: "never" })}` +
-            `${error ? `: ${error.replace(/\.$/, "")}` : ""}. Its times stop there.`;
+        board === null
+            ? error && `Running now did not load: ${error.replace(/\.$/, "")}.`
+            : stale &&
+              `Not updated since ${clock(boardAt, HERE, boardAt, { day: "never" })}` +
+                  `${error ? `: ${error.replace(/\.$/, "")}` : ""}. Its times stop there.`;
     const sessions = useMemo(() => new Map(listed.map((each) => [each.id, each])), [listed]);
 
     const rows = useMemo(() => {
@@ -619,11 +617,7 @@ export function RunningBoard() {
             // listed session (a moment before the list has it) counts by its run.
             each.work = session
                 ? workState(session)
-                : each.run
-                  ? each.run.approvals > 0 || each.run.card
-                      ? "waiting"
-                      : "working"
-                  : null;
+                : each.run && (waiting(each) ? "waiting" : "working");
 
             // The board has only the form title. Use the question if the streamed request still matches.
             each.request = call && call.tool !== "ask" ? "Needs approval" : "Waiting";
@@ -864,7 +858,7 @@ export function RunningBoard() {
             </button>
         </header>
         ${
-            stale &&
+            staleWords &&
             html`<div class="rb-stale" role="status">
                 <${Icon} name="clock" size=${15} />
                 <span>${staleWords}</span>
@@ -880,13 +874,7 @@ export function RunningBoard() {
         <div class=${`rb-scroll ${chosen && phone ? "with-bar" : ""}`}>
             ${
                 board === null
-                    ? error
-                        ? html`<div class="rb-load-error" role="alert">
-                              <p>Running now did not load.</p>
-                              <p class="err">${error}</p>
-                              <button class="button" onClick=${() => reload()}>Retry</button>
-                          </div>`
-                        : html`<div class="board-empty"><${Spinner} /> Looking…</div>`
+                    ? !error && html`<div class="board-empty"><${Spinner} /> Looking…</div>`
                     : html`
                       ${
                           rows.length > 0 &&
