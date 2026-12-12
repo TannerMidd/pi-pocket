@@ -329,7 +329,7 @@ function markMatches(box, needle, ranges) {
     }
 
     for (const words of box.querySelectorAll(
-        "section:not(.kept) :is(.session-title:not(.with-hit), .session-hit)",
+        "section:not(.kept) :is(.session-title:not(.with-hit), .session-name, .session-hit)",
     )) {
         const first = words.firstChild;
         const text = first?.classList?.contains("session-draft") ? first.nextSibling : first;
