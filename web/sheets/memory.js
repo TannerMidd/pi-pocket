@@ -2,7 +2,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, attempt, closeSheet, navigate, notify, openSheet, store } from "../store.js";
 import { html, Loader, Sheet, timeAgo } from "../ui.js";
-import { useKeepInView } from "./keep-in-view.js";
 
 /** Memory needs its extension, and a conversation to say which project: `id`, or the one open. */
 export const memoryAvailable = (id) =>
@@ -288,7 +287,6 @@ function Lesson({ lesson, data, conversationId, pendingOnly = false }) {
     const wasEditing = useRef(false);
 
     // The field takes focus when the edit opens, and stays in view above a phone's keyboard; Edit gets it back after.
-    useKeepInView(root, editing);
     useEffect(() => {
         const element = root.current;
 

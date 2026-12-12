@@ -23,7 +23,6 @@ import {
     WEEKENDS,
 } from "../ui.js";
 import { Confirm } from "../model-confirm.js";
-import { useKeepInView } from "./keep-in-view.js";
 
 const DAY_LETTERS = ["S", "M", "T", "W", "T", "F", "S"];
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -340,7 +339,6 @@ function ScheduleEditor({ schedule, onDone }) {
 
         field?.focus({ preventScroll: true });
     }, []);
-    useKeepInView(box);
     // An edit made elsewhere is said at the top of the editor, and brought into view when it comes.
     const staleNote = useRef(null);
 

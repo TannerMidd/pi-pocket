@@ -363,19 +363,6 @@ export function EndpointForm({ editing, onDone, onCancel }) {
 
         first.current?.focus({ preventScroll: true });
         first.current?.closest(anchor)?.scrollIntoView({ block: "start", behavior: "smooth" });
-
-        // A phone's keyboard, or a smaller window, can cover the focused field: bring it back.
-        const keep = () => {
-            const field = document.activeElement;
-
-            if (field?.closest(".custom-endpoint-form") && field.matches("input, select")) {
-                field.scrollIntoView({ block: "nearest" });
-            }
-        };
-
-        visualViewport?.addEventListener("resize", keep);
-
-        return () => visualViewport?.removeEventListener("resize", keep);
     }, []);
 
     // A new model starts with no images, no thinking, no price, and Pi's default output; its
