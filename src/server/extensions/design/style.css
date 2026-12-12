@@ -1008,31 +1008,6 @@ button.dsn-chip {
     gap: 8px;
 }
 
-/* A phone on its side with the keyboard up: the field and its buttons share one row, so a strip of the design stays. */
-@media (max-height: 480px) and (min-width: 600px) {
-    .dsn:not([data-side="true"]) .dsn-dock:has(.dsn-composer:focus-within) {
-        min-height: 0;
-        max-height: calc(100% - 72px);
-    }
-
-    .dsn-composer {
-        display: grid;
-        grid-template-columns: 1fr auto;
-        align-items: end;
-        gap: 6px 8px;
-        padding: 8px;
-    }
-
-    .dsn-composer-target {
-        grid-column: 1 / -1;
-    }
-
-    .dsn-composer textarea {
-        height: 64px;
-        resize: none;
-    }
-}
-
 /* ─── Text edits ───────────────────────────────────────────── */
 
 .dsn-edits {
@@ -1394,10 +1369,6 @@ button.dsn-chip {
 
     .dsn[data-size="narrow"] .dsn-tabs {
         gap: 0;
-    }
-
-    .dsn[data-size="narrow"] .dsn-tab {
-        padding: 0 8px;
     }
 
     /* The open dock's head shows the count: the active tab drops it so the row fits. */
