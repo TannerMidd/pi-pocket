@@ -20503,9 +20503,10 @@ button.ft-row:active {
     background: var(--pressed);
 }
 
+/* The console takes room enough to read a stack trace; the page keeps the most of the panel. */
 .browser-console {
     flex: none;
-    height: min(42%, 150px);
+    height: min(42%, 320px);
     display: flex;
     flex-direction: column;
     border-top: 1px solid var(--line);
