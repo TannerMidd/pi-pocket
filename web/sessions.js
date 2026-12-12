@@ -1356,6 +1356,7 @@ function SessionRow({
         data-id=${session.id}
         data-linked-depth=${depth > 0 ? depth : undefined}
         style=${acts.length > 0 ? [style, `--acts:${acts.length}`].filter(Boolean).join(";") : style}
+        onKeyDown=${expanded ? closeReview : undefined}
     >
         <${SessionBranches} branches=${branches} />
         <button
@@ -1770,7 +1771,7 @@ function NeedAsk({
                           Allow
                       </button>`
                     : html`<button
-                          class=${`need-button ${steers && !ask.form ? "" : "primary"}`}
+                          class="need-button primary"
                           data-part="session-ask-open"
                           title=${ask.form ? "See the question" : "See the whole call where it waits"}
                           onClick=${open}
@@ -1780,6 +1781,20 @@ function NeedAsk({
             }
         </div>
     </div>`;
+}
+
+/** Esc in a row whose Review is open folds it, deciding nothing, and gives the focus back to Review. */
+function closeReview(event) {
+    if (event.key !== "Escape" || event.defaultPrevented) {
+        return;
+    }
+
+    const review = event.currentTarget.querySelector("[data-review]");
+
+    event.preventDefault();
+    event.stopPropagation();
+    review?.focus({ preventScroll: true });
+    review?.click();
 }
 
 /** A row draws again when what it shows changes. Its place (`index`) counts only as it mounts, for its rise-in. */

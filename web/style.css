@@ -8670,10 +8670,10 @@ div.group-head {
     color: var(--warn);
 }
 
+/* Open: pressed in, not filled, so the card's one primary button stands out. */
 .quick-pill.attn[aria-expanded="true"] {
     border-color: var(--warn);
-    background: var(--warn);
-    color: var(--bg);
+    box-shadow: inset 0 0 0 1px var(--warn);
 }
 
 .quick-pill.dismiss .icon {
@@ -8714,8 +8714,8 @@ div.group-head {
         color: var(--text);
     }
     .quick-pill.attn[aria-expanded="true"]:hover {
-        background: var(--warn);
-        color: var(--bg);
+        background: var(--warn-line);
+        color: var(--text);
     }
 }
 
