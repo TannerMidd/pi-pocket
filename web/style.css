@@ -27271,6 +27271,23 @@ pre.gallery-code {
     pointer-events: none;
 }
 
+/* A long paste's placeholder: a chip's fill under its words, so that it does not read as words typed. With no quote,
+   the box keeps its own words over the drawing, and the drawing shows only the fill. */
+.composer.pasted textarea {
+    position: relative;
+    z-index: 1;
+}
+
+.composer.pasted:not(.quoting) .quote-box-drawing {
+    color: transparent;
+}
+
+.paste-mark {
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
 .quote-box-drawing {
     color: var(--text);
     white-space: pre-wrap;
