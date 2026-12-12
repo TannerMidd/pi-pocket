@@ -161,7 +161,7 @@ function queuedText(item) {
     return `from ${names.join(", ")}, on ${names.length === 1 ? "its" : "their"} way to Pi`;
 }
 
-export function Composer() {
+export function Composer({ focusOnOpen = true }) {
     const { view, conversationId } = store.state;
     const personId = store.state.me?.id ?? null;
     const historyScope = { person: store.state.me?.id, conversation: conversationId };
@@ -456,7 +456,7 @@ export function Composer() {
 
         openedByAlt = null;
 
-        if (!coarse && !byAlt && !typingElsewhere) {
+        if (focusOnOpen && !coarse && !byAlt && !typingElsewhere) {
             box.current?.focus({ preventScroll: true });
         }
     }, []);

@@ -304,6 +304,31 @@ test("a delayed Chat send clears only the draft it sent", real, async () => {
     ]);
 });
 
+test(
+    "a Chat notification focuses the docked Chat, an ordinary visit focuses Pi",
+    real,
+    async () => {
+        await fresh();
+        await page.setViewport(VIEWPORTS.desktop);
+        const session = `${base}/s/${first}`;
+        const focused = (selector: string) =>
+            inPage<boolean>(`return JSON.stringify(document.activeElement.matches("${selector}"))`);
+
+        await page.navigate(`${session}?chat=1`);
+        await until(() => focused(".chat-compose textarea"), "focus in Chat");
+        assert.equal(
+            await page.evaluate("return location.pathname + location.search"),
+            `/s/${first}`,
+        );
+
+        await page.navigate(session);
+        await until(() => focused(".composer textarea"), "focus in Pi's box");
+        assert.ok(await page.waitFor({ selector: ".people .chat-compose" }));
+        await tap(".people-head button");
+        await fresh();
+    },
+);
+
 test("a session no longer shared is not kept, whatever the tab hears first", real, async () => {
     const other = await newSession(app);
     const theirs = await newSession(app);
