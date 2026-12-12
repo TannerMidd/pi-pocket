@@ -1518,22 +1518,23 @@ export function Composer({ focusOnOpen = true }) {
             ? agent.thinkingLevel
             : null;
     const mod = APPLE ? "⌘" : "Ctrl+";
-    const sendLabel = busy && sendMode === "interrupt" ? "Interrupt and send" : "Send";
-    const sendTitle = !busy
-        ? coarse
-            ? "Send"
-            : "Send (Enter)"
-        : sendMode === "interrupt"
-          ? coarse
-              ? "Interrupt & send"
-              : "Interrupt & send (Enter)"
-          : sendMode === "followUp"
-            ? coarse
-                ? "Queue"
-                : `Queue (Enter · ${mod}Enter to steer)`
-            : coarse
-              ? "Steer"
-              : `Steer (Enter · ${mod}Enter to queue)`;
+    const sendLabel = sending
+        ? "Sending"
+        : !busy
+          ? "Send"
+          : sendMode === "interrupt"
+            ? "Interrupt and send"
+            : sendMode === "followUp"
+              ? "Send to queue"
+              : "Send to steer";
+    const sendTitle =
+        coarse || sending
+            ? sendLabel
+            : !busy || sendMode === "interrupt"
+              ? `${sendLabel} (Enter)`
+              : sendMode === "followUp"
+                ? `Queue (Enter · ${mod}Enter to steer)`
+                : `Steer (Enter · ${mod}Enter to queue)`;
 
     return html`<footer class="composer-wrap" data-part="composer">
         <div class="dock" data-part="dock" ref=${dock}>
@@ -2149,12 +2150,12 @@ defineItem("composer", {
         html`<button
             class=${`model-chip ${agent?.available === false ? "warn" : ""}`}
             data-part="model-chip"
-            aria-label=${`Model: ${modelLabel(agent)}${level ? `, thinking ${level}` : ""}`}
-            title=${`Model and thinking: ${modelLabel(agent)}${level ? `, ${level}` : ""}`}
+            aria-label=${`Model: ${modelLabel(agent)}${level ? `, thinking ${level}` : ""}${agent?.available === false ? ", unavailable" : ""}`}
+            title=${`Model and thinking: ${modelLabel(agent)}${level ? `, ${level}` : ""}${agent?.available === false ? " (unavailable)" : ""}`}
             onClick=${() => openSheet({ type: "model" })}
         >
             <${Icon} name="sparkle" size=${12} class="model-spark" />
-            <span class="model-name">${shortModel(agent)}</span>
+            <span class="model-name">${agent?.available === false ? "! " : ""}${shortModel(agent)}</span>
             ${level && html`<span class="model-level">${level}</span>`}
             <${Icon} name="chevron" size=${12} stroke=${2.2} class="model-caret" />
         </button>`,

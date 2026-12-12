@@ -709,7 +709,8 @@ defineItem("status", {
             >
                 <span class="dot" aria-hidden="true"></span>
                 <span class="num">${count}</span>
-                <span class="word">${" "}in background</span>
+                <span class="word long">${" "}in background</span>
+                <span class="word short">${count === 1 ? "job" : "jobs"}</span>
             </button>`
         );
     },

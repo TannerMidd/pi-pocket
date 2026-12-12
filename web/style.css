@@ -5483,6 +5483,12 @@ pre.diff .del {
     display: none;
 }
 
+/* Measure the new gaps immediately. Even the 1ms reduced-motion transition would measure the previous gaps. */
+.status-line,
+.status-line .speed {
+    transition-property: none;
+}
+
 /* A line too narrow for one row takes shorter forms, one after another, until it fits (`fitStatus`, status-line.js). */
 .status-line[data-short~="words"] {
     column-gap: 8px;
@@ -5492,6 +5498,10 @@ pre.diff .del {
     column-gap: 1ch;
 }
 
+/* Keep a name for the count before falling back to the dot and number alone. */
+.status-line:not([data-short~="words"]) .background-now .short,
+.status-line[data-short~="words"]:not([data-short~="guard"]) .background-now .dot,
+.status-line[data-short~="words"] .background-now .long,
 .status-line[data-short~="words"] .speed .long,
 .status-line[data-short~="here"] .here.alone,
 .status-line[data-short~="guard"] .guard .word,

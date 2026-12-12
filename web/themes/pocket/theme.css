@@ -1147,48 +1147,69 @@ a,
 
 /* ───────────────────────────── The message box and the status line ───────────────────────────── */
 
-.composer {
-    background: var(--card);
-    border-color: var(--hair-2);
-    box-shadow: var(--shadow);
-}
-
 .composer-edit > .composer {
-    background: color-mix(in oklab, var(--bg), var(--card));
-    border-radius: calc(var(--r-sheet) + 4px);
+    background: var(--card);
+    border-radius: calc(var(--r-sheet) + 2px);
     border-color: var(--glyph);
+    box-shadow: none;
 }
 
 .composer-edit textarea::placeholder {
     color: color-mix(in oklab, var(--muted) 76%, var(--body));
 }
 
-.composer:focus-within {
+/* Only the editor gets the whole frame. A button in the row has its own focus ring. */
+.composer-edit > .composer:has(textarea:focus) {
     border-color: var(--focus-ring);
-    box-shadow:
-        var(--shadow),
-        0 0 0 2px var(--focus-soft);
+    box-shadow: inset 0 0 0 var(--border) var(--focus-ring);
 }
 
-.model-chip:not(.pip-model),
-.composer-row .plan-chip {
+.composer .files {
+    padding-inline: calc(16px * var(--space-x));
+}
+
+.composer.sending :is(textarea, .files) {
+    opacity: 0.8;
+}
+
+.composer.sending .send-button {
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+.composer-row :is(.model-chip, .mode-pick-button, .plan-chip) {
     height: 32px;
     border-radius: var(--r-control);
     font-weight: 500;
 }
 
-.model-chip:not(.pip-model) {
-    background: var(--card-2);
+.composer-row .model-chip {
+    background: var(--hover);
 }
 
-@media (hover: hover) {
-    .model-chip:not(.pip-model):hover:where(:not([data-touch-hover])) {
-        background: var(--raised);
+/* Give the thinking level the sparkle's room. In smaller boxes the level already folds;
+ * removing both would unfold Attach at the expense of the model name. */
+@container composer (min-width: 341px) {
+    .composer-row .model-spark {
+        display: none;
     }
 }
 
-.model-chip .model-spark {
-    color: var(--accent);
+.composer-row .model-level {
+    color: color-mix(in oklab, var(--muted) 76%, var(--body));
+    font-weight: 400;
+}
+
+@container composer (min-width: 481px) {
+    .composer-row .model-name {
+        font-weight: 600;
+    }
+}
+
+@media (hover: hover) {
+    .composer-row :is(.model-chip, .mode-pick-button):hover:where(:not([data-touch-hover])) {
+        background: var(--raised);
+    }
 }
 
 .composer-row .plan-chip.on {
@@ -1208,7 +1229,7 @@ a,
 
 .mode-switch button.on {
     background: var(--raised);
-    box-shadow: var(--press-shadow, inset 0 1px 0 var(--lip));
+    box-shadow: var(--press-shadow, inset 0 0 0 var(--border) var(--edge));
 }
 
 .stop-button,
@@ -1216,6 +1237,26 @@ a,
     width: 36px;
     height: 36px;
     border-radius: var(--r-control);
+}
+
+.composer-row .send-button {
+    border-radius: var(--r-pill);
+}
+
+.composer-row .send-button .icon {
+    width: 20px;
+    height: 20px;
+}
+
+@container composer (min-width: 640px) {
+    .composer-row .send-button {
+        width: 52px;
+        border-radius: var(--r-sheet);
+    }
+
+    .composer-row .stop-button {
+        margin-left: 4px;
+    }
 }
 
 .stop-button {
@@ -1227,8 +1268,25 @@ a,
     .stop-button:hover:where(:not([data-touch-hover])) {
         background: var(--err-line);
     }
-    .send-button.ready:hover:where(:not([data-touch-hover])) {
+    .send-button.ready:not(.interrupt):hover:where(:not([data-touch-hover])) {
         background: var(--accent-fill-hover);
+    }
+}
+
+/* Anchor the readings to the text and the guard to the far end as jobs come and go. */
+@media (min-width: 700px) {
+    .composer-edit + .status-line {
+        padding-inline: clamp(0px, 50% - 300px, 1px + 16px * var(--space-x));
+        justify-content: flex-start;
+        font-size: 12px;
+    }
+
+    .composer-edit + .status-line .num {
+        font-size: inherit;
+    }
+
+    .composer-edit + .status-line .guard {
+        margin-inline-start: auto;
     }
 }
 
