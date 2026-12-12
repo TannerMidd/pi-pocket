@@ -1300,8 +1300,13 @@ function SessionRow({
     const counts = session.subagents ?? {};
     const live = (counts.working ?? 0) + (counts.waiting ?? 0);
     const failed = failing(counts);
-    // Subagents at work, or failed ones nobody dealt with, but not over a call waiting for you: that says more.
-    const fork = !session.waiting && (live > 0 || failed > 0);
+    // Subagents at work, or failed ones nobody dealt with, but not over a call waiting for you: that says more. Failed
+    // ones alone are not counted again where the row's status already says "Agent failed" (`sessionStatus`).
+    const agentsSaid =
+        failed > 0 &&
+        !(session.failed && (unseen || marked)) &&
+        !(slot === "working" && session.limited !== undefined);
+    const fork = !session.waiting && (live > 0 || (failed > 0 && !agentsSaid));
     const person = collabs ? (session.people ?? []).find((each) => each.id !== meId) : undefined;
     const mark = stateMark(session, live > 0, marked, unseen, team);
     const ask = need === "ask" ? session.approval : undefined;
