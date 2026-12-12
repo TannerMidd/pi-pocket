@@ -16970,6 +16970,20 @@ textarea.notes {
     font-size: 13.5px;
 }
 
+/* While editing, Save stays in view at the panel's foot, even when the keyboard leaves room for only the notes. The
+ * background is the panel's: the window's on a wide screen, the sheet's on a phone. */
+.people-content .notes-actions.editing {
+    position: sticky;
+    bottom: -10px;
+    margin: 0 -10px -10px;
+    padding: 6px 10px 10px;
+    background: var(--bg);
+}
+
+.people-sheet .people-content .notes-actions.editing {
+    background: var(--panel);
+}
+
 .people-button.on {
     color: var(--accent);
     background: var(--accent-soft);

@@ -1147,7 +1147,7 @@ function NotesTab() {
         onInput=${(event) =>
             notesDrafts.edit(me.id, conversationId, event.currentTarget.value, notes.rev)}
     ></textarea>
-    <div class="row">
+    <div class=${`row notes-actions${editing ? " editing" : ""}`}>
         <span class="muted small grow">
             ${by ? `Saved by ${by} ${ago(notes.at)}` : "Not saved yet"}
             ${editing ? " · unsaved changes" : ""}
