@@ -1,10 +1,11 @@
-// Signing out leaves none of the person's sessions on the device (`web/store.js`, `web/session-cache.js`).
-import { cleanUp, newSession, openApp, root, say, scriptedModel, until } from "./helpers.ts";
+// Session and draft ownership on the device, through reloads and sign-out.
+import { cleanUp, newSession, openApp, owner, root, say, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { Browsers } from "../src/server/browser.ts";
 import { findBrowser } from "../src/server/browser/discovery.ts";
 import { createHandler } from "../src/server/http.ts";
@@ -14,6 +15,100 @@ const real = {
 } as const;
 
 after(cleanUp);
+
+test("a cached question restores its unsent answer once the person is known", real, async () => {
+    const questions = [
+        {
+            header: "Map",
+            question: "Which map?",
+            options: [{ label: "Roads" }, { label: "Transit" }],
+        },
+    ];
+    const app = await openApp(
+        scriptedModel(() =>
+            fauxAssistantMessage([fauxToolCall("ask", { questions })], { stopReason: "toolUse" }),
+        ),
+    );
+    const handle = createHandler({
+        app,
+        listen: { host: "127.0.0.1", port: 0 },
+        restart: () => {},
+    });
+    const identity = Promise.withResolvers<void>();
+    let hold = false;
+    const server = createServer(async (request, response) => {
+        if (hold && request.url === "/api/me") {
+            await identity.promise;
+        }
+
+        await handle(request, response);
+    });
+    const browsers = new Browsers({
+        dataDir: mkdtempSync(join(root, "question-ui-")),
+        load: async () => undefined,
+        save: () => {},
+    });
+
+    try {
+        const id = await newSession(app);
+
+        await app.commands.submit(id, owner(app), { text: "Ask me", requestId: "ask-draft" });
+        await until(() => app.approvals.forConversation(id).length === 1, "the question");
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+        const page = await browsers.open(1);
+
+        await page.navigate(`${base}/login?token=${encodeURIComponent(app.config.ownerToken)}`);
+        await page.navigate(`${base}/s/${id}`);
+        assert.ok(await page.waitFor({ selector: ".ask-other" }));
+        await page.evaluate(`
+            const other = document.querySelector(".ask-other");
+
+            other.focus();
+            other.value = "Bike lanes";
+            other.dispatchEvent(new InputEvent("input", { bubbles: true }));
+            (await import("/view-cache.js")).saveShown();
+        `);
+        await page.press("Tab");
+        await until(
+            async () =>
+                (await page.evaluate(`
+                    const { readDevice } = await import("/view-cache.js");
+
+                    return String(!!(await readDevice(${id}))?.record.view.approvals.length);
+                `)) === "true",
+            "the question on the device",
+        );
+
+        hold = true;
+        await page.reload();
+        assert.ok(await page.waitFor({ selector: "form.ask" }));
+        assert.equal(
+            await page.evaluate(`return String(!!document.querySelector("form.ask :enabled"))`),
+            "false",
+            "no answer or action before the person is known",
+        );
+        identity.resolve();
+        await until(
+            async () =>
+                (await page.evaluate(`
+                    const { viewSynced } = await import("/store.js");
+
+                    return String(viewSynced(${id}) &&
+                        document.querySelector(".ask-other")?.value === "Bike lanes" &&
+                        !document.querySelector("form.ask [type=submit]").disabled);
+                `)) === "true",
+            "the unsent answer in the live card",
+        );
+        assert.equal(app.approvals.forConversation(id).length, 1);
+    } finally {
+        identity.resolve();
+        await browsers.closeAll({ final: true });
+        server.closeAllConnections();
+        server.close();
+        await app.close();
+    }
+});
 
 test("a session left just before signing out is not saved on the device after", real, async () => {
     const app = await openApp(scriptedModel());
