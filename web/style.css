@@ -2186,6 +2186,13 @@ button.pop-menu-row.on[data-touch-press] {
     padding-left: 30px;
 }
 
+/* On a phone the words take the whole width of the card, not a column indented under the picture. */
+@media (max-width: 699px) {
+    .prompt-body {
+        padding-left: 0;
+    }
+}
+
 .user-text {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
