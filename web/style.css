@@ -8932,8 +8932,13 @@ div.group-head {
 }
 
 .splash > * {
-    width: min(720px, 100%);
+    width: min(1080px, 100%);
     flex: none;
+}
+
+/* Start with a shorter line. Make room for the third column when it has a shortcut. */
+.splash:not(:has(.splash-row:nth-of-type(3))) > * {
+    max-width: 840px;
 }
 
 /* The menu (App items only, with no session open), where a session's top bar keeps it. */
@@ -8950,6 +8955,15 @@ div.group-head {
     gap: 28px;
 }
 
+.splash-recent + .fetch {
+    border-top: 1px solid var(--hair);
+    padding-top: calc(16px + 16px * var(--space-y));
+}
+
+.splash-actions + .fetch {
+    order: -1;
+}
+
 .fetch-logo {
     margin: 0;
     font: 10px / 1.15 var(--mono);
@@ -8961,7 +8975,7 @@ div.group-head {
     flex: 1;
     min-width: 0;
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 256px), 1fr));
     gap: 4px 16px;
 }
 
@@ -9088,42 +9102,93 @@ div.group-head {
     color: inherit;
 }
 
-/* Jump back in: a row per recent session, numbered as Alt+1…9 number them. */
+/* Keep the keyboard map in reading order as columns come and go. */
 .splash-recent {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 288px), 1fr));
+    column-gap: 32px;
 }
 
 .splash-heading {
-    margin: 0 0 4px;
-    padding-bottom: 10px;
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    min-height: 44px;
+    margin-bottom: 8px;
+    padding-bottom: 4px;
     border-bottom: 1px solid var(--hair);
-    font-size: 18px;
+}
+
+.splash-heading h2 {
+    margin: 0;
+    font-size: 20px;
     font-weight: 600;
     color: var(--text);
 }
 
-.splash-row {
+.splash-links {
     display: flex;
+    gap: 12px;
+}
+
+.splash-link,
+.splash-row {
     align-items: center;
-    gap: 10px;
-    min-height: max(44px, calc(38px + 10px * var(--space-y)));
-    padding: 4px;
+    min-height: 44px;
+    padding: 4px 8px;
     border-radius: var(--r-control);
-    text-align: left;
     transition: background-color var(--t-hover) var(--ease-out);
 }
 
+.splash-link {
+    display: flex;
+    gap: 8px;
+    font-size: 14px;
+    font-weight: 500;
+}
+
+.splash-link span {
+    font: 13px var(--mono);
+}
+
+.splash-link[data-family-open="home-attention"] {
+    color: var(--warn);
+}
+
+.splash-row {
+    display: grid;
+    grid-template-columns: 44px 8px minmax(0, 1fr) auto;
+    align-content: center;
+    gap: 4px 8px;
+    min-height: calc(52px + 32px * var(--space-y));
+    text-align: left;
+}
+
+.splash-row:only-of-type {
+    grid-column: 1 / -1;
+}
+
 @media (hover: hover) {
-    .splash-row:hover:where(:not([data-touch-hover])) {
+    :is(.splash-row, .splash-link):hover:where(:not([data-touch-hover])) {
         background: var(--hover);
+    }
+    .splash-row:hover:where(:not([data-touch-hover])) .splash-key {
+        border-color: var(--edge);
+        color: var(--text);
     }
 }
 
+.splash-row:is(:focus-visible, :active) .splash-key {
+    background: var(--accent-soft);
+    color: var(--text);
+    border-color: var(--accent-line);
+}
+
 .splash-key {
-    flex: none;
-    width: 44px;
-    height: 24px;
+    grid-row: 1 / 3;
+    height: 28px;
     display: grid;
     place-items: center;
     border: 1px solid var(--hair-2);
@@ -9132,22 +9197,15 @@ div.group-head {
     color: var(--body);
 }
 
-.splash-session {
-    flex: 1;
-    min-width: 0;
-    display: grid;
-    gap: 2px;
-}
-
-.splash-title,
-.splash-folder {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
 .splash-title {
-    font: 500 15px / 1.3 var(--sans);
+    grid-column: 2 / -1;
+    grid-row: 1;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    font: 500 16px / 1.3 var(--sans);
     color: var(--text);
 }
 
@@ -9157,11 +9215,21 @@ div.group-head {
     color: var(--muted);
 }
 
+.splash-folder {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .splash-meta {
     display: flex;
-    flex-direction: column;
-    align-items: flex-end;
-    gap: 2px;
+    align-items: baseline;
+    gap: 10px;
+}
+
+.splash-time {
+    min-width: 3ch;
+    text-align: end;
 }
 
 .splash-status {
@@ -9178,39 +9246,30 @@ div.group-head {
     color: var(--err);
 }
 
-/* Line up projects and shortcut keys across the list. Stack the details in a split pane. */
-@container splash (min-width: 640px) {
-    .splash-session {
-        grid-template-columns: 28% minmax(0, 1fr);
-        align-items: center;
-        gap: 12px;
+@media (max-height: 840px) {
+    .splash {
+        gap: 16px;
+        padding-bottom: 24px;
     }
-    .splash-folder {
-        color: var(--body);
+    .splash-recent + .fetch {
+        padding-top: 16px;
     }
-    .splash-meta {
-        flex-direction: row;
-        justify-content: flex-end;
-        align-items: center;
-        min-width: 140px;
-        gap: 12px;
-    }
-    .splash-time {
-        min-width: 4ch;
-        text-align: end;
+    .splash-row {
+        min-height: calc(48px + 16px * var(--space-y));
     }
 }
 
-/* In a split window put the facts below the shortcuts rather than pushing them off screen. */
+/* In a narrow split, keep the attention link and the shortcuts in reach. */
 @container splash (max-width: 639px) {
-    .fetch {
-        order: 1;
+    .splash-link:not([data-family-open="home-attention"]) {
+        display: none;
     }
-    .fetch-info {
-        grid-template-columns: minmax(0, 1fr);
+    .splash-row {
+        min-height: 48px;
+        gap: 2px 8px;
     }
     .splash-title {
-        grid-row: 1;
+        font-size: 15px;
     }
     .splash-actions .button:has(.splash-start) {
         flex: auto;

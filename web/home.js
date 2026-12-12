@@ -3,13 +3,15 @@
 import { folderColor } from "./avatar.js";
 import { useEffect, useRef } from "preact/hooks";
 import { finishedUnseen } from "./seen.js";
-import { sessionAge, sessionMark, sessionStatus } from "./sessions.js";
+import { atWork } from "./session-tree.js";
+import { needOf, sessionAge, sessionMark, sessionStatus } from "./sessions.js";
 import { nameOf } from "./sheets/paths.js";
 import {
     canSteer,
     collab,
     isUnread,
     navigate,
+    openFamily,
     openSheet,
     scoped,
     sessionUnread,
@@ -64,11 +66,9 @@ function ResumeRow({ session, digit }) {
             style=${`--folder:${folderColor(session.cwd)}`}
             aria-hidden="true"
         ></span>
-        <span class="splash-session">
-            <span class="splash-folder">
-                ${source ? `${nameOf(source, server?.home)} ⎇ ${folder}` : folder}
-            </span>
-            <span class="splash-title">${title}</span>
+        <span class="splash-title">${title}</span>
+        <span class="splash-folder">
+            ${source ? `${nameOf(source, server?.home)} ⎇ ${folder}` : folder}
         </span>
         <span class="splash-meta">
             ${
@@ -82,16 +82,27 @@ function ResumeRow({ session, digit }) {
     </button>`;
 }
 
-/** The home screen on wide screens: what fastfetch shows for a machine, for this Pi Pocket. */
+/** Shortcuts to work, then the fastfetch summary for this Pi Pocket. */
 export function Splash() {
     const { me, sessions, sessionsLoaded, models, server, guard } = store.state;
     const p = prefs();
     const current = sessions.filter((session) => !session.archived);
+    const pinned = new Set(store.state.pinned);
     let working = 0;
     let waiting = 0;
+    let pinnedOrWorking = 0;
+    let needs = 0;
 
     for (const session of current) {
         const { shape } = sessionMark(session);
+
+        if (pinned.has(session.id) || atWork(session)) {
+            pinnedOrWorking++;
+        }
+
+        if (needOf(session)) {
+            needs++;
+        }
 
         if (shape === "waiting" || shape === "limited") {
             waiting++;
@@ -183,6 +194,11 @@ export function Splash() {
         "--o-fg",
     ];
     const needsProvider = models.length === 0 && me?.role === "owner";
+    const links = [
+        ["attention", "Needs attention", needs],
+        ["work", "Pinned & working", pinnedOrWorking],
+        ["all", "All sessions", current.length],
+    ];
 
     return html`<div class="splash" data-part="home" ref=${splash}>
         <button
@@ -195,26 +211,6 @@ export function Splash() {
         >
             <${Icon} name="sidebar" size=${16} /><span>Menu</span>
         </button>
-        <div class="fetch" data-part="home-facts">
-            <pre class="fetch-logo" data-part="home-logo" aria-hidden="true">${LOGO}</pre>
-            <div class="fetch-info">
-                <div class="fetch-title" data-part="home-title">
-                    <b>${(me?.name ?? "you").toLowerCase().replace(/\s+/g, "-")}</b>@<b>pi-pocket</b>
-                </div>
-                ${rows.map(
-                    ([key, value]) => html`<dl class="fetch-row" data-part="home-fact">
-                        <dt>${key}</dt>
-                        <dd title=${value}>${value}</dd>
-                    </dl>`,
-                )}
-                <div class="fetch-colors" data-part="home-colors" aria-hidden="true">
-                    ${colors.map(
-                        (name) =>
-                            html`<span data-part="home-color" style=${`background:var(${name})`}></span>`,
-                    )}
-                </div>
-            </div>
-        </div>
         <div class="splash-actions" data-part="home-actions">
             ${
                 needsProvider &&
@@ -256,7 +252,25 @@ export function Splash() {
         ${
             recent.length > 0 &&
             html`<div class="splash-recent" data-part="home-recent">
-                <h2 class="splash-heading" data-part="home-heading">Jump back in</h2>
+                <div class="splash-heading">
+                    <h2 data-part="home-heading">Jump back in</h2>
+                    <div class="splash-links">
+                        ${links.map(
+                            ([scope, label, count]) =>
+                                count > 0 &&
+                                html`<button
+                                    key=${scope}
+                                    class="splash-link"
+                                    data-family-open=${"home-" + scope}
+                                    onClick=${(event) => openFamily(scope, "", event.currentTarget)}
+                                >
+                                    ${label}
+                                    <span>${count}</span>
+                                    <${Icon} name="chevron" size=${14} />
+                                </button>`,
+                        )}
+                    </div>
+                </div>
                 ${recent.map(
                     (session, index) => html`<${ResumeRow}
                         key=${session.id}
@@ -266,5 +280,25 @@ export function Splash() {
                 )}
             </div>`
         }
+        <div class="fetch" data-part="home-facts">
+            <pre class="fetch-logo" data-part="home-logo" aria-hidden="true">${LOGO}</pre>
+            <div class="fetch-info">
+                <div class="fetch-title" data-part="home-title">
+                    <b>${(me?.name ?? "you").toLowerCase().replace(/\s+/g, "-")}</b>@<b>pi-pocket</b>
+                </div>
+                ${rows.map(
+                    ([key, value]) => html`<dl class="fetch-row" data-part="home-fact">
+                        <dt>${key}</dt>
+                        <dd title=${value}>${value}</dd>
+                    </dl>`,
+                )}
+                <div class="fetch-colors" data-part="home-colors" aria-hidden="true">
+                    ${colors.map(
+                        (name) =>
+                            html`<span data-part="home-color" style=${`background:var(${name})`}></span>`,
+                    )}
+                </div>
+            </div>
+        </div>
     </div>`;
 }
