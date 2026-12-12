@@ -1484,6 +1484,14 @@ export function Transcript() {
         busy || said
             ? undefined
             : sessions.find((each) => each.id === conversation.id && each.failed === true)?.failure;
+    // Stopped before Pi wrote a word: no answer is there to say so, so the end of the run does, as after a stopped call.
+    const newest = entries.at(-1);
+    const stoppedAt = sessions.find((each) => each.id === conversation.id)?.stopped?.at;
+    const stoppedEarly =
+        !busy &&
+        newest?.kind === "user" &&
+        typeof stoppedAt === "number" &&
+        stoppedAt >= (newest.at ?? Infinity);
 
     return html`<main
         class="scroller"
@@ -1551,6 +1559,15 @@ export function Transcript() {
                 html`<div class="error-box run-failure" data-part="run-failure" role="alert">
                     <div>Run failed: ${failure}</div>
                     <${TurnRecovery} kind="error" errorText=${failure} />
+                </div>`
+            }
+            ${
+                stoppedEarly &&
+                html`<div class="reply" data-part="reply">
+                    <div class="stopped-end">
+                        <span class="muted small">Stopped.</span>
+                        <${TurnRecovery} kind="stopped" />
+                    </div>
                 </div>`
             }
             ${
