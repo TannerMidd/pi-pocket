@@ -1,6 +1,6 @@
 // One text field and a button: renaming, resetting, instructions, compacting, and your name.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { attempt, closeSheet } from "../store.js";
+import { attempt, closeSheet, store } from "../store.js";
 import { html, Sheet } from "../ui.js";
 
 export function TextSheet({
@@ -28,7 +28,7 @@ export function TextSheet({
             return;
         }
 
-        element.focus();
+        element.focus({ preventScroll: true });
 
         if (!multiline && typeof element.select === "function") {
             element.select();
@@ -40,12 +40,17 @@ export function TextSheet({
             return;
         }
 
+        const opened = store.state.sheet;
+
         setBusy(true);
 
         return attempt(async () => {
             try {
                 await submit(value);
-                closeSheet();
+
+                if (store.state.sheet === opened) {
+                    closeSheet();
+                }
             } finally {
                 setBusy(false);
             }
@@ -62,6 +67,7 @@ export function TextSheet({
                     ? html`<textarea
                         ref=${field}
                         rows="4"
+                        readonly=${busy}
                         aria-label=${label}
                         value=${value}
                         placeholder=${placeholder}
@@ -73,7 +79,16 @@ export function TextSheet({
                         value=${value}
                         placeholder=${placeholder}
                         onInput=${(event) => setValue(event.currentTarget.value)}
-                        onKeyDown=${(event) => event.key === "Enter" && save()}
+                        readonly=${busy}
+                        onKeyDown=${(event) => {
+                            if (
+                                event.key === "Enter" &&
+                                !event.isComposing &&
+                                event.keyCode !== 229
+                            ) {
+                                save();
+                            }
+                        }}
                     />`
             }
         </div>

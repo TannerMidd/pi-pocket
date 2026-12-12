@@ -9,7 +9,7 @@ import { useDragToClose } from "./gestures.js";
 import { highlight, langOf } from "./highlight.js";
 import { blockMath, inlineMath } from "./math.js";
 import { fenceFor, markdownRevision, mathOn, mountMath } from "./markdown-ext.js";
-import { actions, filesShown, notify, openSheet, store } from "./store.js";
+import { actions, closeSheet, filesShown, notify, openSheet, store } from "./store.js";
 
 // `this[0] = 3` stops htm from keeping the elements a template makes: a kept element keeps the app's tree it was first
 // drawn in, and through the rows of the session list, every tree after it. Templates stay parsed once.
@@ -2045,6 +2045,36 @@ export const scrimPress = (close) => (event) =>
     event.target === event.currentTarget &&
     close();
 
+/** Some keyboards shrink only the visual viewport. Fit the overlay there, but leave pinch zoom to the browser. */
+export function useLayerViewport(ref) {
+    useLayoutEffect(() => {
+        const overlay = ref.current?.closest(".overlay, .launcher-overlay");
+        const viewport = window.visualViewport;
+
+        if (!overlay || !viewport) {
+            return;
+        }
+
+        const fit = () => {
+            const inset = viewport.scale === 1 && viewport.height < innerHeight - 1;
+
+            overlay.style.top = inset ? `${viewport.offsetTop}px` : "";
+            overlay.style.bottom = inset
+                ? `${Math.max(0, innerHeight - viewport.height - viewport.offsetTop)}px`
+                : "";
+        };
+
+        fit();
+        viewport.addEventListener("resize", fit);
+        viewport.addEventListener("scroll", fit);
+
+        return () => {
+            viewport.removeEventListener("resize", fit);
+            viewport.removeEventListener("scroll", fit);
+        };
+    }, [ref]);
+}
+
 /** A bottom sheet on phones, a centered dialog on wide screens. */
 export function Sheet({
     title,
@@ -2062,6 +2092,7 @@ export function Sheet({
     const beside = info?.navigation === "beside" || info?.navigation === "sidebar";
     const hosted = info !== null;
 
+    useLayerViewport(ref);
     useDragToClose(ref, { dir: "down", onClose, enabled: BOTTOM_SHEETS.matches });
 
     // Not the Esc that ends an input method's composing, which belongs to the field.
@@ -2086,7 +2117,7 @@ export function Sheet({
         addEventListener("keydown", onKey);
 
         return () => removeEventListener("keydown", onKey);
-    }, [onClose, onBack, hosted, info?.closing]);
+    }, [onClose, onBack, hosted, info?.closing, info?.navigationTrail]);
     // Keys go to the sheet, not the message box behind it, unless something inside already took focus. Its field marked
     // autofocus takes them where a keyboard is at hand (the browser skips the attribute, the page already having focus);
     // on touch screens the sheet does, so no keyboard pops up over it.
@@ -2248,11 +2279,69 @@ export function popAnchor(selector) {
         : null;
 }
 
+/** A model or branch picker. A phone keeps its keyboard down until the search field is tapped. */
+export function usePicker(box, search, list, measure) {
+    const [anchor, setAnchor] = useState(measure);
+
+    useLayerViewport(box);
+    useDragToClose(box, {
+        dir: anchor?.down ? "up" : "down",
+        onClose: closeSheet,
+        enabled: BOTTOM_SHEETS.matches,
+    });
+    useEffect(() => {
+        const place = () => setAnchor(measure?.() ?? null);
+
+        const onKey = (event) => {
+            if (
+                event.key === "Escape" &&
+                !event.isComposing &&
+                event.keyCode !== 229 &&
+                !event.defaultPrevented &&
+                !store.state.launcher &&
+                !store.state.auth &&
+                !box.current?.closest("[inert]")
+            ) {
+                event.preventDefault();
+                closeSheet();
+            }
+        };
+
+        addEventListener("resize", place);
+        visualViewport?.addEventListener("resize", place);
+        visualViewport?.addEventListener("scroll", place);
+        addEventListener("keydown", onKey);
+
+        if (!box.current?.contains(document.activeElement)) {
+            const field = matchMedia("(pointer: coarse)").matches ? null : search.current;
+
+            (field ?? list.current)?.focus({ preventScroll: true });
+        }
+
+        return () => {
+            removeEventListener("resize", place);
+            visualViewport?.removeEventListener("resize", place);
+            visualViewport?.removeEventListener("scroll", place);
+            removeEventListener("keydown", onKey);
+        };
+    }, [measure]);
+
+    return anchor;
+}
+
 /** A `popAnchor` as a menu's style: nothing for the middle of the screen. */
-export const anchorStyle = (anchor) =>
-    anchor
-        ? `left:${anchor.left}px;${anchor.down ? `top:${anchor.top}px` : `bottom:${anchor.bottom}px`};width:${anchor.width}px;max-height:${anchor.height}px`
-        : "";
+export function anchorStyle(anchor) {
+    if (!anchor) {
+        return "";
+    }
+
+    const { left, top, bottom, width, height, down } = anchor;
+    const position = down ? `top:${top}px` : `bottom:${bottom}px`;
+    const room = innerHeight - (down ? top : bottom);
+    const inset = down ? "safe-area-inset-bottom" : "safe-area-inset-top";
+
+    return `left:${left}px;${position};width:${width}px;max-height:min(${height}px, calc(${room}px - env(${inset})))`;
+}
 
 /** The short name of a model for chips: "Claude Opus 5.5" stays, long ids lose their date suffix. */
 export function modelLabel(agent) {
