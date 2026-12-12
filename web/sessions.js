@@ -3367,6 +3367,11 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         setPage(next);
     };
 
+    const indexLabel = searching
+        ? html`Filter sessions by these words <small class="muted">
+              Titles, folders and more · Not messages
+          </small>`
+        : "Find any session";
     const routeButton = (scope, label, icon, query = "") => html`<button
         class="family-index-link"
         data-family-open=${scope}
@@ -3619,7 +3624,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                 !explorer &&
                 (searching || (tab === "recent" && tree.roots.length < sessions.length)) &&
                 html`<div class="family-routes">
-                ${routeButton("all", searching ? "View in session index" : "Find any session", "search", query)}
+                ${routeButton("all", indexLabel, "search", query)}
                 ${!searching && base.needs > 0 && routeButton("attention", "Needs attention · " + base.needs, "shield")}
                 ${!searching && base.work > 0 && routeButton("work", "Pinned & working · View all " + base.work, "pin")}
             </div>`
@@ -3639,19 +3644,23 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                                     : archived
                                       ? "No archived sessions."
                                       : "No sessions yet."
-                        }
+                        }${explorer && searching && " Message text isn’t searched."}
                     </p>
                     ${
                         searching &&
-                        (canFind
-                            ? html`<button
-                                  class="button"
-                                  title="Search the open session’s messages for these words"
-                                  onClick=${() => openSheet({ type: "find", query })}
-                              >
-                                  Find in this session
-                              </button>`
-                            : html`<p>For messages, open a session and use Menu → Find.</p>`)
+                        (explorer || !store.state.family) &&
+                        html`<p>Use a session’s Menu → Find for messages or pins.</p>`
+                    }
+                    ${
+                        searching &&
+                        canFind &&
+                        html`<button
+                            class="button"
+                            title="Search the open session’s messages for these words"
+                            onClick=${() => openSheet({ type: "find", query })}
+                        >
+                            Find in this session
+                        </button>`
                     }
                     ${
                         !explorer &&
