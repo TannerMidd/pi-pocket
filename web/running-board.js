@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { folderColor } from "./avatar.js";
 import { useBack } from "./back.js";
-import { askBoard, keepBoard, lastRunningBoard } from "./running-fetch.js";
+import { askBoard, keepBoard, lastRunningBoard, lastRunningBoardAt } from "./running-fetch.js";
 import { workCounts, workState, workWords } from "./sessions.js";
 import { api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
@@ -312,9 +312,13 @@ const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 /** The timeline's width when it last showed: 0 until it has been measured once. */
 let lastWidth = 0;
 
-/** The board's data, asked for again every `EVERY_MS` while it shows; `reload` asks now, after an action. */
+/**
+ * The board's data, asked for again every `EVERY_MS` while it shows; `reload` asks now, after an action. `at` is when
+ * the board shown came; `error` says why the newest ask failed, and stays until one answers.
+ */
 function useBoard() {
     const [board, setBoard] = useState(lastRunningBoard);
+    const [at, setAt] = useState(lastRunningBoardAt);
     const [error, setError] = useState(null);
     const asked = useRef(0);
     // When the answer on its way was asked for: one that never comes stops holding the next after `STALE_MS`.
@@ -341,6 +345,7 @@ function useBoard() {
                     // A late answer to an ask that a newer one of this board passed is not shown.
                     if (n === asked.current) {
                         setBoard(data);
+                        setAt(Date.now());
                         setError(null);
                     }
                 },
@@ -366,7 +371,7 @@ function useBoard() {
         };
     }, []);
 
-    return { board, error, reload: load };
+    return { board, at, error, reload: load };
 }
 
 const waiting = (row) => row.run?.approvals > 0 || Boolean(row.run?.card);
@@ -412,7 +417,7 @@ export function useBoardFocus(box) {
 }
 
 export function RunningBoard() {
-    const { board, error, reload } = useBoard();
+    const { board, at: boardAt, error, reload } = useBoard();
     const phone = useMatches(PHONE);
     const [filter, setFilter] = useState("all");
     const [query, setQuery] = useState("");
@@ -477,7 +482,14 @@ export function RunningBoard() {
         offset.current = board.now - Date.now();
     }
 
-    const now = Date.now() + offset.current;
+    // A board that could not update (its newest ask failed, or none answered for `STALE_MS`) shows what it was when it
+    // came: its timers stop there, and a mark says so, with Retry.
+    const stale = board !== null && (error !== null || Date.now() - boardAt > STALE_MS);
+    const now = (stale ? boardAt : Date.now()) + offset.current;
+    const staleWords =
+        stale &&
+        `Not updated since ${formatter("en-GB", { hour: "2-digit", minute: "2-digit" }).format(boardAt)}` +
+            `${error ? `: ${error.replace(/\.$/, "")}` : ""}. Its times stop there.`;
     const sessions = useMemo(() => new Map(listed.map((each) => [each.id, each])), [listed]);
 
     const rows = useMemo(() => {
@@ -749,7 +761,9 @@ export function RunningBoard() {
                                           ${schedules.length === 1 ? " schedule" : " schedules"}`
                                   }
                               `
-                            : "Looking"
+                            : error
+                              ? "Not loaded"
+                              : "Looking"
                     }
                 </div>
             </div>
@@ -764,6 +778,14 @@ export function RunningBoard() {
             </button>
         </header>
         ${
+            stale &&
+            html`<div class="rb-stale" role="status">
+                <${Icon} name="clock" size=${15} />
+                <span>${staleWords}</span>
+                <button class="button" onClick=${() => reload()}>Retry</button>
+            </div>`
+        }
+        ${
             phone &&
             html`<div class="board-search-row">
                 <${Search} query=${query} setQuery=${setQuery} />
@@ -772,13 +794,13 @@ export function RunningBoard() {
         <div class=${`rb-scroll ${chosen && phone ? "with-bar" : ""}`}>
             ${
                 board === null
-                    ? html`<div class="board-empty">
-                          ${
-                              error
-                                  ? html`<span class="err">${error}</span>`
-                                  : html`<${Spinner} /> Looking…`
-                          }
-                      </div>`
+                    ? error
+                        ? html`<div class="rb-load-error" role="alert">
+                              <p>Running now did not load.</p>
+                              <p class="err">${error}</p>
+                              <button class="button" onClick=${() => reload()}>Retry</button>
+                          </div>`
+                        : html`<div class="board-empty"><${Spinner} /> Looking…</div>`
                     : html`
                       <div class="board-legend rb-filters" role="group" aria-label="Filter sessions">
                           ${FILTERS.map(

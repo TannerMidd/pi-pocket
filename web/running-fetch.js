@@ -7,6 +7,8 @@ import { api, store } from "./store.js";
  * and a press on its button asks before the click lands.
  */
 let lastBoard = null;
+/** When `lastBoard` came. */
+let lastAt = 0;
 let ahead = null;
 /**
  * Every ask for the board is numbered, and `lastBoard` keeps the answer to the newest one: a late answer to an older
@@ -19,6 +21,7 @@ export function keepBoard(ask, data) {
     if (ask > kept) {
         kept = ask;
         lastBoard = data;
+        lastAt = Date.now();
     }
 }
 
@@ -60,6 +63,9 @@ warm();
 
 /** The last board this page got, or null. */
 export const lastRunningBoard = () => lastBoard;
+
+/** When the last board came, or 0. */
+export const lastRunningBoardAt = () => lastAt;
 
 /** Ask for the board: the answer asked for ahead when `first` and one is on its way, else a new numbered ask. */
 export function askBoard(first) {

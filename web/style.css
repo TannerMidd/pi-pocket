@@ -13965,6 +13965,69 @@ textarea.notes {
     color: var(--text);
 }
 
+/* The board could not update: what it shows is from the time it names, and its times stop there. */
+.rb-stale {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 8px 16px;
+    padding: 6px 6px 6px 10px;
+    border: 1px solid var(--warn-line);
+    border-radius: var(--r-card);
+    background: var(--warn-soft);
+    color: var(--text);
+    font-size: 12.5px;
+}
+
+.rb-stale > svg {
+    flex: none;
+    color: var(--warn);
+}
+
+.rb-stale > span {
+    flex: 1;
+    min-width: 0;
+}
+
+/* The first answer has not come yet. */
+.rb-scroll > .board-empty {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 24px 16px;
+}
+
+/* The first ask for the board failed: why, and Retry. */
+.rb-load-error {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    padding: 24px 16px;
+    font-size: 13px;
+}
+
+.rb-load-error p {
+    margin: 0;
+}
+
+.rb-load-error .button {
+    margin-top: 6px;
+}
+
+.rb-stale .button,
+.rb-load-error .button {
+    flex: none;
+    min-height: 36px;
+}
+
+@media (pointer: coarse) {
+    .rb-stale .button,
+    .rb-load-error .button {
+        min-height: 44px;
+    }
+}
+
 .rb-scroll {
     container: running-board / inline-size;
     flex: 1;
