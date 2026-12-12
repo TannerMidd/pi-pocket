@@ -310,9 +310,9 @@ export function NotificationsSheet() {
                         <div class="extension-actions">
                             <${Switch}
                                 on=${on}
-                                disabled=${!on && problem !== null}
+                                disabled=${busy || (!on && problem !== null)}
                                 label="Notifications on this device"
-                                onChange=${busy ? () => {} : on ? disable : enable}
+                                onChange=${on ? disable : enable}
                             />
                         </div>
                     </div>

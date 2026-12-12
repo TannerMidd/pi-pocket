@@ -2,7 +2,7 @@
 // pinned messages, and shared notes.
 
 import { Component } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { Avatar, personColor } from "./avatar.js";
 import { notesDrafts } from "./notes-drafts.js";
 import {
@@ -28,7 +28,17 @@ import {
     store,
     typing,
 } from "./store.js";
-import { clockTime, copyText, html, Icon, Loader, Sheet, Spinner, timeAgo } from "./ui.js";
+import {
+    clockTime,
+    copyText,
+    html,
+    Icon,
+    Loader,
+    Sheet,
+    SheetInfo,
+    Spinner,
+    timeAgo,
+} from "./ui.js";
 
 const coarse = matchMedia("(pointer: coarse)").matches;
 
@@ -665,7 +675,7 @@ function mentionQuery(value, caret) {
 const chatSends = new Map();
 
 /** The chat. `focus` puts the caret in its box on desktops: not when a reload brings back the People panel. */
-function ChatTab({ highlight, focus }) {
+function ChatTab({ highlight, focus, leaving = false }) {
     const { chat, me, users, conversationId, chatQuote, view, presence } = store.state;
     const draftKey = `chat-${conversationId}`;
     const sendKey = `${me?.id}:${conversationId}`;
@@ -685,8 +695,13 @@ function ChatTab({ highlight, focus }) {
     const seenNewest = useRef(newest);
     const highlighted = useRef(false);
 
-    useEffect(() => markChatRead(), [newest]);
-    useLayoutEffect(() => chatLogShown(), []);
+    // While the panel or sheet slides out, the log is no longer read: a message that comes then stays new.
+    useEffect(() => {
+        if (!leaving) {
+            markChatRead();
+        }
+    }, [newest, leaving]);
+    useLayoutEffect(() => (leaving ? undefined : chatLogShown()), [leaving]);
     // Whether the log follows its newest message, and where it last put itself: a scroll to anywhere else is the reader's.
     const follow = useRef({ on: !highlight, at: -1 });
 
@@ -1351,7 +1366,7 @@ function PeopleTurns({ turns, presence, users, me, canToggle }) {
 }
 
 /** Chat, pinned, and notes: the People sheet's on phones, the People panel's on wide screens. `ask` picks what shows first. */
-function PeopleTabs({ ask, focus }) {
+function PeopleTabs({ ask, focus, leaving = false }) {
     const { view, users } = store.state;
     const featured = view.pins?.at(-1);
     const pinnedBy = users.find((user) => user.id === featured?.by)?.name ?? "someone";
@@ -1402,7 +1417,12 @@ function PeopleTabs({ ask, focus }) {
         }
         ${
             tab === "chat" &&
-            html`<${ChatTab} key=${highlight ?? "chat"} highlight=${highlight} focus=${focus} />`
+            html`<${ChatTab}
+                key=${highlight ?? "chat"}
+                highlight=${highlight}
+                focus=${focus}
+                leaving=${leaving}
+            />`
         }
         ${
             tab === "pins" &&
@@ -1420,6 +1440,7 @@ function PeopleTabs({ ask, focus }) {
 export function ChatSheet() {
     // While the sheet animates out, the store has no sheet any more.
     const sheet = store.state.sheet ?? {};
+    const closing = Boolean(useContext(SheetInfo)?.closing);
 
     return html`<${Sheet}
         title="People"
@@ -1427,7 +1448,7 @@ export function ChatSheet() {
         onClose=${closeSheet}
         actions=${html`<span class="people-count">${store.state.presence.length}</span>`}
     >
-        <${PeopleTabs} ask=${sheet} focus=${true} />
+        <${PeopleTabs} ask=${sheet} focus=${true} leaving=${closing} />
     <//>`;
 }
 
@@ -1510,6 +1531,7 @@ export function PeoplePanel({ leaving = false }) {
                 key=${`${conversationId}:${peopleAsk.n}`}
                 ask=${peopleAsk}
                 focus=${focus}
+                leaving=${leaving}
             />
         </div>
     </section>`;
