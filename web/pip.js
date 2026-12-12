@@ -32,6 +32,7 @@ import {
 } from "./store.js";
 import { spendTap } from "./taps.js";
 import { prefs } from "./theme.js";
+import { Confirm } from "./model-confirm.js";
 import { memoryAvailable, PendingMemories } from "./sheets/memory.js";
 import { itemsOf, says, summarize } from "./turns.js";
 import {
@@ -1370,6 +1371,8 @@ function PipPanel({ leaving, scrim }) {
         waiting.length > 0 ? "needs you" : compacting ? "compacting…" : busy ? "working…" : "";
     // Where the focus was before the panel: read as it first renders, before its box takes the focus.
     const [before] = useState(() => document.activeElement);
+    // Start fresh asks first, in the panel, as Remove does in Pocket Models.
+    const [asking, setAsking] = useState(false);
 
     usePipResize(ref, me?.id);
     useDragToClose(ref, { dir: "down", onClose: closePip, enabled: NARROW.matches, scrim });
@@ -1527,9 +1530,8 @@ function PipPanel({ leaving, scrim }) {
                 aria-label="Start fresh"
                 title="Start fresh: PiP forgets this conversation"
                 disabled=${!ready || busy || rows.length === 0}
-                onClick=${() =>
-                    confirm("Start fresh? PiP forgets this conversation; you can still read it.") &&
-                    attempt(() => api(`c/${id}/reset`, {}))}
+                aria-expanded=${asking}
+                onClick=${() => setAsking(true)}
             >
                 <${Icon} name="reload" size=${18} />
             </button>
@@ -1546,6 +1548,24 @@ function PipPanel({ leaving, scrim }) {
                 <${Icon} name="close" size=${18} />
             </button>
         </header>
+        ${
+            asking &&
+            ready &&
+            html`<div class="pip-fresh-ask">
+            <${Confirm}
+                title="Start fresh?"
+                text="PiP forgets this conversation. You can still read it."
+                yes="Start fresh"
+                onNo=${() => setAsking(false)}
+                onYes=${() => {
+                    // Start fresh turns off with nothing to forget: the panel keeps the focus.
+                    ref.current?.focus({ preventScroll: true });
+                    setAsking(false);
+                    attempt(() => api(`c/${id}/reset`, {}));
+                }}
+            />
+        </div>`
+        }
         <div
             class="pip-body"
             ref=${body}

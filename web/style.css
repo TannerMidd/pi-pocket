@@ -22388,6 +22388,12 @@ button.ft-row:active {
     }
 }
 
+.pip-fresh-ask {
+    flex: none;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--hair);
+}
+
 .pip-head {
     --pip-action: 40px;
     display: grid;
