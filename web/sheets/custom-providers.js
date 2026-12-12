@@ -94,7 +94,7 @@ function ThinkingLevels({ id, thinking, onChange }) {
                                 value=${tier.value}
                                 maxlength="64"
                                 autocomplete="off"
-                                placeholder=${tier.level === "off" ? "Nothing" : tier.level}
+                                placeholder=${tier.level === "off" ? "Nothing" : `e.g. ${tier.level}`}
                                 onInput=${(event) => set(index, { value: event.currentTarget.value })}
                             />
                             <button
@@ -350,7 +350,9 @@ export function EndpointForm({ editing, onDone, onCancel }) {
     const [typed, setTyped] = useState("");
     const [query, setQuery] = useState("");
     const [busy, setBusy] = useState("");
+    // What went wrong with Save, under its buttons; and with Find models, under that button.
     const [problem, setProblem] = useState("");
+    const [findProblem, setFindProblem] = useState("");
     const first = useRef(null);
 
     // Leave room for the keyboard on touch screens, even when a long endpoint wraps in its row.
@@ -396,7 +398,7 @@ export function EndpointForm({ editing, onDone, onCancel }) {
 
     const discover = async () => {
         setBusy("discover");
-        setProblem("");
+        setFindProblem("");
 
         try {
             const answer = await api("custom-providers/discover", {
@@ -409,10 +411,10 @@ export function EndpointForm({ editing, onDone, onCancel }) {
             setListed(answer.models);
 
             if (answer.models.length === 0) {
-                setProblem("The endpoint lists no models. Add model IDs by hand.");
+                setFindProblem("The endpoint lists no models. Add model IDs by hand.");
             }
         } catch (error) {
-            setProblem(error.message ?? String(error));
+            setFindProblem(error.message ?? String(error));
         } finally {
             setBusy("");
         }
@@ -571,6 +573,7 @@ export function EndpointForm({ editing, onDone, onCancel }) {
                         ${findLabel}
                     </button>
                 </div>
+                <${Note} warn text=${findProblem} />
                 ${
                     rows.length > MODEL_SEARCH_AT &&
                     html`<label class="search">
@@ -693,13 +696,13 @@ export function EndpointForm({ editing, onDone, onCancel }) {
                     </button>
                 </div>
             </div>
-            <${Note} warn text=${problem} />
             <div class="row custom-endpoint-buttons">
                 <button class="button ghost" onClick=${onCancel}>Cancel</button>
                 <button class="button primary" disabled=${!ready} onClick=${save}>
                     ${busy === "save" ? "Saving…" : "Save"}
                 </button>
             </div>
+            <${Note} warn text=${problem} />
         </div>
     </section>`;
 }

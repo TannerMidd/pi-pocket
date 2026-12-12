@@ -12016,8 +12016,8 @@ div.group-head {
 
 .model-limits-grid {
     display: grid;
-    /* Retain pairs on a phone and fit all four prices when there is room. */
-    grid-template-columns: repeat(auto-fit, minmax(min(8.5rem, 50% - 4px), 1fr));
+    /* In pairs: context and output, input and output, cache read and write. Never 3 and 1. */
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     align-items: end;
     gap: 8px;
 }
