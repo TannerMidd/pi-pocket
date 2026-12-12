@@ -112,7 +112,10 @@ export function ShareSheet({ share }) {
                         </span>
                     </button>`
                 }
-                <div class="group-title">Recent sessions</div>
+                ${
+                    (!sessionsLoaded || recent.length > 0) &&
+                    html`<div class="group-title">Recent sessions</div>`
+                }
                 ${!sessionsLoaded && html`<${Loader} label="Loading sessions" />`}
                 ${recent.map(
                     (session) =>
