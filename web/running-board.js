@@ -261,6 +261,23 @@ function setBy(schedule) {
     return schedule.requestedBy === undefined ? "Pi" : `Pi, for ${name(schedule.requestedBy)}`;
 }
 
+/**
+ * Why a schedule is held, as the server says it, with "they" named: the person who set it up
+ * (`#stopped` in `schedules.ts`). A person who can no longer steer here is never the one who reads it.
+ */
+function heldWhy(schedule) {
+    const { held } = schedule;
+
+    if (held?.startsWith("they ") && schedule.by !== undefined) {
+        // Someone removed since is not in the list: said by what they did.
+        const who = store.state.users.find((user) => user.id === schedule.by)?.name;
+
+        return `${who ?? "The person who set it up"} ${held.slice("they ".length)}`;
+    }
+
+    return held;
+}
+
 function useMatches(query) {
     const [matches, setMatches] = useState(query.matches);
 
@@ -777,7 +794,7 @@ export function RunningBoard() {
                 session: each.session,
                 title: each.sessionTitle,
                 status: "Held",
-                what: each.held,
+                what: heldWhy(each),
             })),
     ];
 
@@ -1118,7 +1135,15 @@ function Timeline({
         const all = each.schedules
             .flatMap((schedule) => schedule.upcoming.filter((t) => t <= t1).map(x))
             .sort((a, b) => a - b);
-        const room = (at) => all.every((other) => other <= at || other - at > 48);
+
+        // A label starts 12px after its pin, about 6.5px a character in its font, padded: the next mark (half of it
+        // before its time) must start after it.
+        const room = (at, text) => {
+            const end = 12 + text.length * 6.5 + 6 + 10;
+
+            return all.every((other) => other <= at || other - at > end);
+        };
+
         let labelled = phone;
 
         for (const schedule of each.schedules) {
@@ -1160,18 +1185,20 @@ function Timeline({
                         onPointerLeave=${() => setTip(null)}
                     ></button>`);
 
+                    const text = clock(t, HERE, now);
+
                     if (
                         !labelled &&
                         left < full - 60 &&
                         Math.abs(left - x(now)) > 24 &&
-                        room(left)
+                        room(left, text)
                     ) {
                         marks.push(html`<span
                             key=${`${schedule.id}-label`}
                             class="rb-pin-label"
                             style=${`left:${left}px`}
                         >
-                            ${clock(t, HERE, now)}
+                            ${text}
                         </span>`);
                         labelled = true;
                     }
@@ -1180,6 +1207,14 @@ function Timeline({
 
         return { id: each.id, title: each.title, marks };
     });
+
+    // What the marks mean: in the head when there is room, under the lanes on a phone.
+    const legend = html`<span class="rb-legend" aria-hidden="true">
+        <span><i class="rb-pin once"></i>once</span>
+        <span><i class="rb-pin repeat"></i>repeats</span>
+        <span><i class="rb-pin held"></i>held</span>
+        <span><i class="rb-runbar busy"></i>at work</span>
+    </span>`;
 
     return html`<section
         class=${`rb-timeline ${expanded ? "" : "folded"}`}
@@ -1202,15 +1237,7 @@ function Timeline({
                     ${next ? `${relative(next.next, now)} · ${next.text}` : "No upcoming runs"}
                 </span>
             </button>
-            ${
-                !phone &&
-                html`<span class="rb-legend" aria-hidden="true">
-                    <span><i class="rb-pin once"></i>once</span>
-                    <span><i class="rb-pin repeat"></i>repeats</span>
-                    <span><i class="rb-pin held"></i>held</span>
-                    <span><i class="rb-runbar busy"></i>at work</span>
-                </span>`
-            }
+            ${!phone && legend}
             <div class="segmented rb-range" role="group" aria-label="Range">
                 ${Object.entries(RANGES).map(
                     ([key, each]) => html`<button
@@ -1280,6 +1307,7 @@ function Timeline({
                 </div>
             </div>
         </div>
+        ${phone && legend}
         ${
             tip &&
             html`<div
@@ -1650,9 +1678,16 @@ function StopConfirm({ question, stop, onClose }) {
 
 function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPause }) {
     const [confirming, setConfirming] = useState(false);
+    const keep = useRef(null);
     const zone = zoneName(schedule.zone, schedule.next);
 
     useEffect(() => setConfirming(false), [schedule.session, schedule.id]);
+    // Asked, Keep has the focus, as for every Stop.
+    useEffect(() => {
+        if (confirming) {
+            keep.current?.focus({ preventScroll: true });
+        }
+    }, [confirming]);
 
     return html`<div class="rb-detail">
         <div class="rb-detail-head">
@@ -1673,7 +1708,7 @@ function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPaus
         ${
             schedule.held &&
             html`<div class="rb-held">
-                Held: ${schedule.held}. Cancels at run time unless resolved.
+                Held: ${heldWhy(schedule)}. Cancels at run time unless resolved.
             </div>`
         }
         <div class="rb-detail-body">
@@ -1720,31 +1755,38 @@ function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPaus
                     </div>`
             }
         </div>
-        <div class="rb-actions">
-            <button class="button" onClick=${() => onOpen(schedule.session)}>Open session</button>
-            ${
-                steer &&
-                (confirming
-                    ? html`<button
-                              class="button danger"
-                              onClick=${() => {
-                                  setConfirming(false);
-                                  onCancel(schedule);
-                              }}
-                          >
-                              Confirm delete
-                          </button>
-                          <button class="button" onClick=${() => setConfirming(false)}>
-                              Keep
-                          </button>`
-                    : html`<button class="button" onClick=${() => onPause(schedule)}>
-                              ${schedule.paused === undefined ? "Pause" : "Resume"}
-                          </button>
-                          <button class="button danger" onClick=${() => setConfirming(true)}>
-                              Delete
-                          </button>`)
-            }
-        </div>
+        ${
+            steer && confirming
+                ? html`<div class="rb-actions rb-ask" role="group" aria-label="Delete the schedule">
+                      <p>Delete this schedule? It will not go out again.</p>
+                      <button class="button" ref=${keep} onClick=${() => setConfirming(false)}>
+                          Keep
+                      </button>
+                      <button
+                          class="button danger"
+                          onClick=${() => {
+                              setConfirming(false);
+                              onCancel(schedule);
+                          }}
+                      >
+                          Delete
+                      </button>
+                  </div>`
+                : html`<div class="rb-actions">
+                      <button class="button" onClick=${() => onOpen(schedule.session)}>
+                          Open session
+                      </button>
+                      ${
+                          steer &&
+                          html`<button class="button" onClick=${() => onPause(schedule)}>
+                                  ${schedule.paused === undefined ? "Pause" : "Resume"}
+                              </button>
+                              <button class="button danger" onClick=${() => setConfirming(true)}>
+                                  Delete
+                              </button>`
+                      }
+                  </div>`
+        }
     </div>`;
 }
 
