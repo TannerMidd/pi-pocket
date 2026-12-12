@@ -568,7 +568,26 @@ class ChatLine extends Component {
                     ${message.quote.text}
                 </button>`
             }
-            <div class="chat-text" onClick=${() => collab() && onSelect(open ? null : message.id)}>
+            <div
+                class="chat-text"
+                role=${collab() ? "button" : undefined}
+                tabindex=${collab() ? 0 : undefined}
+                aria-expanded=${collab() ? open : undefined}
+                onClick=${() => collab() && onSelect(open ? null : message.id)}
+                onKeyDown=${(event) => {
+                    if (!collab() || event.target !== event.currentTarget) {
+                        return;
+                    }
+
+                    if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        onSelect(open ? null : message.id);
+                    } else if (event.key === "Escape" && open) {
+                        event.stopPropagation();
+                        onSelect(null);
+                    }
+                }}
+            >
                 <${MessageText}
                     text=${message.text}
                     mentions=${message.mentions}
