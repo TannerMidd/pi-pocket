@@ -137,6 +137,12 @@ export async function setArchived(ids, archived, { undo = true } = {}) {
     const titles = new Map(
         store.state.sessions.map((session) => [session.id, session.title ?? "New session"]),
     );
+    // Archiving does not stop a run or a call that waits: the notice says when some still go on.
+    const busy = new Set(
+        store.state.sessions
+            .filter((session) => session.busy || session.waiting)
+            .map((session) => session.id),
+    );
 
     markMoving(ids, archived);
     const results = await Promise.allSettled(
@@ -178,9 +184,17 @@ export async function setArchived(ids, archived, { undo = true } = {}) {
             ? `“${truncate(titles.get(done[0]) ?? "", 48)}”`
             : `${done.length} sessions`;
 
+    const going = archived ? done.filter((id) => busy.has(id)).length : 0;
+    const still =
+        going === 0
+            ? ""
+            : done.length === 1
+              ? " It still works or waits for you."
+              : ` ${going} of them still ${going === 1 ? "works or waits" : "work or wait"} for you.`;
+
     notify(
-        "info",
-        `${archived ? "Archived" : "Unarchived"} ${what}. ${undoWord()} to undo.`,
+        going > 0 ? "warning" : "info",
+        `${archived ? "Archived" : "Unarchived"} ${what}.${still} ${undoWord()} to undo.`,
         async () => {
             await setArchived(done, !archived, { undo: false });
 
@@ -1107,7 +1121,7 @@ const LeadRow = memo(function LeadRow({ session, kids, trouble, onLead }) {
         >
             <span class="session-mark">
                 <span
-                    class="state-mark seen"
+                    class=${`state-mark ${sessionMark(session).shape}`}
                     style=${`--folder:${folderColor(session.cwd)}`}
                     aria-hidden="true"
                 ></span>
@@ -1134,6 +1148,7 @@ const MoreRow = memo(function MoreRow({
     scope = lead.id,
     opener = "more-" + lead.id,
     label = `${count} more linked sessions of ${lead.title ?? "New session"}`,
+    first = null,
 }) {
     return html`<div
         class="session-row family-more-row"
@@ -1144,6 +1159,7 @@ const MoreRow = memo(function MoreRow({
         <button
             class="family-more"
             data-family-open=${opener}
+            data-family-first=${first ?? undefined}
             aria-label=${label}
             onClick=${(event) => openFamily(scope, "", event.currentTarget, filter)}
         >
@@ -2030,10 +2046,26 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         setAllNeeds(true);
     };
 
+    // "Show fewer" goes too: the focus goes to the "Show N more" that comes back.
+    const showFewerNeeds = (button) => {
+        const section = button.closest(".session-group");
+
+        needsFocus.current = { section, fewer: true, keyboard: button.matches(":focus-visible") };
+        setAllNeeds(false);
+    };
+
     useEffect(() => {
         const wanted = needsFocus.current;
 
         needsFocus.current = null;
+
+        if (wanted?.fewer && wanted.section.isConnected) {
+            wanted.section
+                .querySelector("[data-part=session-more]")
+                ?.focus({ focusVisible: wanted.keyboard });
+
+            return;
+        }
 
         if (!allNeeds || !wanted?.section.isConnected) {
             return;
@@ -2101,6 +2133,34 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         typedAt.current = performance.now();
         setQueryState(next);
     };
+
+    // Opened from a family's "+N more": the page with the first session that its list left out, which takes the focus.
+    useLayoutEffect(() => {
+        if (!sessionsLoaded || !explorer?.seek || (!found && !base)) {
+            return;
+        }
+
+        const at = (found ?? base).shown.findIndex((session) => session.id === explorer.focus);
+
+        explorer.seek = false;
+
+        if (at >= PAGE_SIZE) {
+            explorer.page = Math.floor(at / PAGE_SIZE);
+            explorer.seeking = true;
+            setPage(explorer.page);
+        }
+    }, [sessionsLoaded]);
+
+    useEffect(() => {
+        if (!explorer?.seeking || page !== explorer.page) {
+            return;
+        }
+
+        explorer.seeking = false;
+        list.current
+            ?.querySelector('[data-id="' + CSS.escape(String(explorer.focus)) + '"] .session')
+            ?.focus();
+    }, [page]);
 
     // Scrolled back to where it was, once its rows are there.
     useLayoutEffect(() => {
@@ -3477,6 +3537,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                                         scope=${item.scope}
                                         opener=${item.opener}
                                         label=${item.label}
+                                        first=${item.first ?? null}
                                     />`
                                   : rowOf(
                                         item.row,
@@ -3497,6 +3558,18 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                                 onClick=${(event) => showAllNeeds(event.currentTarget)}
                             >
                                 Show ${hidden} more
+                            </button>`
+                        }
+                        ${
+                            group.slot === "needs" &&
+                            allNeeds &&
+                            groupView(group, asking, false).hidden > 0 &&
+                            html`<button
+                                class="more-needs"
+                                data-part="session-fewer"
+                                onClick=${(event) => showFewerNeeds(event.currentTarget)}
+                            >
+                                Show fewer
                             </button>`
                         }
                     </div>

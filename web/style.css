@@ -1407,6 +1407,15 @@ kbd {
     color: var(--text);
 }
 
+/* A run that failed, not read yet: the error color, and a broken bar, so not the color alone says it. */
+.tabstrip-tab[data-state="failed"] {
+    color: var(--err);
+}
+
+.tabstrip-tab[data-state="failed"] .tabstrip-bar {
+    background: repeating-linear-gradient(90deg, var(--err) 0 6px, transparent 6px 9px);
+}
+
 @media (max-width: 699px) {
     .tabstrip {
         --fade-start: 0px;
@@ -7786,6 +7795,8 @@ pre.diff .del {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    /* A list that grows past the screen does not move its rows sideways for the scrollbar. */
+    scrollbar-gutter: stable;
     overflow-x: hidden;
     overscroll-behavior: contain;
     display: flex;
@@ -7881,7 +7892,7 @@ pre.diff .del {
     font-weight: 600;
 }
 
-/* How many, in mono, beside the name; the fold's chevron at the end. */
+/* How many, in mono, beside the name; the fold's chevron before the name (`.group-head .icon`). */
 .group-count {
     flex: none;
     margin-right: auto;
@@ -7905,7 +7916,9 @@ pre.diff .del {
     background: var(--err);
 }
 
+/* Before the name, so at a head's end it is not read as part of an action there, such as Mark all read. */
 .group-head .icon {
+    order: -1;
     color: var(--faint);
     transition: transform var(--t-in) var(--ease-out);
 }
@@ -8513,6 +8526,27 @@ pre.diff .del {
 .session-row[data-state="waiting"] .session-status,
 .sessions-count.offline {
     color: var(--warn);
+}
+
+/* Offline, or on its way back: a pill that is seen, as the rows show their last known states. */
+.sessions-count.offline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border: 1px solid var(--warn-line);
+    border-radius: var(--r-pill);
+    background: var(--warn-soft);
+    color: var(--warn);
+    font: 600 12px var(--sans);
+}
+
+.sessions-count.offline::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
 }
 
 .session-row .session-status.failed {
@@ -9447,8 +9481,8 @@ div.group-head {
 
 .select-count {
     flex: 1 0 auto;
-    font-size: 0.76rem;
-    color: var(--muted);
+    font-size: 0.82rem;
+    color: var(--body);
     white-space: nowrap;
 }
 
@@ -18238,6 +18272,17 @@ textarea.notes {
     background: var(--warn-soft);
 }
 
+/* The strip's tiles are narrow: the name over what it does, each on its own line, so neither is cut to a stub. */
+.peek-strip .agent-tiles .agent-tile {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+}
+
+.peek-strip .agent-tiles .agent-tile-head {
+    max-width: 100%;
+}
+
 /* The rest, counted: the board shows them all. */
 .agent-more {
     display: flex;
@@ -18465,6 +18510,8 @@ textarea.notes {
     flex: 1;
     min-width: 0;
     display: flex;
+    /* Each tile as tall as what it shows, not the tallest one's height. */
+    align-items: flex-start;
     gap: 8px;
     overflow-x: auto;
     overscroll-behavior-x: contain;

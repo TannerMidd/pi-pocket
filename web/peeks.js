@@ -483,6 +483,15 @@ function PeekLine({ line }) {
         case "tool": {
             const call = describeCall({ name: line.name, args: line.args });
 
+            // A question has no words on its line (the tile's card below shows it): say what the call does instead of
+            // a lone "…".
+            if (line.name === "ask" && !call.subject && line.status === "running") {
+                return html`<div class="peek-line cmd">
+                    <span class="peek-mark">?</span>
+                    <span class="peek-text">Asks you a question</span>
+                </div>`;
+            }
+
             return html`<div class="peek-line cmd">
                 <span class="peek-mark">
                     ${call.iconPath ? html`<${Icon} path=${call.iconPath} size=${12} />` : call.icon}

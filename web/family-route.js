@@ -16,7 +16,9 @@ export function newFamilyVisit(scope, query = "", origin = null) {
         filter: "all",
         sort: scope === "attention" ? "priority" : "new",
         scroll: 0,
-        focus: null,
+        // "+N more" names the first session it left out: the index opens at it (`seek`).
+        focus: Number(origin?.dataset?.familyFirst) || null,
+        seek: Boolean(origin?.dataset?.familyFirst),
         origin: location.pathname,
         opener: origin?.dataset.familyOpen,
         sideQuery: origin?.closest(".sessions")?.querySelector(".search input")?.value ?? "",
