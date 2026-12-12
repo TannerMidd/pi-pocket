@@ -1037,7 +1037,7 @@ function familyButton(id, kids, trouble, { expanded = false, onToggle = null } =
             aria-expanded=${expanded}
             aria-label=${label}
             title=${`${kids.toLocaleString()} linked${trouble ? `, ${trouble} need attention` : ""}`}
-            onClick=${() => onToggle(id)}
+            onClick=${(event) => onToggle(id, event.currentTarget)}
         >
             <span class="family-browse-label">${familyCount(kids, trouble, true)}</span>
         </button>`;
@@ -1864,7 +1864,16 @@ const tabOf = (group) =>
  * What the full list searched for and how far it was scrolled, kept while the tab lives: on a phone the list goes when a
  * session opens, and back from the session shows it again as it was.
  */
-const listKept = { query: "", scroll: {} };
+const listKept = { query: "", scroll: {}, folds: new Set(), held: new Set() };
+// The drawer's open families, for when it opens again on the way back from an index; any other opening starts closed.
+const drawerKept = { folds: new Set(), held: new Set() };
+
+addEventListener("pocket:signedOut", () => {
+    for (const kept of [listKept, drawerKept]) {
+        kept.folds = new Set();
+        kept.held = new Set();
+    }
+});
 const OPEN_ROWS = ".session-group:not(.kept, .closed) .session-row";
 const VISIBLE_SESSION = `${OPEN_ROWS}[data-id] > .session`;
 
@@ -1969,8 +1978,24 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         }
     }, []);
     const [closed, setClosed] = useState(readClosed);
-    // Linked families expanded inline in this sidebar: always starts empty (collapsed) on page load.
-    const [expandedFamilies, setExpandedFamilies] = useState(() => new Set());
+    // Linked families expanded inline in this list: empty (collapsed) on page load, and as they were when the list comes
+    // back (Back from an index, a drawer that opens again on the way back).
+    const folds = explorer ? null : compact ? drawerKept : listKept;
+    const fresh = !folds || (compact && !store.state.drawerReturn);
+    const [expandedFamilies, setExpandedFamilies] = useState(() =>
+        fresh ? new Set() : folds.folds,
+    );
+    // Open families whose linked shortcuts stay listed: hiding them would move the row that opened the family away
+    // from under the pointer, past where the list can scroll back (`toggleFamily`).
+    const [heldShortcuts, setHeldShortcuts] = useState(() => (fresh ? new Set() : folds.held));
+
+    if (folds) {
+        folds.folds = expandedFamilies;
+        folds.held = heldShortcuts;
+    }
+
+    // The fold button that opened or closed a family, and where it was, to keep it there (`toggleFamily`).
+    const foldAnchor = useRef(null);
     const [asking, setAsking] = useState(null);
     const [answered, setAnswered] = useState(() => new Set());
     const [moved, setMoved] = useState(null);
@@ -2287,7 +2312,9 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
             tree,
             pinned,
             openId,
-            expandedFamilies,
+            heldShortcuts.size === 0
+                ? expandedFamilies
+                : new Set([...expandedFamilies].filter((id) => !heldShortcuts.has(id))),
         );
         const recent = tab === "recent";
         const folders = tab === "folders";
@@ -2332,6 +2359,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         store.state.server,
         answered,
         expandedFamilies,
+        heldShortcuts,
     ];
     // The list as it is with no search (`base`), and a search's matches (`found`): a search keeps the list, hidden.
     const base = useMemo(
@@ -2982,7 +3010,51 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
 
     const dismissAll = (rows) => dismissFailures(rows.map((row) => row.session));
 
-    const toggleFamily = (id) =>
+    const toggleFamily = (id, button = null) => {
+        const box = list.current;
+        const opening = !expandedFamilies.has(id);
+
+        if (button && box) {
+            foldAnchor.current = { button, id, top: button.getBoundingClientRect().top };
+        }
+
+        // Opening a family takes its sessions out of the linked shortcuts above it. Where the list cannot scroll up
+        // as far as they reach, the row would jump up from under the pointer: they stay listed until it closes.
+        const shortcuts = opening && box?.querySelector('[data-key="linked-shortcuts"]');
+
+        if (shortcuts) {
+            const rows = [...shortcuts.querySelectorAll(".session-row[data-id]")];
+            const going = rows.filter((row) => {
+                for (
+                    let node = tree.nodes.get(Number(row.dataset.id))?.parent;
+                    node;
+                    node = node.parent
+                ) {
+                    if (node.session.id === id) {
+                        return true;
+                    }
+                }
+
+                return false;
+            });
+            const lost =
+                going.length === rows.length
+                    ? shortcuts.offsetHeight
+                    : going.reduce((sum, row) => sum + row.offsetHeight, 0);
+
+            if (going.length > 0 && lost > box.scrollTop + 1) {
+                setHeldShortcuts((prev) => new Set(prev).add(id));
+            }
+        } else if (!opening && heldShortcuts.has(id)) {
+            setHeldShortcuts((prev) => {
+                const next = new Set(prev);
+
+                next.delete(id);
+
+                return next;
+            });
+        }
+
         setExpandedFamilies((prev) => {
             const next = new Set(prev);
 
@@ -2994,6 +3066,29 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
 
             return next;
         });
+    };
+
+    // The fold button stays where it was pressed, as the rows above it come and go.
+    useLayoutEffect(() => {
+        const anchor = foldAnchor.current;
+        const box = list.current;
+
+        foldAnchor.current = null;
+
+        if (!anchor || !box) {
+            return;
+        }
+
+        const button = anchor.button.isConnected
+            ? anchor.button
+            : [...box.querySelectorAll(`[data-family-toggle="${anchor.id}"]`)].find(
+                  (each) => !each.closest('[data-key="linked-shortcuts"]'),
+              );
+
+        if (button) {
+            box.scrollTop += button.getBoundingClientRect().top - anchor.top;
+        }
+    }, [expandedFamilies]);
 
     const toggleGroup = (key) => {
         const next = new Set(closed);
@@ -3051,7 +3146,9 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
     );
     const [onDismiss] = useState(() => (id) => handlers.current.dismissOne(id));
     const [onLead] = useState(() => (id) => handlers.current.openLead(id));
-    const [onToggleFamily] = useState(() => (id) => handlers.current.toggleFamily(id));
+    const [onToggleFamily] = useState(
+        () => (id, button) => handlers.current.toggleFamily(id, button),
+    );
     // What every row reads of the store, read once here: rows read none of it themselves (`SessionRow`). Marks, seen
     // marks, and read times come through `isUnread`, `finishedUnseen`, and `sessionUnread`.
     const { me, moving } = store.state;
@@ -3332,6 +3429,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                 class=${`session-group ${folded ? "closed" : ""} ${view === "base" && searching ? "kept" : ""}`}
                 data-part="session-group"
                 data-group=${group.slot}
+                data-key=${group.key}
                 key=${`${view}:${tab}:${group.key}`}
             >
                 ${
