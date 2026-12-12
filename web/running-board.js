@@ -1,8 +1,6 @@
 // The Running now board: everything Pi is doing, and everything it will do, in the conversation's place, as the
-// subagents board shows. A timeline at the top puts each session's scheduled messages on one lane, with how long it has
-// been at work; under it, one row per session with what runs there now beside what is scheduled; and at the side, what
-// needs you, what goes out next, and the schedule selected. Phones get one column, a timeline that pans, and a bar at
-// the bottom for the schedule selected.
+// subagents board does. A timeline with one lane per session, the requests that need attention, and a row per
+// session with its work and schedules. Phones get one column and a bar for the selected schedule.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { folderColor } from "./avatar.js";
 import { useBack } from "./back.js";
@@ -35,8 +33,6 @@ const REACH = 24;
 const PAST = 0.14;
 
 const PHONE = matchMedia("(max-width: 699px)");
-/** Below this width the schedule picked shows under the matrix, not beside it (`style.css`). */
-const SIDE_BELOW = matchMedia("(max-width: 1439px)");
 
 /** A schedule's id is unique only in its own session: the board, which lists every session's, names one by both. */
 const scheduleKey = (schedule) => `${schedule.session}:${schedule.id}`;
@@ -321,7 +317,11 @@ const FILTERS = [
     { key: "all", label: "All", keep: () => true },
     { key: "running", label: "Running", keep: (row) => row.run !== undefined },
     { key: "scheduled", label: "Scheduled", keep: (row) => row.schedules.length > 0 },
-    { key: "approval", label: "Needs approval", keep: (row) => (row.run?.approvals ?? 0) > 0 },
+    {
+        key: "approval",
+        label: "Waiting",
+        keep: (row) => row.run?.approvals > 0 || Boolean(row.run?.card),
+    },
     { key: "held", label: "Held", keep: (row) => row.schedules.some((each) => each.held) },
     {
         key: "paused",
@@ -329,6 +329,32 @@ const FILTERS = [
         keep: (row) => row.schedules.some((each) => each.paused !== undefined),
     },
 ];
+
+/** Both Activity boards take the keys from their opener and return them on close, not on navigation. */
+export function useBoardFocus(box) {
+    useLayoutEffect(() => {
+        const board = box.current;
+        const opener = document.activeElement;
+        const from = store.state.conversationId;
+
+        if (store.state.sheet || store.state.launcher) {
+            return;
+        }
+
+        board.focus({ preventScroll: true });
+
+        return () => {
+            if (
+                store.state.conversationId === from &&
+                board.contains(document.activeElement) &&
+                opener instanceof HTMLButtonElement &&
+                opener.isConnected
+            ) {
+                opener.focus({ preventScroll: true });
+            }
+        };
+    }, []);
+}
 
 export function RunningBoard() {
     const { board, error, reload } = useBoard();
@@ -344,6 +370,7 @@ export function RunningBoard() {
     const { sessions: listed } = store.state;
 
     useBack(true, closeRunning);
+    useBoardFocus(box);
 
     // Elapsed times and countdowns tick between the board's own updates.
     useEffect(() => {
@@ -385,7 +412,7 @@ export function RunningBoard() {
     }
 
     const now = Date.now() + offset.current;
-    const cwds = useMemo(() => new Map(listed.map((each) => [each.id, each.cwd])), [listed]);
+    const sessions = useMemo(() => new Map(listed.map((each) => [each.id, each])), [listed]);
 
     const rows = useMemo(() => {
         if (!board) {
@@ -406,7 +433,7 @@ export function RunningBoard() {
         };
 
         for (const run of board.sessions) {
-            // Scheduled messages live in the Schedule column, and healthy internal watchers stay out of the way.
+            // The board draws schedules separately. Healthy internal watchers stay out of the way.
             const tasks = run.tasks.filter(visibleTask);
 
             if (tasks.length > 0 || run.busy || run.approvals > 0 || run.card !== undefined) {
@@ -421,10 +448,7 @@ export function RunningBoard() {
         // An idle lead has nothing on the board, but its workers show under it: a row for it, from the session list.
         for (const each of [...byId.values()]) {
             const lead = each.run?.lead;
-            const known =
-                lead === undefined || byId.has(lead)
-                    ? undefined
-                    : listed.find((session) => session.id === lead);
+            const known = lead === undefined || byId.has(lead) ? undefined : sessions.get(lead);
 
             if (known !== undefined) {
                 entry(known.id, known.title ?? "New session");
@@ -432,7 +456,32 @@ export function RunningBoard() {
         }
 
         for (const each of byId.values()) {
-            each.cwd = cwds.get(each.id);
+            const session = sessions.get(each.id);
+            const step = session?.step;
+            const call = each.run?.approval;
+            const ask = session?.approval;
+
+            each.cwd = session?.cwd;
+
+            // The board has only the form title. Use the question if the streamed request still matches.
+            if (
+                call &&
+                ask?.form &&
+                ask.at === call.since &&
+                ask.conversationId === call.approvalConversationId
+            ) {
+                each.question = ask.reason;
+            }
+
+            // The list streams; the board polls. Never attach a previous or later run's step.
+            if (
+                step &&
+                session.busy &&
+                session.runAt === each.run?.runAt &&
+                step.at >= session.runAt
+            ) {
+                each.step = step.text;
+            }
         }
 
         return [...byId.values()].sort(
@@ -443,12 +492,21 @@ export function RunningBoard() {
                 (a.schedules.find((each) => each.paused === undefined)?.next ?? Infinity) -
                     (b.schedules.find((each) => each.paused === undefined)?.next ?? Infinity),
         );
-    }, [board, cwds, listed]);
+    }, [board, sessions]);
 
     const needle = query.trim().toLowerCase();
     const matches = (each) =>
         needle === "" ||
-        `${each.title} ${each.schedules.map((s) => s.text).join(" ")} ${(each.run?.tasks ?? []).map((t) => `${t.label} ${t.subagent ?? ""}`).join(" ")}`
+        [
+            each.title,
+            each.step,
+            each.question,
+            each.run?.approval?.subject,
+            each.run?.card?.title,
+            ...each.schedules.map((s) => s.text),
+            ...(each.run?.tasks ?? []).map((t) => `${t.label} ${t.subagent ?? ""}`),
+        ]
+            .join(" ")
             .toLowerCase()
             .includes(needle);
     const shown = team(
@@ -460,7 +518,7 @@ export function RunningBoard() {
         folderColor(
             board?.sessions.find((s) => s.id === id)?.cwd ??
                 schedules.find((s) => s.session === id && s.sessionCwd)?.sessionCwd ??
-                cwds.get(id),
+                sessions.get(id)?.cwd,
         );
 
     const open = (id) => {
@@ -475,11 +533,11 @@ export function RunningBoard() {
         setRow(next === null ? null : schedule.session);
 
         if (next !== null && !phone) {
-            // Beside the matrix, the panel is in view and its row comes to it; under it, the panel comes into view.
+            // A narrow board stacks the details over the rows, even beside a wide sidebar.
             requestAnimationFrame(() =>
                 box.current
                     ?.querySelector(
-                        SIDE_BELOW.matches
+                        box.current.clientWidth < 1024
                             ? '[data-part="running-schedule"]'
                             : `[data-row="${schedule.session}"]`,
                     )
@@ -530,46 +588,53 @@ export function RunningBoard() {
             await reload();
         });
 
-    const active = (board?.sessions ?? []).reduce(
-        (sum, each) =>
-            sum +
-            each.tasks.filter((task) => visibleTask(task) && task.status === "running").length,
-        0,
-    );
-    const next = schedules.find((each) => !each.held && each.paused === undefined);
+    const activeSessions = rows.filter((row) => row.run !== undefined).length;
+    const tasks = rows.reduce((sum, row) => sum + (row.run?.tasks.length ?? 0), 0);
+    const visible = new Map(shown.map((each) => [each.id, each]));
+    const upcoming = schedules.filter((each) => visible.has(each.session));
+    const next = upcoming.find((each) => !each.held && each.paused === undefined);
     const needs = [
         ...(board?.sessions ?? [])
-            .filter((each) => each.approvals > 0)
-            .map((each) => ({
-                key: `a${each.id}`,
-                session: each.id,
-                approvalConversationId: each.approval?.approvalConversationId,
-                title: each.approval?.subagent
-                    ? `${each.title} · ${each.approval.subagent}`
-                    : each.title,
-                what: each.approval
-                    ? `${each.approval.tool}: ${each.approval.subject}`
-                    : `${each.approvals} waiting for approval`,
-                count: each.approvals,
-            })),
+            .filter((each) => visible.has(each.id) && each.approvals > 0)
+            .map((each) => {
+                const call = each.approval;
+                const reply = call?.tool === "ask";
+                const question = visible.get(each.id).question;
+
+                return {
+                    key: `a${each.id}`,
+                    session: each.id,
+                    approvalConversationId: call?.approvalConversationId,
+                    title: call?.subagent ? `${call.subagent} · ${each.title}` : each.title,
+                    status: !call ? "Waiting" : reply ? "Reply" : "Approval",
+                    what: !call
+                        ? `${each.approvals} waiting`
+                        : reply
+                          ? question || call.subject
+                          : `${call.tool}: ${call.subject}`,
+                    more: each.approvals - 1,
+                };
+            }),
         // A card Pi waits on needs a person too: it opens where the card is.
         ...(board?.sessions ?? [])
-            .filter((each) => each.card !== undefined)
+            .filter((each) => visible.has(each.id) && each.card !== undefined)
             .map((each) => ({
                 key: `c${each.id}`,
                 session: each.id,
                 approvalConversationId: each.card.conversationId,
                 title: each.title,
-                what: `Card: ${each.card.title}`,
+                status: "Reply",
+                what: each.card.title,
             })),
-        ...schedules
+        ...upcoming
             .filter((each) => each.held)
             .map((each) => ({
                 key: `h${scheduleKey(each)}`,
                 schedule: each,
                 session: each.session,
                 title: each.sessionTitle,
-                what: `Held: ${each.held}`,
+                status: "Held",
+                what: each.held,
             })),
     ];
 
@@ -577,6 +642,7 @@ export function RunningBoard() {
         class=${`board running-board ${phone ? "phone" : ""}`}
         data-part="running-board"
         ref=${box}
+        tabindex="-1"
         aria-label="Running now in every session"
     >
         <header class="board-head">
@@ -586,13 +652,12 @@ export function RunningBoard() {
                     ${
                         board
                             ? html`
-                                  <b>${rows.filter((row) => row.run !== undefined).length}</b>
-                                  ${" at work · "}
-                                  <b>${active}</b>
-                                  ${" running · "}
+                                  <b>${activeSessions}</b>
+                                  ${activeSessions === 1 ? " active session · " : " active sessions · "}
+                                  <b>${tasks}</b>
+                                  ${tasks === 1 ? " task · " : " tasks · "}
                                   <b>${schedules.filter((each) => each.paused === undefined).length}</b>
                                   ${" scheduled"}
-                                  ${next && html`${" · next "}<b>${span(next.next - now)}</b>`}
                               `
                             : "Looking"
                     }
@@ -625,22 +690,6 @@ export function RunningBoard() {
                           }
                       </div>`
                     : html`
-                      <${Timeline}
-                          rows=${shown}
-                          range=${range}
-                          setRange=${setRange}
-                          now=${now}
-                          selected=${selected}
-                          row=${row}
-                          phone=${phone}
-                          next=${next}
-                          colorOf=${colorOf}
-                          onPick=${pick}
-                          onRow=${(id) => {
-                              setRow(row === id ? null : id);
-                              setSelected(null);
-                          }}
-                      />
                       <div class="board-legend rb-filters" role="group" aria-label="Show only">
                           ${FILTERS.map(
                               (each) => html`<button
@@ -659,12 +708,61 @@ export function RunningBoard() {
                               </button>`,
                           )}
                       </div>
+                      <${Timeline}
+                          rows=${shown}
+                          range=${range}
+                          setRange=${setRange}
+                          now=${now}
+                          selected=${selected}
+                          row=${row}
+                          phone=${phone}
+                          next=${next}
+                          colorOf=${colorOf}
+                          onPick=${pick}
+                          onRow=${(id) => {
+                              setRow(row === id ? null : id);
+                              setSelected(null);
+                          }}
+                      />
                       <div class="rb-body">
+                          <aside class="rb-side">
+                              ${
+                                  !phone &&
+                                  chosen &&
+                                  html`<div class="rb-panel" data-part="running-schedule">
+                                      <${Detail}
+                                          schedule=${chosen}
+                                          now=${now}
+                                          steer=${steer}
+                                          color=${colorOf(chosen.session)}
+                                          onClose=${() => setSelected(null)}
+                                          onOpen=${open}
+                                          onCancel=${cancel}
+                                          onPause=${pause}
+                                      />
+                                  </div>`
+                              }
+                              <${Needs}
+                                  needs=${needs}
+                                  colorOf=${colorOf}
+                                  onOpen=${open}
+                                  onPick=${pick}
+                              />
+                              ${
+                                  !phone &&
+                                  html`<${NextUp}
+                                      schedules=${upcoming}
+                                      now=${now}
+                                      colorOf=${colorOf}
+                                      onPick=${pick}
+                                  />`
+                              }
+                          </aside>
                           <div class="rb-matrix" role="table" aria-label="Sessions">
                               <div class="rb-thead" role="row">
                                   <div role="columnheader">Session</div>
-                                  <div role="columnheader">Now</div>
-                                  <div role="columnheader">Schedule</div>
+                                  <div role="columnheader">Status</div>
+                                  <div role="columnheader">Now & schedule</div>
                               </div>
                               ${
                                   shown.length === 0
@@ -695,50 +793,7 @@ export function RunningBoard() {
                                         )
                               }
                           </div>
-                          ${
-                              !phone &&
-                              html`<aside class="rb-side">
-                                  ${
-                                      chosen &&
-                                      html`<div class="rb-panel" data-part="running-schedule">
-                                          <${Detail}
-                                              schedule=${chosen}
-                                              now=${now}
-                                              steer=${steer}
-                                              color=${colorOf(chosen.session)}
-                                              onClose=${() => setSelected(null)}
-                                              onOpen=${open}
-                                              onCancel=${cancel}
-                                              onPause=${pause}
-                                          />
-                                      </div>`
-                                  }
-                                  <${Needs}
-                                      needs=${needs}
-                                      colorOf=${colorOf}
-                                      onOpen=${open}
-                                      onPick=${pick}
-                                  />
-                                  <${NextUp}
-                                      schedules=${schedules}
-                                      now=${now}
-                                      colorOf=${colorOf}
-                                      onPick=${pick}
-                                  />
-                              </aside>`
-                          }
                       </div>
-                      ${
-                          phone &&
-                          html`<div class="rb-phone-side">
-                              <${Needs}
-                                  needs=${needs}
-                                  colorOf=${colorOf}
-                                  onOpen=${open}
-                                  onPick=${pick}
-                              />
-                          </div>`
-                      }
                   `
             }
         </div>
@@ -800,6 +855,7 @@ function Timeline({
     // the whole board out at once, then draw it again. The observer says when it differs, after the browser's layout.
     const [width, setWidth] = useState(lastWidth);
     const [tip, setTip] = useState(null);
+    const [expanded, setExpanded] = useState(() => rows.length <= 4 && !!next);
     const r = RANGES[range];
 
     useEffect(() => {
@@ -859,7 +915,7 @@ function Timeline({
         });
     }
 
-    const lanes = rows.map((each) => {
+    const lanes = (expanded ? rows : []).map((each) => {
         const marks = [];
         const run = each.run;
 
@@ -901,7 +957,7 @@ function Timeline({
                 onClick=${(event) => (tip?.long ? setTip(null) : show(event))}
             >
                 <span
-                    class=${`rb-runbar ${run.tasks.some((task) => task.status === "running") ? "busy" : ""} ${run.approvals > 0 ? "waiting" : ""}`}
+                    class=${`rb-runbar ${run.tasks.some((task) => task.status === "running") ? "busy" : ""} ${run.approvals > 0 || run.card ? "waiting" : ""}`}
                 ></span>
             </button>`);
         }
@@ -974,15 +1030,26 @@ function Timeline({
     });
 
     return html`<section
-        class="rb-timeline"
+        class=${`rb-timeline ${expanded ? "" : "folded"}`}
+        hidden=${rows.length === 0}
         data-part="running-timeline"
         aria-label="Schedule timeline"
     >
         <div class="rb-tl-head">
-            <h3>Coming up</h3>
-            <span class="rb-tl-next" title=${next ? `Next: ${next.text}` : ""}>
-                ${next ? next.text : "Nothing scheduled"}
-            </span>
+            <button
+                class="rb-disclosure"
+                aria-expanded=${expanded}
+                onClick=${() => {
+                    setExpanded(!expanded);
+                    setTip(null);
+                }}
+            >
+                <${Icon} name="chevron" size=${14} />
+                <span>${next ? "Coming up" : "Timeline"}</span>
+                <span class="rb-tl-next" title=${next?.text}>
+                    ${next ? `${relative(next.next, now)} · ${next.text}` : "Nothing scheduled"}
+                </span>
+            </button>
             ${
                 !phone &&
                 html`<span class="rb-legend" aria-hidden="true">
@@ -1156,11 +1223,19 @@ function Row({
     const shownTasks =
         phone && !unfolded && tasks.length > FOLDED + 1 ? tasks.slice(0, FOLDED) : tasks;
     const held = row.schedules.some((each) => each.held);
-    // On a phone an empty side gives its room to the other: a card says only what is there.
-    const working = (run?.tasks.length ?? 0) > 0;
     // Its folder from its run, or, idle, from its schedules or the session list.
     const cwd = run?.cwd ?? row.schedules.find((each) => each.sessionCwd)?.sessionCwd ?? row.cwd;
-    const scheduled = row.schedules.length > 0;
+    const approval =
+        run?.approvals > 1
+            ? `${run.approvals} waiting`
+            : !run?.approval
+              ? "Waiting"
+              : run.approval.tool === "ask"
+                ? "Reply"
+                : "Approval";
+    const stalled = tasks.some((task) => task.stalled);
+    const working = run?.busy || tasks.some((task) => task.status === "running");
+    const scheduled = row.schedules.some((each) => each.paused === undefined);
 
     return html`<div
         class=${`rb-row ${lit ? "on" : ""} ${depth > 0 ? "rb-kid" : ""}`}
@@ -1169,85 +1244,101 @@ function Row({
         style=${depth > 0 ? `--rb-depth:${Math.min(depth, 3)}` : undefined}
     >
         <div class="rb-who" role="cell">
-            <button class="rb-who-title" onClick=${() => onOpen(row.id)} title="Open the session">
+            <button class="rb-who-title" onClick=${() => onOpen(row.id)} title=${row.title}>
                 <span class="folder-mark" style=${`--folder:${color}`}></span>
                 <span class="rb-ellipsis">${row.title}</span>
+                ${cwd && html`<span class="rb-who-path" title=${cwd}>${shortPath(cwd)}</span>`}
             </button>
-            <span class="rb-who-meta">
-            ${cwd && html`<span class="rb-who-path" title=${cwd}>${shortPath(cwd)}</span>`}
-            <span class="rb-badges">
-                ${
-                    run?.busy &&
-                    html`<span class="rb-badge ok">
-                        <i></i>Busy${run.runAt === undefined ? "" : ` ${elapsed(now - run.runAt)}`}
-                    </span>`
-                }
-                ${
-                    run?.approvals > 0 &&
-                    html`<span class="rb-badge warn"><i></i>${run.approvals} to approve</span>`
-                }
-                ${run?.card && html`<span class="rb-badge warn"><i></i>Card waits</span>`}
-                ${
-                    team > 0 &&
-                    html`<span class="rb-badge" title="Linked sessions started by this session">
-                        <${Icon} name="fork" size=${10} />leads ${team}
-                    </span>`
-                }
-                ${held && html`<span class="rb-badge warn">Held</span>`}
-                ${!run && html`<span class="rb-badge">Idle</span>`}
-                ${
-                    steer &&
-                    run?.busy &&
-                    html`<button
-                        class="rb-stop"
-                        title="Stop the run"
-                        aria-label=${`Stop the run in ${row.title}`}
-                        onClick=${() => onStopRun(row.id)}
-                    >
-                        <${Icon} name="stop" size=${10} />
-                        <span>Stop</span>
-                    </button>`
-                }
-            </span>
-            </span>
+            ${
+                team > 0 &&
+                html`<span class="rb-lead" title="Linked sessions started by this session">
+                    leads ${team}
+                </span>`
+            }
         </div>
-        <div class=${`rb-cell ${!working && scheduled ? "empty" : ""}`} role="cell">
-            <span class="rb-cell-label">Now</span>
+        <div class="rb-who-meta" role="cell">
+            ${run?.approvals > 0 && html`<span class="rb-wait">${approval}</span>`}
+            ${run?.card && html`<span class="rb-wait">${run.approvals ? "Card" : "Reply"}</span>`}
+            ${held && html`<span class="rb-wait">Held</span>`}
+            ${stalled && html`<span class="rb-wait">Stalled</span>`}
+            ${
+                run &&
+                !run.approvals &&
+                !run.card &&
+                !stalled &&
+                html`<span>${working ? "Working" : "Pending"}</span>`
+            }
+            ${
+                run?.busy &&
+                run.runAt !== undefined &&
+                html`<span class="rb-duration">Run ${elapsed(now - run.runAt)}</span>`
+            }
+            ${
+                !run &&
+                !held &&
+                html`<span>${scheduled ? "Scheduled" : row.schedules.length ? "Paused" : "Idle"}</span>`
+            }
+            ${
+                steer &&
+                run?.busy &&
+                html`<button
+                    class="rb-stop"
+                    title="Stop the run"
+                    aria-label=${`Stop the run in ${row.title}`}
+                    onClick=${() => onStopRun(row.id)}
+                >
+                    <${Icon} name="stop" size=${14} />
+                    <span>Stop</span>
+                </button>`
+            }
+        </div>
+        <div class="rb-cell" role="cell">
+            ${row.step && html`<div class="rb-step" title=${row.step}>${row.step}</div>`}
             ${
                 run && run.tasks.length > 0
                     ? html`${shownTasks.map((task) => {
-                          const waiting =
-                              task.status === "waiting" &&
-                              run.approvals > 0 &&
-                              task.kind === "pi.tool";
+                          // The tool task runs even while its command waits at the guard.
+                          const call = run.approval;
+                          const pending =
+                              call &&
+                              task.kind === "pi.tool" &&
+                              task.conversationId === call.approvalConversationId &&
+                              task.label === `running ${call.tool}`;
+                          const label = pending ? `Tool: ${call.tool}` : task.label;
                           const stoppable =
                               steer &&
                               (STOPPABLE[task.kind] !== undefined ||
                                   (task.subagent !== undefined &&
                                       (task.kind === "pi.generation" || task.kind === "pi.tool")));
 
-                          return html`<div class="rb-task" key=${task.id} title=${task.label}>
+                          return html`<div class="rb-task" key=${task.id} title=${label}>
                               ${
-                                  task.status === "running"
+                                  !pending && task.status === "running"
                                       ? html`<${Spinner} hidden=${true} />`
                                       : html`<span class="rb-dot" aria-hidden="true">·</span>`
                               }
                               <span class="rb-task-label">
                                   ${
                                       task.subagent &&
-                                      html`<span class="rb-agent">${task.subagent}</span> `
-                                  }${task.label}
+                                      html`<button
+                                          class="rb-agent"
+                                          title=${`Open ${task.subagent}`}
+                                          onClick=${() => onOpen(task.conversationId)}
+                                      >
+                                          ${task.subagent}
+                                      </button>${" "}`
+                                  }${label}
                               </span>
                               ${task.heavy && html`<span class="rb-heavy">heavy</span>`}
                               <span
-                                  class=${`rb-status ${task.stalled ? "warn" : task.status === "running" ? "ok" : waiting ? "warn" : ""} ${task.status === "queued" ? "in-queue" : task.status}`}
+                                  class=${`rb-status ${task.stalled ? "warn" : ""} ${task.status === "queued" ? "in-queue" : task.status}`}
                                   title=${
                                       task.stalled
                                           ? `No progress since ${new Date(task.stalled).toLocaleTimeString()}`
                                           : undefined
                                   }
                               >
-                                  ${task.stalled ? "stalled" : task.status}
+                                  ${task.stalled ? "stalled" : pending ? "" : task.status}
                               </span>
                               <span class="rb-elapsed">
                                   ${task.since ? elapsed(now - task.since) : ""}
@@ -1257,10 +1348,10 @@ function Row({
                                       ? html`<button
                                             class="rb-x"
                                             title="Stop"
-                                            aria-label=${`Stop ${task.label}`}
+                                            aria-label=${`Stop ${task.subagent ?? task.label}`}
                                             onClick=${() => onStopTask(task)}
                                         >
-                                            <${Icon} name="stop" size=${12} />
+                                            <${Icon} name="stop" size=${16} />
                                         </button>`
                                       : html`<span class="rb-x-space"></span>`
                               }
@@ -1289,11 +1380,8 @@ function Row({
                               ${run.spent > 0 && html`<span>${dollars(run.spent)} spent</span>`}
                           </div>`
                       }`
-                    : html`<div class="rb-idle">Nothing running</div>`
+                    : null
             }
-        </div>
-        <div class=${`rb-cell ${!scheduled && working ? "empty" : ""}`} role="cell">
-            <span class="rb-cell-label">Schedule</span>
             ${
                 row.schedules.length > 0
                     ? row.schedules.map(
@@ -1324,7 +1412,7 @@ function Row({
                               </span>
                           </button>`,
                       )
-                    : html`<div class="rb-idle">No schedule</div>`
+                    : null
             }
         </div>
     </div>`;
@@ -1435,8 +1523,12 @@ function Needs({ needs, colorOf, onOpen, onPick }) {
         return null;
     }
 
+    const count = needs.reduce((sum, each) => sum + 1 + (each.more ?? 0), 0);
+
     return html`<div class="rb-panel board-needs" data-part="running-needs">
-        <div class="label">Needs you <span class="board-needs-count">${needs.length}</span></div>
+        <div class="label">
+            Needs attention <span class="board-needs-count">${count}</span>
+        </div>
         ${needs.map(
             (each) => html`<button
                 key=${each.key}
@@ -1448,8 +1540,13 @@ function Needs({ needs, colorOf, onOpen, onPick }) {
             >
                 <span class="folder-mark" style=${`--folder:${colorOf(each.session)}`}></span>
                 <span class="board-need-main">
-                    <span class="board-need-head"><b>${each.title}</b></span>
-                    <span class="board-need-session board-need-what">${each.what}</span>
+                    <span class="board-need-head">
+                        <b>${each.title}</b>
+                        <span class="board-need-what">
+                            ${each.status}${each.more > 0 ? ` +${each.more} more` : ""}
+                        </span>
+                    </span>
+                    <span class="board-need-session">${each.what}</span>
                 </span>
             </button>`,
         )}

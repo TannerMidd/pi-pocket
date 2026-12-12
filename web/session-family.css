@@ -381,11 +381,15 @@
  * a heavy background job's mark and its wait for a turn.
  */
 .rb-row.rb-kid > .rb-who {
-    padding-left: calc(14px + var(--rb-depth, 1) * 18px);
-    background-image: linear-gradient(var(--hair-2), var(--hair-2));
-    background-size: 1px 100%;
-    background-position: calc(var(--rb-depth, 1) * 18px) 0;
-    background-repeat: no-repeat;
+    position: relative;
+    padding-inline-start: calc(14px + var(--rb-depth, 1) * 18px);
+}
+.rb-row.rb-kid > .rb-who::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: calc(var(--rb-depth, 1) * 18px);
+    border-inline-start: 1px solid var(--hair-2);
 }
 .rb-heavy {
     flex: none;
@@ -408,11 +412,13 @@
 }
 @container running-board (max-width: 699px) {
     .rb-row.rb-kid {
-        margin-left: calc(var(--rb-depth, 1) * 14px);
+        margin-inline-start: calc(var(--rb-depth, 1) * 14px);
     }
     .rb-row.rb-kid > .rb-who {
-        padding-left: 14px;
-        background-image: none;
+        padding-inline-start: 14px;
+    }
+    .rb-row.rb-kid > .rb-who::before {
+        display: none;
     }
 }
 
