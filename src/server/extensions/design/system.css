@@ -1413,9 +1413,39 @@
     margin: 0 2px 12px;
 }
 
+/* The bar has its own Clear button: the browser's would make two. */
+.dsy-search input::-webkit-search-cancel-button {
+    display: none;
+    appearance: none;
+}
+
 .dsy-empty {
     margin: 28px 8px;
     text-align: center;
+}
+
+.dsy-empty p {
+    margin: 0 0 8px;
+}
+
+.dsy-empty-elsewhere {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 4px 10px;
+}
+
+.dsy-empty-elsewhere .dsn-link {
+    color: var(--accent);
+    font-weight: 600;
+}
+
+@media (pointer: coarse) {
+    .dsy-empty-elsewhere .dsn-link {
+        min-height: 44px;
+        padding: 4px 10px;
+    }
 }
 
 .dsy-problems {
