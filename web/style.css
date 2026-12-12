@@ -15012,6 +15012,7 @@ textarea.notes {
     background: var(--card);
     font: 600 10px/16px var(--mono);
     color: var(--accent);
+    white-space: nowrap;
 }
 
 .rb-runbar {
@@ -15612,7 +15613,8 @@ textarea.notes {
 
 .rb-next-time {
     flex: none;
-    width: 46px;
+    width: max(46px, var(--next-time, 0px));
+    white-space: nowrap;
     font: 12px var(--mono);
     color: var(--text);
 }

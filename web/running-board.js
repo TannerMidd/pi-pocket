@@ -10,7 +10,16 @@ import { workCounts, workState, workWords } from "./sessions.js";
 import { api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
 import { openApproval } from "./transcript-approvals.js";
-import { html, Icon, plainText, repeatText, Spinner, splitAttachments } from "./ui.js";
+import {
+    formatClock,
+    formatWhen,
+    html,
+    Icon,
+    plainText,
+    repeatText,
+    Spinner,
+    splitAttachments,
+} from "./ui.js";
 import { linkedAddress, takeOutcome } from "./agent-messages.js";
 
 /** How often the board asks again while it shows. */
@@ -213,23 +222,33 @@ function span(ms) {
 
 const relative = (at, now) => (at >= now ? `in ${span(at - now)}` : `${span(now - at)} ago`);
 
-/** A moment in a schedule's own zone: "14:50", or with its day ("Mon 08:00", "12 Nov 09:00") when not today. */
+/**
+ * A moment in a schedule's own zone, in this device's clock format as `formatWhen` words it: "6:50 PM" or "18:50",
+ * with its day ("Mon 8:00 AM", "Nov 12 9:00 AM") when not today.
+ */
 function clock(at, zone, now, { day = "auto" } = {}) {
-    const options = { timeZone: zone, hourCycle: "h23", hour: "2-digit", minute: "2-digit" };
+    const time = formatClock(
+        formatter("en-GB", {
+            timeZone: zone,
+            hourCycle: "h23",
+            hour: "2-digit",
+            minute: "2-digit",
+        }).format(at),
+    );
     const sameDay =
         formatter("en-CA", { timeZone: zone, dateStyle: "short" }).format(at) ===
         formatter("en-CA", { timeZone: zone, dateStyle: "short" }).format(now);
 
     if (day === "never" || (day === "auto" && sameDay)) {
-        return formatter("en-GB", options).format(at);
+        return time;
     }
 
-    return formatter("en-GB", {
-        ...options,
+    const date = formatter(undefined, {
+        timeZone: zone,
         ...(at - now < 6 * DAY ? { weekday: "short" } : { day: "numeric", month: "short" }),
-    })
-        .format(at)
-        .replace(",", "");
+    }).format(at);
+
+    return `${date} ${time}`;
 }
 
 /** The time zone's short name, when it is not this browser's: "UTC", "CET". */
@@ -540,7 +559,7 @@ export function RunningBoard() {
     const now = (stale ? boardAt : Date.now()) + offset.current;
     const staleWords =
         stale &&
-        `Not updated since ${formatter("en-GB", { hour: "2-digit", minute: "2-digit" }).format(boardAt)}` +
+        `Not updated since ${clock(boardAt, HERE, boardAt, { day: "never" })}` +
             `${error ? `: ${error.replace(/\.$/, "")}` : ""}. Its times stop there.`;
     const sessions = useMemo(() => new Map(listed.map((each) => [each.id, each])), [listed]);
 
@@ -1087,10 +1106,7 @@ function Timeline({
                           weekday: "short",
                           ...(range === "week" ? { day: "numeric" } : {}),
                       }).format(local)
-                    : formatter("en-GB", {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                      }).format(local),
+                    : clock(t, HERE, t, { day: "never" }),
         });
     }
 
@@ -1309,7 +1325,7 @@ function Timeline({
                     )}
                     <div class="rb-now" style=${`left:${x(now)}px`}>
                         <span>
-                            ${formatter("en-GB", { hour: "2-digit", minute: "2-digit" }).format(now)}
+                            ${clock(now, HERE, now, { day: "never" })}
                         </span>
                     </div>
                     ${
@@ -1550,7 +1566,7 @@ function Row({
                                   class=${`rb-status ${task.stalled ? "warn" : ""} ${task.status === "queued" ? "in-queue" : task.status}`}
                                   title=${
                                       task.stalled
-                                          ? `No progress since ${new Date(task.stalled).toLocaleTimeString()}`
+                                          ? `No progress since ${formatWhen(task.stalled)}`
                                           : undefined
                                   }
                               >
@@ -1878,21 +1894,29 @@ function NextUp({ schedules, now, colorOf, onPick }) {
         .filter((each) => !each.held)
         .flatMap((each) => each.upcoming.slice(0, 4).map((at) => ({ at, schedule: each })))
         .sort((a, b) => a.at - b.at)
-        .slice(0, 6);
+        .slice(0, 6)
+        .map((each) => ({ ...each, label: clock(each.at, HERE, now) }));
 
     if (times.length === 0) {
         return null;
     }
 
-    return html`<div class="rb-panel" data-part="running-next">
+    // The times' column is as wide as its longest, so the list stays in line in a 12-hour clock too ("Sun 1:14 AM").
+    const longest = Math.max(...times.map(({ label }) => label.length));
+
+    return html`<div
+        class="rb-panel"
+        data-part="running-next"
+        style=${`--next-time: ${longest}ch`}
+    >
         <div class="label">Next up</div>
         ${times.map(
-            ({ at, schedule }) => html`<button
+            ({ at, schedule, label }) => html`<button
                 key=${`${scheduleKey(schedule)}-${at}`}
                 class="rb-next"
                 onClick=${() => onPick(schedule)}
             >
-                <span class="rb-next-time">${clock(at, HERE, now)}</span>
+                <span class="rb-next-time">${label}</span>
                 <span class="folder-mark" style=${`--folder:${colorOf(schedule.session)}`}></span>
                 <span class="rb-ellipsis grow">${schedule.text}</span>
                 <span class="rb-next-rel">${relative(at, now)}</span>
