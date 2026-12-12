@@ -1107,7 +1107,7 @@ const LeadRow = memo(function LeadRow({ session, kids, trouble, onLead }) {
         >
             <span class="session-mark">
                 <span
-                    class="state-mark seen"
+                    class=${`state-mark ${sessionMark(session).shape}`}
                     style=${`--folder:${folderColor(session.cwd)}`}
                     aria-hidden="true"
                 ></span>
@@ -2030,10 +2030,26 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         setAllNeeds(true);
     };
 
+    // "Show fewer" goes too: the focus goes to the "Show N more" that comes back.
+    const showFewerNeeds = (button) => {
+        const section = button.closest(".session-group");
+
+        needsFocus.current = { section, fewer: true, keyboard: button.matches(":focus-visible") };
+        setAllNeeds(false);
+    };
+
     useEffect(() => {
         const wanted = needsFocus.current;
 
         needsFocus.current = null;
+
+        if (wanted?.fewer && wanted.section.isConnected) {
+            wanted.section
+                .querySelector("[data-part=session-more]")
+                ?.focus({ focusVisible: wanted.keyboard });
+
+            return;
+        }
 
         if (!allNeeds || !wanted?.section.isConnected) {
             return;
@@ -3497,6 +3513,18 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                                 onClick=${(event) => showAllNeeds(event.currentTarget)}
                             >
                                 Show ${hidden} more
+                            </button>`
+                        }
+                        ${
+                            group.slot === "needs" &&
+                            allNeeds &&
+                            groupView(group, asking, false).hidden > 0 &&
+                            html`<button
+                                class="more-needs"
+                                data-part="session-fewer"
+                                onClick=${(event) => showFewerNeeds(event.currentTarget)}
+                            >
+                                Show fewer
                             </button>`
                         }
                     </div>

@@ -7774,6 +7774,8 @@ pre.diff .del {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    /* A list that grows past the screen does not move its rows sideways for the scrollbar. */
+    scrollbar-gutter: stable;
     overflow-x: hidden;
     overscroll-behavior: contain;
     display: flex;
@@ -7869,7 +7871,7 @@ pre.diff .del {
     font-weight: 600;
 }
 
-/* How many, in mono, beside the name; the fold's chevron at the end. */
+/* How many, in mono, beside the name; the fold's chevron before the name (`.group-head .icon`). */
 .group-count {
     flex: none;
     margin-right: auto;
@@ -7893,7 +7895,9 @@ pre.diff .del {
     background: var(--err);
 }
 
+/* Before the name, so at a head's end it is not read as part of an action there, such as Mark all read. */
 .group-head .icon {
+    order: -1;
     color: var(--faint);
     transition: transform var(--t-in) var(--ease-out);
 }
