@@ -11,9 +11,10 @@ import {
     say,
     scriptedModel,
     until,
+    work,
 } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
@@ -906,18 +907,111 @@ test("Open puts typing in the question, also when its session is already open", 
             ])`),
             ["Bike lanes", "Separate draft"],
         );
+        writeFileSync(join(work, "storage.ts"), "export const layer = 'Transit';");
+        await page.setViewport({ ...VIEWPORTS.desktop, width: 1280, height: 720 });
+        await page.press("Alt+E");
+        const file = '.ft-row[data-path$="/storage.ts"]';
+
+        await present(file, "the file in the tree");
+        await page.click({ selector: file });
+        await present(".ft-view-name", "the selected file");
         await page.navigate(`${base}/s/${other}`);
         await present(".composer textarea:focus", "the other session again");
         await page.evaluate(`(await import("/sessions.js")).toggleBoard("running")`);
         await present(".running-board .board-need", "the question in Needs attention");
         await page.click({ selector: ".running-board .board-need" });
-        await present(".ask-other:focus", "the answer from Running now");
+        await present(".ask-other:focus", "the answer from Running now beside Files");
+        assert.equal(await text(".ft-view-name"), "storage.ts");
         assert.equal(await page.evaluate("return document.activeElement.value"), "Bike lanes");
         assert.equal(await exists('.ask-option[aria-pressed="true"]'), false);
         assert.equal(app.approvals.forConversation(id).length, 1);
+
+        await page.setViewport({ ...VIEWPORTS.desktop, width: 1024, height: 768 });
+        await page.navigate(`${base}/s/${other}`);
+        await present(".composer textarea:focus", "the session without Files");
+        await page.press("Alt+p");
+        await present(peek, "Open where Files would cover the question");
+        assert.equal(
+            await page.evaluate(`return String(matchMedia("(pointer: fine)").matches)`),
+            "true",
+        );
+        await page.evaluate(`document.querySelector(${JSON.stringify(peek)}).focus()`);
+        await page.press("Enter");
+        await present(".ask-other:focus", "the visible answer instead of the Files dialog");
+        assert.equal(await exists(".files-tile"), false);
+        await page.type(undefined, " only", { append: true });
+        assert.equal(await page.evaluate("return document.activeElement.value"), "Bike lanes only");
+        await page.setViewport(VIEWPORTS.desktop);
+        await page.evaluate(`(await import("/store.js")).navigate(${other})`);
+        await present(".composer textarea:focus", "the ordinary session without Files");
+        await page.evaluate(`(await import("/store.js")).navigate(${id})`);
+        await present(".ft-view-name", "ordinary navigation still restores Files");
+        assert.equal(await text(".ft-view-name"), "storage.ts");
+        await page.press("Alt+E");
+        await page.press("Alt+p");
+
+        // The live card has the same ID but a later creation time than the question opened from Peek.
+        await page.navigate(`${base}/s/${other}`);
+        await present(".composer textarea:focus", "the other session before a stale Open");
+        await page.press("Alt+p");
+        await present(peek, "Open on the old question");
+        await page.evaluate(`
+            const { store } = await import("/store.js");
+            store.set({ sessions: store.state.sessions.map(session => session.id === ${id}
+                ? { ...session, approval: { ...session.approval, at: session.approval.at - 1 } }
+                : session) });
+            await Promise.resolve();
+            document.querySelector(${JSON.stringify(peek)}).click();
+        `);
+        await present(".ask-other", "the replacement question");
+        await until(
+            async () =>
+                await inPage<boolean>(`
+            const { store, viewSynced } = await import("/store.js");
+            return JSON.stringify(viewSynced(${id}) && !store.state.openingAsk);
+        `),
+            "the first live view",
+        );
+        assert.equal(await exists(".ask-other:focus"), false);
     } finally {
         app.approvals.answer("priority-ui-question", { allow: false, by: "test" });
         await answer;
+    }
+});
+
+test("a restored Files dialog keeps typing out of the hidden draft", real, async () => {
+    const id = await finished("read the timetable");
+    const other = await finished("keep the other draft");
+    const narrow = { ...VIEWPORTS.desktop, width: 1024, height: 768 };
+    const draft = "Leave this draft alone";
+
+    try {
+        await page.navigate(`${base}/s/${id}`);
+        await present(".composer textarea:focus", "the message box");
+        await page.type(undefined, draft);
+        await page.press("Alt+E");
+        await present(".ft-filter:focus", "the dock's file search");
+        await page.setViewport(narrow);
+        await present('.files-tile[role="dialog"]', "Files over the conversation");
+        await page.press("Alt+E");
+        await present(".composer textarea:focus", "the original opener after the resize");
+        await page.press("Alt+E");
+        await present(".ft-filter:focus", "file search in the dialog");
+        await page.navigate(`${base}/s/${other}`);
+        await present(".composer textarea:focus", "the other session");
+        await page.evaluate(`(await import("/store.js")).navigate(${id})`);
+        await present(".files-tile[aria-modal=true]", "the restored Files dialog");
+        await present(".composer textarea", "the draft behind Files");
+        await page.press("x");
+        assert.equal(await exists(".files-tile:focus-within"), true);
+        assert.equal(
+            await page.evaluate(`return document.querySelector(".composer textarea").value`),
+            draft,
+        );
+        await page.press("Escape");
+        await gone(".files-tile", "the conversation again");
+    } finally {
+        await page.setViewport(VIEWPORTS.desktop);
     }
 });
 

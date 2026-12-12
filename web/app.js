@@ -672,6 +672,7 @@ function App() {
                                   key=${state.conversationId}
                                   focusOnOpen=${
                                       !openingAsk &&
+                                      (!filing || panelsBeside()) &&
                                       state.conversationId !== chatLaunch &&
                                       state.conversationId !== boardOver.current
                                   }

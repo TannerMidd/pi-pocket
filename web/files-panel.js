@@ -62,7 +62,10 @@ function followDock(open) {
     const following =
         before?.matches(":focus-visible") && before.closest(open ? ".files-toggle" : ".files-tile");
 
-    if (!panelsBeside() || !(returning || following)) {
+    // A resize can turn the dock into a dialog. Alt+E still returns to its original opener.
+    const resized = returning && !panelsBeside() && !matchMedia("(pointer: coarse)").matches;
+
+    if (panelsBeside() ? !(returning || following) : !resized) {
         return;
     }
 
@@ -72,9 +75,9 @@ function followDock(open) {
         if (
             store.state.conversationId !== id ||
             store.state.filesOpen !== open ||
-            !panelsBeside() ||
+            (!panelsBeside() && !resized) ||
             (document.activeElement !== document.body &&
-                (document.activeElement !== before || before.getClientRects().length))
+                (document.activeElement !== before || (!resized && before.getClientRects().length)))
         ) {
             return;
         }
@@ -614,8 +617,12 @@ function FilesTab({ changes, covering }) {
 
         const box = ref.current;
         const path = selected.path;
+        // While a question opens, focus on the body is reserved for the answer, not a restored file.
+        const idle = () =>
+            document.activeElement === document.body &&
+            store.state.openingAsk?.approval.conversationId !== id;
 
-        if (document.activeElement === document.body || box?.contains(document.activeElement)) {
+        if (idle() || box?.contains(document.activeElement)) {
             box?.querySelector(".ft-view:not(.leaving) .ft-view-head button")?.focus({
                 preventScroll: true,
             });
@@ -627,7 +634,7 @@ function FilesTab({ changes, covering }) {
             if (
                 !coveredNow.current &&
                 box?.isConnected &&
-                (left === document.body || box.querySelector(".ft-view")?.contains(left))
+                (idle() || box.querySelector(".ft-view")?.contains(left))
             ) {
                 box.querySelector(`.ft-row[data-path="${CSS.escape(path)}"]`)?.focus({
                     preventScroll: true,

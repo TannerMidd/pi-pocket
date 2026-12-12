@@ -551,7 +551,7 @@ function PeekAsk({ approval, compact, who }) {
  * Allow or deny a call from its tile, as from its card: the same rules, the same request. A command that does not show
  * whole is not allowed from here: Open shows it on its card, in the conversation that asks (a subagent's, maybe).
  */
-function PeekApproval({ approval, me, rule, whole }) {
+function PeekApproval({ approval, oldest, me, rule, whole }) {
     const [busy, setBusy] = useState(false);
 
     const answer = (allow) => {
@@ -563,6 +563,17 @@ function PeekApproval({ approval, me, rule, whole }) {
 
     // An extension's question (`host.ask`) is answered on its card, where its fields are: from here, open it or decline.
     if (approval.form) {
+        // Peeks omit the timestamp. Pin this question to the matching session summary, not a later reuse of its ID.
+        const question =
+            oldest?.form &&
+            oldest.id === approval.id &&
+            oldest.conversationId === approval.conversationId &&
+            oldest.requestedBy === approval.requestedBy &&
+            approval.subject.startsWith(oldest.subject) &&
+            approval.reason.startsWith(oldest.reason)
+                ? oldest
+                : approval;
+
         return html`<span class="peek-actions">
             <button class="button small" disabled=${busy} onClick=${() => answer(false)}>
                 Decline
@@ -570,7 +581,7 @@ function PeekApproval({ approval, me, rule, whole }) {
             <button
                 class="button small primary"
                 title="Answer it where it waits"
-                onClick=${(event) => openApproval(approval, event)}
+                onClick=${(event) => openApproval(question, event)}
             >
                 Open
             </button>
@@ -804,6 +815,7 @@ class PeekTile extends Component {
                     html`<${PeekApproval}
                         key=${approval.id}
                         approval=${approval}
+                        oldest=${session.approval}
                         me=${me}
                         rule=${rule}
                         whole=${wholeOnTile(approval) && !this.state.clipped}
