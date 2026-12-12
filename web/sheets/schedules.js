@@ -1,5 +1,5 @@
 // Scheduled messages of this session: what is coming, and an editor to set one up or change it.
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
     actions,
     attempt,
@@ -10,6 +10,7 @@ import {
     store,
 } from "../store.js";
 import { countdown, formatWhen, html, Icon, Sheet, Switch, useSecond } from "../ui.js";
+import { useKeepInView } from "./keep-in-view.js";
 
 const DAY_LETTERS = ["S", "M", "T", "W", "T", "F", "S"];
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -299,6 +300,9 @@ function problem(draft, next, now) {
 /** One schedule set up, or changed: its message, and when it goes out, once or on repeat. */
 function ScheduleEditor({ schedule, onDone }) {
     const [draft, setDraft] = useState(() => draftOf(schedule));
+    const [start] = useState(draft);
+    const box = useRef(null);
+    const keep = useRef(null);
     // The version the draft started from: one edited since (by someone else) is not overwritten. A pause is no edit.
     const [version] = useState(schedule?.version);
     const [saving, setSaving] = useState(false);
@@ -312,6 +316,52 @@ function ScheduleEditor({ schedule, onDone }) {
     // An empty message only keeps Save off: the preview shows a warning for the time alone, not before anything is typed.
     const timeWrong = problem({ ...draft, text: "-" }, next, now);
     const otherZone = schedule !== undefined && schedule.zone !== deviceZone();
+    const dirty = JSON.stringify(draft) !== JSON.stringify(start);
+
+    // The editor takes focus as it opens, so keys go to it and never to the message box behind the sheet: its message
+    // where a keyboard is at hand, the editor itself on touch screens, so no keyboard pops up over it.
+    useEffect(() => {
+        const editor = box.current;
+        const field = matchMedia("(pointer: coarse)").matches
+            ? editor
+            : editor?.querySelector("textarea");
+
+        field?.focus({ preventScroll: true });
+    }, []);
+    useKeepInView(box);
+    // Keep, or Delete again, gets the focus that Delete and Confirm delete had.
+    const asked = useRef(false);
+
+    useEffect(() => {
+        if (confirmDelete) {
+            keep.current?.focus({ preventScroll: true });
+        } else if (asked.current) {
+            box.current?.querySelector("[data-delete]")?.focus({ preventScroll: true });
+        }
+
+        asked.current = confirmDelete;
+    }, [confirmDelete]);
+
+    // Esc closes the editor, not the sheet: at once when nothing changed, after asking when something did.
+    const onKeyDown = (event) => {
+        if (
+            event.key !== "Escape" ||
+            event.isComposing ||
+            event.keyCode === 229 ||
+            event.defaultPrevented
+        ) {
+            return;
+        }
+
+        event.preventDefault();
+        event.stopPropagation();
+
+        if (confirmDelete) {
+            setConfirmDelete(false);
+        } else if (!dirty || confirm("Discard the changes to this schedule?")) {
+            onDone();
+        }
+    };
 
     const save = () =>
         attempt(async () => {
@@ -511,15 +561,22 @@ function ScheduleEditor({ schedule, onDone }) {
         }
     </div>`;
 
-    return html`<div class="sched-editor" data-part="schedule-editor">
+    return html`<div
+        class="sched-editor"
+        data-part="schedule-editor"
+        ref=${box}
+        tabindex="-1"
+        role="group"
+        aria-label=${schedule === undefined ? "New schedule" : "Edit schedule"}
+        onKeyDown=${onKeyDown}
+    >
         <div class="sched-fields">
             <label class="field">
                 <span class="label">Message to Pi</span>
                 <textarea
                     rows="6"
-                    placeholder="Check the deploy and tell me if anything failed"
+                    placeholder="What should Pi do then?"
                     value=${draft.text}
-                    autofocus
                     onInput=${(event) => set({ text: event.currentTarget.value })}
                 ></textarea>
             </label>
@@ -565,16 +622,27 @@ function ScheduleEditor({ schedule, onDone }) {
                 <span>Someone else edited this schedule while you did. Cancel and open it again to see it.</span>
             </p>`
         }
-        <div class="sched-actions">
+        ${
+            confirmDelete &&
+            html`<div
+                class="sched-confirm"
+                role="group"
+                aria-label="Delete this schedule?"
+                data-part="schedule-delete-confirm"
+            >
+                <span class="sched-confirm-ask">Delete this schedule? This cannot be undone.</span>
+                <button class="button danger" onClick=${remove}>Confirm delete</button>
+                <button class="button ghost" ref=${keep} onClick=${() => setConfirmDelete(false)}>
+                    Keep
+                </button>
+            </div>`
+        }
+        <div class="sched-actions" hidden=${confirmDelete}>
             ${
                 schedule !== undefined &&
-                (confirmDelete
-                    ? html`<button class="button danger" onClick=${remove}>Confirm delete</button>
-                          <button class="button ghost" onClick=${() => setConfirmDelete(false)}>
-                              Keep
-                          </button>`
-                    : html`<button
+                html`<button
                               class="button ghost danger"
+                              data-delete
                               onClick=${() => setConfirmDelete(true)}
                           >
                               Delete
@@ -599,7 +667,7 @@ function ScheduleEditor({ schedule, onDone }) {
                                   })}
                           >
                               ${schedule.paused === undefined ? "Pause" : "Resume"}
-                          </button>`)
+                          </button>`
             }
             <span class="grow"></span>
             <button class="button ghost" onClick=${onDone}>Cancel</button>
@@ -642,6 +710,7 @@ function ScheduleRow({ schedule, now, setBy, archived, steer, onEdit }) {
     return html`<div
         class=${`sched-item ${paused ? "paused" : ""} ${held ? "held" : ""}`}
         data-part="schedule"
+        data-schedule=${schedule.id}
     >
         <button
             class="sched-card"
@@ -735,6 +804,33 @@ export function SchedulesSheet() {
     const pausedCount = schedules.length - active.length;
     const next = active[0];
 
+    // The editor closed: what opened it gets the focus back, unless something else took it meanwhile.
+    const lastEditing = useRef(null);
+
+    useEffect(() => {
+        const was = lastEditing.current;
+        const active = document.activeElement;
+
+        lastEditing.current = editing;
+
+        if (editing !== null || was === null) {
+            return;
+        }
+
+        if (active !== null && active !== document.body && active.isConnected) {
+            return;
+        }
+
+        const target =
+            was === "new"
+                ? document.querySelector('.sched-sheet [data-part="schedule-new"]')
+                : document.querySelector(
+                      `.sched-sheet [data-schedule="${CSS.escape(was)}"] .sched-card`,
+                  );
+
+        target?.focus({ preventScroll: true });
+    }, [editing]);
+
     // One that went away while open (sent, or cancelled elsewhere) closes the editor.
     useEffect(() => {
         if (editing !== null && editing !== "new" && open === undefined) {
@@ -771,7 +867,11 @@ export function SchedulesSheet() {
             steer &&
             editing !== "new" &&
             html`<div class="sched-add">
-                <button class="button primary" onClick=${() => setEditing("new")}>
+                <button
+                    class="button primary"
+                    data-part="schedule-new"
+                    onClick=${() => setEditing("new")}
+                >
                     <${Icon} name="plus" size=${14} />
                     New schedule
                 </button>

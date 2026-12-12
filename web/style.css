@@ -13683,6 +13683,43 @@ textarea.notes {
     flex: 1;
 }
 
+.sched-actions[hidden] {
+    display: none;
+}
+
+/* Delete asks first, on a row of its own: Save and Cancel go away until the answer. */
+.sched-confirm {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--err-line);
+    border-radius: var(--r-control);
+    background: var(--err-soft);
+}
+
+.sched-confirm-ask {
+    flex: 1 1 14rem;
+    color: var(--text);
+}
+
+/* Solid, so the words keep their contrast on the tinted row. */
+.sched-confirm .button.danger {
+    background: var(--err);
+    border-color: var(--err);
+    color: var(--bg);
+}
+
+.sched-editor:focus-visible {
+    outline-offset: 2px;
+}
+
+.sched-editor textarea::placeholder {
+    color: var(--faint);
+    font-style: italic;
+}
+
 .sched-actions .button.danger {
     color: var(--err);
 }
