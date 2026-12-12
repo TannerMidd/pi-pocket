@@ -201,17 +201,29 @@ export function DriverBar() {
         const others = presence.filter(
             (person) => person.id !== me?.id && person.role !== "viewer",
         );
-        // Each one who asked has their own Hand over: the picker is for the others.
-        const unasked = others.filter((person) => !turns.asks.includes(person.id));
+        // One Hand over, as in the People panel: to the first who asked. The picker is for everyone else.
+        const first = turns.asks[0];
+        const unasked = others.filter((person) => person.id !== first);
 
         return html`<div class="driver-bar mine">
             <span class="driver-label"><${Icon} name="wheel" size=${14} /> You're driving</span>
-            ${turns.asks.map(
-                (id) => html`<span class="driver-ask">
-                    ${name(id)} asks to drive <button class="link small" onClick=${() => run("handover", id)}>Hand over</button>
-                </span>`,
-            )}
+            ${
+                first !== undefined &&
+                html`<span class="driver-ask" role="status">
+                    ${turns.asks.map(name).join(", ")} ${turns.asks.length === 1 ? "asks" : "ask"} to drive
+                </span>`
+            }
             <span class="grow"></span>
+            ${
+                first !== undefined &&
+                html`<button
+                    class="button small primary"
+                    aria-label=${`Hand over to ${name(first)}`}
+                    onClick=${() => run("handover", first)}
+                >
+                    Hand over
+                </button>`
+            }
             ${
                 unasked.length > 0 &&
                 html`<button
@@ -219,7 +231,7 @@ export function DriverBar() {
                     aria-expanded=${handing}
                     onClick=${() => setHanding(!handing)}
                 >
-                    ${turns.asks.length > 0 ? "Someone else…" : "Hand over…"}
+                    ${first !== undefined ? "Someone else…" : "Hand over…"}
                 </button>`
             }
             <button class="link small" onClick=${() => run("release")}>Let go</button>

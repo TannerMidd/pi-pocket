@@ -13577,6 +13577,10 @@ textarea.notes {
     .driver-bar:not(.mine) > .driver-label {
         flex: 1 1 calc(100% - 17px);
     }
+
+    .driver-bar > .grow + * {
+        margin-left: auto;
+    }
 }
 
 .view-only {
