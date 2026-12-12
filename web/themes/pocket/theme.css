@@ -876,12 +876,25 @@ a,
     color: color-mix(in oklab, var(--who) 80%, var(--text));
 }
 
+/* Keep the avatar beside a name that needs more than one line. */
+.prompt-author {
+    max-width: calc(100% - 30px);
+}
+
 .prompt-body .user-text > code {
     background: var(--code-bg);
 }
 
-.prompt-body {
-    padding-left: 0;
+.reply > .md blockquote,
+.prompt-body .reply-quote {
+    border-left-color: color-mix(in oklab, var(--muted) 65%, transparent);
+    color: color-mix(in oklab, var(--muted), var(--body));
+}
+
+@container (width < 360px) {
+    .prompt-body {
+        padding-left: 0;
+    }
 }
 
 @media (any-pointer: coarse) {
@@ -896,10 +909,18 @@ a,
         align-items: center;
         column-gap: 16px;
         padding-block: calc(10px * var(--space-y));
+        /* Let the avatar hang to the left so a wrapped question starts under the name. */
+        padding-inline-start: calc(30px + 16px * var(--space-x));
+    }
+
+    .prompt.single-line > .prompt-head {
+        margin-inline-start: -30px;
     }
 
     .prompt.single-line > .prompt-body {
         flex: 1 1 max-content;
+        padding-left: 0;
+        font-weight: 500;
     }
 }
 
