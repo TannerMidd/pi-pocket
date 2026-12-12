@@ -141,10 +141,12 @@ export function placeNotices(stack) {
     const pane = document.querySelector(".pane");
     const box = pane?.getBoundingClientRect();
     // Under an overlay (Assistant mode, a phone's sheet) the pane may have moved aside: the screen is what is left.
-    let [left, right] =
-        box && box.width > 0 && reachable(stack, pane, box) ? [box.left, box.right] : [0, width];
+    const paneReached = Boolean(box && box.width > 0 && reachable(stack, pane, box));
+    let [left, right] = paneReached ? [box.left, box.right] : [0, width];
 
-    for (const sheet of document.querySelectorAll(".sheet")) {
+    // Only a sheet that docks beside a pane a person can reach moves the notices aside. A modal sheet's scrim covers the
+    // pane: the notices then go above the sheet, over the middle of the screen.
+    for (const sheet of paneReached ? document.querySelectorAll(".sheet") : []) {
         const rect = sheet.getBoundingClientRect();
 
         if (rect.height < height / 2 || rect.width > width * 0.6) {
