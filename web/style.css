@@ -23542,8 +23542,10 @@ button.ft-row:active {
     color: var(--accent);
 }
 
+/* Wrap whole facts. Shrunk to a letter each, they say nothing. */
 .ext-facts {
     display: flex;
+    flex-wrap: wrap;
     gap: 0 12px;
     overflow: hidden;
 }
@@ -23551,6 +23553,7 @@ button.ft-row:active {
 .ext-fact {
     display: inline-flex;
     flex: 0 1 auto;
+    max-width: 100%;
     align-items: center;
     gap: 4px;
     min-width: 0;
@@ -24218,16 +24221,16 @@ button.ft-row:active {
     .ext-tabs button,
     .ext-filters .gallery-tag,
     .ext-row-end .button.small {
-        min-height: 36px;
+        min-height: 40px;
     }
     .ext-search input,
     .ext-icon-button,
     .ext-actions .button.small,
     .ext-dialog-actions .button.small {
-        min-height: 36px;
+        min-height: 40px;
     }
     .ext-icon-button {
-        width: 36px;
+        width: 40px;
     }
 }
 

@@ -491,7 +491,8 @@ export function GalleryEntrySheet({
     const offeredRevoked = !installed && entry ? revocation(entry, entry.source.commit) : undefined;
     const on = installed?.enabled && installed.revoked === null;
     const status = installed ? liveStatus(installed, module, "installed") : null;
-    const why = installed ? statusWhy(installed, module) : null;
+    // The revocation banner above says why already.
+    const why = installed ? statusWhy({ ...installed, revoked: null }, module) : null;
 
     // Bound to the manifest the owner saw (`pin`): when the index changed since, the server refuses with 409, and the
     // entry is read again (run's reload) for the owner to look at once more.
