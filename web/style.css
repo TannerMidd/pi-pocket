@@ -13835,6 +13835,45 @@ textarea.notes {
     margin-left: auto;
 }
 
+/* The owner's own sign-in: a choice at the top of the sheet, with what it is for under it. */
+.invite-as-owner {
+    align-items: flex-start;
+    font-size: 13px;
+}
+
+.invite-as-owner .muted {
+    display: block;
+}
+
+@media (pointer: coarse) {
+    .invite-code-copy {
+        min-width: 44px;
+        min-height: 44px;
+    }
+}
+
+/* Notes changed meanwhile: what happened, then the 2 ways out as buttons, not links in the text. */
+.notes-conflict {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+}
+
+.notes-conflict-actions {
+    display: flex;
+    gap: 6px;
+    margin-left: auto;
+}
+
+/* Unpin and Stop quoting: 24 px marks whose touch area reaches a full 44 px, past the 40 px of other small icons. */
+@media (pointer: coarse) {
+    .pin .icon-button.small::before,
+    .quote-draft .icon-button.small::before {
+        inset: -12px;
+    }
+}
+
 /* Each other address an invite works at, on its own line with its own Copy. */
 .invite-alternative {
     display: flex;
