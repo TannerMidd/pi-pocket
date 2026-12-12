@@ -3320,7 +3320,25 @@ button.pop-menu-row.on[data-touch-press] {
         gap: 6px;
     }
 
-    /* A narrow dock leaves room for the label or the icon, not both. */
+    /* Keep the pin icon and the next action still when Pin changes to Pinned. */
+    @container (min-width: 452px) {
+        .answer-actions > button.answer-tool > .answer-caption {
+            display: inline;
+        }
+
+        .answer-actions > button.answer-pin {
+            min-width: 6.5em;
+            justify-content: flex-start;
+        }
+    }
+
+    /* Drop redundant icons before switching to the narrow, icon-only actions. */
+    @container (452px <= width < 520px) {
+        .answer-actions > button.answer-tool > .answer-mouse.icon {
+            display: none;
+        }
+    }
+
     @container (320px <= width < 400px) {
         .answer-actions .answer-copy .icon {
             display: none;
@@ -3352,6 +3370,7 @@ button.pop-menu-row.on[data-touch-press] {
     }
 
     .answer-pin[aria-pressed="true"] .icon {
+        color: var(--accent);
         fill: currentColor;
     }
 

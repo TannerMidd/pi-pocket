@@ -967,39 +967,40 @@
         }
     }
 
-    /* The title's own width accounts for docked panes and extension buttons. Reserve the same space while loading. */
+    /* Keep space for two lines. If the title and project fit together, center them on one. */
     @container topbar (min-width: 700px) {
         .topbar .navigation-trigger {
             min-height: 36px;
         }
 
         .topbar .title {
-            display: grid;
-            grid-template-columns: minmax(0, max-content) minmax(35%, 1fr);
+            flex-flow: row wrap;
+            align-content: center;
             align-items: center;
-            column-gap: 14px;
+            gap: 1px 28px;
             min-height: calc(42px + 8px * var(--space-y));
+        }
+
+        .topbar .title:has(.title-sub:not(:empty)) {
+            column-rule: 1px solid var(--hair-2);
         }
 
         .title-main,
         .title-sub {
-            grid-column: 1 / -1;
+            flex: 0 0 100%;
+            max-width: 100%;
         }
     }
 
     @container session-title (min-width: 760px) {
-        .topbar .title-main {
-            grid-column: 1;
-            font-size: 17px;
-        }
-
+        .topbar .title-main,
         .topbar .title-sub {
-            grid-column: 2;
+            flex-basis: auto;
         }
 
-        .title-sub:not(:empty) {
-            padding-inline-start: 14px;
-            border-inline-start: 1px solid var(--hair-2);
+        .topbar .title-main {
+            font-size: clamp(16px, 2cqi, 17px);
+            line-height: 21px;
         }
 
         .title-sub > span.title-folder {
