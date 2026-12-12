@@ -1,0 +1,98 @@
+import { cleanUp, root } from "./helpers.ts";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { Chromium } from "../src/server/browser/cdp.ts";
+import { findBrowser } from "../src/server/browser/discovery.ts";
+
+const browser = findBrowser();
+
+after(cleanUp);
+
+test(
+    "a press keeps the button edge clickable and grants no tap before touch release",
+    { skip: browser === undefined ? "no Chromium-based browser" : false },
+    async () => {
+        const chrome = await Chromium.launch(browser!, join(root, "profile"), []);
+
+        try {
+            const cdp = chrome.connection;
+            const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+            const { sessionId } = await cdp.send("Target.attachToTarget", {
+                targetId,
+                flatten: true,
+            });
+
+            const run = async (expression: string) => {
+                const { result, exceptionDetails } = await cdp.send(
+                    "Runtime.evaluate",
+                    { expression, returnByValue: true, awaitPromise: true },
+                    sessionId,
+                );
+
+                assert.equal(exceptionDetails, undefined);
+
+                return result.value;
+            };
+
+            const web = join(import.meta.dirname, "..", "web");
+            const css = readFileSync(join(web, "style.css"), "utf8");
+            const taps = readFileSync(join(web, "taps.js")).toString("base64");
+
+            const [first, second] = await run(`(async () => {
+                document.head.appendChild(document.createElement('style')).textContent = ${JSON.stringify(css)};
+                document.body.innerHTML = '<button class="icon-button"><span>+</span></button>' +
+                    '<button class="icon-button" disabled>−</button>';
+                window.buttons = document.querySelectorAll('button');
+                window.taps = await import('data:text/javascript;base64,${taps}');
+                window.clicks = 0;
+                buttons[0].onclick = () => clicks++;
+                return Array.from(buttons, button => {
+                    const { left, right, top, bottom } = button.getBoundingClientRect();
+                    return { x: (left + right) / 2, y: (top + bottom) / 2, right };
+                });
+            })()`);
+            const edge = { x: first.right - 1, y: first.y, button: "left", clickCount: 1 };
+            const touch = (type: string, point?: { x: number; y: number }) =>
+                cdp.send(
+                    "Input.dispatchTouchEvent",
+                    { type, touchPoints: point ? [{ x: point.x, y: point.y }] : [] },
+                    sessionId,
+                );
+
+            await cdp.send(
+                "Input.dispatchMouseEvent",
+                { ...edge, type: "mousePressed" },
+                sessionId,
+            );
+            await run("buttons[0].getAnimations().forEach(a => a.finish())");
+            await cdp.send(
+                "Input.dispatchMouseEvent",
+                { ...edge, type: "mouseReleased" },
+                sessionId,
+            );
+            assert.equal(await run("clicks"), 1);
+            assert.equal(await run("taps.spendTap()"), true);
+            await cdp.send("Emulation.setTouchEmulationEnabled", { enabled: true }, sessionId);
+            await touch("touchStart", first);
+            assert.equal(await run("buttons[0].hasAttribute('data-touch-press')"), true);
+            assert.notEqual(await run("getComputedStyle(buttons[0]).boxShadow"), "none");
+            assert.equal(await run("taps.spendTap()"), false);
+            await touch("touchMove", second);
+            assert.equal(await run("document.querySelector('[data-touch-press]')"), null);
+            await touch("touchCancel");
+            assert.equal(await run("taps.spendTap()"), false);
+            await touch("touchStart", second);
+            assert.equal(await run("getComputedStyle(buttons[1]).boxShadow"), "none");
+            await touch("touchCancel");
+            await touch("touchStart", first);
+            await touch("touchEnd");
+            assert.equal(await run("document.querySelector('[data-touch-press]')"), null);
+            assert.deepEqual(await run("[taps.spendTap(), taps.spendTap()]"), [true, false]);
+        } finally {
+            chrome.kill();
+            await chrome.exited;
+        }
+    },
+);
