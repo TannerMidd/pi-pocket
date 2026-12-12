@@ -1083,6 +1083,37 @@ kbd {
     right: auto;
 }
 
+/* The sidebar's handle takes the pointer 8px inside its edge and 4px past it, over the conversation's edge; with
+ * tiling on, across the whole gap between the windows. Its line stays 2px, where it was. */
+.sidebar > .resize-handle {
+    --handle-out: 4px;
+    right: calc(-1 * var(--handle-out));
+    width: calc(8px + var(--handle-out));
+}
+
+.sidebar > .resize-handle.at-left {
+    left: calc(-1 * var(--handle-out));
+    right: auto;
+}
+
+.sidebar > .resize-handle.at-left::before {
+    left: auto;
+    right: 3px;
+}
+
+/* The sidebar's window lets its handle out into the gap: its rounded corners cut what it holds instead. */
+:root[data-tiling="on"] .sidebar.window {
+    overflow: visible;
+}
+
+:root[data-tiling="on"] .sidebar.window > .sidebar-clip {
+    border-radius: calc(var(--r-window) - var(--border));
+}
+
+:root[data-tiling="on"] .sidebar > .resize-handle {
+    --handle-out: calc(var(--border) + var(--gap-in) * 2);
+}
+
 .resize-handle::before {
     content: "";
     position: absolute;
