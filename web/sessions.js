@@ -58,6 +58,7 @@ import {
     viewSynced,
 } from "./store.js";
 import { dismiss as dismissSubagent } from "./subagents.js";
+import { openApproval } from "./transcript-approvals.js";
 import { finishedUnseen, fromServer, markSeen, restoreSeen, seenSnapshot } from "./seen.js";
 import { isPinned, isRailPinned, prefs, setPrefs, SIDEBAR_WIDTH, togglePin } from "./theme.js";
 import {
@@ -1674,10 +1675,10 @@ function NeedAsk({
         });
     }, [ask.id, ask.conversationId]);
 
-    const open = () => {
+    const open = (event) => {
         const alreadyHere = inTranscript();
 
-        navigate(ask.conversationId);
+        openApproval(ask, event);
 
         if (alreadyHere) {
             fold();

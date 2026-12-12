@@ -1,8 +1,62 @@
 // The cards that wait on a person: Pi asks (its picks and typed answers kept until sent) and a tool's approval.
-import { useEffect, useLayoutEffect, useState } from "preact/hooks";
+import { createRef } from "preact";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { personStorage } from "./person-storage.js";
-import { actions, attempt, canSteer, store, viewSynced } from "./store.js";
+import { actions, attempt, canSteer, navigate, store, viewSynced } from "./store.js";
 import { html, Icon } from "./ui.js";
+
+/** Only Open on a question asks for its answer box. Opening the session itself does not. */
+export function openApproval(approval, event) {
+    navigate(approval.conversationId);
+
+    if (approval.form && matchMedia("(pointer: fine)").matches) {
+        store.set({
+            openingAsk: { approval, target: event.pointerType === "touch" ? null : createRef() },
+        });
+    }
+}
+
+// Reserve focus instead of letting Steer take it, even if a cached view mounts the
+// composer first. Only the first live view can give it to this particular card.
+export function useOpeningAsk() {
+    const { openingAsk, conversationId, missing, me, board, page, sheet, launcher } = store.state;
+    const moved = useRef(null);
+    const here = openingAsk?.approval.conversationId === conversationId;
+    const waiting = here && !missing && me !== null && (!me || !viewSynced(conversationId));
+
+    useLayoutEffect(() => {
+        if (!openingAsk) {
+            return;
+        }
+
+        if (waiting) {
+            const cancel = (event) => {
+                // Folding Priority's preview returns focus to Review, not a new destination.
+                if (event.type !== "focusin" || !event.target.matches("[data-review]")) {
+                    moved.current = openingAsk;
+                }
+            };
+
+            addEventListener("focusin", cancel, true);
+            addEventListener("pointerdown", cancel, true);
+            addEventListener("keydown", cancel, true);
+
+            return () => {
+                removeEventListener("focusin", cancel, true);
+                removeEventListener("pointerdown", cancel, true);
+                removeEventListener("keydown", cancel, true);
+            };
+        }
+
+        store.set({ openingAsk: null });
+
+        if (here && !board && !page && !sheet && !launcher && moved.current !== openingAsk) {
+            openingAsk.target?.current?.focus();
+        }
+    }, [openingAsk, waiting]);
+
+    return here;
+}
 
 /** The short label for the waiting cards, on an activity group or the jump to the cards. */
 export function pendingLabel(approvals) {
@@ -19,7 +73,7 @@ export function pendingLabel(approvals) {
     return approvals.length === 1 ? "Approval pending" : "Approvals pending";
 }
 
-function AskChoices({ field, chosen, busy, onChange }) {
+function AskChoices({ field, chosen, busy, onChange, target }) {
     const { picked, other } = chosen;
 
     const pick = (label) => {
@@ -33,7 +87,12 @@ function AskChoices({ field, chosen, busy, onChange }) {
         onChange({ picked: next, other: "" });
     };
 
-    return html`<fieldset class="ask-choices" disabled=${busy}>
+    return html`<fieldset
+        class="ask-choices"
+        tabindex="-1"
+        ref=${field.other ? null : target}
+        disabled=${busy}
+    >
         <legend class="ask-question">
             ${field.header && html`<span class="ask-header">${field.header}</span>`}
             <span>${field.label}</span>
@@ -57,6 +116,7 @@ function AskChoices({ field, chosen, busy, onChange }) {
             field.other &&
             html`<input
                 class="ask-other"
+                ref=${target}
                 type="text"
                 aria-label=${`Your own answer to: ${field.label}`}
                 placeholder=${field.placeholder ?? "Or type your own answer"}
@@ -224,6 +284,18 @@ function AskCard({ approval }) {
 
     // As the server's view of its session comes (also after one this tab kept), asks that ended there go.
     const synced = viewSynced(approval.conversationId);
+    const opening = store.state.openingAsk?.approval;
+    const target =
+        mine &&
+        !busy &&
+        synced &&
+        canSteer() &&
+        opening?.id === approval.id &&
+        opening.conversationId === approval.conversationId &&
+        (opening.at == null || opening.at === approval.createdAt)
+            ? store.state.openingAsk.target
+            : null;
+    const first = form.fields.find((field) => !typed[field.name]) ?? form.fields[0];
 
     useLayoutEffect(() => {
         if (mine && synced && !busy) {
@@ -286,6 +358,7 @@ function AskCard({ approval }) {
                           ? html`<${AskChoices}
                                 key=${field.name}
                                 field=${field}
+                                target=${first === field ? target : null}
                                 chosen=${values[field.name]}
                                 busy=${busy}
                                 onChange=${(chosen) => change({ ...values, [field.name]: chosen })}
@@ -295,6 +368,7 @@ function AskCard({ approval }) {
                                 <input
                                     type=${field.secret ? "password" : "text"}
                                     name=${field.name}
+                                    ref=${first === field ? target : null}
                                     value=${values[field.name]}
                                     placeholder=${field.placeholder ?? ""}
                                     autocomplete=${field.autocomplete ?? "off"}

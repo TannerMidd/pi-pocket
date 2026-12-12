@@ -28,6 +28,7 @@ import {
     workspaceOrder,
 } from "./store.js";
 import { motionLevel, prefs, setPrefs } from "./theme.js";
+import { openApproval } from "./transcript-approvals.js";
 import { html, Icon, railState, shortPath, usePresence } from "./ui.js";
 
 /** Wide enough for the column beside the conversation: where People and the Browser panel dock too. */
@@ -569,7 +570,7 @@ function PeekApproval({ approval, me, rule, whole }) {
             <button
                 class="button small primary"
                 title="Answer it where it waits"
-                onClick=${() => navigate(approval.conversationId)}
+                onClick=${(event) => openApproval(approval, event)}
             >
                 Open
             </button>
