@@ -2360,6 +2360,7 @@ export function extensionMenuItems(group = "app") {
             key: `${record.module}:${spec.id}`,
             label: spec.label,
             hint: spec.hint ?? "",
+            iconPath: pathOf(spec),
             run: () => {
                 // A page or panel shows under the menu, which closes; a sheet takes the menu's place.
                 if (spec.sheet === undefined) {
@@ -3184,8 +3185,33 @@ export function ExtensionPage() {
     const keepsEscape = useRef(false);
     const close = useMemo(() => pageCloser(record, target?.id), [record, target?.id]);
 
+    const box = useRef(null);
+
     keepsEscape.current = spec?.escape === false;
     useBack(true, closePage);
+
+    // It takes the keys on open and gives them back to the button that opened it on close, as the Activity boards do
+    // (`useBoardFocus`): the conversation it replaces took the focused element with it.
+    useLayoutEffect(() => {
+        const page = box.current;
+        const opener = document.activeElement;
+
+        if (store.state.sheet || store.state.launcher) {
+            return;
+        }
+
+        page.focus({ preventScroll: true });
+
+        return () => {
+            if (
+                page.contains(document.activeElement) &&
+                opener instanceof HTMLButtonElement &&
+                opener.isConnected
+            ) {
+                opener.focus({ preventScroll: true });
+            }
+        };
+    }, []);
 
     // Esc closes it, as it does the subagents board, unless something over it takes Esc first, or the page keeps Esc.
     // Heard before the others (capturing): a sheet over it closes on the same key, and would be gone by the time this
@@ -3218,6 +3244,8 @@ export function ExtensionPage() {
     return html`<section
         class="ext-page"
         data-part="extension-page"
+        ref=${box}
+        tabindex="-1"
         aria-label=${title}
         data-module=${target?.module}
         data-no-swipe=${spec?.swipe === false ? "" : undefined}
