@@ -5123,6 +5123,19 @@ pre.diff .del {
     color: var(--text);
 }
 
+/* A file that did not upload: its chip stays, in the failure color, with Retry beside its ×. */
+.composer .files .chip.failed {
+    border-color: var(--err);
+}
+
+.chip-failed {
+    color: var(--err);
+}
+
+.chip-retry {
+    flex: none;
+}
+
 .composer .files .chip button:focus-visible {
     outline-offset: -2px;
 }

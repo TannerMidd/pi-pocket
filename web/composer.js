@@ -1061,6 +1061,15 @@ export function Composer({ focusOnOpen = true }) {
             return;
         }
 
+        // A file that did not upload would not go: the person retries or removes it first.
+        const failed = files.find((file) => file.state === "failed");
+
+        if (failed) {
+            notify("error", `${failed.name} did not upload. Retry it or remove it first.`);
+
+            return;
+        }
+
         // While searching, the box holds the search words, not a message: Send takes the message found, as Enter does.
         if (searching) {
             if (chosenRecall !== undefined) {
@@ -1488,6 +1497,45 @@ export function Composer({ focusOnOpen = true }) {
         }
     };
 
+    /** Upload one file of the box's, `key`: its chip says when it is done, or that it failed, with Retry. */
+    const upload = (key, file) => {
+        actions.upload(file).then(
+            (attachment) =>
+                setFiles((current) =>
+                    current.map((each) =>
+                        each.key === key
+                            ? {
+                                  ...each,
+                                  state: "done",
+                                  attachment,
+                                  file: undefined,
+                                  error: undefined,
+                              }
+                            : each,
+                    ),
+                ),
+            (error) => {
+                notify("error", `Could not upload ${file.name}: ${error.message}`);
+                setFiles((current) =>
+                    current.map((each) =>
+                        each.key === key
+                            ? { ...each, state: "failed", error: error.message }
+                            : each,
+                    ),
+                );
+            },
+        );
+    };
+
+    const retry = (chip) => {
+        setFiles((current) =>
+            current.map((each) =>
+                each.key === chip.key ? { ...each, state: "uploading", error: undefined } : each,
+            ),
+        );
+        upload(chip.key, chip.file);
+    };
+
     const addFiles = (list) => {
         for (const file of list) {
             const key = uid();
@@ -1495,25 +1543,9 @@ export function Composer({ focusOnOpen = true }) {
 
             setFiles((current) => [
                 ...current,
-                { key, name: file.name, size: file.size, state: "uploading", preview },
+                { key, name: file.name, size: file.size, state: "uploading", preview, file },
             ]);
-            actions.upload(file).then(
-                (attachment) =>
-                    setFiles((current) =>
-                        current.map((each) =>
-                            each.key === key ? { ...each, state: "done", attachment } : each,
-                        ),
-                    ),
-                (error) => {
-                    notify("error", `Upload failed: ${error.message}`);
-
-                    if (preview) {
-                        URL.revokeObjectURL(preview);
-                    }
-
-                    setFiles((current) => current.filter((each) => each.key !== key));
-                },
-            );
+            upload(key, file);
         }
     };
 
@@ -2367,9 +2399,10 @@ export function Composer({ focusOnOpen = true }) {
                         files.length > 0 &&
                         html`<div class="files" data-no-swipe aria-busy=${uploading}>
                             ${files.map(
-                                (
-                                    file,
-                                ) => html`<span class=${`chip ${file.preview ? "with-thumb" : ""}`}>
+                                (file) => html`<span
+                                    class=${`chip ${file.preview ? "with-thumb" : ""} ${file.state === "failed" ? "failed" : ""}`}
+                                    title=${file.state === "failed" ? `${file.name} did not upload: ${file.error}` : undefined}
+                                >
                                     ${
                                         file.preview &&
                                         html`<img
@@ -2392,7 +2425,19 @@ export function Composer({ focusOnOpen = true }) {
                                     }
                                     ${file.state === "uploading" ? html`<${Spinner} />` : file.preview ? "" : html`<${Icon} name="clip" size=${13} />`}
                                     <span class="chip-name" title=${file.name}>${file.name}</span>
-                                    <span class="muted">${formatBytes(file.size)}</span>
+                                    ${
+                                        file.state === "failed"
+                                            ? html`<span class="chip-failed">Failed</span>
+                                                  <button
+                                                      type="button"
+                                                      class="link small chip-retry"
+                                                      aria-label=${`Retry ${file.name}`}
+                                                      onClick=${() => retry(file)}
+                                                  >
+                                                      Retry
+                                                  </button>`
+                                            : html`<span class="muted">${formatBytes(file.size)}</span>`
+                                    }
                                     <button
                                         class="icon-button small"
                                         aria-label=${`Remove ${file.name}`}
