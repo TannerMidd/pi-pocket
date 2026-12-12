@@ -395,8 +395,8 @@ export function useOnScreen(list) {
     });
 }
 
-/** Tiles waiting for approval that are scrolled out of the column, above and below. */
-function useAwayWaiting(list, key) {
+/** Tiles waiting for approval that are scrolled out of the column, above and below (or the strip, left and right). */
+function useAwayWaiting(list, key, across = false) {
     const [away, setAway] = useState({ up: [], down: [] });
 
     const measure = () => {
@@ -409,12 +409,16 @@ function useAwayWaiting(list, key) {
         const up = [];
         const down = [];
 
+        const [start, size, scrolled, seen] = across
+            ? ["offsetLeft", "offsetWidth", "scrollLeft", "clientWidth"]
+            : ["offsetTop", "offsetHeight", "scrollTop", "clientHeight"];
+
         for (const tile of box.querySelectorAll(".peek.waiting")) {
             const id = Number(tile.dataset.peek);
 
-            if (tile.offsetTop + tile.offsetHeight <= box.scrollTop + 4) {
+            if (tile[start] + tile[size] <= box[scrolled] + 4) {
                 up.push(id);
-            } else if (tile.offsetTop >= box.scrollTop + box.clientHeight - 4) {
+            } else if (tile[start] >= box[scrolled] + box[seen] - 4) {
                 down.push(id);
             }
         }
@@ -932,25 +936,38 @@ export function PeekHost({ shown, tiles, replaced }) {
         : html`<${PeekColumn} tiles=${kept} leaving=${true} />`;
 }
 
+/** The buttons at the edges to the waiting tiles out of view (`useAwayWaiting`): the nearest one scrolls in. */
+function awayJumps(list, away, across) {
+    const reveal = (id) =>
+        list.current?.querySelector(`[data-peek="${id}"]`)?.scrollIntoView({
+            block: "nearest",
+            inline: "nearest",
+            behavior: motionLevel() === "reduced" ? "instant" : "smooth",
+        });
+    const verb = canSteer() ? ["needs you", "need you"] : ["waiting", "waiting"];
+
+    const jump = (ids, side, pick) => {
+        if (ids.length === 0) {
+            return null;
+        }
+
+        const words = `${ids.length} ${verb[ids.length === 1 ? 0 : 1]}`;
+        const arrow = { up: "▲", down: "▼", start: "◀", end: "▶" }[side];
+
+        return html`<button class=${`peeks-jump ${side}`} onClick=${() => reveal(pick(ids))}>
+            ${side === "end" ? `${words} ${arrow}` : `${arrow} ${words}`}
+        </button>`;
+    };
+
+    return html`${jump(away.up, across ? "start" : "up", (ids) => ids.at(-1))}
+    ${jump(away.down, across ? "end" : "down", (ids) => ids[0])}`;
+}
+
 /** Wide screens: the tiles as a column beside the conversation, scrolling, with the way to calls waiting out of view. */
 function PeekColumn({ tiles, leaving = false }) {
     const list = useRef(null);
     const props = tileProps(tiles, false);
     const away = useAwayWaiting(list, props.map((tile) => `${tile.key}:${tile.status}`).join());
-    const reveal = (id) =>
-        list.current?.querySelector(`[data-peek="${id}"]`)?.scrollIntoView({
-            block: "nearest",
-            behavior: motionLevel() === "reduced" ? "instant" : "smooth",
-        });
-    const verb = canSteer() ? ["needs you", "need you"] : ["waiting", "waiting"];
-    const jump = (ids, arrow, pick) =>
-        ids.length > 0 &&
-        html`<button
-            class=${`peeks-jump ${arrow === "▲" ? "up" : "down"}`}
-            onClick=${() => reveal(pick(ids))}
-        >
-            ${arrow} ${ids.length} ${verb[ids.length === 1 ? 0 : 1]}
-        </button>`;
 
     useOnScreen(list);
 
@@ -972,18 +989,26 @@ function PeekColumn({ tiles, leaving = false }) {
                 </div>`
             }
         </div>
-        ${jump(away.up, "▲", (ids) => ids.at(-1))}
-        ${jump(away.down, "▼", (ids) => ids[0])}
+        ${awayJumps(list, away, false)}
     </aside>`;
 }
 
 /** Narrow screens, or with a panel beside the conversation: the tiles as a strip under the top bar, swiped sideways. */
 export function PeekStrip({ tiles }) {
     const list = useRef(null);
+    const props = tileProps(tiles, true);
+    const away = useAwayWaiting(
+        list,
+        props.map((tile) => `${tile.key}:${tile.status}`).join(),
+        true,
+    );
 
     useOnScreen(list);
 
-    return html`<div class="peek-strip" ref=${list} role="region" aria-label="Peeks">
-        ${tileProps(tiles, true).map((each) => html`<${PeekTile} ...${each} />`)}
+    return html`<div class="peek-strip" role="region" aria-label="Peeks">
+        <div class="peek-strip-list" ref=${list}>
+            ${props.map((each) => html`<${PeekTile} ...${each} />`)}
+        </div>
+        ${awayJumps(list, away, true)}
     </div>`;
 }

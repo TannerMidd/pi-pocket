@@ -17410,23 +17410,45 @@ textarea.notes {
 }
 
 .peek-strip {
+    position: relative;
     flex: none;
     animation: peek-strip-in var(--t-in) var(--ease-out) backwards;
+    border-bottom: 1px solid var(--hair);
+}
+
+.peek-strip-list {
+    position: relative;
     display: flex;
     gap: 8px;
     overflow-x: auto;
     overscroll-behavior-x: contain;
     padding: 8px calc(12px + var(--inset-r)) 8px calc(12px + var(--inset-l));
-    border-bottom: 1px solid var(--hair);
     scroll-snap-type: x proximity;
     scroll-padding-inline: calc(12px + var(--inset-l)) calc(12px + var(--inset-r));
     scrollbar-width: none;
 }
 
+/* The way to waiting tiles out of view, at the strip's edge: over the tiles' heads, not their answers. */
+.peek-strip .peeks-jump {
+    top: 2px;
+    transform: none;
+    padding: 3px 10px;
+    font-size: 11px;
+}
+
+.peek-strip .peeks-jump.start {
+    left: calc(4px + var(--inset-l));
+}
+
+.peek-strip .peeks-jump.end {
+    left: auto;
+    right: calc(4px + var(--inset-r));
+}
+
 /* On short screens keep the tile heads reachable without pushing the composer under the rail.
  * The row scrolls as a whole, so a tile still lays out the full command before its actions. */
 @media (max-height: 600px) {
-    .peek-strip {
+    .peek-strip-list {
         display: grid;
         grid-auto-flow: column;
         grid-template-rows: max-content;
@@ -17443,7 +17465,7 @@ textarea.notes {
     }
 }
 
-.peek-strip::-webkit-scrollbar {
+.peek-strip-list::-webkit-scrollbar {
     display: none;
 }
 
