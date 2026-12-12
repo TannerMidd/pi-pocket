@@ -28,6 +28,11 @@
     border-color: var(--warn);
 }
 
+.updates-again {
+    display: flex;
+    justify-content: flex-end;
+}
+
 .updates-row {
     display: flex;
     align-items: center;

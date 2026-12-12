@@ -159,6 +159,17 @@ export default function setup(pocket) {
 
     const refresh = () => pocket.api("status").then(publish, fail);
 
+    // A first read that failed: show the read again while it runs.
+    const again = () => {
+        failure = null;
+
+        for (const listener of listeners) {
+            listener();
+        }
+
+        refresh();
+    };
+
     pocket.on("status", publish);
     refresh();
 
@@ -242,7 +253,12 @@ export default function setup(pocket) {
 
         if (current === null) {
             return failure
-                ? html`<div class="error-box">${failure}</div>`
+                ? html`<div class="updates-sheet">
+                      <div class="error-box">${failure}</div>
+                      <div class="updates-again">
+                          <button class="button" onClick=${again}>Try again</button>
+                      </div>
+                  </div>`
                 : html`<${pocket.Loader} label="Reading the version" />`;
         }
 
