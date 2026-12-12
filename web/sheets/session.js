@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
+import { isNetworkError, NETWORK_ERROR_MESSAGE } from "../api-client.js";
 import { sessionActions } from "../extension-ui.js";
 import { finishedUnseen } from "../seen.js";
 import { DraftPreview } from "../session-draft.js";
@@ -43,7 +44,16 @@ function fork(id) {
 
     forking = true;
     attempt(async () => {
-        const created = await actions.forkSession(id);
+        let created;
+
+        // The server's words alone do not say what failed: the notice leads with it.
+        try {
+            created = await actions.forkSession(id);
+        } catch (error) {
+            throw new Error(
+                `Could not fork: ${isNetworkError(error) ? NETWORK_ERROR_MESSAGE : (error?.message ?? String(error))}`,
+            );
+        }
 
         navigate(created.id);
         notify("info", "Opened the fork. The original is unchanged.");
