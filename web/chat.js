@@ -1198,7 +1198,6 @@ function PeopleRoster() {
     const { presence, users, me, view, conversationId } = store.state;
     const [open, setOpen] = useState(false);
     const turns = view.turns;
-    const driver = users.find((person) => person.id === turns?.driver)?.name ?? "No one";
     const canToggle = canToggleTurns();
     const others = presence.filter((person) => person.id !== me?.id);
     const foldId = `people-fold-${conversationId}`;
@@ -1227,7 +1226,7 @@ function PeopleRoster() {
     </button>
     <div id=${foldId} class=${`people-fold ${open ? "open" : ""}`}>
         ${PeopleList({ presence, users, me })}
-        ${PeopleTurns({ turns, driver, mine: turns?.driver === me?.id, canToggle })}
+        ${PeopleTurns({ turns, presence, users, me, canToggle })}
     </div>`;
 }
 
@@ -1268,18 +1267,48 @@ function PeopleList({ presence, users, me }) {
     </div>`;
 }
 
-function PeopleTurns({ turns, driver, mine, canToggle }) {
+function PeopleTurns({ turns, presence, users, me, canToggle }) {
+    const name = (id) => users.find((person) => person.id === id)?.name ?? "someone";
+    const mine = turns?.on && turns.driver === me?.id;
+    const asks = turns?.on ? (turns.asks ?? []) : [];
+    const driverHere = presence.some((person) => person.id === turns?.driver);
+    const title = !turns?.on
+        ? "Take turns"
+        : mine
+          ? "You're driving"
+          : turns.driver === undefined
+            ? "No one is driving"
+            : `${name(turns.driver)} is driving${driverHere ? "" : " (away)"}`;
+    // A request to drive shows here too: on a phone the sheet covers the composer's bar, where it also shows.
+    const ask = mine
+        ? asks.length > 0 &&
+          `${asks.map(name).join(", ")} ${asks.length === 1 ? "asks" : "ask"} to drive`
+        : asks.includes(me?.id) && "You asked to drive";
+
     return (
         collab() &&
         html`<div class=${`people-turns ${turns?.on ? "on" : ""}`}>
             <span class="grow">
-                <span class="people-turns-title">
-                    ${turns?.on ? (mine ? "You're driving" : `${driver} is driving`) : "Take turns"}
-                </span>
-                <span class="people-turns-hint">
-                    ${turns?.on ? "Only the driver can send to Pi" : "One person drives Pi at a time"}
-                </span>
+                <span class="people-turns-title">${title}</span>
+                ${
+                    ask
+                        ? html`<span class="people-turns-ask" role="status">${ask}</span>`
+                        : html`<span class="people-turns-hint">
+                              ${turns?.on ? "Only the driver can send to Pi" : "One person drives Pi at a time"}
+                          </span>`
+                }
             </span>
+            ${
+                mine &&
+                asks.length > 0 &&
+                html`<button
+                    class="button small primary"
+                    aria-label=${`Hand over to ${name(asks[0])}`}
+                    onClick=${() => attempt(() => actions.turns("handover", asks[0]))}
+                >
+                    Hand over
+                </button>`
+            }
             ${
                 canToggle &&
                 html`<button

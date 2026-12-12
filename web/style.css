@@ -17083,6 +17083,14 @@ textarea.notes {
     color: var(--muted);
 }
 
+/* Someone asks to drive: shown even where the card folds to one line, in the composer bar's color for it. */
+.people-turns-ask {
+    display: block;
+    font-size: 11.5px;
+    line-height: 1.35;
+    color: var(--warn);
+}
+
 .people-turns .button {
     min-height: 28px;
     border-radius: calc(var(--r-row) - 1px);
