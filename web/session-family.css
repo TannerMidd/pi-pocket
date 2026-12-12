@@ -395,26 +395,6 @@
     flex-wrap: wrap;
     gap: 8px;
 }
-.team-acts-what {
-    display: none;
-}
-/* A phone on its side: the dock gives the list a row's height, and the call's line goes beside Deny and Allow. */
-@media (max-height: 440px) and (orientation: landscape) {
-    .team-acts {
-        flex-wrap: nowrap;
-        align-items: center;
-    }
-    .team-acts-what {
-        display: block;
-        flex: 1;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        font: 12px var(--mono);
-        color: var(--text);
-    }
-}
 .team-confirm {
     display: grid;
     gap: 8px;
