@@ -496,6 +496,26 @@ test("above a modal sheet, an Undo shows before a newer notice", real, async () 
     );
 });
 
+test('"+N more" is not in the live region, so it is not read out', real, async () => {
+    await fresh();
+    await show([
+        ["error", "Could not reach the server."],
+        ["info", "Copied the link."],
+        ["info", "Archived the session."],
+    ]);
+
+    const live = await inPage<boolean>(
+        `return JSON.stringify(Boolean(document.querySelector(".notices-more")?.closest("[aria-live], [role=status]")))`,
+    );
+    const region = await inPage<number>(
+        `return JSON.stringify(document.querySelectorAll("[role=status] .notice").length)`,
+    );
+
+    assert.equal(live, false);
+    assert.ok(region >= 1, "the notices themselves are still read out");
+    await clear();
+});
+
 test("the first swipe up puts a new notice away", real, async () => {
     await fresh();
     await show([["error", "Could not reach the server."]]);

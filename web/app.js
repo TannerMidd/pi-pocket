@@ -563,22 +563,23 @@ function Notices() {
         return null;
     }
 
+    // Only the notices are read out, not "+N more" as it changes.
     return html`<div
         class=${`notices ${expanded ? "expanded" : ""} ${tight ? (expanded ? "tall" : "beside") : ""}`}
         data-part="notices"
-        role="status"
-        aria-live="polite"
         ref=${stack}
     >
-        ${all.map(
-            (notice) =>
-                html`<${Notice}
-                    key=${notice.id}
-                    notice=${notice}
-                    leaving=${!notices.includes(notice)}
-                    tucked=${notices.includes(notice) && !shown.has(notice)}
-                />`,
-        )}
+        <div class="notices-live" role="status" aria-live="polite">
+            ${all.map(
+                (notice) =>
+                    html`<${Notice}
+                        key=${notice.id}
+                        notice=${notice}
+                        leaving=${!notices.includes(notice)}
+                        tucked=${notices.includes(notice) && !shown.has(notice)}
+                    />`,
+            )}
+        </div>
         ${
             (more > 0 || expanded) &&
             html`<button
