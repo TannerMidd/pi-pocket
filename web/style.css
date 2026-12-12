@@ -14508,7 +14508,8 @@ textarea.notes {
     padding: calc(10px * var(--space-y)) calc(14px * var(--space-x));
 }
 
-.rb-none {
+/* Over `.board-empty`, which has no side room: the line sits in the table, as its rows do. */
+.rb-matrix .rb-none {
     padding: 16px 14px;
 }
 

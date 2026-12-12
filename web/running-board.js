@@ -814,7 +814,10 @@ export function RunningBoard() {
                         board
                             ? html`
                                   ${work || "Nothing at work"}
-                                  ${" · "}<b>${tasks}</b>${tasks === 1 ? " task" : " tasks"}
+                                  ${
+                                      tasks > 0 &&
+                                      html`${" · "}<b>${tasks}</b>${tasks === 1 ? " task" : " tasks"}`
+                                  }
                                   ${
                                       schedules.length > 0 &&
                                       html`${" · "}<b>${schedules.length}</b>
@@ -862,20 +865,28 @@ export function RunningBoard() {
                           </div>`
                         : html`<div class="board-empty"><${Spinner} /> Looking…</div>`
                     : html`
-                      <div class="board-legend rb-filters" role="group" aria-label="Filter sessions">
-                          ${FILTERS.map(
-                              (each) => html`<button
-                                  class=${`board-filter ${filter === each.key ? "on" : ""}`}
-                                  aria-pressed=${filter === each.key}
-                                  onClick=${() => setFilter(filter === each.key ? "all" : each.key)}
-                              >
-                                  ${each.label}
-                                  <span class="board-filter-count">
-                                      ${rows.filter(each.keep).length}
-                                  </span>
-                              </button>`,
-                          )}
-                      </div>
+                      ${
+                          rows.length > 0 &&
+                          html`<div
+                              class="board-legend rb-filters"
+                              role="group"
+                              aria-label="Filter sessions"
+                          >
+                              ${FILTERS.map(
+                                  (each) => html`<button
+                                      class=${`board-filter ${filter === each.key ? "on" : ""}`}
+                                      aria-pressed=${filter === each.key}
+                                      onClick=${() =>
+                                          setFilter(filter === each.key ? "all" : each.key)}
+                                  >
+                                      ${each.label}
+                                      <span class="board-filter-count">
+                                          ${rows.filter(each.keep).length}
+                                      </span>
+                                  </button>`,
+                              )}
+                          </div>`
+                      }
                       <${Timeline}
                           rows=${shown}
                           range=${range}
