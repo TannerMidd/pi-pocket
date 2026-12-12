@@ -4309,8 +4309,12 @@ pre.diff .del {
         flex: 0 1 auto;
     }
 
-    .live-stop {
+    /* Retry now, Switch model, and Stop: a thumb's height each. */
+    .live-retry {
         min-height: 40px;
+    }
+
+    .live-stop {
         min-width: 40px;
     }
 
@@ -19615,8 +19619,31 @@ button.ft-row:active {
     gap: 0.35rem;
 }
 
-.shell-card > .link {
-    align-self: flex-start;
+/* What to do with the output, on one row that wraps; on a touch screen, a thumb's height each, side by side
+ * and never over each other. */
+.shell-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 1.25rem;
+}
+
+.shell-actions:empty {
+    display: none;
+}
+
+@media (pointer: coarse) {
+    .shell-actions > .link.small {
+        min-height: 40px;
+        margin-block: 0;
+        padding-block: 0;
+    }
+
+    /* The way to earlier messages, a thumb's height. */
+    .divider > .link {
+        min-height: 40px;
+        padding-inline: 12px;
+    }
 }
 
 .shell-card.failed {

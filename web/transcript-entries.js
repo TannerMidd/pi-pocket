@@ -544,6 +544,8 @@ function OutputCard({ entry, command, meta, failed = false, longCommand = false,
     const output = (full ?? entry.output).replace(/\s+$/, "");
     const lines = output.split("\n");
     const long = lines.length > SHELL_LINES;
+    // The server kept only the end: these are its last lines, not all of them.
+    const clipped = entry.truncated && full === null;
     const whole = async () =>
         full ?? (entry.truncated ? (await actions.fullEntry(entry.id)).output : entry.output);
 
@@ -559,42 +561,44 @@ function OutputCard({ entry, command, meta, failed = false, longCommand = false,
                     ${long && !open ? `…\n${lines.slice(-SHELL_LINES).join("\n")}` : output}
                 </pre>`
             }
-            ${
-                (long || longCommand) &&
-                html`<button class="link small" onClick=${() => setOpen(!open)}>
-                    ${open ? "Show less" : long ? `Show all ${lines.length} lines` : "Show all"}
-                </button>`
-            }
-            ${
-                entry.truncated &&
-                full === null &&
-                html`<button
-                    class="link small"
-                    onClick=${() =>
-                        attempt(async () => {
-                            setFull(await whole());
-                            setOpen(true);
-                        })}
-                >
-                    Load everything
-                </button>`
-            }
-            ${
-                copy &&
-                html`<button
-                    class="link small"
-                    onClick=${() =>
-                        attempt(async () => {
-                            const text = await whole();
+            <div class="shell-actions">
+                ${
+                    (long || longCommand) &&
+                    html`<button class="link small" onClick=${() => setOpen(!open)}>
+                        ${open ? "Show less" : !long ? "Show all" : clipped ? `Show the last ${lines.length} lines` : `Show all ${lines.length} lines`}
+                    </button>`
+                }
+                ${
+                    clipped &&
+                    html`<button
+                        class="link small"
+                        onClick=${() =>
+                            attempt(async () => {
+                                setFull(await whole());
+                                setOpen(true);
+                            })}
+                    >
+                        Load everything
+                    </button>`
+                }
+                ${
+                    copy &&
+                    (output !== "" || entry.truncated) &&
+                    html`<button
+                        class="link small"
+                        onClick=${() =>
+                            attempt(async () => {
+                                const text = await whole();
 
-                            setFull(text);
-                            await copyText(text);
-                            notify("info", "Copied the output.");
-                        })}
-                >
-                    Copy output
-                </button>`
-            }
+                                setFull(text);
+                                await copyText(text);
+                                notify("info", "Copied the output.");
+                            })}
+                    >
+                        Copy output
+                    </button>`
+                }
+            </div>
         </div>
     </div>`;
 }
