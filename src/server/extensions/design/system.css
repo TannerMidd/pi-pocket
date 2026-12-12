@@ -880,10 +880,11 @@
     box-shadow: 0 0 0 2px var(--bg);
 }
 
+/* Room under the sticky head: a field that opens the editor touched its line. */
 .dsy-ramp-editor .dsy-editor {
     margin: 0;
     box-shadow: none;
-    padding-top: 0;
+    padding-top: 10px;
 }
 
 .dsy-ramp-editor-head {
@@ -1413,9 +1414,39 @@
     margin: 0 2px 12px;
 }
 
+/* The bar has its own Clear button: the browser's would make two. */
+.dsy-search input::-webkit-search-cancel-button {
+    display: none;
+    appearance: none;
+}
+
 .dsy-empty {
     margin: 28px 8px;
     text-align: center;
+}
+
+.dsy-empty p {
+    margin: 0 0 8px;
+}
+
+.dsy-empty-elsewhere {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 4px 10px;
+}
+
+.dsy-empty-elsewhere .dsn-link {
+    color: var(--accent);
+    font-weight: 600;
+}
+
+@media (pointer: coarse) {
+    .dsy-empty-elsewhere .dsn-link {
+        min-height: 44px;
+        padding: 4px 10px;
+    }
 }
 
 .dsy-problems {
@@ -2051,5 +2082,19 @@
     .dsy-name:hover .dsy-name-icon,
     .dsy-name:focus-visible .dsy-name-icon {
         opacity: 1;
+    }
+}
+
+/* The mode buttons stay as tall as the bar around them; on a finger they take 44 px across, and 44 px down unseen. */
+@media (pointer: coarse) {
+    .dsn[data-size] .dsy-modes button {
+        position: relative;
+        min-width: 44px;
+    }
+
+    .dsn[data-size] .dsy-modes button::before {
+        position: absolute;
+        inset: -4px 0;
+        content: "";
     }
 }
