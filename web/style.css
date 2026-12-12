@@ -19096,6 +19096,18 @@ textarea.notes {
     position: static;
 }
 
+/* A diff in a reply has no tools or Viewed: its counts stay on the name's line, also where a narrow diff breaks it. */
+@container (max-width: 520px) {
+    .dv-block .dv-head:not(:has(.dv-tool, .dv-viewed, .dv-chip))::after {
+        content: none;
+    }
+
+    .dv-block .dv-head:not(:has(.dv-tool, .dv-viewed, .dv-chip)) > .dv-counts {
+        order: 0;
+        margin-left: 0;
+    }
+}
+
 /* ─── Review ─────────────────────────────────────────────── */
 
 .dr {
