@@ -139,6 +139,7 @@
     border: 0;
 }
 
+/* Key hints only where a keyboard is likely: a fine pointer, not the width (a phone on its side is wide). */
 .assistant-desk {
     display: none;
 }
@@ -147,7 +148,7 @@
     display: inline;
 }
 
-@media (min-width: 700px) {
+@media (any-pointer: fine) {
     .assistant-desk {
         display: inline;
     }
