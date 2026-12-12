@@ -823,7 +823,10 @@ export default function setup(pocket) {
                     This version of Pi Pocket cannot register a speech provider for Pippen voice.
                 </div>`
             }
-            <p class="muted small">${SETUP_CREDITS}</p>
+            <details class="models-credit">
+                <summary>Credits and licence</summary>
+                <p class="muted">${SETUP_CREDITS}</p>
+            </details>
         </div>`;
     }
 

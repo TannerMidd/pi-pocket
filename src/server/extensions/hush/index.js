@@ -520,9 +520,10 @@ export default function setup(pocket) {
                     This version of Pi Pocket cannot give the mic to Hush.
                 </div>`
             }
-            <p class="muted small">
-                ${shown.tier === "accurate" ? ACCURATE_CREDITS : SETUP_CREDITS}
-            </p>
+            <details class="models-credit">
+                <summary>Credits and licence</summary>
+                <p class="muted">${shown.tier === "accurate" ? ACCURATE_CREDITS : SETUP_CREDITS}</p>
+            </details>
         </div>`;
     }
 
