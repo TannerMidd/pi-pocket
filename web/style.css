@@ -23602,8 +23602,10 @@ button.ft-row:active {
     color: var(--accent);
 }
 
+/* Wrap whole facts. Shrunk to a letter each, they say nothing. */
 .ext-facts {
     display: flex;
+    flex-wrap: wrap;
     gap: 0 12px;
     overflow: hidden;
 }
@@ -23611,6 +23613,7 @@ button.ft-row:active {
 .ext-fact {
     display: inline-flex;
     flex: 0 1 auto;
+    max-width: 100%;
     align-items: center;
     gap: 4px;
     min-width: 0;
@@ -24198,9 +24201,10 @@ button.ft-row:active {
 }
 
 .ext-setting-input,
-.ext-settings select {
-    min-height: 36px;
-    max-width: 220px;
+.ext-setting-choice {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 42px;
     padding: 6px 8px;
     border: 1px solid var(--line);
     border-radius: var(--r-control);
@@ -24277,16 +24281,16 @@ button.ft-row:active {
     .ext-tabs button,
     .ext-filters .gallery-tag,
     .ext-row-end .button.small {
-        min-height: 36px;
+        min-height: 40px;
     }
     .ext-search input,
     .ext-icon-button,
     .ext-actions .button.small,
     .ext-dialog-actions .button.small {
-        min-height: 36px;
+        min-height: 40px;
     }
     .ext-icon-button {
-        width: 36px;
+        width: 40px;
     }
 }
 
@@ -24617,23 +24621,25 @@ button.ft-row:active {
     padding: 0;
 }
 .library-crumb {
-    margin: 2px 0 28px;
+    margin: 2px 0 20px;
 }
 .library-crumb span {
     margin-inline: 5px;
 }
 .ext-inspector {
     min-width: 0;
+    overflow-wrap: anywhere;
 }
 .ext-inspector-hero {
-    position: relative;
-    padding-bottom: 24px;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 14px 12px;
+    padding-bottom: 18px;
 }
 .ext-team-branches {
-    position: absolute;
-    top: -8px;
-    right: 0;
-    width: 140px;
+    grid-area: 1 / 3;
+    width: 124px;
     fill: none;
     stroke: var(--accent);
     stroke-width: 1.2;
@@ -24645,21 +24651,63 @@ button.ft-row:active {
     border-radius: var(--r-sheet);
     background: var(--accent-soft);
 }
+.ext-inspector-title {
+    grid-area: 1 / 2;
+}
 .ext-inspector-hero h3 {
-    margin: 12px 0 6px;
+    margin: 0;
+    color: var(--text);
     font-size: 22px;
     line-height: 1.25;
     letter-spacing: -0.025em;
+}
+.ext-inspector-hero p {
+    grid-column: 1 / -1;
+    font-size: 15px;
+}
+.ext-inspector-hero code {
+    padding: 1px 4px;
+    border-radius: var(--r-row);
+    background: var(--hair);
+    font-size: 0.92em;
 }
 .ext-inspector-hero p,
 .ext-inspector-section p {
     color: var(--body);
     line-height: 1.55;
 }
-.ext-inspector-pills {
-    display: flex;
-    gap: 6px;
-    margin-bottom: 8px;
+.ext-inspector :is(.button, .link, .segmented button) {
+    min-height: 40px;
+    max-width: 100%;
+    white-space: normal;
+}
+.ext-inspector .link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding-inline: 8px;
+}
+.ext-inspector .switch::before {
+    content: "";
+    position: absolute;
+    inset: -10px -3px;
+}
+.ext-inspector .setting {
+    min-height: 44px;
+}
+.ext-inspector > .setting:not(.ext-inspector-toggle) {
+    margin-bottom: 14px;
+}
+.ext-inspector :is(.small, .ext-confirm, .guard-confirm) {
+    font-size: 13px;
+}
+.ext-inspector .setting .grow {
+    color: var(--text);
+    font-weight: 500;
+}
+.ext-inspector .setting .grow .small {
+    margin-top: 2px;
+    font-weight: 400;
 }
 .ext-inspector .ext-inspector-toggle {
     margin: 0;
@@ -24683,8 +24731,21 @@ button.ft-row:active {
 .ext-inspector-details {
     border-top: 1px solid var(--hair-2);
 }
+.ext-inspector-toggle + .ext-inspector-details,
+.ext-inspector-open + .ext-inspector-details {
+    border-top: 0;
+}
 .ext-inspector-details:last-child {
     border-bottom: 1px solid var(--hair-2);
+}
+.ext-web-part {
+    white-space: pre-wrap;
+}
+.ext-inspector [data-part="ext-open-settings"] {
+    justify-content: space-between;
+    min-height: 46px;
+    border-color: var(--hair-2);
+    text-align: start;
 }
 .ext-inspector-details summary {
     display: flex;
@@ -24693,10 +24754,12 @@ button.ft-row:active {
     min-height: 48px;
     list-style: none;
     color: var(--text);
+    font-weight: 500;
     cursor: pointer;
 }
 .ext-inspector-details summary::after {
     content: "+";
+    font-size: 18px;
     margin-left: auto;
     color: var(--muted);
 }
@@ -24711,24 +24774,55 @@ button.ft-row:active {
 }
 .ext-inspector-details .ext-settings {
     container: inspector-fields / inline-size;
+    gap: 14px;
     border: 0;
     padding: 0;
 }
-/* Keep the field and its Default button together when the label moves above them. */
+.ext-inspector-details .ext-settings .setting {
+    margin: 0;
+    gap: 7px 12px;
+}
+/* Give text and choices the full row. Keep Default next to its field. */
 .ext-inspector-details .setting.wrap > .grow {
     flex-basis: 10rem;
 }
-.ext-inspector-details :is(.ext-setting-input, select) {
-    flex: 1 1 10rem;
-    min-width: 0;
+.ext-inspector-details .setting.wrap:has(input:not([inputmode]), select) > .grow {
+    flex-basis: 100%;
+}
+.ext-setting-choice {
+    position: relative;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 8px;
+}
+.ext-setting-choice select {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    opacity: 0;
+    cursor: pointer;
+}
+.ext-setting-choice:focus-within {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: -2px;
+}
+.ext-setting-choice:has(:disabled) {
+    opacity: 0.5;
+}
+@media (hover: hover) {
+    .ext-setting-choice:hover {
+        border-color: var(--edge);
+    }
 }
 @container inspector-fields (width < 27rem) {
-    .ext-inspector-details .setting.wrap:has(input, select) > .grow {
+    .ext-inspector-details .setting.wrap:has(input) > .grow {
         flex-basis: 100%;
     }
 }
 .ext-inspector-details .ext-step-actions {
-    flex-wrap: wrap;
+    align-items: center;
 }
 
 @media (max-width: 999px) {
@@ -24741,11 +24835,17 @@ button.ft-row:active {
         display: none;
     }
     .library-detail-head {
+        position: sticky;
+        top: -12px;
+        z-index: 2;
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 8px;
-        margin-bottom: 6px;
+        margin: -12px -16px 14px;
+        padding: 6px 16px;
+        border-bottom: 1px solid var(--hair-2);
+        background: var(--card);
     }
     .library-back {
         display: inline-flex;
@@ -24777,9 +24877,10 @@ button.ft-row:active {
     }
     .library-detail {
         padding: 12px 16px 24px;
+        scroll-padding-block: 64px 12px;
     }
     .library-crumb {
-        margin-bottom: 24px;
+        margin-bottom: 14px;
     }
     .library-search kbd {
         display: none;
