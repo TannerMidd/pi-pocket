@@ -32,9 +32,16 @@ test(
         );
         const app = await openApp(model);
         const host = "127.0.0.1";
-        const server = createServer(
-            createHandler({ app, listen: { host, port: 0 }, restart: () => {} }),
-        );
+        const handle = createHandler({ app, listen: { host, port: 0 }, restart: () => {} });
+        const identity = Promise.withResolvers<void>();
+        let hold = false;
+        const server = createServer(async (request, response) => {
+            if (hold && request.url === "/api/me") {
+                await identity.promise;
+            }
+
+            await handle(request, response);
+        });
         const browsers = new Browsers({
             dataDir: join(root, "reading"),
             load: async () => undefined,
@@ -160,8 +167,27 @@ test(
 
             return saved === "true";
         }, "saved reading position");
+        // Let the cached transcript open before identity supplies the actions under each reply.
+        hold = true;
         await page.navigate(`${base}/s/${id}`);
         assert.ok(await page.waitFor({ selector: ".scroller .reply" }));
+        await until(
+            async () =>
+                (await page.evaluate(`
+                    const scroller = document.querySelector(".scroller");
+                    return scroller.scrollTop > 0 && !scroller.querySelector(".answer-actions");
+                `)) === "true",
+            "the saved place in the offline preview",
+        );
+        identity.resolve();
+        await until(
+            async () =>
+                (await page.evaluate(`
+                    const { viewSynced } = await import("/store.js");
+                    return viewSynced(${id});
+                `)) === "true",
+            "the live transcript",
+        );
         const positions = await page.evaluate(`
             const { store } = await import("/store.js");
             const scroller = document.querySelector(".scroller");

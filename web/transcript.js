@@ -679,6 +679,7 @@ function openingQuestion(element, column) {
 
 export function Transcript() {
     const { view, missing, history, transcriptFrom, holding } = store.state;
+    const me = store.state.me?.id;
     // A kept session that changed while the tab was away, behind the loading screen until its changes come.
     const held = holding !== null && holding === store.state.conversationId;
     const scroller = useRef(null);
@@ -693,6 +694,7 @@ export function Transcript() {
     const jumping = useRef(false);
     /** Distance from the bottom to restore after rows are added above, so the reader stays in place. */
     const keep = useRef(store.state.transcriptPlace?.keep ?? null);
+    const previewTop = useRef(null);
     const counted = useRef(0);
     // The last synced row and connection, updated after positioning (see replyStatus).
     const observed = useRef(null);
@@ -767,7 +769,11 @@ export function Transcript() {
      * null at the bottom. Without a draw, and only while this session is the one shown, not as the tab leaves it.
      */
     function place(element) {
-        if (store.state.conversationId !== view.conversation?.id || !element.clientHeight) {
+        if (
+            keep.current !== null ||
+            store.state.conversationId !== view.conversation?.id ||
+            !element.clientHeight
+        ) {
             return;
         }
 
@@ -783,6 +789,14 @@ export function Transcript() {
         if (!element.clientHeight) {
             return;
         }
+
+        // Ignore the cached preview's own scroll. A reader who moved it has chosen a new place.
+        if (keep.current !== null && element.scrollTop === previewTop.current) {
+            return;
+        }
+
+        keep.current = null;
+        previewTop.current = null;
 
         // Not what a catch-up's glide has still to go: the reader is at the bottom it glides to.
         const atBottom =
@@ -804,14 +818,28 @@ export function Transcript() {
     function restore(element) {
         opening.current = false;
 
-        // A cached Ask has no fields until the tab knows who can answer. Restoring
-        // against that shorter placeholder would clamp the saved position to zero.
-        if (element.clientHeight && (store.state.me || !element.querySelector("form.ask"))) {
-            element.scrollTop = rowsHeight(element) - keep.current;
-            keep.current = null;
-            // Restoring to the very top fires no scroll event to show the way back down.
-            readPosition(element);
+        if (!element.clientHeight) {
+            return;
         }
+
+        element.scrollTop = rowsHeight(element) - keep.current;
+
+        // Show the cached rows even offline. Identity adds reply actions and Ask fields.
+        // A draft can then shrink the scroller: do not turn a clamped preview into follow
+        // while the cached view is still opening.
+        if (
+            !store.state.me ||
+            (keep.current < element.clientHeight + FOLLOW_DISTANCE &&
+                !viewSynced(view.conversation?.id))
+        ) {
+            previewTop.current = element.scrollTop;
+
+            return;
+        }
+
+        keep.current = null;
+        // Restoring to the very top fires no scroll event to show the way back down.
+        readPosition(element);
     }
 
     // Keep the snapshot's rows stable across unrelated UI updates, including scrolling the thought reading area. Only
@@ -903,7 +931,6 @@ export function Transcript() {
 
         const grew = rows.length > counted.current;
         const last = observed.current;
-        const me = store.state.me?.id;
 
         // A short answer can come in the same update as our message. Check the appended rows,
         // never earlier history, a cached session catching up or a reconnect.
@@ -952,7 +979,7 @@ export function Transcript() {
         } else if (grew && stick.current && rows.length - start > 2 * TRANSCRIPT_ROWS) {
             store.set({ transcriptFrom: rows[rows.length - TRANSCRIPT_ROWS].id });
         }
-    }, [view, history, start]);
+    }, [view, history, start, me]);
 
     /**
      * The catch-up's rows are drawn and the scroller is where it goes (above): what the reader looked at moves no more
@@ -1387,6 +1414,7 @@ export function Transcript() {
     };
 
     const jumpToBottom = () => {
+        keep.current = null;
         stick.current = true;
         toBottom(scroller.current);
         setShowJump(false);
