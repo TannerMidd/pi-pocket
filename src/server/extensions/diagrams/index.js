@@ -121,30 +121,6 @@ function sourceBlock(h, source, label, error = false) {
 }
 
 /**
- * A diagram that cannot be drawn: its name, Copy, a line that says so, and its source, as a code block that shows more
- * than code says it.
- */
-function failedBlock(h, source, label, copy) {
-    return h(
-        "div",
-        { className: "code pocket-diagrams-failed" },
-        h(
-            "div",
-            { className: "code-head" },
-            h("span", { className: "code-lang" }, label),
-            h("span", { className: "grow" }),
-            h("button", { type: "button", className: "copy", onClick: copy }, "Copy"),
-        ),
-        h(
-            "p",
-            { className: "muted small rich-note", role: "status" },
-            "This diagram could not be drawn.",
-        ),
-        h("pre", { "aria-label": `${label} source` }, h("code", null, source)),
-    );
-}
-
-/**
  * The narrowest a diagram draws: 80% of its own width, so its words stay readable on a phone and it scrolls sideways
  * instead. One narrower than the column keeps its own width.
  */
@@ -188,12 +164,6 @@ export default function (pocket) {
 
             return module;
         }));
-
-    const copy = (text) =>
-        navigator.clipboard.writeText(text).then(
-            () => pocket.notify("info", "Copied."),
-            () => pocket.notify("error", "Could not copy."),
-        );
 
     function Mermaid({ source, lang, streaming }) {
         const text = typeof source === "string" ? source : "";
@@ -270,7 +240,18 @@ export default function (pocket) {
             text.length > MAX_DIAGRAM_SOURCE_LENGTH ||
             (!streaming && result?.source === text && result.error);
 
-        return error ? failedBlock(h, text, label, () => copy(text)) : sourceBlock(h, text, label);
+        return error
+            ? h(
+                  "div",
+                  null,
+                  h(
+                      "p",
+                      { className: "muted small rich-note" },
+                      "This diagram could not be drawn.",
+                  ),
+                  sourceBlock(h, text, label, true),
+              )
+            : sourceBlock(h, text, label);
     }
 
     function MathFence({ source, lang, streaming }) {
