@@ -70,16 +70,14 @@
     display: grid;
     gap: 8px 32px;
     padding: 12px;
-    border: 1px solid var(--accent-line);
+    border: 1px solid var(--hair-2);
     border-radius: var(--r-sheet);
-    background:
-        radial-gradient(120% 90% at 100% 0%, var(--accent-soft), transparent 60%), var(--card);
+    background: var(--card);
     color: var(--body);
 }
 
 .models-hero[data-tone="err"] {
     border-color: var(--err-line);
-    background: radial-gradient(120% 90% at 100% 0%, var(--err-soft), transparent 60%), var(--card);
 }
 
 .models-hero-summary,
