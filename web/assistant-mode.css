@@ -633,6 +633,30 @@ canvas.assistant-line {
     }
 }
 
+/* Give setup its natural height before the spacer takes the remaining room. If it still overflows,
+   start at the action, not the top of the notice. */
+@media (max-height: 540px) {
+    .assistant-overlay[data-state="no-hush"] .assistant-question {
+        font-size: clamp(20px, 10dvh, var(--text-display));
+    }
+
+    .assistant-overlay[data-state="no-hush"] canvas.assistant-line {
+        height: clamp(16px, 40dvh - 72px, 112px);
+    }
+
+    .assistant-overlay[data-state="no-hush"] .assistant-reading {
+        flex-basis: auto;
+        display: flex;
+        flex-direction: column-reverse;
+        padding-bottom: max(16px, env(safe-area-inset-bottom));
+        mask-image: none;
+    }
+
+    .assistant-overlay[data-state="no-hush"] .assistant-reading > .assistant-col {
+        margin-bottom: auto;
+    }
+}
+
 .assistant-notice {
     max-width: 56ch;
     display: flex;
