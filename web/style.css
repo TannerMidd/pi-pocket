@@ -7951,7 +7951,7 @@ pre.diff .del {
         .sidebar
             .session-row:not(.with-chips, .with-fold, .needs-you)
             > .session:has(.with-context) {
-            grid-template-rows: repeat(2, calc((var(--row-line) - 2px) / 2));
+            grid-template-rows: auto auto;
 
             & .session-title {
                 grid-area: 1 / 2 / -1 / -1;
