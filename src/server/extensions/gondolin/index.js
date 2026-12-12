@@ -414,39 +414,9 @@ export default function setup(pocket) {
         const [createError, setCreateError] = useState("");
         const [rowError, setRowError] = useState(null);
         const [confirming, setConfirming] = useState(null);
-        // Reset and Delete ask with Keep first and focused, so Enter keeps.
-        // The row's button gets the focus back. After a delete: the row in its place, the one before, or the list.
         const keepRef = useRef(null);
-        const listRef = useRef(null);
-        const sectionRef = useRef(null);
-        const asked = useRef(null);
 
-        useEffect(() => {
-            if (confirming !== null) {
-                asked.current = {
-                    ...confirming,
-                    index: (data?.sandboxes ?? []).findIndex((each) => each.id === confirming.id),
-                };
-                keepRef.current?.focus();
-
-                return;
-            }
-
-            const was = asked.current;
-
-            asked.current = null;
-
-            if (was === null) {
-                return;
-            }
-
-            const own = [...(listRef.current?.querySelectorAll("[data-ask]") ?? [])].find(
-                (each) => each.dataset.sandbox === was.id && each.dataset.ask === was.kind,
-            );
-            const rows = [...(listRef.current?.querySelectorAll("[data-row]") ?? [])];
-
-            (own ?? rows[was.index] ?? rows[was.index - 1] ?? sectionRef.current)?.focus();
-        }, [confirming]);
+        useEffect(() => keepRef.current?.focus(), [confirming]);
 
         useEffect(() => {
             if (data === null || initialized || touchedSource) {
@@ -718,21 +688,17 @@ export default function setup(pocket) {
                 </form>
             </section>
 
-            <section class="gondolin-section" ref=${sectionRef} tabindex="-1">
+            <section class="gondolin-section">
                 <h4>Sandboxes (${sandboxes.length})</h4>
                 ${
                     sandboxes.length === 0
                         ? html`<p class="muted">No sandboxes created yet.</p>`
-                        : html`<ul class="gondolin-list" ref=${listRef}>
+                        : html`<ul class="gondolin-list">
                               ${sandboxes.map((sb) => {
                                   const isRowBusy = rowBusy?.id === sb.id;
                                   const busyKind = isRowBusy ? rowBusy.kind : null;
 
-                                  return html`<li
-                                      class="gondolin-item"
-                                      tabindex="-1"
-                                      data-row=${sb.id}
-                                  >
+                                  return html`<li class="gondolin-item">
                                       <div class="gondolin-row-between">
                                           <div>
                                               <strong>${sb.name}</strong>
@@ -841,8 +807,6 @@ export default function setup(pocket) {
                                                                 type="button"
                                                                 class="gondolin-btn"
                                                                 disabled=${isRowBusy}
-                                                                data-sandbox=${sb.id}
-                                                                data-ask="reset"
                                                                 onClick=${() =>
                                                                     setConfirming({
                                                                         id: sb.id,
@@ -855,8 +819,6 @@ export default function setup(pocket) {
                                                                 type="button"
                                                                 class="gondolin-btn"
                                                                 disabled=${isRowBusy}
-                                                                data-sandbox=${sb.id}
-                                                                data-ask="delete"
                                                                 onClick=${() =>
                                                                     setConfirming({
                                                                         id: sb.id,

@@ -180,28 +180,11 @@
     margin-right: auto;
 }
 
-.relay-danger {
-    border-color: var(--err-line);
-    background: var(--err-soft);
-    color: var(--err);
-}
-
 @media (hover: hover) {
-    .relay-remove:hover,
-    .relay-danger:hover {
+    .relay-remove:hover {
         color: var(--err);
         border-color: var(--err);
     }
-}
-
-.relay-confirm {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 12px;
-    border: 1px solid var(--err-line);
-    border-radius: var(--r-card);
-    background: var(--err-soft);
 }
 
 .relay-form {

@@ -1,6 +1,8 @@
 // Ask someone's browser module: "Ask someone" under Pi's answers, the Questions sheet (drafts to edit and share, links
 // waiting for an answer, and answers to give Pi), a status item while a session has any, and how ask_someone's calls
 // show. It uses only `pocket`.
+import { Confirm } from "/model-confirm.js";
+
 export const pocketApi = 2;
 
 /** Lucide's message-circle-question icon. */
@@ -52,7 +54,7 @@ async function copy(text) {
 }
 
 export default function setup(pocket) {
-    const { html, useEffect, useRef, useState } = pocket;
+    const { html, useEffect, useState } = pocket;
 
     /** The questions of the session the tab shows, newest first, and the session they are of. */
     let questions = [];
@@ -170,68 +172,13 @@ export default function setup(pocket) {
 
     const address = (link) => link.url ?? `${location.origin}${link.path}`;
 
-    /** Gives the focus back to the button that asked, once its question closes with Keep. */
-    function useReturnFocus(asking) {
-        const ref = useRef(null);
-        const was = useRef(asking);
-
-        useEffect(() => {
-            if (was.current && !asking) {
-                ref.current?.focus();
-            }
-
-            was.current = asking;
-        }, [asking]);
-
-        return ref;
-    }
-
-    /**
-     * Delete asks first: nothing can restore a deleted question. Keep comes first and has the focus, so Enter keeps,
-     * as the Running now board asks.
-     */
-    function DeleteAsk({ question, words, onKeep, onGone }) {
-        const keepRef = useRef(null);
-        const [busy, setBusy] = useState(false);
-        const [error, setError] = useState(null);
-
-        useEffect(() => keepRef.current?.focus(), []);
-
-        const remove = async () => {
-            setBusy(true);
-            setError(null);
-
-            try {
-                await call(question, `/${question.id}`, undefined, "DELETE");
-            } catch (failure) {
-                setError(failure.message);
-                setBusy(false);
-
-                return;
-            }
-
-            onGone(question.id);
-            load(shown);
-        };
-
-        return html`<div class="ask-buttons ask-confirm" role="group" aria-label=${words}>
-            <p class="ask-confirm-note">${words}</p>
-            ${error && html`<div class="error-box">${error}</div>`}
-            <button class="button" ref=${keepRef} disabled=${busy} onClick=${onKeep}>Keep</button>
-            <button class="button danger" disabled=${busy} onClick=${remove}>
-                ${busy ? "Deleting…" : "Delete"}
-            </button>
-        </div>`;
-    }
-
-    function Draft({ question, onGone }) {
+    function Draft({ question }) {
         const [title, setTitle] = useState(question.title);
         const [text, setText] = useState(question.text);
         const [hours, setHours] = useState(168);
         const [busy, setBusy] = useState(false);
         const [error, setError] = useState(null);
         const [asking, setAsking] = useState(false);
-        const deleteRef = useReturnFocus(asking);
         const edited = title !== question.title || text !== question.text;
 
         const run = async (work) => {
@@ -264,7 +211,7 @@ export default function setup(pocket) {
                 load(shown);
             });
 
-        return html`<div class="ask-card" tabindex="-1" data-question=${question.id}>
+        return html`<div class="ask-card">
             <div class="ask-state">Draft · only people here can see it</div>
             <label class="ask-label" for=${`ask-title-${question.id}`}>Title</label>
             <input
@@ -299,50 +246,52 @@ export default function setup(pocket) {
                 )}
             </div>
             ${error && html`<div class="error-box">${error}</div>`}
+            <div class="ask-buttons">
+                <button
+                    class="button"
+                    disabled=${busy}
+                    aria-expanded=${asking}
+                    onClick=${() => setAsking(!asking)}
+                >
+                    Delete
+                </button>
+                <button
+                    class="button"
+                    disabled=${busy}
+                    onClick=${() =>
+                        copy(`${title}\n\n${text}`).then((done) =>
+                            pocket.notify(
+                                done ? "info" : "error",
+                                done ? "Question copied." : "Could not copy.",
+                            ),
+                        )}
+                >
+                    Copy text
+                </button>
+                ${
+                    edited &&
+                    html`<button class="button" disabled=${busy} onClick=${save}>Save</button>`
+                }
+                <button
+                    class="button primary"
+                    disabled=${busy || title.trim() === "" || text.trim() === ""}
+                    onClick=${share}
+                >
+                    Create link
+                </button>
+            </div>
             ${
-                asking
-                    ? html`<${DeleteAsk}
-                          question=${question}
-                          words="Delete this draft? It cannot be restored."
-                          onKeep=${() => setAsking(false)}
-                          onGone=${onGone}
-                      />`
-                    : html`<div class="ask-buttons">
-                          <button
-                              class="button"
-                              ref=${deleteRef}
-                              disabled=${busy}
-                              onClick=${() => setAsking(true)}
-                          >
-                              Delete
-                          </button>
-                          <button
-                              class="button"
-                              disabled=${busy}
-                              onClick=${() =>
-                                  copy(`${title}\n\n${text}`).then((done) =>
-                                      pocket.notify(
-                                          done ? "info" : "error",
-                                          done ? "Question copied." : "Could not copy.",
-                                      ),
-                                  )}
-                          >
-                              Copy text
-                          </button>
-                          ${
-                              edited &&
-                              html`<button class="button" disabled=${busy} onClick=${save}>
-                                  Save
-                              </button>`
-                          }
-                          <button
-                              class="button primary"
-                              disabled=${busy || title.trim() === "" || text.trim() === ""}
-                              onClick=${share}
-                          >
-                              Create link
-                          </button>
-                      </div>`
+                asking &&
+                html`<${Confirm}
+                    title="Delete this draft?"
+                    text="It cannot be restored."
+                    yes="Delete"
+                    onNo=${() => setAsking(false)}
+                    onYes=${() => {
+                        setAsking(false);
+                        run(() => call(question, `/${question.id}`, undefined, "DELETE"));
+                    }}
+                />`
             }
         </div>`;
     }
@@ -427,10 +376,9 @@ export default function setup(pocket) {
         </div>`;
     }
 
-    function Answered({ question, close, onGone }) {
+    function Answered({ question, close }) {
         const [error, setError] = useState(null);
         const [asking, setAsking] = useState(false);
-        const deleteRef = useReturnFocus(asking);
         const answer = question.answer;
 
         const give = async () => {
@@ -453,11 +401,7 @@ export default function setup(pocket) {
             close();
         };
 
-        return html`<div
-            class=${`ask-card${question.used ? "" : " ask-new"}`}
-            tabindex="-1"
-            data-question=${question.id}
-        >
+        return html`<div class=${`ask-card${question.used ? "" : " ask-new"}`}>
             <div class="ask-state">
                 ${`${answer.name ? `${answer.name} answered` : "Answered"} · ${new Date(answer.at).toLocaleString()}`}
             </div>
@@ -467,51 +411,34 @@ export default function setup(pocket) {
                 Anyone with the link could write this, and a name is what they typed.
             </p>
             ${error && html`<div class="error-box">${error}</div>`}
+            <div class="ask-buttons">
+                <button class="button" aria-expanded=${asking} onClick=${() => setAsking(!asking)}>
+                    Delete
+                </button>
+                <button class="button primary" onClick=${give}>
+                    ${question.used ? "Give to Pi again" : "Give to Pi"}
+                </button>
+            </div>
             ${
-                asking
-                    ? html`<${DeleteAsk}
-                          question=${question}
-                          words="Delete this question and its answer? They cannot be restored."
-                          onKeep=${() => setAsking(false)}
-                          onGone=${onGone}
-                      />`
-                    : html`<div class="ask-buttons">
-                          <button class="button" ref=${deleteRef} onClick=${() => setAsking(true)}>
-                              Delete
-                          </button>
-                          <button class="button primary" onClick=${give}>
-                              ${question.used ? "Give to Pi again" : "Give to Pi"}
-                          </button>
-                      </div>`
+                asking &&
+                html`<${Confirm}
+                    title="Delete this question and its answer?"
+                    text="They cannot be restored."
+                    yes="Delete"
+                    onNo=${() => setAsking(false)}
+                    onYes=${() => {
+                        setAsking(false);
+                        call(question, `/${question.id}`, undefined, "DELETE").catch((failure) =>
+                            setError(failure.message),
+                        );
+                    }}
+                />`
             }
         </div>`;
     }
 
     function QuestionsSheet({ close }) {
         const list = useQuestions();
-        const sheetRef = useRef(null);
-        // After a delete the focus goes to the card in its place, the one before it, or the sheet when none is left.
-        const gone = useRef(null);
-
-        useEffect(() => {
-            const cards = [...(sheetRef.current?.querySelectorAll("[data-question]") ?? [])];
-
-            if (
-                gone.current === null ||
-                cards.some((each) => each.dataset.question === gone.current.id)
-            ) {
-                return;
-            }
-
-            const at = gone.current.index;
-
-            gone.current = null;
-            (cards[at] ?? cards[at - 1] ?? sheetRef.current)?.focus();
-        }, [list]);
-
-        const onGone = (id) => {
-            gone.current = { id, index: list.findIndex((each) => each.id === id) };
-        };
 
         if (shown === null) {
             return html`<p class="muted">Open a session to see its questions.</p>`;
@@ -528,7 +455,7 @@ export default function setup(pocket) {
             load(shown);
         };
 
-        return html`<div class="ask-sheet" ref=${sheetRef} tabindex="-1">
+        return html`<div class="ask-sheet">
             ${
                 failure &&
                 html`<div class="error-box">Could not read the questions: ${failure}</div>
@@ -548,7 +475,6 @@ export default function setup(pocket) {
                     ? html`<${Draft}
                           key=${`${question.id}:${question.title}:${question.text}`}
                           question=${question}
-                          onGone=${onGone}
                       />`
                     : question.status === "sent"
                       ? html`<${Sent} key=${question.id} question=${question} />`
@@ -556,7 +482,6 @@ export default function setup(pocket) {
                             key=${question.id}
                             question=${question}
                             close=${close}
-                            onGone=${onGone}
                         />`,
             )}
         </div>`;
@@ -581,15 +506,6 @@ export default function setup(pocket) {
     };
     // The launcher offers it only while a session is open, as the menu does: questions belong to a session.
     let questionsItem = null;
-
-    const offerQuestions = (conversation) => {
-        if (conversation === null) {
-            questionsItem?.remove();
-            questionsItem = null;
-        } else {
-            questionsItem ??= pocket.launcher(questionsSpec);
-        }
-    };
 
     pocket.toolCall({
         tool: "ask_someone",
@@ -630,14 +546,14 @@ export default function setup(pocket) {
         pocket.notify("info", `${name ?? "Someone"} answered "${title}".`);
     });
 
-    if (typeof pocket.onConversation === "function") {
-        pocket.onConversation((conversation) => {
-            offerQuestions(conversation);
-            load(conversation);
-        });
-    } else {
-        // An app older than 0.20.0 does not say when the session changes: the launcher always offers it.
-        pocket.launcher(questionsSpec);
-        load(pocket.conversationId());
-    }
+    pocket.onConversation((conversation) => {
+        if (conversation === null) {
+            questionsItem?.remove();
+            questionsItem = null;
+        } else {
+            questionsItem ??= pocket.launcher(questionsSpec);
+        }
+
+        load(conversation);
+    });
 }
