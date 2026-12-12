@@ -695,18 +695,20 @@ test("a failed Gondolin create, row action, or apply says so beside what failed"
     );
 });
 
-test("a Gondolin reset or delete asks with Keep first and focused, and the row's button gets the focus back", async () => {
+test("a Gondolin reset or delete asks with Keep first and focused, and the focus stays in the list after it", async () => {
     const calls: unknown[][] = [];
+    let sandboxes = [
+        { id: "sb-1", name: "Map review", state: "running", networkMode: "off" },
+        { id: "sb-2", name: "Station symbols", state: "running", networkMode: "off" },
+    ];
     const { pocket, show } = fakePocket(async (path, body, options) => {
         calls.push([path, options]);
 
-        return {
-            check: { ok: true, lines: [] },
-            sandboxes: [
-                { id: "sb-1", name: "Map review", state: "running", networkMode: "off" },
-                { id: "sb-2", name: "Station symbols", state: "running", networkMode: "off" },
-            ],
-        };
+        if ((options as { method?: string } | undefined)?.method === "DELETE") {
+            sandboxes = sandboxes.filter((each) => `sandboxes/${each.id}` !== path);
+        }
+
+        return { check: { ok: true, lines: [] }, sandboxes };
     });
     const gondolin = await import(join(extensions, "gondolin", "index.js"));
 
@@ -753,12 +755,38 @@ test("a Gondolin reset or delete asks with Keep first and focused, and the row's
         "Keep resets and deletes nothing",
     );
 
+    // A confirmed Reset: the row stays, and its Reset gets the focus back.
     let drawn = await show("main", { close: () => {} });
 
+    press(button(row(drawn, "Station symbols"), "Reset")!);
+    drawn = await show("main", { close: () => {} });
+    await press(row(drawn, "Station symbols")[1]!);
+    drawn = await show("main", { close: () => {} });
+    assert.deepEqual(calls.at(-2), ["sandboxes/sb-2/reset", { method: "POST" }]);
+    assert.equal(focused?.text, "Reset");
+    assert.equal(focused?.props["data-sandbox"], "sb-2");
+
+    // A confirmed Delete: the row is gone, so the row in its place gets the focus.
+    press(button(row(drawn, "Map review"), "Delete")!);
+    drawn = await show("main", { close: () => {} });
+    await press(row(drawn, "Map review")[1]!);
+    drawn = await show("main", { close: () => {} });
+    assert.deepEqual(calls.at(-2), ["sandboxes/sb-1", { method: "DELETE" }]);
+    assert.equal(focused?.props["data-row"], "sb-2", "the next row gets the focus");
+
+    // The last one: the list goes, as its `ref` does in the app, and its section gets the focus.
     press(button(row(drawn, "Station symbols"), "Delete")!);
     drawn = await show("main", { close: () => {} });
     await press(row(drawn, "Station symbols")[1]!);
-    assert.deepEqual(calls.at(-2), ["sandboxes/sb-2", { method: "DELETE" }]);
+    (
+        drawn.elements.find((each) => each.props.class === "gondolin-list")!.props.ref as {
+            current: unknown;
+        }
+    ).current = null;
+    drawn = await show("main", { close: () => {} });
+    assert.match(drawn.text, /No sandboxes created yet\./);
+    assert.equal(focused?.type, "section", "with no row left, the list's section has the focus");
+    assert.match(focused!.text, /^Sandboxes \(0\)/);
 });
 
 test("Cleanup and Relay ask with the safe choice focused, and give the focus back on a No", async () => {
