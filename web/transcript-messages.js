@@ -526,6 +526,8 @@ function UserMessage({ entry, view, users }) {
               : personColor(authorId);
 
     const picture = avatarSrc({ id: authorId });
+    const singleLine =
+        !body.includes("\n") && !attachments && !entry.images && !entry.files?.length;
 
     // Who it is from, for themes: you, someone else, or no one the app knows (Pi's schedule, the main agent, a watch or a
     // webhook). A linked session's message is `linked` (`LinkedMessage`).
@@ -539,7 +541,7 @@ function UserMessage({ entry, view, users }) {
         id=${`entry-${entry.id}`}
     >
         <div
-            class="prompt tappable"
+            class=${`prompt tappable ${singleLine ? "single-line" : ""}`}
             data-part="prompt"
             data-from=${from}
             title="Edit, send again, or copy"
