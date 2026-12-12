@@ -21,7 +21,7 @@ import { shortcutKeys } from "./assistant-shortcut.js";
 import { openPip, pipAvailable } from "./pip.js";
 import { finishedUnseen } from "./seen.js";
 import { DraftLabel } from "./session-draft.js";
-import { markRead, setArchived, toggleBoard } from "./sessions.js";
+import { markRead, sessionStatus, setArchived, toggleBoard } from "./sessions.js";
 import { branchAvailable, headLabel } from "./sheets/branch.js";
 import { recentLabels } from "./sheets/folder.js";
 import { galleryAvailable } from "./sheets/gallery.js";
@@ -620,6 +620,23 @@ function actionItems() {
     }));
 }
 
+/** The numbered shortcut and the result row must leave the launcher the same way. */
+export function launchSession(id) {
+    if (store.state.launcher) {
+        // A cached session mounts before the browser blurs the inert launcher. Its composer
+        // must not mistake this search box for another field where the person is still typing.
+        const active = document.activeElement;
+
+        if (id !== store.state.conversationId && active?.matches(".launcher input")) {
+            active.blur();
+        }
+
+        store.set({ launcher: false });
+    }
+
+    navigate(id);
+}
+
 function sessionItems() {
     const { sessions, server } = store.state;
     // The launcher includes every visible session, even without a numbered sidebar shortcut.
@@ -627,6 +644,7 @@ function sessionItems() {
 
     return sessions.map((session) => {
         const number = numbers.get(session.id) ?? -1;
+        const waiting = session.waiting ? sessionStatus(session, {}).text : null;
         // Words extensions give it (`pocket.sessionSearch`), such as tags: matched after the title and folder.
         const words = sessionWords(session);
 
@@ -639,7 +657,7 @@ function sessionItems() {
             status:
                 [
                     session.id === openId() ? "Current" : null,
-                    session.waiting ? "Waiting" : session.busy ? "Working" : null,
+                    waiting ?? (session.busy ? "Working" : null),
                     session.archived ? "Archived" : null,
                 ]
                     .filter(Boolean)
@@ -648,7 +666,6 @@ function sessionItems() {
             words,
             keys: number >= 0 && number < 9 ? `Alt ${number + 1}` : undefined,
             rank: session.archived ? -20 : number < 0 ? -10 : -number * 0.01,
-            run: () => navigate(session.id),
             folder: folderColor(session.cwd),
             tone: session.waiting ? "waiting" : session.busy ? "working" : "quiet",
         };
@@ -1058,14 +1075,15 @@ export function Launcher({ leaving, returnTo }) {
     const close = () => store.set({ launcher: false });
 
     const run = (item, event) => {
-        if (!item) {
+        // Enter can reach the previous selection before a shortcut's close is painted.
+        if (!item || !store.state.launcher) {
             return;
         }
 
-        // A cached session mounts before the browser blurs the inert launcher. Its composer
-        // must not mistake this search box for another field where the person is still typing.
-        if (item.kind === "session" && item.session.id !== conversationId) {
-            input.current?.blur();
+        if (item.kind === "session") {
+            launchSession(item.session.id);
+
+            return;
         }
 
         chosen.current = item.kind === "theme";
@@ -1110,13 +1128,17 @@ export function Launcher({ leaving, returnTo }) {
             !event.metaKey &&
             (altGr || (!event.ctrlKey && !event.altKey) || composing);
 
+        // An input method's keys are neither launcher commands nor global shortcuts.
+        if (composing) {
+            event.stopPropagation();
+        }
+
         if (onDialog && typing) {
             input.current?.focus({ preventScroll: true });
 
             return;
         }
 
-        // The keys an input method uses to compose (Escape, Enter among them) are its own, not the launcher's.
         if (composing) {
             return;
         }
