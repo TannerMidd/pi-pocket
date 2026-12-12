@@ -144,7 +144,7 @@ export function TypingLine({ where }) {
 const clock = (at) => clockTime(new Date(at));
 
 /** "just now", "31m ago", or the date of an older one: `timeAgo` alone reads as a duration ("Saved by Mara 31m"). */
-function ago(at) {
+export function ago(at) {
     const short = timeAgo(at);
 
     return short === "now" ? "just now" : /^\d+[mhd]$/.test(short) ? `${short} ago` : short;
