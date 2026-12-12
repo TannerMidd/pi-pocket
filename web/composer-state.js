@@ -108,8 +108,18 @@ export function giveBackQuote(quote) {
  */
 export const onItsWay = (going, part) => Boolean(part) && going?.includes(part) === true;
 
+// Storage events only reach other tabs. Notify this tab's visible rows by id, never with draft text.
+export const draftListeners = new Set();
+export const draftChanged = (id) => draftListeners.forEach((listener) => listener(id));
+
 // Per-person, per-conversation drafts survive reloads, including the automatic ones after a live edit.
 export const drafts = {
     get: (id) => personStorage.get(`draft.${id ?? "home"}`) ?? "",
-    set: (id, text) => personStorage.set(`draft.${id ?? "home"}`, text || null),
+    set(id, text) {
+        const saved = personStorage.set(`draft.${id ?? "home"}`, text || null);
+
+        draftChanged(id);
+
+        return saved;
+    },
 };
