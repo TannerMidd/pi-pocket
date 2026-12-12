@@ -12853,6 +12853,10 @@ body.plain-page {
     color: var(--muted);
     font-size: 12px;
     padding: 5px 10px;
+}
+
+/* Clamped inside the button's padding: clamped on the button, a fourth line would show in it. */
+.chat-quote-text {
     overflow: hidden;
     display: -webkit-box;
     -webkit-line-clamp: 3;

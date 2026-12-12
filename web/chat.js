@@ -565,7 +565,7 @@ class ChatLine extends Component {
             ${
                 message.quote &&
                 html`<button class="chat-quote" onClick=${() => jumpToEntry(message.quote.entryId)}>
-                    ${message.quote.text}
+                    <span class="chat-quote-text">${message.quote.text}</span>
                 </button>`
             }
             <div
