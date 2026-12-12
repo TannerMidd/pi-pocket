@@ -648,6 +648,8 @@ function placeOf(scroller, column, anchor) {
 }
 
 const FOLLOW_DISTANCE = 60;
+// How long a restored place holds while what draws late (pictures, diagrams, code) settles.
+const SETTLE_MS = 1200;
 const DESKTOP = matchMedia("(min-width: 960px) and (pointer: fine) and (hover: hover)");
 const STEP_ROOM = 144;
 
@@ -699,6 +701,8 @@ export function Transcript() {
     /** Distance from the bottom to restore after rows are added above, so the reader stays in place. */
     const keep = useRef(store.state.transcriptPlace?.keep ?? null);
     const previewTop = useRef(null);
+    // While a restored place holds for what draws late (`restore`): until when, and the last row then.
+    const settling = useRef(null);
     const counted = useRef(0);
     // The last synced row and connection, updated after positioning (see replyStatus).
     const observed = useRef(null);
@@ -712,6 +716,11 @@ export function Transcript() {
         stick.current = store.state.transcriptPlace === null;
         keep.current = store.state.transcriptPlace?.keep ?? null;
     }
+
+    // Another session starts with no room held for the way to the bottom (`holdJumpRow`).
+    useLayoutEffect(() => {
+        column.current?.style.removeProperty("--jump-hold");
+    }, [view.conversation?.id]);
 
     // Opened by a route on a phone, the scroller slides in with it: the column does not rise in as well, unless it comes
     // after the slide (a slow connection). Chosen as the column first draws, so a draw after does not start it.
@@ -809,7 +818,12 @@ export function Transcript() {
 
     // Save and restore against the rows alone. The scroller's height includes the temporary
     // translation of a session rising or catching up while the reader scrolls.
-    const rowsHeight = (element) => column.current?.offsetHeight ?? element.scrollHeight;
+    // The room held for the way to the bottom (`holdJumpRow`) is not a row.
+    const rowsHeight = (element) =>
+        column.current
+            ? column.current.offsetHeight -
+              (parseFloat(column.current.style.getPropertyValue("--jump-hold")) || 0)
+            : element.scrollHeight;
 
     /**
      * Note where the reader is, for the tab to open this session there again (`transcriptPlace`, kept with its view):
@@ -844,6 +858,7 @@ export function Transcript() {
 
         keep.current = null;
         previewTop.current = null;
+        element.style.removeProperty("overflow-anchor");
 
         // Not what a catch-up's glide has still to go: the reader is at the bottom it glides to.
         const atBottom =
@@ -851,6 +866,7 @@ export function Transcript() {
             FOLLOW_DISTANCE;
 
         stick.current = atBottom && !jumping.current;
+        holdJumpRow(element, atBottom);
         place(element);
 
         if (atBottom) {
@@ -858,6 +874,39 @@ export function Transcript() {
         }
 
         setShowJump(!atBottom);
+    }
+
+    /**
+     * The way to the bottom has a row of its own under the conversation, so the window grows as it goes. A reader
+     * closer to the end than the row is tall would see the words drop by the difference: its room stays at the end of
+     * the column instead (`--jump-hold`), and goes as the row comes back, out of sight below the reader.
+     */
+    function holdJumpRow(element, atBottom) {
+        const content = column.current;
+        const row = element.parentElement?.querySelector(
+            ":scope > .jump-row:not([data-place='reached'])",
+        );
+
+        if (!content) {
+            return;
+        }
+
+        if (!atBottom) {
+            content.style.removeProperty("--jump-hold");
+
+            return;
+        }
+
+        if (!row) {
+            return;
+        }
+
+        const left = element.scrollHeight - element.clientHeight - element.scrollTop;
+        const hold = Math.max(0, Math.round(row.offsetHeight - left));
+
+        if (hold > 0) {
+            content.style.setProperty("--jump-hold", `${hold}px`);
+        }
     }
 
     // A session from the device can draw while #app is hidden. Leave its position for the
@@ -869,6 +918,20 @@ export function Transcript() {
             return;
         }
 
+        // A new row ends the hold: the reader stays where they are, as for any row that comes while they read.
+        const last = column.current?.lastElementChild?.id;
+
+        if (settling.current !== null && settling.current.last !== last) {
+            settling.current = null;
+            keep.current = null;
+            readPosition(element);
+
+            return;
+        }
+
+        // The place is held from the bottom here: the browser's own anchoring would move it too, and its scroll would
+        // read as the reader's (`readPosition`).
+        element.style.overflowAnchor = "none";
         element.scrollTop = rowsHeight(element) - keep.current;
 
         // Show the cached rows even offline. Identity adds reply actions and Ask fields.
@@ -879,6 +942,23 @@ export function Transcript() {
             (keep.current < element.clientHeight + FOLLOW_DISTANCE &&
                 !viewSynced(view.conversation?.id))
         ) {
+            previewTop.current = element.scrollTop;
+
+            return;
+        }
+
+        // Pictures, diagrams and code draw after the view: hold the place while they settle, or each moves the reader
+        // by what it adds below them. A scroll of the reader's own ends the hold (`readPosition`).
+        if (settling.current === null) {
+            settling.current = { until: performance.now() + SETTLE_MS, last };
+            setTimeout(() => {
+                if (keep.current !== null && previewTop.current === element.scrollTop) {
+                    restore(element);
+                }
+            }, SETTLE_MS);
+        }
+
+        if (performance.now() < settling.current.until) {
             previewTop.current = element.scrollTop;
 
             return;
@@ -1237,6 +1317,10 @@ export function Transcript() {
             performance.now() - pressed < OPENED_MS &&
             changes.every((change) => change.target !== element);
         const observer = new ResizeObserver((changes) => {
+            if (keep.current === null) {
+                element.style.removeProperty("overflow-anchor");
+            }
+
             if (keep.current !== null) {
                 restore(element);
             } else if (stick.current && !gliding() && !opened(changes)) {

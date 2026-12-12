@@ -5,7 +5,7 @@ import { activityOpen } from "./activity-fold.js";
 import { agyRunOfCall, agyViewer, openAgyRun } from "./agy-links.js";
 import { noteRevealed } from "./entry-presentation.js";
 import { browserAvailable, setBrowserOpen } from "./browser.js";
-import { describeCall, describersRevision } from "./calls.js";
+import { argsText, describeCall, describersRevision } from "./calls.js";
 import { jumpToHistoricalEntry } from "./chat.js";
 import { DiffBlock } from "./diff.js";
 import { fromServer } from "./seen.js";
@@ -715,7 +715,7 @@ function ToolStep({
             parts.push(
                 args.script
                     ? html`<pre class="cmd">${args.script}</pre>`
-                    : html`<pre class="output">${JSON.stringify(args, null, 2)}</pre>`,
+                    : html`<pre class="output">${argsText(args)}</pre>`,
             );
         }
 
@@ -797,7 +797,11 @@ function ToolStep({
                 "transcript_read",
             ].includes(call.name)
         ) {
-            parts.push(html`<pre class="output">${JSON.stringify(args, null, 2)}</pre>`);
+            const text = argsText(args);
+
+            if (text !== "") {
+                parts.push(html`<pre class="output">${text}</pre>`);
+            }
         }
 
         if (showOutput) {

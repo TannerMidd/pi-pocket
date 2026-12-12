@@ -2056,7 +2056,8 @@ button.pop-menu-row.on[data-touch-press] {
 .transcript {
     max-width: var(--transcript-width);
     margin: 0 auto;
-    padding: calc(28px * var(--space-y)) calc(28px * var(--space-x)) calc(24px * var(--space-y));
+    padding: calc(28px * var(--space-y)) calc(28px * var(--space-x))
+        calc(24px * var(--space-y) + var(--jump-hold, 0px));
     padding-inline-start: calc(28px * var(--space-x) + var(--transcript-gutter));
     display: flex;
     flex-direction: column;
@@ -2084,7 +2085,8 @@ button.pop-menu-row.on[data-touch-press] {
 
 @media (max-width: 699px) {
     .transcript {
-        padding: calc(18px * var(--space-y)) calc(16px * var(--space-x)) calc(14px * var(--space-y));
+        padding: calc(18px * var(--space-y)) calc(16px * var(--space-x))
+            calc(14px * var(--space-y) + var(--jump-hold, 0px));
         padding-inline-start: calc(16px * var(--space-x) + var(--transcript-gutter));
     }
 }
@@ -3200,6 +3202,11 @@ button.pop-menu-row.on[data-touch-press] {
     line-height: 1.6;
 }
 
+/* The reactions end a step apart from the time and the tools after them. */
+.answer-actions > .reaction + :not(.reaction) {
+    margin-inline-start: 6px;
+}
+
 .reply > .answer-actions:not(:first-child) {
     margin-block-start: calc(-4px * var(--space-y));
 }
@@ -4142,10 +4149,52 @@ pre.diff .del {
     box-shadow: inset 0 0 0 1px var(--accent);
 }
 
-/* Chosen shows in a mark too, not by color alone. */
-.ask-option[aria-pressed="true"] .ask-option-label::after {
-    content: " ✓";
-    color: var(--accent);
+/* Each option has a mark before its label: a ring where one answer is asked for, a box where several can be. Chosen
+ * shows in the mark too, not by color alone. */
+.ask-option-label {
+    position: relative;
+    padding-left: 24px;
+}
+
+.ask-option-label::before {
+    content: "";
+    position: absolute;
+    top: 0.15em;
+    left: 0;
+    box-sizing: border-box;
+    width: 15px;
+    height: 15px;
+    border: 1.5px solid var(--muted);
+    border-radius: 50%;
+}
+
+.ask-choices[data-multiple] .ask-option-label::before {
+    border-radius: 3px;
+}
+
+.ask-option-text {
+    padding-left: 24px;
+}
+
+.ask-option[aria-pressed="true"] .ask-option-label::before {
+    border-color: var(--accent);
+    background: radial-gradient(circle, var(--accent) 0 3.5px, transparent 4px);
+}
+
+.ask-choices[data-multiple] .ask-option[aria-pressed="true"] .ask-option-label::before {
+    background: var(--accent);
+}
+
+.ask-choices[data-multiple] .ask-option[aria-pressed="true"] .ask-option-label::after {
+    content: "";
+    position: absolute;
+    top: calc(0.15em + 3px);
+    left: 5px;
+    width: 4px;
+    height: 7px;
+    border: solid var(--bg);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
 }
 
 .ask-option:focus-visible,
@@ -4185,11 +4234,17 @@ pre.diff .del {
     }
 }
 
-/* The answers end above a hairline; Decline and Send sit apart below it. */
+/* The answers end above a hairline; Decline and Send sit apart below it. A card taller than the window keeps them at
+ * its bottom edge while its questions scroll by, so Send is always in reach (it never sends by itself). */
 .ask .approval-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 1;
     margin-top: 4px;
     padding-top: 12px;
+    padding-bottom: 4px;
     border-top: 1px solid var(--hair);
+    background: linear-gradient(var(--warn-soft), var(--warn-soft)), var(--bg);
 }
 
 .ask-answers {
@@ -4243,6 +4298,14 @@ pre.diff .del {
     .approval-actions .button {
         min-height: 36px;
     }
+}
+
+/* Send before an answer is chosen: plainly off, not a second Decline. */
+.approval-actions .button.primary:disabled {
+    border-color: var(--line);
+    border-style: dashed;
+    background: transparent;
+    color: var(--muted);
 }
 
 .approval-actions .button.deny {
@@ -27494,6 +27557,13 @@ pre.gallery-code {
     flex-wrap: nowrap;
 }
 
+/* A button alone in a column keeps its own width on a wide screen; on a phone it takes the width, thumb-wide. */
+@media (min-width: 700px) {
+    .surf-col > :is(.surf-btn, .surf-btn-cell) {
+        align-self: flex-start;
+    }
+}
+
 .surf-gap-s {
     gap: 6px;
 }
@@ -27657,6 +27727,19 @@ pre.gallery-code {
     border: 1px solid var(--warn-line);
     border-radius: var(--r-control);
     background: var(--warn-soft);
+}
+
+/* In a row, the question takes a line of its own after the row's buttons. */
+.surf-row > .surf-confirm {
+    flex: 1 0 100%;
+    order: 1;
+}
+
+/* Yes on a danger card is a solid red, readable on the question's amber. */
+.surf-confirm .surf-btn-danger {
+    border-color: var(--err);
+    background: var(--err);
+    color: var(--bg);
 }
 
 .surf-confirm-text {

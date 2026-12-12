@@ -32,6 +32,18 @@ function whoWord(who, by) {
 }
 
 /**
+ * Why none of an open card's controls are this person's to use, or "" when some are (or it has none). The server's
+ * `can` names every control, with false for those another person must use.
+ */
+export function lockedFor(surface) {
+    const can = Object.values(surface.can ?? {});
+
+    return surface.status === "open" && can.length > 0 && !can.includes(true)
+        ? `Only ${whoWord(surface.who, surface.by)} can use this`
+        : "";
+}
+
+/**
  * Whether the person may use a control now, and why not. A control is live only while the surface is open and the
  * server's `can` says this person may use it.
  */
@@ -43,9 +55,12 @@ export function controlState(surface, id) {
     if (surface.can?.[id] !== true) {
         const own = surface.components?.[id]?.who;
 
+        // A card that is all closed to this person says so once, under it (`lockedFor`), not under every control.
         return {
             enabled: false,
-            why: `Only ${whoWord(typeof own === "string" ? own : surface.who, surface.by)} can use this`,
+            why: lockedFor(surface)
+                ? ""
+                : `Only ${whoWord(typeof own === "string" ? own : surface.who, surface.by)} can use this`,
         };
     }
 
@@ -159,7 +174,7 @@ const WORDS = {
 /** The line under a live card, or undefined: waiting for a person, or how it ended. */
 export function footerOf(surface) {
     if (surface.status === "open") {
-        return surface.waiting ? "Pi is waiting for you" : undefined;
+        return lockedFor(surface) || (surface.waiting ? "Pi is waiting for you" : undefined);
     }
 
     const word = WORDS[surface.status] ?? String(surface.status);
@@ -176,9 +191,22 @@ export function bodyOfText(text, title) {
 }
 
 /** The surface a call made: the one whose `callId` is the call's id. */
-/** Whether Pi waits on an open card here (`ui` with `wait`), as the session list's "Input" says. */
+/**
+ * What the live line says while Pi waits on an open card here (`ui` with `wait`), or "": "Waiting for input" when it is
+ * this person's to answer, as the session list says, else who it waits for.
+ */
 export function cardWaiting(surfaces) {
-    return Object.values(surfaces ?? {}).some((each) => each.status === "open" && each.waiting);
+    const waiting = Object.values(surfaces ?? {}).filter(
+        (each) => each.status === "open" && each.waiting,
+    );
+
+    if (waiting.length === 0) {
+        return "";
+    }
+
+    const theirs = waiting.find((each) => lockedFor(each) === "");
+
+    return theirs ? "Waiting for input" : `Waiting for ${whoWord(waiting[0].who, waiting[0].by)}`;
 }
 
 export function surfaceOfCall(surfaces, callId) {
