@@ -7236,6 +7236,45 @@ pre.diff .del {
     display: none;
 }
 
+/* At the narrowest sidebar widths, give a title the line above its work counts.
+   Keep both tracks even when hover or keyboard actions replace the counts. */
+@container sessions (max-width: 200px) {
+    @supports selector(&) {
+        .sidebar
+            .session-row:not(.with-chips, .with-fold, .needs-you)
+            > .session:has(.session-fork, .session-background):not(
+                :has(.with-hit, .with-crumb, .session-limit, .session-needs)
+            ) {
+            grid-template-rows: repeat(2, minmax(0, 1fr));
+
+            & .session-mark {
+                grid-row: 1 / -1;
+            }
+            & .session-title {
+                grid-column: 2 / -1;
+                margin-left: -3px;
+                display: block;
+                white-space: nowrap;
+                line-height: 1;
+            }
+            & .session-side {
+                grid-column: 2 / -1;
+                margin-inline: -3px;
+                gap: 4px;
+                justify-content: flex-start;
+                align-self: stretch;
+            }
+            & :is(.session-fork, .session-background, .session-num) {
+                height: min(16px, 100%);
+                padding-inline: 3px;
+            }
+            & :is(.session-time, .session-num) {
+                margin-left: auto;
+            }
+        }
+    }
+}
+
 /*
  * Extensions' buttons on a row (`pocket.sessionAction` with `row`), on its title's line at the right, left of a family's
  * count. They show while a mouse is over the row or the keyboard's focus is in it, in the place of the row's right side,
