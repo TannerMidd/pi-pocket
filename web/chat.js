@@ -126,6 +126,13 @@ export function TypingLine({ where }) {
 
 const clock = (at) => clockTime(new Date(at));
 
+/** "just now", "31m ago", or the date of an older one: `timeAgo` alone reads as a duration ("Saved by Mara 31m"). */
+function ago(at) {
+    const short = timeAgo(at);
+
+    return short === "now" ? "just now" : /^\d+[mhd]$/.test(short) ? `${short} ago` : short;
+}
+
 /** The newest jump: an earlier one still loading gives way to it. */
 let jumps = 0;
 
@@ -1057,7 +1064,7 @@ function PinsTab({ onShowChat }) {
                             ${pin.author}
                         </span>
                         <span class="muted">
-                            ${pin.chatId ? "in chat" : "in the conversation"} · pinned by ${by(pin.by)} ${timeAgo(pin.at)}
+                            ${pin.chatId ? "in chat" : "in the conversation"} · pinned by ${by(pin.by)} ${ago(pin.at)}
                         </span>
                     </div>
                     <div class="pin-text">${pin.text}</div>
@@ -1142,7 +1149,7 @@ function NotesTab() {
     ></textarea>
     <div class="row">
         <span class="muted small grow">
-            ${by ? `Saved by ${by} ${timeAgo(notes.at)}` : "Not saved yet"}
+            ${by ? `Saved by ${by} ${ago(notes.at)}` : "Not saved yet"}
             ${editing ? " · unsaved changes" : ""}
         </span>
         ${
@@ -1210,7 +1217,7 @@ function PeopleRoster() {
     </button>
     <div id=${foldId} class=${`people-fold ${open ? "open" : ""}`}>
         ${PeopleList({ presence, users, me })}
-        ${PeopleTurns({ turns, driver, canToggle })}
+        ${PeopleTurns({ turns, driver, mine: turns?.driver === me?.id, canToggle })}
     </div>`;
 }
 
@@ -1251,13 +1258,13 @@ function PeopleList({ presence, users, me }) {
     </div>`;
 }
 
-function PeopleTurns({ turns, driver, canToggle }) {
+function PeopleTurns({ turns, driver, mine, canToggle }) {
     return (
         collab() &&
         html`<div class=${`people-turns ${turns?.on ? "on" : ""}`}>
             <span class="grow">
                 <span class="people-turns-title">
-                    ${turns?.on ? `${driver} is driving` : "Take turns"}
+                    ${turns?.on ? (mine ? "You're driving" : `${driver} is driving`) : "Take turns"}
                 </span>
                 <span class="people-turns-hint">
                     ${turns?.on ? "Only the driver can send to Pi" : "One person drives Pi at a time"}

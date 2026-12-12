@@ -320,7 +320,9 @@ function lastSeen(person) {
         return "not seen yet";
     }
 
-    return `seen ${timeAgo(person.lastSeen)}${timeAgo(person.lastSeen) === "now" ? "" : " ago"}`;
+    const short = timeAgo(person.lastSeen);
+
+    return `seen ${short === "now" ? "just now" : /^\d+[mhd]$/.test(short) ? `${short} ago` : short}`;
 }
 
 /** Your own picture: choose one (cropped and shrunk here before it is sent), or take it away. */
