@@ -24,7 +24,7 @@ import {
     store,
 } from "../store.js";
 import { isPinned, movePin, togglePin } from "../theme.js";
-import { copyText, html, item, scrimPress, Sheet } from "../ui.js";
+import { copyText, html, scrimPress, Sheet } from "../ui.js";
 
 const linkOf = (id) => `${location.origin}/s/${id}`;
 
@@ -69,13 +69,16 @@ function sessionItems(session) {
         store.state.sessions.some((one) => one.id === each && !one.archived),
     );
 
+    // Each group's title names it in the sheet, where the rows run in one list; the menu parts them with lines.
     return [
         [
+            "Open and copy",
             { label: "Open in new tab", run: () => window.open(linkOf(id), "_blank", "noopener") },
             { label: "Copy link", run: () => copy(linkOf(id), "link") },
             { label: "Copy folder path", run: () => copy(session.cwd, "folder path") },
         ],
         [
+            "This session",
             steer && {
                 label: "Rename",
                 opens: true,
@@ -91,6 +94,7 @@ function sessionItems(session) {
                 },
         ],
         [
+            "In this browser",
             !session.archived && {
                 label: pinned ? "Unpin from the top" : "Pin to the top",
                 hint: "this browser",
@@ -117,12 +121,16 @@ function sessionItems(session) {
                           run: () => setUnread(id, true),
                       }),
         ],
-        sessionActions().map((action) => ({
-            label: action.label,
-            hint: action.module,
-            run: () => action.run([id]),
-        })),
         [
+            "Extensions",
+            ...sessionActions().map((action) => ({
+                label: action.label,
+                hint: action.module,
+                run: () => action.run([id]),
+            })),
+        ],
+        [
+            "Session list",
             selectedInList() > 0
                 ? {
                       label: "Deselect all",
@@ -130,14 +138,19 @@ function sessionItems(session) {
                       run: deselectInList,
                   }
                 : { label: "Select", run: () => selectFromList(id) },
+        ],
+        // Apart from the rest, untitled: it takes the session out of the list.
+        [
+            null,
             steer && {
                 label: session.archived ? "Unarchive" : "Archive",
+                caution: !session.archived,
                 run: () => setArchived([id], !session.archived),
             },
         ],
     ]
-        .map((group) => group.filter(Boolean))
-        .filter((group) => group.length > 0);
+        .map(([title, ...items]) => ({ title, items: items.filter(Boolean) }))
+        .filter((group) => group.items.length > 0);
 }
 
 const runItem = (each) => () => {
@@ -147,6 +160,13 @@ const runItem = (each) => () => {
 
     each.run();
 };
+
+/** A row of the sheet: one that takes the session out of the list stands out. */
+const sessionRow = (each) =>
+    html`<button class=${`list-item ${each.caution ? "caution" : ""}`} onClick=${runItem(each)}>
+        <span>${each.label}</span>
+        ${each.hint && html`<span class="muted small">${each.hint}</span>`}
+    </button>`;
 
 export function SessionSheet({ id, at = null }) {
     const session = store.state.sessions.find((each) => each.id === id);
@@ -164,10 +184,15 @@ export function SessionSheet({ id, at = null }) {
     }
 
     return html`<${Sheet} title=${session.title ?? "New session"} onClose=${closeSheet}>
-        <div class="sheet-list">
-            ${preview}
-            ${groups.flat().map((each) => item(each.label, runItem(each), each.hint))}
-        </div>
+        ${preview}
+        ${groups.map(
+            (group) => html`<div class="session-sheet-group" role="group" aria-label=${group.title}>
+                ${group.title && html`<div class="group-title">${group.title}</div>`}
+                <div class="sheet-list">
+                    ${group.items.map((each) => sessionRow(each))}
+                </div>
+            </div>`,
+        )}
     <//>`;
 }
 
@@ -257,9 +282,9 @@ function SessionMenu({ title, groups, at, preview }) {
             ${preview}
             ${groups.map(
                 (group) => html`<div class="session-menu-group" role="group">
-                    ${group.map(
+                    ${group.items.map(
                         (each) => html`<button
-                            class="session-menu-item"
+                            class=${`session-menu-item ${each.caution ? "caution" : ""}`}
                             role="menuitem"
                             onClick=${runItem(each)}
                         >

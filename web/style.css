@@ -9648,6 +9648,20 @@ div.group-head {
     background: var(--hover);
 }
 
+/* Archive: it takes the session out of the list, so it does not read like the rows above it. */
+:is(.session-menu-item, .session-sheet-group .list-item).caution {
+    color: var(--warn);
+}
+
+/* The session's sheet on a phone: its rows in titled groups, as the menu parts them with lines. */
+.session-sheet-group .group-title {
+    margin-top: 0;
+}
+
+.sheet-body > .draft-preview {
+    border-radius: var(--r-card);
+}
+
 @media (hover: hover) {
     .session-menu-item:hover {
         background: var(--hover);
