@@ -14131,7 +14131,20 @@ textarea.notes {
     background: var(--card);
     border: 1px solid var(--line);
     border-left: 2px solid var(--accent);
+}
+
+/* What waits, and for whom, in small type; the lesson itself at the size of the chat around it. */
+.lesson-call-what,
+.lesson-change dt {
     font-size: 0.82rem;
+}
+
+/* Approve and Discard stay together: where the words leave no room, both go below them. */
+.lesson-call-actions {
+    display: flex;
+    flex: none;
+    gap: 0.4rem 0.6rem;
+    margin-left: auto;
 }
 
 /* The words that wait keep a readable width: where Approve and Discard would squeeze them, they go below. */
@@ -14140,12 +14153,12 @@ textarea.notes {
     min-width: 0;
 }
 
-/* Under a folded group's line, a long lesson keeps to two lines: the group opened shows it whole at its step. */
 /* New text for a lesson, under the text it replaces. */
 .lesson-change {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
     gap: 2px 8px;
+    align-items: baseline;
     margin: 2px 0 0;
 }
 
@@ -14162,6 +14175,7 @@ textarea.notes {
     color: var(--muted);
 }
 
+/* Under a folded group's line, a long lesson keeps to two lines: the group opened shows it whole at its step. */
 .lesson-call .lesson-text.clamped {
     display: -webkit-box;
     -webkit-box-orient: vertical;
@@ -14333,6 +14347,29 @@ textarea.notes {
 
 .memory-scope button.on .memory-scope-count {
     color: var(--muted);
+}
+
+/* How many of a scope's lessons wait for approval, in words: a bare second number read as part of the first. */
+.memory-scope-pending {
+    padding: 1px 7px;
+    border-radius: var(--r-pill);
+    background: var(--warn-soft);
+    color: var(--warn);
+    font: 600 11px/1.45 var(--sans);
+}
+
+/* A button whose label changes keeps the width of its longest label, so the buttons beside it stay put. */
+.label-swap {
+    display: inline-grid;
+}
+
+.label-swap > span {
+    grid-area: 1 / 1;
+    text-align: center;
+}
+
+.label-swap > .off {
+    visibility: hidden;
 }
 
 /* Three scopes on a phone: "Project" and "Session" leave room for their counts. */
