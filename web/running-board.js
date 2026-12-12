@@ -97,24 +97,58 @@ function boardTask(run, task, listed) {
         return task;
     }
 
-    const waiting =
-        task.conversationId === run.approval?.approvalConversationId ||
-        task.conversationId === run.card?.conversationId;
+    const approval = task.conversationId === run.approval?.approvalConversationId;
+    const card = !approval && task.conversationId === run.card?.conversationId;
     const unknown = run.approvals > (run.approval ? 1 : 0);
+    // "running bash": the tool's name.
+    const tool = answer ? undefined : task.label.replace(/^running /, "");
 
-    if (task.status === "running" && !waiting && !unknown && !task.stalled) {
-        return task;
+    if (approval || card) {
+        const what = card ? `Waiting on “${run.card.title}”` : "Needs approval";
+
+        return { ...task, label: tool && !card ? `${what}: ${tool}` : what, status: "" };
     }
 
-    if (answer && waiting) {
-        return { ...task, label: "Waiting for input", status: "" };
+    if (task.status === "running" && !unknown && !task.stalled) {
+        return { ...task, label: answer ? capital(task.label) : `Running ${tool}` };
     }
 
     return {
         ...task,
-        label: answer ? "Response" : task.label.replace(/^running /, "Tool: "),
+        label: answer ? "Waiting to answer" : `Running ${tool}`,
         status: task.status === "running" ? "" : task.status,
     };
+}
+
+/**
+ * A conversation's model call and the tool call it made are one piece of work: the tool's line stands for both, so a
+ * subagent shows once. Its time counts from the model call.
+ */
+function oneLineEach(tasks) {
+    const tools = new Map();
+
+    for (const task of tasks) {
+        if (task.kind === "pi.tool" && !tools.has(task.conversationId)) {
+            tools.set(task.conversationId, task);
+        }
+    }
+
+    return tasks.flatMap((task) => {
+        if (task.kind === "pi.generation" && tools.has(task.conversationId)) {
+            return [];
+        }
+
+        const asked = tasks.find(
+            (other) =>
+                other.kind === "pi.generation" && other.conversationId === task.conversationId,
+        );
+
+        return [
+            task.kind === "pi.tool" && asked?.since !== undefined
+                ? { ...task, since: Math.min(asked.since, task.since ?? asked.since) }
+                : task,
+        ];
+    });
 }
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -513,7 +547,9 @@ export function RunningBoard() {
         for (const run of board.sessions) {
             // The board draws schedules separately. Healthy internal watchers stay out of the way.
             const listed = sessions.has(run.id);
-            const tasks = run.tasks.filter(visibleTask).map((task) => boardTask(run, task, listed));
+            const tasks = oneLineEach(
+                run.tasks.filter(visibleTask).map((task) => boardTask(run, task, listed)),
+            );
 
             if (tasks.length > 0 || run.busy || run.approvals > 0 || run.card !== undefined) {
                 entry(run.id, run.title).run = { ...run, tasks };
@@ -552,7 +588,7 @@ export function RunningBoard() {
                   : null;
 
             // The board has only the form title. Use the question if the streamed request still matches.
-            each.request = call && call.tool !== "ask" ? "Approval" : "Waiting";
+            each.request = call && call.tool !== "ask" ? "Needs approval" : "Waiting";
 
             if (
                 call?.tool === "ask" &&
@@ -1388,9 +1424,22 @@ function Row({
                 html`<span class="rb-duration">Run ${elapsed(now - run.runAt)}</span>`
             }
             ${
+                // Not at work itself: its workers' state first, then its schedules'.
                 !run &&
                 !held &&
-                html`<span>${scheduled ? "Scheduled" : row.schedules.length ? "Paused" : "Idle"}</span>`
+                html`<span>
+                    ${
+                        row.work === "working" && team > 0
+                            ? "Workers working"
+                            : row.work === "waiting"
+                              ? "Waiting"
+                              : scheduled
+                                ? "Scheduled"
+                                : row.schedules.length
+                                  ? "Paused"
+                                  : "Idle"
+                    }
+                </span>`
             }
             ${
                 steer &&
