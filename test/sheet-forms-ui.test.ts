@@ -357,6 +357,71 @@ test(
     },
 );
 
+test("a schedule's Delete asks with Keep first and focused, so Enter keeps it", real, async () => {
+    const page = await owner(VIEWPORTS.desktop);
+
+    await page.evaluate(`
+        const { actions, openSheet } = await import("/store.js");
+
+        await actions.schedule("every day 7:15 read the tide table");
+        openSheet({ type: "schedules" });
+    `);
+    const card = `[...document.querySelectorAll(".sheet .sched-card")].find((each) => each.textContent.includes("tide table"))`;
+
+    await until(
+        holds(page, `return JSON.stringify(${card} !== undefined)`),
+        "the schedule",
+        20_000,
+    );
+    await page.evaluate(`${card}.click()`);
+    await until(
+        holds(
+            page,
+            `return JSON.stringify(document.querySelector(".sheet [data-delete]") !== null)`,
+        ),
+        "the editor",
+    );
+    await page.evaluate(`document.querySelector(".sheet [data-delete]").click()`);
+    await until(
+        holds(
+            page,
+            `return JSON.stringify(document.activeElement?.closest('[data-part="schedule-delete-confirm"]') != null)`,
+        ),
+        "the question",
+    );
+    const confirm = await inPage<{ ask: string; buttons: string[]; focus: string }>(
+        page,
+        `const box = document.querySelector('[data-part="schedule-delete-confirm"]');
+        return JSON.stringify({
+            ask: box.querySelector(".sched-confirm-ask").textContent.trim(),
+            buttons: [...box.querySelectorAll("button")].map((each) => each.textContent.trim()),
+            focus: document.activeElement.textContent.trim(),
+        })`,
+    );
+
+    assert.deepEqual(confirm, {
+        ask: "Delete this schedule? It will not go out again.",
+        buttons: ["Keep", "Delete"],
+        focus: "Keep",
+    });
+    await page.press("Enter");
+    await until(
+        holds(
+            page,
+            `return JSON.stringify(document.querySelector('[data-part="schedule-delete-confirm"]') === null && document.activeElement?.matches("[data-delete]") === true)`,
+        ),
+        "Keep to close the question and give Delete the focus back",
+    );
+    assert.equal(
+        await inPage<boolean>(
+            page,
+            `return JSON.stringify((await import("/store.js")).store.state.view.schedules.some((each) => each.text.includes("tide table")))`,
+        ),
+        true,
+    );
+    page.close();
+});
+
 test("arming Forget leaves the lesson's other buttons where they were", real, async () => {
     const page = await owner(VIEWPORTS.mobile);
 

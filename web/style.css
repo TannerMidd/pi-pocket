@@ -14488,8 +14488,9 @@ textarea.notes {
     background: var(--err-soft);
 }
 
+/* Wide enough that on a phone Keep and Delete wrap together, in their order, below the question. */
 .sched-confirm-ask {
-    flex: 1 1 14rem;
+    flex: 1 1 18rem;
     color: var(--text);
 }
 

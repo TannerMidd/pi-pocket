@@ -349,7 +349,7 @@ function ScheduleEditor({ schedule, onDone }) {
             staleNote.current?.scrollIntoView({ block: "nearest" });
         }
     }, [changed]);
-    // Keep, or Delete again, gets the focus that Delete and Confirm delete had.
+    // Keep, or Delete again, gets the focus that Delete and the question's Delete had.
     const asked = useRef(false);
 
     useEffect(() => {
@@ -663,11 +663,11 @@ function ScheduleEditor({ schedule, onDone }) {
                 aria-label="Delete this schedule?"
                 data-part="schedule-delete-confirm"
             >
-                <span class="sched-confirm-ask">Delete this schedule? This cannot be undone.</span>
-                <button class="button danger" onClick=${remove}>Confirm delete</button>
-                <button class="button ghost" ref=${keep} onClick=${() => setConfirmDelete(false)}>
+                <span class="sched-confirm-ask">Delete this schedule? It will not go out again.</span>
+                <button class="button" ref=${keep} onClick=${() => setConfirmDelete(false)}>
                     Keep
                 </button>
+                <button class="button danger" onClick=${remove}>Delete</button>
             </div>`
         }
         <div class="sched-actions" hidden=${confirmDelete}>
