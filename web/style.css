@@ -12303,6 +12303,20 @@ div.group-head {
     gap: 0.8rem;
 }
 
+/* Names and session titles in these pages come from people and can be one long word: break it, never the page. */
+.plain {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+/* A link alone in its paragraph (Back to sign in, Stay signed in) is the page's way out: a full-size touch target. */
+.plain p > a:only-child {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    max-width: 100%;
+}
+
 .signin .pi.big {
     font-size: 4rem;
     text-align: center;
