@@ -12789,9 +12789,26 @@ body.plain-page {
     flex-wrap: nowrap;
 }
 
+/* Even segments, each at least as wide as its label: "Pinned 2" must not run into "Notes". */
 .tabs button {
-    flex: 1;
+    flex: 1 0 auto;
     white-space: nowrap;
+}
+
+/* New messages on the Chat tab, as the People button shows them: a count in the accent, not a total. */
+.tab-unread {
+    display: inline-grid;
+    place-items: center;
+    min-width: 17px;
+    height: 17px;
+    margin-left: 5px;
+    padding: 0 4px;
+    border-radius: var(--radius);
+    background: var(--accent-fill);
+    color: var(--accent-ink);
+    font-size: 0.68rem;
+    font-weight: 700;
+    vertical-align: 1px;
 }
 
 .chat-event {

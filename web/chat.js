@@ -1295,8 +1295,12 @@ function PeopleTabs({ ask, focus }) {
     const unread = tab === "chat" ? 0 : chatUnread();
     const tabs = collab()
         ? html`<div class="segmented tabs">
-            <button class=${tab === "chat" ? "on" : ""} onClick=${() => setTab("chat")}>
-                Chat${unread > 0 ? ` ${unread}` : ""}
+            <button
+                class=${tab === "chat" ? "on" : ""}
+                aria-label=${unread > 0 ? `Chat, ${unread} new` : null}
+                onClick=${() => setTab("chat")}
+            >
+                Chat${unread > 0 && html`<span class="tab-unread">${unread}</span>`}
             </button>
             <button class=${tab === "pins" ? "on" : ""} onClick=${() => setTab("pins")}>
                 Pinned${pins > 0 ? ` ${pins}` : ""}
