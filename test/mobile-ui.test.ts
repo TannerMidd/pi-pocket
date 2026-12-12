@@ -293,6 +293,57 @@ test(
     },
 );
 
+test("a delayed Chat send clears only the draft it sent", real, async () => {
+    await fresh();
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await tap(".topbar .people-button");
+    assert.ok(await page.waitFor({ selector: ".chat-compose textarea" }));
+    const results = await inPage<string[][]>(`
+        const { actions, drafts, store } = await import("/store.js");
+        const chat = actions.chat;
+        const box = document.querySelector(".chat-compose textarea");
+        const button = document.querySelector(".chat-compose .send");
+        const tick = () => new Promise(requestAnimationFrame);
+        const edit = async (value) => {
+            box.value = value;
+            box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+            await tick();
+        };
+        const results = [];
+
+        try {
+            for (const replacement of ["next", "sent", null]) {
+                let finish;
+
+                actions.chat = () => new Promise((resolve) => { finish = resolve; });
+                await edit("sent");
+                button.click();
+                await tick();
+
+                if (replacement !== null) {
+                    await edit("");
+                    await edit(replacement);
+                }
+
+                finish({ ok: true });
+                await tick();
+                results.push([box.value, drafts.get("chat-" + store.state.conversationId)]);
+            }
+        } finally {
+            actions.chat = chat;
+        }
+
+        return JSON.stringify(results);
+    `);
+
+    assert.deepEqual(results, [
+        ["next", "next"],
+        ["sent", "sent"],
+        ["", ""],
+    ]);
+});
+
 test("a session no longer shared is not kept, whatever the tab hears first", real, async () => {
     const other = await newSession(app);
     const theirs = await newSession(app);

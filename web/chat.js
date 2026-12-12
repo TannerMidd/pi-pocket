@@ -617,12 +617,16 @@ function mentionQuery(value, caret) {
     return match ? { query: match[2], start: caret - match[2].length - 1 } : null;
 }
 
+// Leaving Chat and coming back must not lose a pending send, or an edit that replaced it with the same words.
+const chatSends = new Map();
+
 /** The chat. `focus` puts the caret in its box on desktops: not when a reload brings back the People panel. */
 function ChatTab({ highlight, focus }) {
     const { chat, me, users, conversationId, chatQuote, view } = store.state;
     const draftKey = `chat-${conversationId}`;
+    const sendKey = `${me?.id}:${conversationId}`;
     const [text, setText] = useState(() => drafts.get(draftKey));
-    const [sending, setSending] = useState(false);
+    const [sending, setSending] = useState(() => chatSends.get(sendKey));
     const [selected, setSelected] = useState(highlight ?? null);
     const [mention, setMention] = useState(null);
     const [mentionPick, setMentionPick] = useState(0);
@@ -740,6 +744,12 @@ function ChatTab({ highlight, focus }) {
     }, [text]);
 
     const update = (value, caret = value.length) => {
+        const pending = chatSends.get(sendKey);
+
+        if (pending) {
+            pending.edited = true;
+        }
+
         setText(value);
         drafts.set(draftKey, value);
         typing(value.trim() === "" ? null : "chat");
@@ -775,26 +785,64 @@ function ChatTab({ highlight, focus }) {
     };
 
     const send = async () => {
-        if (text.trim() === "" || sending) {
+        if (text.trim() === "" || chatSends.has(sendKey)) {
             return;
         }
 
-        setSending(true);
-        const ok = await attempt(() => actions.chat(text, chatQuote));
+        const pending = {
+            text,
+            edited: false,
+            result: attempt(() => actions.chat(text, chatQuote)),
+        };
 
-        setSending(false);
+        chatSends.set(sendKey, pending);
+        setSending(pending);
+        const ok = await pending.result;
 
-        if (ok) {
-            follow.current.on = true;
-            setHasNew(false);
-            update("");
-            store.set({ chatQuote: null });
+        chatSends.delete(sendKey);
 
-            if (!coarse) {
-                box.current?.focus();
+        if (ok && store.state.me?.id === me?.id) {
+            if (!pending.edited && drafts.get(draftKey) === text) {
+                drafts.set(draftKey, "");
+            }
+
+            if (chatQuote && store.state.chatQuote === chatQuote) {
+                store.set({ chatQuote: null });
             }
         }
     };
+
+    // Only the box still showing this send should react to its answer.
+    useLayoutEffect(() => {
+        if (!sending) {
+            return;
+        }
+
+        sending.result.then((ok) => {
+            if (!box.current) {
+                return;
+            }
+
+            setSending(undefined);
+
+            if (!ok) {
+                return;
+            }
+
+            follow.current.on = true;
+            setHasNew(false);
+
+            if (!sending.edited && text === sending.text) {
+                setText("");
+                setMention(null);
+                typing(null);
+            }
+
+            if (!coarse && document.activeElement === document.body) {
+                box.current.focus();
+            }
+        });
+    }, [sending]);
 
     return html`<div class="chat-label">
         <${Icon} name="eye" size=${12} />Side chat · hidden from Pi
@@ -920,7 +968,7 @@ function ChatTab({ highlight, focus }) {
         <button
             class="round send"
             aria-label="Send"
-            disabled=${text.trim() === "" || sending}
+            disabled=${text.trim() === "" || Boolean(sending)}
             onClick=${send}
         >
             ${sending ? html`<${Spinner} />` : html`<${Icon} name="send" size=${18} />`}
