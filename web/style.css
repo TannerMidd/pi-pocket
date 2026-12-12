@@ -26053,8 +26053,8 @@ pre.gallery-code {
 }
 
 .quote-reply-action.quote-reply-pip {
-    min-width: 40px;
-    padding: 0 12px;
+    min-width: 97px;
+    padding: 0 12px 0 10px;
 }
 
 .quote-reply-action .icon {
