@@ -4,6 +4,11 @@ Pi Pocket ships a stable release every Friday. Between two Fridays, the next rel
 
 **Latest patch: [0.33.2](https://github.com/TannerMidd/pi-pocket/releases/tag/v0.33.2).** Set an optional per-model auto-compaction threshold from the context meter, and download the viewed artifact version from its Share menu.
 
+**Upcoming release: 0.34.0**, from [pull request #572](https://github.com/TannerMidd/pi-pocket/pull/572). It is not published yet. Total Recall lets Pi reread the exact earlier messages after a long chat is summarized. Messages, reports, and notices no longer vanish around Stop, restarts, and crashes. Pi Pocket moves to Pi 1.10.
+
+> [!WARNING]
+> **0.34.0 changes stored data one way.** Pi 1.10 upgrades stored conversation documents (`pi.live` 3 → 4) the first time it writes them. Pi Pocket 0.33, on Pi 1.8, then cannot start on that data. Back up `~/.pi-pocket` before you update. To go back to 0.33, restore that backup: do not install 0.33 over the upgraded data.
+
 ## The week
 
 | When                    | What happens                                                                                                                                                                                       |
