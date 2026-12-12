@@ -72,6 +72,31 @@ function JobStatus({ conversationId }) {
     const [after, setAfter] = useState("");
     const [page, setPage] = useState(null);
     const [error, setError] = useState("");
+    // A page asked for with More workers or First page: its first heading takes the focus its button had, in view.
+    const moved = useRef(false);
+    const top = useRef(null);
+
+    const turn = (to) => {
+        moved.current = true;
+        setAfter(to);
+    };
+
+    useEffect(() => {
+        const heading = top.current;
+
+        if (!moved.current || heading === null) {
+            return;
+        }
+
+        moved.current = false;
+        heading.scrollIntoView({ block: "start" });
+
+        const active = document.activeElement;
+
+        if (active === null || active === document.body || !active.isConnected) {
+            heading.focus({ preventScroll: true });
+        }
+    }, [page]);
 
     useEffect(() => {
         if (!open) {
@@ -131,14 +156,14 @@ function JobStatus({ conversationId }) {
             open &&
             page &&
             html`<div>
-            <h3>Recent timeouts, failures, stops and losses</h3>
+            <h3 ref=${top} tabindex="-1">Recent timeouts, failures, stops and losses</h3>
             ${rows(page.failures, "None recorded on this page.")}
             <h3>Current attempts</h3>
             ${rows(page.current, "No current attempts on this page.")}
             ${page.truncated && html`<p class="muted small">Showing a limited set of recent records.</p>`}
             ${
                 page.next &&
-                html`<button class="button small" onClick=${() => setAfter(page.next)}>
+                html`<button class="button small" onClick=${() => turn(page.next)}>
                 More workers
             </button>`
             }
@@ -147,7 +172,7 @@ function JobStatus({ conversationId }) {
         ${
             open &&
             after &&
-            html`<button class="button small" onClick=${() => setAfter("")}>
+            html`<button class="button small" onClick=${() => turn("")}>
             First page
         </button>`
         }
@@ -291,6 +316,35 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
         }
     }, [selected]);
 
+    // A row longer than the sheet fades at the side where more chips are: they would look cut off, not scrolled away.
+    const chips = !job && (tasks?.length ?? 0) > 0;
+
+    useEffect(() => {
+        const strip = row.current;
+
+        if (!chips || strip === null) {
+            return undefined;
+        }
+
+        const mark = () => {
+            const more = strip.scrollWidth - strip.clientWidth;
+
+            strip.toggleAttribute("data-more-start", more > 1 && strip.scrollLeft > 1);
+            strip.toggleAttribute("data-more-end", more > 1 && strip.scrollLeft < more - 1);
+        };
+
+        const sized = new ResizeObserver(mark);
+
+        mark();
+        sized.observe(strip);
+        strip.addEventListener("scroll", mark, { passive: true });
+
+        return () => {
+            sized.disconnect();
+            strip.removeEventListener("scroll", mark);
+        };
+    }, [chips, tasks]);
+
     // Its end stays in view while the sheet follows it.
     useEffect(() => {
         if (follow && box.current !== null) {
@@ -388,15 +442,17 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
                 </div>
                 <div class="background-log" ref=${box} onScroll=${onScroll} tabindex="0">
                     ${
+                        log.skipped > 0 &&
+                        html`<p class="muted small background-cut">
+                            ${`${log.skipped} earlier bytes omitted.`}
+                        </p>`
+                    }
+                    ${
                         log.text === ""
                             ? html`<p class="muted small">No output yet.</p>`
                             : html`<pre>${log.text}</pre>`
                     }
                 </div>
-                ${
-                    log.skipped > 0 &&
-                    html`<p class="muted small">${`${log.skipped} earlier bytes omitted.`}</p>`
-                }
                 ${
                     !follow &&
                     html`<button class="link small background-end" onClick=${() => setFollow(true)}>

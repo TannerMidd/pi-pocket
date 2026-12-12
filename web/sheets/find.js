@@ -15,6 +15,7 @@ import {
     writtenText,
 } from "../ui.js";
 import { userSearchText } from "../user-search.js";
+import { snippetAround } from "./find-snippet.js";
 
 /** Last search query per session so reopening Find lets the reader jump again or type to replace. */
 const lastQueries = new Map();
@@ -265,9 +266,7 @@ export function FindSheet({ initial }) {
                     ? ""
                     : userSearchText(presentation, "").replace(/\s+/g, " ");
             const first = head !== "" && at > head.length ? head.length + 1 : 0;
-            const start = Math.max(first, at - 50);
-            const snippet = `${start > first ? "…" : ""}${text.slice(start, at + needle.length + 90)}`;
-            const from = at - start + (start > first ? 1 : 0);
+            const { snippet, from } = snippetAround(text, at, needle.length, first);
 
             results.push({
                 entry: entries[index],

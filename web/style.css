@@ -9661,6 +9661,20 @@ div.group-head {
     background: var(--hover);
 }
 
+/* Archive: it takes the session out of the list, so it does not read like the rows above it. */
+:is(.session-menu-item, .session-sheet-group .list-item).caution {
+    color: var(--warn);
+}
+
+/* The session's sheet on a phone: its rows in titled groups, as the menu parts them with lines. */
+.session-sheet-group .group-title {
+    margin-top: 0;
+}
+
+.sheet-body > .draft-preview {
+    border-radius: var(--r-card);
+}
+
 @media (hover: hover) {
     .session-menu-item:hover {
         background: var(--hover);
@@ -11983,6 +11997,11 @@ div.group-head {
 
 .message-model-search {
     padding: 8px 14px;
+}
+
+/* A search that matched no model: said in the list, so the rows under it do not read as results. */
+.message-model-none {
+    padding: 8px 14px 10px;
 }
 
 .message-preview {
@@ -15008,6 +15027,25 @@ textarea.notes {
     display: none;
 }
 
+/* More chips past an edge: that edge fades, so the row reads as one that scrolls. */
+.background-tasks[data-more-end] {
+    mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
+}
+
+.background-tasks[data-more-start] {
+    mask-image: linear-gradient(to left, #000 calc(100% - 40px), transparent);
+}
+
+.background-tasks[data-more-start][data-more-end] {
+    mask-image: linear-gradient(
+        to right,
+        transparent,
+        #000 40px,
+        #000 calc(100% - 40px),
+        transparent
+    );
+}
+
 .background-task {
     display: inline-flex;
     align-items: center;
@@ -15128,6 +15166,12 @@ textarea.notes {
 .background-log > .muted {
     margin: 0;
     padding: 10px 12px;
+}
+
+/* Where the kept output starts: the note on the line the cut made. */
+.background-log > .background-cut {
+    padding-bottom: 6px;
+    border-bottom: 1px dashed var(--hair);
 }
 
 .background-end {
@@ -18713,8 +18757,9 @@ button.ft-row:active {
     gap: 0.35rem;
 }
 
+/* The path keeps a readable width: past it, the buttons take a row of their own. */
 .file-tools .file-path {
-    flex: 1;
+    flex: 1 1 min(14rem, 100%);
     min-width: 0;
     margin: 0;
     overflow: hidden;
@@ -18725,6 +18770,13 @@ button.ft-row:active {
 .file-tools .icon-button {
     width: 32px;
     height: 32px;
+}
+
+/* On a phone the path has a row to itself, and the buttons one together under it. */
+@media (max-width: 699px) {
+    .file-tools .file-path {
+        flex-basis: 100%;
+    }
 }
 
 /* In the dock, the search field and file identity share one horizontal band. File actions
@@ -19501,6 +19553,11 @@ button.ft-row:active {
 .file-line {
     display: flex;
     min-width: 0;
+}
+
+/* The first line Show all added, focused in place of its button: the ring inside the clipped block. */
+.file-line:focus-visible {
+    outline-offset: -2px;
 }
 
 .file-line .ln {
