@@ -1596,7 +1596,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                 : null;
         }}
     >
-        <div class="dr-summary">
+        <header class="dr-summary">
             ${
                 changes.repo
                     ? html`<span class="dr-where mono">
@@ -1643,7 +1643,7 @@ export function DiffReview({ active = true, autoFocus = false, covering = false 
                     <${Icon} name="reload" size=${15} />
                 </button>
             </span>
-        </div>
+        </header>
         ${
             all.length > 0 &&
             html`<div class="dr-tools">
