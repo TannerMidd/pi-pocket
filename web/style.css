@@ -8597,20 +8597,65 @@ div.group-head {
     overflow-wrap: anywhere;
 }
 
+.need-question {
+    font-size: 13px;
+    line-height: 1.4;
+    color: var(--text);
+    overflow-wrap: anywhere;
+}
+
 .need-foot {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 6px;
 }
 
-.need-when {
+.need-context {
     flex: 1;
     min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font: 11px var(--mono);
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    font-size: 12px;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
     color: var(--muted);
+}
+
+.need-project,
+.need-age {
+    font: 11px/1.4 var(--mono);
+}
+
+.need-project {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    overflow: hidden;
+}
+
+.need-project .icon {
+    margin-right: 5px;
+    vertical-align: -2px;
+}
+
+/* At smaller widths the row hides its age. Keep it in the preview there. */
+@container sessions (min-width: 336px) {
+    .need-age.in-row {
+        display: none;
+    }
+}
+
+@container sessions (max-width: 279px) {
+    .need-foot {
+        flex-wrap: wrap;
+    }
+    .need-context {
+        flex-basis: 100%;
+    }
 }
 
 .need-button {

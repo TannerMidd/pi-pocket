@@ -1262,6 +1262,7 @@ function SessionRow({
     team,
     need,
     expanded,
+    previewFolder,
     familyExpanded,
     onToggleFamily,
     answering,
@@ -1299,13 +1300,17 @@ function SessionRow({
     const person = collabs ? (session.people ?? []).find((each) => each.id !== meId) : undefined;
     const mark = stateMark(session, live > 0, marked, unseen, team);
     const ask = need === "ask" ? session.approval : undefined;
+    const canReview = meId != null && steers;
+    const previewLabel = canReview ? "Review" : "View";
     // A card Pi waits on, when no call waits for approval there: it opens where the card is.
     const card = need === "ask" && ask === undefined ? session.card : undefined;
     const names = (session.failedAgents ?? []).map((agent) => agent.name);
     const why =
         need === "ask"
             ? ask
-                ? `${ask.tool} · ${ask.subject}`
+                ? piQuestion(ask)
+                    ? ask.subject
+                    : `${ask.tool} · ${ask.subject}`
                 : card && `Card · ${card.title}`
             : need === "failed"
               ? `Run failed${session.failure ? `: ${session.failure}` : ""}`
@@ -1538,11 +1543,11 @@ function SessionRow({
                     class="quick-pill attn"
                     data-part="session-review"
                     data-review=${session.id}
-                    aria-label=${`Review: ${title}`}
+                    aria-label=${`${previewLabel}: ${title}`}
                     aria-expanded=${expanded}
                     onClick=${() => onReview(session.id)}
                 >
-                    Review
+                    ${previewLabel}
                 </button>
             </span>`
         }
@@ -1581,7 +1586,10 @@ function SessionRow({
             html`<${NeedAsk}
                 session=${session}
                 ask=${ask}
-                steers=${steers}
+                folder=${previewFolder}
+                showAge=${showAge}
+                meId=${meId}
+                steers=${canReview}
                 ownCall=${ownCall}
                 answering=${answering}
                 onReview=${onReview}
@@ -1591,11 +1599,43 @@ function SessionRow({
     </div>`;
 }
 
-/**
- * A command that does not show whole is not allowed from here, and a question from an extension (a form)
- * is declined or opened.
- */
-function NeedAsk({ session, ask, steers, ownCall, answering, onReview, onAnswer }) {
+// Only the standard question has a generic title. Keep custom form titles and all tool evidence.
+const piQuestion = (ask) =>
+    ask.form && ask.tool === "ask" && ask.subject === "Pi asks" && ask.reason?.trim();
+
+// Never expand a folder to a private path to resolve a collision.
+function previewFolder(asking, sessions, home) {
+    const session = asking == null ? null : sessions.find((each) => each.id === asking);
+
+    if (!session?.cwd) {
+        return "";
+    }
+
+    const folder = nameOf(shortPath(session.cwd, home));
+    const ambiguous = sessions.some(
+        (other) =>
+            !other.archived &&
+            other.cwd &&
+            other.cwd !== session.cwd &&
+            nameOf(shortPath(other.cwd, home)) === folder,
+    );
+
+    return ambiguous ? "" : folder;
+}
+
+/** A command that does not show whole is not allowed from here. Forms open where they wait. */
+function NeedAsk({
+    session,
+    ask,
+    folder,
+    showAge,
+    meId,
+    steers,
+    ownCall,
+    answering,
+    onReview,
+    onAnswer,
+}) {
     const panel = useRef(null);
     const inTranscript = () =>
         !store.state.board &&
@@ -1641,27 +1681,53 @@ function NeedAsk({ session, ask, steers, ownCall, answering, onReview, onAnswer 
 
     const whole = wholeOnTile(ask);
     const ago = timeAgo(fromServer(ask.at));
-    const more = ask.count > 1 ? ` · +${ask.count - 1}` : "";
+    const question = piQuestion(ask);
+    const restriction =
+        ask.form && ask.requestedBy && ask.requestedBy !== meId
+            ? "You can decline, but not answer."
+            : !ask.form && ownCall
+              ? "You can deny, but not allow."
+              : "";
     const tooLong =
         ask.form || whole ? "" : `${ask.reason ? " · " : ""}too long to allow from here`;
 
     return html`<div class="need-ask" data-part="session-ask" ref=${panel}>
+        ${
+            !question &&
+            html`<div
+                class=${`need-command ${whole ? "" : "long"}`}
+                data-part="session-ask-command"
+                title=${ask.subject}
+            >
+                <code>
+                    <span class="need-tool"><${Icon} name="shield" size=${11} />${ask.tool}</span>
+                    ${ask.subject}
+                </code>
+            </div>`
+        }
         <div
-            class=${`need-command ${whole ? "" : "long"}`}
-            data-part="session-ask-command"
-            title=${ask.subject}
-        >
-            <code>
-                <span class="need-tool"><${Icon} name="shield" size=${11} />${ask.tool}</span>
-                ${ask.subject}
-            </code>
-        </div>
-        <div class="need-why" data-part="session-ask-reason">${ask.reason}${tooLong}</div>
+            class=${question ? "need-question" : "need-why"}
+            data-part="session-ask-reason"
+            title=${question ? ask.subject : undefined}
+        >${ask.reason}${tooLong}</div>
+        ${steers && restriction && html`<div class="need-why">${restriction}</div>`}
         <div class="need-foot">
-            <span
-                class="need-when"
-                title=${ask.count > 1 ? `${ask.count - 1} more waiting in this session` : undefined}
-            >${ago === "now" ? "just now" : `${ago} ago`}${more}</span>
+            <span class="need-context">
+                ${
+                    folder &&
+                    html`<span class="need-project" title=${`Session folder: ${folder}`}>
+                        <${Icon} name="folder" size=${12} />${folder}
+                    </span>`
+                }
+                <span class=${showAge ? "need-age in-row" : "need-age"}>
+                    ${ago === "now" ? "just now" : `${ago} ago`}
+                </span>
+                ${ask.count > 1 && html`<span>+${ask.count - 1} more</span>`}
+                ${
+                    !steers &&
+                    html`<span>${meId == null ? "Checking access…" : "Read-only for you"}</span>`
+                }
+            </span>
             ${
                 steers &&
                 !ask.form &&
@@ -2032,6 +2098,10 @@ function AllSessions({ compact = false, explorer = null }) {
     const home = server?.home;
 
     const pins = useMemo(() => new Set(pinned), [pinned]);
+    const askFolder = useMemo(
+        () => previewFolder(asking, sessions, home),
+        [asking, sessions, home],
+    );
     // Use the access-filtered list, not the visible rows: a search or a fold must not change the context.
     const repeated = useMemo(() => {
         const folders = new Map();
@@ -3013,8 +3083,10 @@ function AllSessions({ compact = false, explorer = null }) {
         ]
             .filter(Boolean)
             .join(" · ");
+        const expanded = asking === session.id && group.slot === "needs";
         const place = {
             session,
+            previewFolder: expanded && !details ? askFolder : "",
             kids,
             canExpand,
             familyExpanded,
@@ -3041,7 +3113,6 @@ function AllSessions({ compact = false, explorer = null }) {
 
         const open = session.id === conversationId;
         const unseen = finishedUnseen(session);
-        const expanded = asking === session.id && group.slot === "needs";
         const row = html`<${MemoRow}
             key=${session.id}
             session=${session}
@@ -3077,6 +3148,7 @@ function AllSessions({ compact = false, explorer = null }) {
             team=${place.inTeam}
             need=${group.slot === "needs" ? needOf(session) : null}
             expanded=${expanded}
+            previewFolder=${place.previewFolder}
             familyExpanded=${familyExpanded}
             onToggleFamily=${canExpand ? onToggleFamily : null}
             answering=${session.approval !== undefined && answered.has(session.approval.id)}
