@@ -1439,11 +1439,12 @@ function PipPanel({ leaving, scrim }) {
     // What shows now counts as seen.
     useEffect(markPipSeen, [pip?.endedAt]);
 
-    // A growing draft, a keyboard or a resize can shorten the transcript without a new message.
+    // A growing draft, a keyboard or a resize can shorten the transcript without a new message. The welcome (no rows
+    // yet) reads from its greeting, also where a short screen cannot show it whole.
     const follow = () => {
         const box = body.current;
 
-        if (box && pinned.current) {
+        if (box && pinned.current && items.length > 0) {
             box.scrollTop = box.scrollHeight;
         }
     };
