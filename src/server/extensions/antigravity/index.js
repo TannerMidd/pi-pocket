@@ -487,6 +487,7 @@ export default function setup(pocket) {
                 label: "Antigravity runs",
                 hint,
                 group: "session",
+                icon: "pulse",
                 sheet: "runs",
             };
 
@@ -1676,11 +1677,30 @@ export default function setup(pocket) {
 
     const RunView = createRunView(pocket);
 
+    // The last control pressed or focused outside the viewer, by its part and its run (a sheet is drawn anew).
+    let lastControl = null;
+
+    const noteControl = (event) => {
+        const control = event.target?.closest?.("button[data-part], a[data-part]");
+
+        if (control && !control.closest(".agt")) {
+            lastControl = {
+                part: control.dataset.part,
+                run: control.closest("[data-run-id]")?.dataset.runId ?? null,
+            };
+        }
+    };
+
+    addEventListener("pointerdown", noteControl, true);
+    addEventListener("focusin", noteControl, true);
+
     // The run viewer: opened from the status pill, session runs sheet, tool card, end card, or Background sheet.
     function RunSheet({ session, id, focus }) {
         // Bind to the explicit source session (or the open session when invoked) — never drift on switch.
         const [conversation] = useState(() => Number(session ?? currentSession));
         const [runsState, setRunsState] = useState(snapshot);
+        // The control that opened the viewer: the sheet under this one is drawn anew on Back.
+        const [opener] = useState(() => lastControl);
 
         useEffect(() => {
             const listener = (next) => setRunsState(next);
@@ -1691,6 +1711,32 @@ export default function setup(pocket) {
                 runListeners.delete(listener);
             };
         }, []);
+
+        // Back to the sheet that opened the viewer: its control gets focus again, not the sheet as a whole. When the
+        // last sheet closes, the app gives focus back itself.
+        useEffect(
+            () => () => {
+                if (opener === null) {
+                    return;
+                }
+
+                setTimeout(() => {
+                    const sheet = document.querySelector(".sheet-host:not(.leaving) .sheet");
+                    const active = document.activeElement;
+
+                    if (!sheet || (active && active !== document.body && active !== sheet)) {
+                        return;
+                    }
+
+                    const scope = opener.run
+                        ? sheet.querySelector(`[data-run-id="${CSS.escape(opener.run)}"]`)
+                        : sheet;
+
+                    scope?.querySelector(`[data-part="${CSS.escape(opener.part)}"]`)?.focus();
+                }, 260);
+            },
+            [],
+        );
 
         if (!Number.isInteger(conversation) || conversation <= 0 || typeof id !== "string") {
             return html`<p class="muted small">There is no run to show.</p>`;
