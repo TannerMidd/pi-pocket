@@ -44,17 +44,21 @@ function resumeHover({ pointerType, currentTarget }) {
     }
 }
 
+// Keep gesture owners (session rows, hold-to-talk) out of the shared press treatment.
+const PRESS_TARGETS = [
+    ".button, .icon-button, .list-item, .segmented button, .switch, .notice",
+    ".send-button, .stop-button, .model-chip, .mode-pick-button, .mode-switch button, .plan-chip",
+    ".status-line .context, .status-line .usage-now, .pop-menu-row",
+    ".answer-actions .answer-tool, .answer-actions .reaction, .activity-head, .step-head",
+    ".new-button, .search-launcher, .title-open, .title-branch, .rail-place:not(.rail-assistant)",
+].join(", ");
+
 // Touch browsers can wait until the lift to set :active. Light only the control under the finger,
 // without taking the pointer, moving focus, or deciding whether the press becomes a click.
 function showPress({ target, pointerId, clientX, clientY }) {
     const control = target.closest?.("button, a[href]");
 
-    if (
-        !control?.matches(
-            ".button, .icon-button, .list-item, .segmented button, .switch, .notice",
-        ) ||
-        control.matches(":disabled, [aria-disabled=true]")
-    ) {
+    if (!control?.matches(PRESS_TARGETS) || control.matches(":disabled, [aria-disabled=true]")) {
         return;
     }
 

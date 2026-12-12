@@ -380,7 +380,7 @@
 }
 
 @media (hover: hover) {
-    .new-button:hover {
+    .new-button:hover:where(:not([data-touch-hover])) {
         background: var(--accent-fill-hover);
     }
 }
@@ -1159,7 +1159,7 @@ a,
 }
 
 @media (hover: hover) {
-    .model-chip:not(.pip-model):hover {
+    .model-chip:not(.pip-model):hover:where(:not([data-touch-hover])) {
         background: var(--raised);
     }
 }
@@ -1185,7 +1185,7 @@ a,
 
 .mode-switch button.on {
     background: var(--raised);
-    box-shadow: inset 0 1px 0 var(--lip);
+    box-shadow: var(--press-shadow, inset 0 1px 0 var(--lip));
 }
 
 .stop-button,
@@ -1197,14 +1197,14 @@ a,
 
 .stop-button {
     background: var(--err-soft);
-    box-shadow: inset 0 0 0 var(--border) var(--err-line);
+    box-shadow: var(--press-shadow, inset 0 0 0 var(--border) var(--err-line));
 }
 
 @media (hover: hover) {
-    .stop-button:hover {
+    .stop-button:hover:where(:not([data-touch-hover])) {
         background: var(--err-line);
     }
-    .send-button.ready:hover {
+    .send-button.ready:hover:where(:not([data-touch-hover])) {
         background: var(--accent-fill-hover);
     }
 }
