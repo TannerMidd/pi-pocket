@@ -119,13 +119,25 @@ function actionItem(label, run, hint, disabled = false, ref) {
 }
 
 /**
- * A field that shows in a sheet already open takes the keys, where a keyboard is at hand: the sheet focused its field
- * marked autofocus only when it opened.
+ * A control that shows in a sheet already open takes the keys: the sheet focused its field marked autofocus only when
+ * it opened. On a touch screen a text field does not, so that no keyboard comes up over it: the sheet has them, not
+ * the button that took the place of the row tapped (Send, under the finger).
  */
 function useFocus(ref, shown) {
     useEffect(() => {
-        if (shown && !matchMedia("(pointer: coarse)").matches) {
-            ref.current?.focus({ preventScroll: true });
+        const target = ref.current;
+
+        if (!shown || !target) {
+            return;
+        }
+
+        if (
+            matchMedia("(pointer: coarse)").matches &&
+            target.matches("input, textarea, [contenteditable]")
+        ) {
+            target.closest(".sheet")?.focus({ preventScroll: true });
+        } else {
+            target.focus({ preventScroll: true });
         }
     }, [shown]);
 }
@@ -176,7 +188,13 @@ function SendAgain({ prompt, worktree, branching, onBranch }) {
                     html`<span class="mono">${model.provider}</span>`,
                     branching,
                 ),
-            )}`
+            )}
+            ${
+                others.length === 0 &&
+                html`<p class="muted small message-model-none" role="status">
+                    ${needle === "" ? "No other models." : `No models match “${query.trim()}”.`}
+                </p>`
+            }`
             : actionItem("With another model…", () => setChoosing(true), undefined, branching)
     }`;
 }
@@ -465,7 +483,8 @@ export function MessageSheet({ entryId }) {
             </p>`
         }
         <div class="sheet-list message-actions">
-            ${canBranch && !toPi && actionItem("Fork from here", () => openBranch(() => actions.fork(entry.id, { worktree })), undefined, branching)}
+            ${canBranch && !toPi && html`<div class="group-title">Fork into a new session</div>`}
+            ${canBranch && !toPi && actionItem("Fork from here", () => openBranch(() => actions.fork(entry.id, { worktree })), "keeps the original", branching)}
             ${
                 canEdit &&
                 actionItem(
@@ -477,6 +496,7 @@ export function MessageSheet({ entryId }) {
                 )
             }
             ${canBranch && again && prompt && html`<${SendAgain} prompt=${prompt} worktree=${worktree} branching=${branching} onBranch=${openBranch} />`}
+            ${!filesAlone && !waiting && html`<div class="group-title">This text</div>`}
             ${
                 memoryAvailable() &&
                 canSteer() &&

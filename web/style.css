@@ -11956,6 +11956,11 @@ div.group-head {
     padding: 8px 14px;
 }
 
+/* A search that matched no model: said in the list, so the rows under it do not read as results. */
+.message-model-none {
+    padding: 8px 14px 10px;
+}
+
 .message-preview {
     display: -webkit-box;
     -webkit-line-clamp: 3;
