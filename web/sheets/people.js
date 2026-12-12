@@ -143,18 +143,21 @@ export function InviteSheet({ session = null }) {
     )?.[2];
 
     return html`<${Sheet}
-        title=${asOwner ? "Sign in your other device" : "Invite someone"}
+        title=${asOwner ? "Sign in your other device" : collab() ? "Invite someone" : "Sign in another device"}
         onClose=${closeSheet}
     >
         ${
             me?.role === "owner" &&
-            html`<label class="check">
+            html`<label class="check invite-as-owner">
                 <input
                     type="checkbox"
                     checked=${asOwner}
                     onChange=${(event) => setAsOwner(event.currentTarget.checked)}
                 />
-                Sign in as me (owner)
+                <span>
+                    Sign in as me (owner)
+                    <span class="muted small">For your own other device, not for someone else</span>
+                </span>
             </label>`
         }
         ${
@@ -248,7 +251,8 @@ export function InviteSheet({ session = null }) {
                         <div class="invite-code-head">
                             <span>Invite code</span>
                             <button
-                                class="link small"
+                                class="link small invite-code-copy"
+                                aria-label="Copy the invite code"
                                 onClick=${() =>
                                     copyText(invite.code).then(
                                         () => notify("info", "Code copied."),
@@ -391,7 +395,7 @@ function PeopleList() {
         person.role === "owner" ? "Owner" : person.role === "viewer" ? "View only" : "Can steer";
 
     return html`<div class="group">
-        <div class="group-title">People</div>
+        <div class="group-title">Who has access</div>
         <div class="sheet-list">
         ${ordered.map(
             (person) => html`<div class="person-row" key=${person.id}>

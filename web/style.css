@@ -13835,6 +13835,23 @@ textarea.notes {
     margin-left: auto;
 }
 
+/* The owner's own sign-in: a choice at the top of the sheet, with what it is for under it. */
+.invite-as-owner {
+    align-items: flex-start;
+    font-size: 13px;
+}
+
+.invite-as-owner .muted {
+    display: block;
+}
+
+@media (pointer: coarse) {
+    .invite-code-copy {
+        min-width: 44px;
+        min-height: 44px;
+    }
+}
+
 /* Each other address an invite works at, on its own line with its own Copy. */
 .invite-alternative {
     display: flex;
