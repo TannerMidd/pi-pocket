@@ -398,6 +398,152 @@ test(
     },
 );
 
+/** Each width from 700px with a modal sheet (Invite, and the wide Gallery), each set of notices over it: what shows. */
+async function overModalSheets(
+    sets: [string, string, boolean][][],
+    check: (where: string, seen: { covers: boolean; first: string }) => void,
+): Promise<void> {
+    await fresh();
+
+    const sizes = [
+        [700, 900],
+        [768, 1024],
+        [820, 1180],
+        [933, 700],
+        [1024, 768],
+        [1280, 720],
+        [1440, 900],
+        [1666, 1000],
+        [1920, 1080],
+    ];
+
+    for (const [width, height] of sizes) {
+        await page.setViewport({ width: width!, height: height!, scale: 1, mobile: false });
+
+        for (const type of ["invite", "gallery"]) {
+            for (const set of sets) {
+                await page.evaluate(`(await import("/store.js")).openSheet({ type: "${type}" })`);
+                await until(
+                    async () =>
+                        (await inPage<boolean>(
+                            `return JSON.stringify(document.querySelector(".sheet-head") !== null)`,
+                        )) === true,
+                    `the ${type} sheet`,
+                );
+                await new Promise((resolve) => setTimeout(resolve, 450));
+                await page.evaluate(`
+                    const { notify } = await import("/notices.js");
+
+                    for (const [level, message, acts] of ${JSON.stringify(set)}) {
+                        notify(level, message, acts ? () => {} : undefined);
+                    }
+                `);
+                await new Promise((resolve) => setTimeout(resolve, 500));
+                check(
+                    `${width}x${height} ${type}, ${set.length} notices`,
+                    await inPage(`
+                        const sheet = [...document.querySelectorAll(".sheet")].at(-1).getBoundingClientRect();
+                        const parts = [...document.querySelectorAll(".notice:not([hidden], .leaving), .notices-more")];
+                        const covers = parts.some((part) => {
+                            const box = part.getBoundingClientRect();
+
+                            return box.bottom > sheet.top + 1 && box.right > sheet.left && box.left < sheet.right;
+                        });
+
+                        return JSON.stringify({
+                            covers,
+                            first: document.querySelector(".notice:not([hidden], .leaving)")?.textContent ?? "",
+                        });
+                    `),
+                );
+                await clear();
+                await page.evaluate(`(await import("/store.js")).closeSheet()`);
+                await new Promise((resolve) => setTimeout(resolve, 300));
+            }
+        }
+    }
+}
+
+const UNDO: [string, string, boolean] = ["info", "Archived the session. Click to undo.", true];
+
+test("over any modal sheet, at every width from 700px, notices stay above it", real, async () => {
+    await overModalSheets(
+        [
+            [["error", "Could not fork: the session is busy.", false]],
+            [
+                ["error", "Could not fork: the session is busy.", false],
+                ["error", "Read-only trial.", false],
+                UNDO,
+                ["info", "Copied the link.", false],
+            ],
+        ],
+        (where, seen) => assert.equal(seen.covers, false, `${where}: a notice over the sheet`),
+    );
+});
+
+test("a notice long enough for two lines stays clear of a modal sheet", real, async () => {
+    const long =
+        "Could not turn on notifications for this device. This browser did not keep its notification sign-in. Turn notifications on again, then try once more from this sheet.";
+
+    await overModalSheets([[["error", long, false]]], (where, seen) =>
+        assert.equal(seen.covers, false, `${where}: a long notice over the sheet`),
+    );
+});
+
+test("above a modal sheet, an Undo shows before a newer notice", real, async () => {
+    await overModalSheets([[UNDO, ["info", "Copied the link.", false]]], (where, seen) =>
+        assert.match(seen.first, /undo/, `${where}: the Undo shows first`),
+    );
+});
+
+test('"+N more" is not in the live region, so it is not read out', real, async () => {
+    await fresh();
+    await show([
+        ["error", "Could not reach the server."],
+        ["info", "Copied the link."],
+        ["info", "Archived the session."],
+    ]);
+
+    const live = await inPage<boolean>(
+        `return JSON.stringify(Boolean(document.querySelector(".notices-more")?.closest("[aria-live], [role=status]")))`,
+    );
+    const region = await inPage<number>(
+        `return JSON.stringify(document.querySelectorAll("[role=status] .notice").length)`,
+    );
+
+    assert.equal(live, false);
+    assert.ok(region >= 1, "the notices themselves are still read out");
+    await clear();
+});
+
+test(
+    'an error pushed out while it waits behind "+N more" leaves no countdown behind',
+    real,
+    async () => {
+        await fresh();
+
+        const left = await inPage<number>(`
+        const { notify, noticeLeft } = await import("/notices.js");
+        const first = notify("error", "The first error.");
+
+        notify("error", "The second error.");
+        notify("error", "The third error.");
+        await new Promise((resolve) => setTimeout(resolve, 400));
+
+        for (let n = 4; n <= 10; n++) {
+            notify("error", "Error " + n + ".");
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, 400));
+
+        return JSON.stringify(noticeLeft(first));
+    `);
+
+        assert.equal(left, 0);
+        await clear();
+    },
+);
+
 test("the first swipe up puts a new notice away", real, async () => {
     await fresh();
     await show([["error", "Could not reach the server."]]);

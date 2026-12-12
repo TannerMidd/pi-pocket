@@ -12832,9 +12832,26 @@ div.group-head {
     }
 }
 
-/* Above a modal sheet: the room between the window's top and the sheet, with "+N more" beside the one notice. */
+/* The notices themselves, the live region: "+N more" stands outside it. */
+.notices-live {
+    flex: none;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+}
+
+/* Above a modal sheet: the room between the window's top and the sheet, with "+N more" beside the one notice. It is
+ * wider there, and a longer message takes one line, cut, until a pointer or the focus is on it. */
 .notices[data-over="sheet"] {
     top: max(env(safe-area-inset-top), var(--notice-top, 0px));
+    width: var(--notice-width);
+}
+
+.notices[data-over="sheet"]:not(.expanded) .notice:not(:hover, :focus-visible) .notice-text {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
 }
 
 /* "+N more" stands beside the notice, as tall as it. */
@@ -12844,9 +12861,8 @@ div.group-head {
     max-height: none;
 }
 
-.notices.beside > .notice {
+.notices.beside > .notices-live {
     flex: 1 1 auto;
-    min-width: 0;
 }
 
 .notices.beside > .notices-more {

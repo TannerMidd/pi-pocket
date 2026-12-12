@@ -17,9 +17,17 @@ export function notify(level, message, action) {
     const id = nextNotice++;
     const life = level === "error" ? 9000 : action ? 7000 : 4500;
 
-    store.set((state) => ({
-        notices: kept([...state.notices, { id, level, message, action, life }]),
-    }));
+    const before = store.state.notices;
+    const notices = kept([...before, { id, level, message, action, life }]);
+
+    // One pushed out goes with its countdown, which a held one (waiting behind "+N more") would keep for good.
+    for (const gone of before.filter((notice) => !notices.includes(notice))) {
+        clearTimeout(countdowns.get(gone.id)?.timer);
+        countdowns.delete(gone.id);
+        chatNotices.delete(gone.id);
+    }
+
+    store.set({ notices });
     countdowns.set(id, {
         left: life,
         since: Date.now(),
@@ -143,13 +151,14 @@ export function placeNotices(stack) {
     // Under an overlay (Assistant mode, a phone's sheet) the pane may have moved aside: the screen is what is left.
     const paneReached = Boolean(box && box.width > 0 && reachable(stack, pane, box));
     let [left, right] = paneReached ? [box.left, box.right] : [0, width];
-    // A modal sheet (its scrim covers the pane; not a phone's sheet, which spans the screen): the notices take only the
-    // room above it, over the middle of the screen, one at a time with "+N more" beside it.
+    // A modal sheet (its scrim covers the pane; not a phone's sheet, which spans the screen's width, however wide the
+    // sheet is): the notices take only the room above it, over the middle of the screen, one at a time with "+N more"
+    // beside it.
     const modal = paneReached
         ? null
         : [...document.querySelectorAll(".sheet")]
               .map((sheet) => sheet.getBoundingClientRect())
-              .find((rect) => rect.height > 0 && rect.width <= width * 0.6);
+              .find((rect) => rect.height > 0 && rect.width < width - 8);
 
     if (modal) {
         const top = 4;
@@ -157,7 +166,7 @@ export function placeNotices(stack) {
         stack.dataset.over = "sheet";
         stack.style.setProperty("--notice-top", `${top}px`);
         stack.style.setProperty("--notice-left", `${Math.round(width / 2)}px`);
-        stack.style.setProperty("--notice-width", `${Math.round(Math.min(width - 20, 520))}px`);
+        stack.style.setProperty("--notice-width", `${Math.round(Math.min(width - 40, 760))}px`);
         stack.style.setProperty(
             "--notice-room",
             `${Math.max(Math.round(modal.top - GAP - top), 0)}px`,
@@ -232,15 +241,21 @@ export function placeNotices(stack) {
 
 /**
  * Which notices to show first: the newest, then those that offer something (Undo) from the newest, as their time to
- * act runs out, then each error from the oldest, then the others from the newest. A new notice always shows, so the
- * live region reads it out. An error that waits behind "+N more" holds its countdown until it shows.
+ * act runs out, then each error from the oldest, then the others from the newest. A new notice shows, so the live
+ * region reads it out, except where only one shows and an Undo waits. An error that waits behind "+N more" holds its
+ * countdown until it shows.
  */
-export function noticeOrder(notices) {
+export function noticeOrder(notices, one = false) {
     const newest = notices.at(-1);
     const rest = notices.filter((notice) => notice !== newest);
     const acts = rest.filter((notice) => notice.action).reverse();
     const errors = rest.filter((notice) => !notice.action && notice.level === "error");
     const others = rest.filter((notice) => !notice.action && notice.level !== "error").reverse();
+
+    // Where only `one` shows (above a modal sheet), the newest that offers something shows before a newer notice.
+    if (one && newest && !newest.action && acts.length > 0) {
+        return [acts[0], newest, ...acts.slice(1), ...errors, ...others];
+    }
 
     return newest ? [newest, ...acts, ...errors, ...others] : [];
 }
