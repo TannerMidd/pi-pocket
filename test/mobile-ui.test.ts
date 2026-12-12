@@ -184,6 +184,47 @@ test("the served SVG icon decodes as an image", real, async () => {
     assert.ok(width > 0 && height > 0, "the icon has image dimensions");
 });
 
+test(
+    "Pocket Models fits a phone and pairs the cards under Assistant on desktop",
+    real,
+    async () => {
+        await fresh();
+        await page.setViewport({ ...VIEWPORTS.mobile, width: 320 });
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "models" })`);
+        assert.ok(await page.waitFor({ selector: ".models-go" }));
+
+        const layout = () =>
+            inPage<{ rows: number[]; fits: boolean; full: boolean }>(`
+                await document.fonts.ready;
+                const body = document.querySelector(".models-sheet .sheet-body");
+                const hero = body.querySelector(".models-hero");
+                const cards = [...body.querySelectorAll(".models-card")];
+                const fields = [body, ...body.querySelectorAll("dd")];
+
+                return JSON.stringify({
+                    rows: cards.map(card => card.offsetTop),
+                    fits: fields.every(el => el.scrollWidth <= el.clientWidth),
+                    full: hero.offsetWidth === body.querySelector(".models-cards").offsetWidth,
+                });
+            `);
+        const phone = await layout();
+
+        assert.ok(phone.fits && phone.full);
+        assert.equal(new Set(phone.rows).size, 4);
+        await page.setViewport(VIEWPORTS.desktop);
+        const desktop = await layout();
+
+        assert.ok(desktop.fits && desktop.full);
+        const [hush, voice, pulse, guard] = desktop.rows;
+
+        assert.equal(hush, voice);
+        assert.equal(pulse, guard);
+        assert.ok(hush! < pulse!);
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
+        await page.setViewport(VIEWPORTS.mobile);
+    },
+);
+
 test("back closes the open file, then the Files tile, then leaves the session", real, async () => {
     await fresh();
     await tap(row(first));
