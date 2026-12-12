@@ -19362,6 +19362,23 @@ button.ft-row:active {
     }
 }
 
+/* Phones: the field to type into the page takes the whole width, its keys under it; the console has room to read. */
+@media (max-width: 700px) {
+    .browser-type {
+        flex-wrap: wrap;
+    }
+    .browser-type input {
+        flex: 1 1 100%;
+        min-height: 40px;
+    }
+    .browser-type .button {
+        margin-right: auto;
+    }
+    .browser-console {
+        height: min(45%, 320px);
+    }
+}
+
 /* ─── Files, commands, and find ──────────────────────────────── */
 
 /* File paths in replies (inline code that names a file) open the viewer. */
