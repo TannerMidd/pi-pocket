@@ -1605,10 +1605,10 @@ function TabMarker({ tabs, at }) {
 }
 
 const TABS = [
-    ["priority", "Priority"],
-    ["recent", "Recent"],
-    ["folders", "Folders"],
-    ["archived", "Archived"],
+    ["priority", "Priority", "shield"],
+    ["recent", "Recent", "clock"],
+    ["folders", "Folders", "folder"],
+    ["archived", "Archived", "archive"],
 ];
 
 const tabOf = (group) =>
@@ -3127,17 +3127,20 @@ function AllSessions({ compact = false, explorer = null }) {
             <h1 class="family-heading" tabindex="-1">${scopeTitle}</h1>
         </header>`
                 : html`<div class="sessions-head">
-            <span class="sessions-name" data-part="session-list-title">Sessions</span>
-            <span class="sessions-count">${sessionsLoaded ? count : ""}</span>
+            <span class="sessions-summary">
+                <span class="sessions-name" data-part="session-list-title">Sessions</span>
+                <span class="sessions-count">${sessionsLoaded ? count : ""}</span>
+            </span>
             ${
                 canStart &&
                 html`<button
                     class="new-button"
+                    aria-label="New session"
                     title="New session (Alt+N)"
                     onClick=${() => openSheet({ type: "cwd", mode: "new", fromList: true })}
                 >
                     <${Icon} name="plus" size=${14} />
-                    New
+                    <span>New</span>
                 </button>`
             }
         </div>`
@@ -3228,7 +3231,7 @@ function AllSessions({ compact = false, explorer = null }) {
                     class=${`search-filter badge-host ${filter.on ? "on" : ""}`}
                     data-part="session-filter"
                     data-state=${filter.on ? "on" : "off"}
-                    title=${filter.title}
+                    title=${[filter.title, filter.badge].filter(Boolean).join(", ")}
                     aria-label=${[filter.title, filter.badge, filter.on ? "on" : ""].filter(Boolean).join(", ")}
                     onClick=${(event) => {
                         event.preventDefault();
@@ -3289,37 +3292,33 @@ function AllSessions({ compact = false, explorer = null }) {
             ref=${tabs}
         >
             ${TABS.map(
-                ([key, label]) => html`<button
+                ([key, label, icon]) => html`<button
                     key=${key}
                     role="tab"
                     data-part="session-tab"
                     data-tab=${key}
                     aria-selected=${tab === key}
                     aria-label=${
-                        key === "archived"
-                            ? "Archived"
-                            : key === "priority" && needCount > 0
-                              ? `Priority, ${needCount} ${needCount === 1 ? "needs" : "need"} you`
-                              : undefined
+                        key === "priority" && needCount > 0
+                            ? `Priority, ${needCount} ${needCount === 1 ? "needs" : "need"} you`
+                            : label
                     }
-                    title=${key === "archived" ? "Archived" : undefined}
+                    title=${key === "priority" && needCount > 0 ? `${label} (${needCount})` : label}
                     class=${tab === key ? "on" : ""}
                     onClick=${() => setTab(key)}
                 >
-                    ${
-                        key === "archived"
-                            ? html`<${Icon} name="archive" size=${14} />`
-                            : html`<span class="tab-label">${label}</span>`
-                    }
+                    <${Icon} name=${icon} size=${14} />
+                    ${key !== "archived" && html`<span class="tab-label">${label}</span>`}
                     ${
                         key === "priority" &&
                         needCount > 0 &&
                         html`<span
                             class="tab-count"
                             data-part="session-tab-count"
+                            data-short=${needCount > 99 ? "99+" : undefined}
                             aria-hidden="true"
                         >
-                            ${needCount}
+                            <span>${needCount}</span>
                         </span>`
                     }
                 </button>`,

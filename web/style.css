@@ -6478,6 +6478,10 @@ pre.diff .del {
     flex: none;
 }
 
+.sessions-summary {
+    display: contents;
+}
+
 .sessions-name {
     font-weight: 600;
     font-size: 15px;
@@ -6713,6 +6717,10 @@ pre.diff .del {
     transition: color var(--t-hover) var(--ease-out);
 }
 
+.session-tabs button:not([data-tab="archived"]) .icon {
+    display: none;
+}
+
 /* Even at the sidebar's minimum width the archive tab must remain reachable. */
 @container sessions (max-width: 240px) {
     .session-tabs {
@@ -6723,6 +6731,54 @@ pre.diff .del {
     }
     .session-tabs .tab-label {
         font-size: 12px;
+    }
+}
+
+/* A saved sidebar can leave as little as 135px between the list's margins. */
+@container sessions (max-width: 224px) {
+    .sidebar .sessions-summary {
+        display: flex;
+        flex: 1;
+        flex-wrap: wrap;
+        align-items: center;
+        column-gap: 4px;
+        --text-3xl: 14px;
+    }
+    .sidebar .new-button span {
+        display: none;
+    }
+}
+
+@container sessions (max-width: 200px) {
+    .sidebar .new-button::before {
+        inset-inline: 0;
+    }
+    .sidebar .session-tabs .tab-label {
+        display: none;
+    }
+    .sidebar .session-tabs {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+    .sidebar .session-tabs:has(.tab-count) {
+        grid-template-columns: minmax(0, 1.65fr) repeat(3, minmax(0, 1fr));
+    }
+    .sidebar .session-tabs button:not([data-tab="archived"]) .icon {
+        display: block;
+    }
+    .sidebar .sessions .search {
+        padding-inline: 6px 4px;
+        column-gap: 2px;
+    }
+    .sidebar .sessions .search input {
+        text-overflow: ellipsis;
+    }
+    /* The row's status mark already identifies a session waiting for approval. */
+    .sidebar .sessions .search > .icon,
+    .sidebar .session-needs {
+        display: none;
+    }
+    .sidebar .search-launcher {
+        display: grid;
     }
 }
 
@@ -7698,6 +7754,67 @@ button.session-chip {
     height: 14px;
     padding: 0 3px;
     font-size: 0.6rem;
+}
+
+/* A long extension badge must stay on its own filter. Its label keeps the full text. */
+.sidebar .search-filter.badge-host .badge {
+    display: block;
+    max-width: 26px;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font: 700 10px/14px var(--sans);
+    padding-inline: 2px;
+    right: -4px;
+}
+
+/* Give up to three extension filters their own line before they squeeze out the input. */
+@container sessions (max-width: 300px) {
+    .sidebar .search:has(.search-filter) {
+        flex-wrap: wrap;
+        height: auto;
+        row-gap: 0;
+    }
+    .sidebar .search:has(.search-filter) :is(button, input) {
+        height: 32px;
+    }
+    @media (pointer: coarse) {
+        .sidebar .search:has(.search-filter) :is(button, input) {
+            height: 40px;
+        }
+    }
+    .sidebar .search:has(.search-filter)::after {
+        content: "";
+        order: 1;
+        flex-basis: 100%;
+    }
+    .sidebar .search .search-filter {
+        order: 2;
+        flex: 1 0 24px;
+        min-width: 0;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        gap: 2px;
+    }
+    .sidebar .search .search-filter .badge {
+        position: static;
+        min-width: 0;
+    }
+}
+
+/* The tooltip and accessible name keep the exact count at narrow widths and large text sizes. */
+@container sessions (max-width: 300px) or (max-width: 16rem) {
+    .sidebar .tab-count > span,
+    .sidebar .tab-count[data-short]::after {
+        font-size: 10px;
+    }
+    .sidebar .tab-count[data-short] > span {
+        display: none;
+    }
+    .sidebar .tab-count[data-short]::after {
+        content: attr(data-short);
+    }
 }
 
 .tab-count {
