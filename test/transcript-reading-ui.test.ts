@@ -20,7 +20,7 @@ import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
 
 test(
-    "tool steps keep the reader's place and only a new final answer sets the reply status",
+    "tool steps hold position, and a two-finger release restores follow for the next reply",
     { skip: findBrowser() === undefined ? "Chromium not installed" : false },
     async (t) => {
         const path = "west_line_inspection_summary_and_outstanding_platform_repairs.csv";
@@ -118,5 +118,27 @@ test(
         const notices = await page.evaluate("return JSON.stringify(window.notices)");
 
         assert.deepEqual(JSON.parse(notices), ["Pi replied."]);
+        await page.evaluate(`
+            const make = (selector, identifier) => new Touch({
+                target: document.querySelector(selector), identifier,
+            });
+            const first = make(".transcript", 1);
+            const second = make(".composer-wrap textarea", 2);
+            const fire = (touch, type, touches) => touch.target.dispatchEvent(
+                new TouchEvent(type, { bubbles: true, changedTouches: [touch], touches }),
+            );
+            fire(first, "touchstart", [first]);
+            fire(second, "touchstart", [first, second]);
+            fire(first, "touchend", [second]);
+            fire(second, "touchend", []);
+        `);
+        await say(app, id, "Also check the next stops:\n" + "North Park, Central\n".repeat(45));
+        assert.ok(await page.waitFor({ text: "Also check the next stops" }));
+        const remaining = await page.evaluate(`
+            const scroller = document.querySelector(".scroller");
+            return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+        `);
+
+        assert.equal(Number(remaining), 0, "the composer contact must not block follow");
     },
 );
