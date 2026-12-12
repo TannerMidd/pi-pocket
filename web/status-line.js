@@ -494,12 +494,13 @@ function ContextItem() {
                             <button
                                 type="button"
                                 class="button small"
+                                title="Pi starts without prior messages: you confirm it first"
                                 onClick=${() => {
                                     close();
-                                    void attempt(() => actions.reset());
+                                    openSheet({ type: "reset" });
                                 }}
                             >
-                                New context
+                                New context…
                             </button>
                         </div>`
                     }
