@@ -340,7 +340,12 @@ button.dsn-chip {
 .dsn-dock:has(.dsn-composer:focus-within) {
     height: auto;
     min-height: min(40%, 340px);
-    max-height: max(60%, 270px);
+    max-height: max(min(40%, 340px), 270px);
+}
+
+/* Sending comments to Pi waits until this one is added: the bar would cover its buttons. */
+.dsn:not([data-side="true"]) .dsn-dock:has(.dsn-composer:focus-within) .dsn-dock-foot {
+    display: none;
 }
 
 .dsn[data-side="true"] .dsn-dock {
@@ -988,6 +993,31 @@ button.dsn-chip {
     display: flex;
     justify-content: flex-end;
     gap: 8px;
+}
+
+/* A phone on its side with the keyboard up: the field and its buttons share one row, so a strip of the design stays. */
+@media (max-height: 480px) and (min-width: 600px) {
+    .dsn:not([data-side="true"]) .dsn-dock:has(.dsn-composer:focus-within) {
+        min-height: 0;
+        max-height: calc(100% - 72px);
+    }
+
+    .dsn-composer {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        align-items: end;
+        gap: 6px 8px;
+        padding: 8px;
+    }
+
+    .dsn-composer-target {
+        grid-column: 1 / -1;
+    }
+
+    .dsn-composer textarea {
+        height: 64px;
+        resize: none;
+    }
 }
 
 /* ─── Text edits ───────────────────────────────────────────── */
