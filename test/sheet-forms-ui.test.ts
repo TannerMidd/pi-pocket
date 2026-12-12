@@ -318,3 +318,70 @@ test(
         page.close();
     },
 );
+
+test(
+    "a repeat in the Schedules sheet writes its time as the next time beside it",
+    real,
+    async () => {
+        const page = await owner(VIEWPORTS.desktop);
+
+        await page.evaluate(`
+        const { actions, openSheet } = await import("/store.js");
+
+        await actions.schedule("every day 18:30 water the tile cache");
+        openSheet({ type: "schedules" });
+    `);
+        await until(
+            holds(
+                page,
+                `return JSON.stringify([...document.querySelectorAll(".sheet .sched-meta")].some((each) => each.textContent.includes("every day at")))`,
+            ),
+            "the repeat",
+            20_000,
+        );
+
+        const shown = await inPage<{ meta: string; clock: string }>(
+            page,
+            `return JSON.stringify({
+            meta: [...document.querySelectorAll(".sheet .sched-meta")].map((each) => each.textContent.replace(/\\s+/g, " ").trim()).find((text) => text.includes("every day at")),
+            clock: new Intl.DateTimeFormat([], { hour: "numeric", minute: "2-digit" }).format(new Date(2000, 0, 1, 18, 30)),
+        })`,
+        );
+
+        assert.ok(
+            shown.meta.startsWith(`every day at ${shown.clock} · next `) &&
+                shown.meta.includes(` ${shown.clock}`),
+            shown.meta,
+        );
+        page.close();
+    },
+);
+
+test("arming Forget leaves the lesson's other buttons where they were", real, async () => {
+    const page = await owner(VIEWPORTS.mobile);
+
+    await page.evaluate(`
+        await (await import("/sheets/memory.js")).remember("Forget me: the ferry runs at 7.", "everywhere");
+        (await import("/store.js")).openSheet({ type: "memory" });
+    `);
+    await openEverywhere(page);
+
+    const forget = `[...document.querySelectorAll(".sheet .lesson")].find((each) => each.textContent.includes("Forget me")).querySelector(".lesson-actions button:last-child")`;
+    const places = `return JSON.stringify([...${forget}.closest(".lesson-actions").querySelectorAll("button")].map((each) => { const box = each.getBoundingClientRect(); return [Math.round(box.left), Math.round(box.width)]; }))`;
+
+    await until(
+        holds(page, `return JSON.stringify(${forget}?.innerText.trim() === "Forget")`),
+        "the lesson",
+        20_000,
+    );
+
+    const before = await inPage<number[][]>(page, places);
+
+    await page.evaluate(`${forget}.focus(); ${forget}.click();`);
+    await until(
+        holds(page, `return JSON.stringify(${forget}.innerText.trim() === "Forget it")`),
+        "Forget armed",
+    );
+    assert.deepEqual(await inPage<number[][]>(page, places), before);
+    page.close();
+});

@@ -409,7 +409,10 @@ function Lesson({ lesson, data, conversationId, pendingOnly = false }) {
                             onClick=${() => (forgetting ? act("/remove") : setForgetting(true))}
                             onBlur=${() => setForgetting(false)}
                         >
-                            ${forgetting ? "Forget it" : "Forget"}
+                            <span class="label-swap">
+                                <span class=${forgetting ? "off" : ""}>Forget</span>
+                                <span class=${forgetting ? "" : "off"}>Forget it</span>
+                            </span>
                         </button>`
                     }
                 </div>`
@@ -472,7 +475,13 @@ function ScopeSwitch({ scope, setScope, scopes, lessons, waiting }) {
             <span class="memory-scope-long">${label}</span>
             <span class="memory-scope-short">${short ?? label}</span>
             <span class="memory-scope-count">${count}</span>
-            ${pending > 0 && html`<span class="tab-count">${pending}</span>`}
+            ${
+                pending > 0 &&
+                html`<span class="memory-scope-pending" aria-hidden="true">
+                    <span class="memory-scope-long">${pending} to approve</span>
+                    <span class="memory-scope-short">+${pending}</span>
+                </span>`
+            }
         </button>`;
     };
 
@@ -796,7 +805,9 @@ export function LessonCall({ lessonId, conversationId, folded = false }) {
 
     return html`<div class="lesson-call waiting">
         <div class="grow">
-            <div>${what}, for ${reach(lesson)}, waits for ${data.owner ? "you" : "the owner"}:</div>
+            <div class="lesson-call-what">
+                ${what}, for ${reach(lesson)}, waits for ${data.owner ? "you" : "the owner"}:
+            </div>
             ${
                 replaces
                     ? html`<dl class="lesson-change">
@@ -810,7 +821,8 @@ export function LessonCall({ lessonId, conversationId, folded = false }) {
         </div>
         ${
             data.owner &&
-            html`<button
+            html`<div class="lesson-call-actions">
+                <button
                     class=${`button small ${forgets ? "danger" : "primary"}`}
                     aria-label=${forgets ? "Approve: forget this lesson" : undefined}
                     onClick=${() =>
@@ -829,7 +841,8 @@ export function LessonCall({ lessonId, conversationId, folded = false }) {
                     onClick=${() => act("/discard", {}, "Discarded.")}
                 >
                     Discard
-                </button>`
+                </button>
+            </div>`
         }
     </div>`;
 }

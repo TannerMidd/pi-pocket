@@ -1142,6 +1142,17 @@ export function formatWhen(ms) {
     return `${day} ${time}`;
 }
 
+/** A clock time "18:30" as this device shows times, the way `formatWhen` does: "6:30 PM" or "18:30". */
+export function formatClock(clock) {
+    const [hour, minute] = String(clock).split(":").map(Number);
+
+    if (!Number.isInteger(hour) || !Number.isInteger(minute)) {
+        return String(clock);
+    }
+
+    return TIME.format(new Date(2000, 0, 1, hour, minute));
+}
+
 /**
  * How long until a time ahead, as a countdown: "12:04" under an hour (minutes and seconds), "2h 15m" under a day,
  * "1d 3h" after; "now" once it is due.
