@@ -43,6 +43,21 @@ export {
 
 const touch = matchMedia("(pointer: coarse)").matches;
 
+/**
+ * Where focus lands when Assistant mode closes and the control that opened it is gone: the Assistant button, else (with
+ * a keyboard) the message box, else the first button of the navigation. Never a text field on a touch screen.
+ */
+function focusLanding() {
+    const shown = (node) => node?.isConnected && node.getClientRects().length > 0 && !node.disabled;
+    const target = [
+        document.querySelector("[data-assistant-trigger]"),
+        touch ? null : document.querySelector(".composer textarea"),
+        document.querySelector('.layout [data-part="rail-button"]'),
+    ].find(shown);
+
+    target?.focus({ preventScroll: true });
+}
+
 /** The person's shortcut as key chips, read at each draw so a new choice shows at once. */
 const ShortcutKeys = () =>
     shortcutKeys().map((key, index) => html`${index > 0 ? " " : ""}<kbd>${key}</kbd>`);
@@ -197,13 +212,19 @@ function AssistantOverlay({ snap, leaving }) {
         return () => {
             const active = document.activeElement;
 
+            if (active !== null && active !== document.body && !stage?.contains(active)) {
+                return;
+            }
+
             if (
                 returnTo instanceof HTMLElement &&
+                returnTo !== document.body &&
                 returnTo.isConnected &&
-                (active === null || active === document.body || stage?.contains(active)) &&
                 !(touch && returnTo.matches("input, textarea, [contenteditable]"))
             ) {
                 returnTo.focus({ preventScroll: true });
+            } else {
+                focusLanding();
             }
         };
     }, [snap.openSeq]);
@@ -665,7 +686,11 @@ function AssistantOverlay({ snap, leaving }) {
                                 type="button"
                                 class="assistant-stop"
                                 aria-label="Stop speaking"
-                                onClick=${stopSpeaking}
+                                onClick=${() => {
+                                    stopSpeaking();
+                                    // The button goes with the speech: focus stays in the stage, on the mic.
+                                    holdRef.current?.focus({ preventScroll: true });
+                                }}
                             >
                                 <${Icon} name="stop" size=${14} />
                                 <span>Stop</span>
