@@ -222,6 +222,35 @@ function restorePosition(id, element) {
     }
 }
 
+// File mentions on a quoted line do not count, even when the person typed the quote (`outsideQuotes`).
+const onQuoteLine = (text, at) =>
+    /^ {0,3}>/.test(text.slice(text.slice(0, at).lastIndexOf("\n") + 1));
+
+/** The file viewer's Mention adds a path after a selection, never in place of it. At an unsafe boundary, append. */
+function placeMention(draft, at, mention, blocks) {
+    if (at === draft.length || /^[!/]/.test(draft)) {
+        return null;
+    }
+
+    const left = draft.slice(0, at);
+    const right = draft.slice(at);
+
+    if (
+        (/\S$/.test(left) && /^\S/.test(right)) ||
+        onQuoteLine(draft, at) ||
+        blocks.some((block) => at >= block.start && at <= block.end) ||
+        mentionAt(draft, at)?.end > at ||
+        [...draft.matchAll(PASTED)].some((m) => at > m.index && at < m.index + m[0].length)
+    ) {
+        return null;
+    }
+
+    // Mention already ends in a space. Reuse the one after the caret if there is one.
+    const inserted = `${left}${/\S$/.test(left) ? " " : ""}${mention}`;
+
+    return { text: inserted + right.replace(/^ /, ""), at: inserted.length };
+}
+
 export function Composer({ focusOnOpen = true }) {
     const { view, conversationId } = store.state;
     const personId = store.state.me?.id ?? null;
@@ -612,14 +641,25 @@ export function Composer({ focusOnOpen = true }) {
     // once: the message box is made again for every session, and must not add the same text there. Shared files are
     // attached the same way.
     const insert = store.state.composerInsert;
+    const lastInsert = useRef(insert);
 
     useEffect(() => {
-        // It waits while a send is on its way: the box then holds only what goes.
+        // A new box or a send that just ended must not lend a waiting mention its caret.
+        const immediate = insert?.fileMention && insert !== lastInsert.current;
+
+        lastInsert.current = insert;
+
+        if (!insert || sending) {
+            return;
+        }
+
         const draft = drafts.get(conversationId);
-        const underQuote = piecesIn(draft, piecesNow.current).some(
-            (piece) => draft.slice(piece.end).trim() === "",
-        );
-        const taken = insert && !sending ? takeInsert(draft, conversationId, underQuote) : null;
+        const stale = immediate && box.current?.value !== draft;
+        const blocks = piecesIn(draft, stale ? loadPieces(conversationId) : piecesNow.current);
+        const underQuote =
+            blocks.some((piece) => draft.slice(piece.end).trim() === "") ||
+            (immediate && onQuoteLine(draft, draft.trimEnd().length));
+        const taken = takeInsert(draft, conversationId, underQuote);
 
         if (taken?.files.length > 0) {
             addFiles(taken.files);
@@ -629,16 +669,34 @@ export function Composer({ focusOnOpen = true }) {
             return;
         }
 
-        update(taken.text);
+        // Another tab changed the draft. Its quotes and pastes belong with its text, not with the old caret.
+        if (stale) {
+            keepPieces(blocks, conversationId, draft);
+            setPastes(loadPastes(conversationId));
+            setStrips(loadStrips(conversationId));
+        }
+
+        const placed =
+            immediate && !stale && taken.mention
+                ? placeMention(draft, box.current.selectionEnd, taken.mention, blocks)
+                : null;
+
+        update(placed?.text ?? taken.text, placed?.at);
         requestAnimationFrame(() => {
             const element = box.current;
 
-            if (!element) {
+            if (!element || (placed && element.value !== placed.text)) {
                 return;
             }
 
-            element.focus();
-            element.setSelectionRange(element.value.length, element.value.length);
+            if (placed) {
+                // Focus scrolls the textarea to its caret. The new value initially puts it at the end.
+                element.setSelectionRange(placed.at, placed.at);
+                element.focus();
+            } else {
+                element.focus();
+                element.setSelectionRange(element.value.length, element.value.length);
+            }
         });
     }, [insert?.n, sending, conversationId]);
     // A passage Reply quoted goes into the box after what is there, as a piece, with the caret on the line under it; or,

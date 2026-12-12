@@ -1,7 +1,7 @@
 // The session message box in Chromium, with a phone's touch input.
-import { cleanUp, newSession, openApp, root, scriptedModel, until } from "./helpers.ts";
+import { cleanUp, newSession, openApp, root, scriptedModel, until, work } from "./helpers.ts";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -265,6 +265,53 @@ test("a cached box keeps its files when sign-in finishes before its effects", re
         `);
 
         assert.deepEqual(JSON.parse(restored), [true, "Check these notes", "notes.txt", true]);
+    });
+});
+
+test("Mention follows a selection but an inline extension insert appends", real, async () => {
+    await withComposer(async (page) => {
+        const button = '.file-tools [title="Mention it in the message box"]';
+        const prefix = 'Compare @"Road map.md" ';
+        const rest = "and continue\n" + "A line of text\n".repeat(24) + "End.";
+
+        writeFileSync(join(work, "Road map.md"), "# June");
+        await page.setViewport({ width: 390, height: 844, scale: 1, mobile: true });
+        await page.type({ selector: ".composer textarea" }, `Compare ${rest}`);
+        await page.press("Ctrl+Home");
+        await page.press("Ctrl+Shift+ArrowRight");
+        await page.evaluate(`(await import("/ui.js")).openFile("Road map.md")`);
+        assert.ok(await page.waitFor({ selector: button }));
+        await page.evaluate(`
+            const sheet = document.querySelector(".sheet");
+
+            await Promise.allSettled(sheet.getAnimations().map(a => a.finished));
+        `);
+        await page.click({ selector: button });
+        const placed = await page.evaluate(`
+            const box = document.querySelector(".composer textarea");
+
+            return JSON.stringify([box.value, box.selectionStart, box.selectionEnd,
+                document.activeElement === box, box.scrollTop < parseFloat(getComputedStyle(box).lineHeight)]);
+        `);
+
+        assert.deepEqual(JSON.parse(placed), [
+            prefix + rest,
+            prefix.length,
+            prefix.length,
+            true,
+            true,
+        ]);
+        await page.type(undefined, "then ", { append: true });
+        await page.evaluate(
+            `(await import("/store.js")).insertIntoComposer("@next.ts ", [], { inline: true })`,
+        );
+        await until(
+            async () =>
+                (await page.evaluate(
+                    `return document.querySelector(".composer textarea").value`,
+                )) === `${prefix}then ${rest} @next.ts `,
+            "the next word in place and the extension text at the end",
+        );
     });
 });
 

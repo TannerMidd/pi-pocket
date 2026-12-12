@@ -123,7 +123,7 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad, after
             return;
         }
 
-        insertIntoComposer(`${mentionText(shown)} `, [], { inline: true });
+        insertIntoComposer(`${mentionText(shown)} `, [], { inline: true, fileMention: true });
         afterMention?.();
     };
 
