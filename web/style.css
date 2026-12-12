@@ -2213,6 +2213,13 @@ button.pop-menu-row.on[data-touch-press] {
     padding-left: 30px;
 }
 
+/* On a phone the words take the whole width of the card, not a column indented under the picture. */
+@media (max-width: 699px) {
+    .prompt-body {
+        padding-left: 0;
+    }
+}
+
 .user-text {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -2955,6 +2962,22 @@ button.pop-menu-row.on[data-touch-press] {
     display: block;
     max-width: fit-content;
     overflow-x: auto;
+    /* A shade at an edge with more columns past it: the covers scroll with the cells, the shades stay. */
+    background:
+        linear-gradient(to right, var(--bg) 40%, transparent) left / 24px 100% no-repeat local,
+        linear-gradient(to left, var(--bg) 40%, transparent) right / 24px 100% no-repeat local,
+        radial-gradient(
+                farthest-side at 0 50%,
+                color-mix(in srgb, var(--text) 22%, transparent),
+                transparent
+            )
+            left / 12px 100% no-repeat scroll,
+        radial-gradient(
+                farthest-side at 100% 50%,
+                color-mix(in srgb, var(--text) 22%, transparent),
+                transparent
+            )
+            right / 12px 100% no-repeat scroll;
     border: 1px solid var(--hair);
     border-radius: var(--r-card);
     border-collapse: separate;
@@ -2973,7 +2996,10 @@ button.pop-menu-row.on[data-touch-press] {
     min-width: 12ch;
 }
 
+/* A heading keeps to one line: its column is at least that wide, so a crowded table scrolls instead of
+ * stacking short cells into tall rows. */
 .md table:not(.dv-table) th {
+    white-space: nowrap;
     background: var(--card);
     color: var(--text);
     font-weight: 600;
@@ -3929,6 +3955,29 @@ pre.diff .del {
     line-height: 1.5;
 }
 
+/* A command breaks between its words, never after the dashes of a flag (`--production`); a
+ * word longer than the line still breaks inside itself. */
+.approval .cmd-word {
+    display: inline-block;
+    max-width: 100%;
+}
+
+/* A phone on its side: the command and the answers share a row, so the reason, the command,
+ * and Allow fit in the little height left between the top bar and the message box. */
+@media (orientation: landscape) and (max-height: 500px) {
+    .approval:not(.ask):has(> pre.cmd) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 8px 12px;
+        padding: 12px;
+    }
+
+    .approval:not(.ask):has(> pre.cmd) > :not(pre.cmd, .approval-actions) {
+        grid-column: 1 / -1;
+    }
+}
+
 /* An extension's question for the person Pi works for (`host.ask`): a field for each value, a thumb's height. */
 .ask-field {
     display: flex;
@@ -4313,8 +4362,12 @@ pre.diff .del {
         flex: 0 1 auto;
     }
 
-    .live-stop {
+    /* Retry now, Switch model, and Stop: a thumb's height each. */
+    .live-retry {
         min-height: 40px;
+    }
+
+    .live-stop {
         min-width: 40px;
     }
 
@@ -4468,14 +4521,11 @@ pre.diff .del {
     }
 }
 
-/* The way back to the newest message: right above the end of the message box, beside the conversation's rows, not at
- * the far edge of a wide pane. A margin's percentage is of the scroller's width, as the column's width is. */
+/* The way back to the newest message: in a row of its own between the conversation and the message box (`.jump-row`),
+ * so it covers no control, at the right end of the message box, not at the far edge of a wide pane. A margin's
+ * percentage is of the row's width, as the column's width is. */
 .jump {
-    position: sticky;
-    bottom: 0.8rem;
-    left: 100%;
-    /* The button overlays the column. It must not move the bottom that decides when to show it. */
-    margin-top: -40px;
+    position: relative;
     margin-right: max(
         0.8rem,
         calc((100% - min(100%, var(--composer-width))) / 2 + 24px * var(--space-x))
@@ -4489,7 +4539,6 @@ pre.diff .del {
     color: var(--body);
     display: grid;
     place-items: center;
-    float: right;
     animation: popin var(--t-in) var(--ease-out);
     transition:
         border-color var(--t-hover) var(--ease-out),
@@ -20246,8 +20295,31 @@ button.ft-row:active {
     gap: 0.35rem;
 }
 
-.shell-card > .link {
-    align-self: flex-start;
+/* What to do with the output, on one row that wraps; on a touch screen, a thumb's height each, side by side
+ * and never over each other. */
+.shell-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 1.25rem;
+}
+
+.shell-actions:empty {
+    display: none;
+}
+
+@media (pointer: coarse) {
+    .shell-actions > .link.small {
+        min-height: 40px;
+        margin-block: 0;
+        padding-block: 0;
+    }
+
+    /* The way to earlier messages, a thumb's height. */
+    .divider > .link {
+        min-height: 40px;
+        padding-inline: 12px;
+    }
 }
 
 .shell-card.failed {
@@ -21356,10 +21428,6 @@ button.ft-row:active {
         content: "";
         position: absolute;
         inset: -8px 0;
-    }
-    /* Over them, as they scroll by: the way to the bottom keeps its taps. */
-    .jump {
-        z-index: 2;
     }
     .code-head .copy::after,
     .rich-tabs button::after,
@@ -27442,6 +27510,16 @@ textarea.surf-input {
     overflow-wrap: anywhere;
 }
 
+/* Side by side in a Row, statuses of different heights (a detail, a bar) line up at the top, and
+ * each word keeps beside its label, with the same gap, not pushed to the far end of a wide item. */
+.surf-row:has(> .surf-status) {
+    align-items: flex-start;
+}
+
+.surf-row > .surf-status .surf-status-word {
+    margin-left: 0;
+}
+
 .surf-dot {
     flex: none;
     width: 9px;
@@ -27772,10 +27850,6 @@ button.live-why.open {
     }
 }
 
-.jump {
-    position: sticky;
-}
-
 .jump.jump-pill {
     width: auto;
     padding: 0 0.85rem;
@@ -27784,28 +27858,22 @@ button.live-why.open {
     gap: 0.3rem;
 }
 
-/* The same button stays at the same edge. Reserve a row and a 4px gap only next to an
- * approval, where a floating button can cover an answer or a field. */
+/* The row the way to the bottom takes while it shows: 40px and a 4px gap above. Beside an approval
+ * whose answers are in view, the shortcut leaves it (reached). */
 .jump-row {
     display: flex;
     flex: none;
     align-items: flex-end;
     justify-content: flex-end;
-    height: 0;
-}
-
-.jump-row[data-place="below"] {
     height: 44px;
 }
 
 .jump-row[data-place="reached"] {
+    height: 0;
     visibility: hidden;
 }
 
 .jump.jump-approval {
-    position: relative;
-    inset: auto;
-    margin-top: 0;
     border-color: var(--warn);
     color: var(--warn);
     background: color-mix(in srgb, var(--warn) 12%, var(--bg));
@@ -28112,8 +28180,9 @@ button.live-why.open {
     min-width: 0;
 }
 
+/* Beside its source where there is room; under it on a phone, not squeezed into a narrow column. */
 .recall-snippet {
-    flex: 1 1 12rem;
+    flex: 1 1 16rem;
     min-width: 0;
     font-size: 12px;
     color: var(--muted);

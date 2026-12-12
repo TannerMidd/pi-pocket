@@ -72,6 +72,18 @@ export function useOpeningAsk() {
     return here;
 }
 
+/**
+ * A command a word at a time, each kept whole on its line (`.cmd-word`): a narrow card breaks it between words, not
+ * after the dashes of a flag. The text, and what a copy takes, stay as they were.
+ */
+function words(text) {
+    return String(text ?? "")
+        .split(/(\s+)/)
+        .map((part, index) =>
+            index % 2 === 1 || part === "" ? part : html`<span class="cmd-word">${part}</span>`,
+        );
+}
+
 /** The short label for the waiting cards, on an activity group or the jump to the cards. */
 export function pendingLabel(approvals) {
     const questions = approvals.filter((each) => each.form).length;
@@ -476,7 +488,7 @@ export function ApprovalCard({ approval }) {
                 <span class="approval-reason">${approval.reason}</span>
             </div>
         </div>
-        <pre class="cmd">${approval.tool === "bash" && html`<span class="cmd-sign">$ </span>`}${approval.subject}</pre>
+        <pre class="cmd">${approval.tool === "bash" && html`<span class="cmd-sign">$ </span>`}${words(approval.subject)}</pre>
         ${
             !canSteer()
                 ? html`<div class="muted small">Waiting for someone who can steer to answer.</div>`

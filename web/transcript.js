@@ -6,6 +6,7 @@ import { isAssistantOpen } from "./assistant-state.js";
 import { routeSliding } from "./back.js";
 import { markdownRevision } from "./markdown-ext.js";
 import { slotKey } from "./slots.js";
+import { cardWaiting } from "./surfaces-model.js";
 import {
     actions,
     attempt,
@@ -204,8 +205,8 @@ function toBottom(element) {
     );
 }
 
-// The approval shortcut normally floats over the conversation. Beside an approval it needs
-// its own row: on a short screen any corner can hold a field, Allow or Send.
+// The approval shortcut has a row of its own under the conversation, as the way to the bottom
+// does: floating, it would cover a field, Allow or Send.
 function ApprovalJump({ scroller, column, touching, onJump, label }) {
     const ref = useRef(null);
 
@@ -226,8 +227,7 @@ function ApprovalJump({ scroller, column, touching, onJump, label }) {
                 return;
             }
 
-            const cards = transcript.querySelectorAll(":scope > .approval");
-            const last = cards[cards.length - 1];
+            const last = [...transcript.querySelectorAll(":scope > .approval")].at(-1);
 
             if (!last || !element.clientHeight) {
                 return;
@@ -237,12 +237,12 @@ function ApprovalJump({ scroller, column, touching, onJump, label }) {
             // must not reverse the decision that made it resize.
             const edge = row.getBoundingClientRect().bottom;
             const end = last.querySelector(".approval-actions") ?? last;
-            const place =
-                end.getBoundingClientRect().bottom <= edge && document.activeElement !== button
-                    ? "reached"
-                    : cards[0].getBoundingClientRect().top < edge
-                      ? "below"
-                      : "over";
+            // In view already, the card needs no way to it: on a short screen, its row would take
+            // the room its question needs.
+            const shown =
+                end.getBoundingClientRect().bottom <= edge ||
+                last.getBoundingClientRect().top <= edge - 88;
+            const place = shown && document.activeElement !== button ? "reached" : "below";
 
             if (row.dataset.place !== place) {
                 row.dataset.place = place;
@@ -652,17 +652,19 @@ const DESKTOP = matchMedia("(min-width: 960px) and (pointer: fine) and (hover: h
 const STEP_ROOM = 144;
 
 // The question can start above the viewport even when both answers fit. Measure its
-// layout position, not the transform of a card that is still appearing.
+// layout position, not the transform of a card that is still appearing. A guard's card
+// opens at its top too, so what it asks and why show with Allow and Deny on a short screen.
 function openingQuestion(element, column) {
     const question = column?.querySelector(":scope > .ask .ask-question");
+    const target = question ?? column?.querySelector(":scope > .approval:not(.ask)");
 
-    if (!question || element.contains(document.activeElement)) {
+    if (!target || element.contains(document.activeElement)) {
         return false;
     }
 
     let top = 0;
 
-    for (let node = question; node && node !== element; node = node.offsetParent) {
+    for (let node = target; node && node !== element; node = node.offsetParent) {
         top += node.offsetTop;
     }
 
@@ -674,7 +676,7 @@ function openingQuestion(element, column) {
 
     // Leave room above the prompt for its heading. In a short pane, the docked
     // shortcut can also move the top of the transcript above the window.
-    element.scrollTop = Math.min(top - 44, end - FOLLOW_DISTANCE);
+    element.scrollTop = question ? Math.min(top - 44, end - FOLLOW_DISTANCE) : top - 8;
 
     return true;
 }
@@ -1485,6 +1487,14 @@ export function Transcript() {
         busy || said
             ? undefined
             : sessions.find((each) => each.id === conversation.id && each.failed === true)?.failure;
+    // Stopped before Pi wrote a word: no answer is there to say so, so the end of the run does, as after a stopped call.
+    const newest = entries.at(-1);
+    const stoppedAt = sessions.find((each) => each.id === conversation.id)?.stopped?.at;
+    const stoppedEarly =
+        !busy &&
+        newest?.kind === "user" &&
+        typeof stoppedAt === "number" &&
+        stoppedAt >= (newest.at ?? Infinity);
 
     return html`<main
         class="scroller"
@@ -1555,20 +1565,32 @@ export function Transcript() {
                 </div>`
             }
             ${
+                stoppedEarly &&
+                html`<div class="reply" data-part="reply">
+                    <div class="stopped-end">
+                        <span class="muted small">Stopped.</span>
+                        <${TurnRecovery} kind="stopped" />
+                    </div>
+                </div>`
+            }
+            ${
                 (busy || compacting) &&
                 html`<${LiveLine}
                     live=${view.live}
                     approvals=${approvals}
+                    cardWaiting=${cardWaiting(view.surfaces)}
                     start=${started}
                     entries=${entries}
                     conversationId=${conversation.id}
                 />`
             }
         </div>
-        ${
-            showJump &&
-            approvals.length === 0 &&
-            html`<button
+    </main>
+    ${
+        showJump &&
+        approvals.length === 0 &&
+        html`<div class="jump-row" data-place="below">
+            <button
                 class=${`jump ${busy ? "jump-busy" : ""} ${newWhileAway ? "jump-new" : ""}`}
                 aria-label=${newWhileAway ? "New messages, jump to bottom" : "To the bottom"}
                 onClick=${jumpToBottom}
@@ -1578,9 +1600,9 @@ export function Transcript() {
                     (busy || newWhileAway) &&
                     html`<span class=${`jump-dot ${busy ? "pulse" : ""}`} aria-hidden="true"></span>`
                 }
-            </button>`
-        }
-    </main>
+            </button>
+        </div>`
+    }
     ${
         showJump &&
         approvals.length > 0 &&

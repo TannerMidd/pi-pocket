@@ -231,7 +231,7 @@ function LiveThought({ generation, entries, id }) {
  * seconds counting. With Show thinking on (Open or Folded), Pi's newest thought shows above the line, and a chevron
  * before the line's dot folds it; folded, nothing of the thought is drawn or looked for.
  */
-export function LiveLine({ live, approvals, start, entries, conversationId }) {
+export function LiveLine({ live, approvals, cardWaiting = false, start, entries, conversationId }) {
     const [, tick] = useState(0);
     const [whyOpen, setWhyOpen] = useState(false);
     const line = useRef(null);
@@ -282,12 +282,15 @@ export function LiveLine({ live, approvals, start, entries, conversationId }) {
     // The request waits to retry (`limit-gate.ts`), with a fixed reason from the server.
     const limit = live.limit;
     const working = (live.tools ?? []).some((slot) => slot.status !== "done");
-    const waiting = approvals.length > 0;
+    // A card Pi waits on (`ui` with `wait`) holds the run as an approval does: the list says "Input".
+    const waiting = approvals.length > 0 || cardWaiting;
     const seconds = retry ? Math.ceil((fromServer(retry.at) - Date.now()) / 1000) : 0;
     let state;
 
-    if (waiting) {
+    if (approvals.length > 0) {
         state = pendingText(approvals);
+    } else if (cardWaiting) {
+        state = "Waiting for input";
     } else if (limit) {
         state = "Waiting to retry";
     } else if (retry) {

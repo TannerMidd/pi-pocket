@@ -936,7 +936,10 @@ document.addEventListener("click", (event) => {
     openSheet({ type: "image", src: image.currentSrc || image.src, alt: image.alt });
 });
 
-/** A markdown image that cannot load says so instead of showing a broken icon. */
+/**
+ * A markdown image that cannot load says so instead of showing a broken icon. An SVG block's image says so itself
+ * (`SvgImage`), once.
+ */
 document.addEventListener(
     "error",
     (event) => {
@@ -945,7 +948,8 @@ document.addEventListener(
         if (
             image?.tagName !== "IMG" ||
             !image.closest(".md") ||
-            image.classList.contains("broken")
+            image.classList.contains("broken") ||
+            image.classList.contains("rich-svg")
         ) {
             return;
         }

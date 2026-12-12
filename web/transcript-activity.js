@@ -505,7 +505,12 @@ function ToolStep({
             /(^|\n)<harness>([\s\S]*?)<\/harness>\s*$/,
             (_, before, note) => before + note.trim(),
         )
-        .replace(/^<harness>\s*/, "");
+        .replace(/^<harness>\s*/, "")
+        // Total Recall wraps what it gives Pi in an envelope for the model: people read what is inside.
+        .replace(
+            /^<historical-transcript-evidence\b[^>]*>\n?|\n?<\/historical-transcript-evidence>\s*$/g,
+            "",
+        );
 
     // Live output follows its bottom while the tool runs, unless the reader scrolled up inside it.
     useLayoutEffect(() => {
@@ -555,8 +560,10 @@ function ToolStep({
         const parts = [];
         const toolbar = [];
 
+        // A read that failed (no such file, say) has nothing there to open.
         if (
             (call.name === "read" || call.name === "write" || call.name === "edit") &&
+            !(call.name === "read" && result?.isError) &&
             typeof args.path === "string" &&
             args.path !== ""
         ) {
@@ -580,16 +587,23 @@ function ToolStep({
                   : call.name === "browser" && typeof args.script === "string" && args.script !== ""
                     ? { text: args.script, label: "script" }
                     : null;
+        // A search's hits show as sources with their words (below): its text says the same again.
+        const recallListed =
+            call.name === "transcript_search" &&
+            !result?.isError &&
+            Array.isArray(details?.hits) &&
+            details.hits.length > 0;
         const showOutput = Boolean(
-            output && !(call.name === "edit" && details?.diff && !result?.isError),
+            output && !recallListed && !(call.name === "edit" && details?.diff && !result?.isError),
         );
-        const outputCopy = showOutput
-            ? { text: output, label: "output" }
-            : call.name === "edit" && typeof details?.diff === "string" && details.diff !== ""
-              ? { text: details.diff, label: "diff" }
-              : call.name === "write" && typeof args.content === "string" && args.content !== ""
-                ? { text: args.content, label: "content" }
-                : null;
+        const outputCopy =
+            showOutput || recallListed
+                ? { text: output, label: "output" }
+                : call.name === "edit" && typeof details?.diff === "string" && details.diff !== ""
+                  ? { text: details.diff, label: "diff" }
+                  : call.name === "write" && typeof args.content === "string" && args.content !== ""
+                    ? { text: args.content, label: "content" }
+                    : null;
 
         if (commandCopy) {
             toolbar.push(
@@ -725,7 +739,7 @@ function ToolStep({
                         const roleLabel = hit.roleLabel ?? hit.role ?? "";
                         const preview =
                             typeof hit.snippet === "string" && hit.snippet.trim() !== ""
-                                ? short(hit.snippet, 110)
+                                ? short(hit.snippet, 240)
                                 : "";
 
                         return html`<div class="recall-hit">
@@ -738,7 +752,10 @@ function ToolStep({
                                 ${roleLabel && html`<span>· ${roleLabel}</span>`}
                                 ${hit.clipped && html`<span class="evidence-badge">clipped</span>`}
                             </button>
-                            ${preview && html`<span class="recall-snippet">${preview}</span>`}
+                            ${
+                                preview &&
+                                html`<span class="recall-snippet" title=${hit.snippet}>${preview}</span>`
+                            }
                         </div>`;
                     })}
                 </div>`,

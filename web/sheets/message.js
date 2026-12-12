@@ -16,6 +16,7 @@ import {
     html,
     Icon,
     modelLabel,
+    plainText,
     replyText,
     Sheet,
     Spinner,
@@ -455,7 +456,9 @@ export function MessageSheet({ entryId }) {
         title=${fromAgent ? "As Pi received it" : toPi ? "Message" : "Reply"}
         onClose=${closeSheet}
     >
-        <div class="message-preview">${filesAlone ? "(attachments)" : text}</div>
+        <div class="message-preview">
+            ${filesAlone ? "(attachments)" : toPi ? text : plainText(text)}
+        </div>
         ${
             toPi &&
             entry.presentation &&

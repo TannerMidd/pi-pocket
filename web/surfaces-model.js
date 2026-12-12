@@ -176,6 +176,11 @@ export function bodyOfText(text, title) {
 }
 
 /** The surface a call made: the one whose `callId` is the call's id. */
+/** Whether Pi waits on an open card here (`ui` with `wait`), as the session list's "Input" says. */
+export function cardWaiting(surfaces) {
+    return Object.values(surfaces ?? {}).some((each) => each.status === "open" && each.waiting);
+}
+
 export function surfaceOfCall(surfaces, callId) {
     return Object.values(surfaces ?? {}).find((each) => each.callId === callId);
 }
