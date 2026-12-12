@@ -227,8 +227,7 @@ function ApprovalJump({ scroller, column, touching, onJump, label }) {
                 return;
             }
 
-            const cards = transcript.querySelectorAll(":scope > .approval");
-            const last = cards[cards.length - 1];
+            const last = [...transcript.querySelectorAll(":scope > .approval")].at(-1);
 
             if (!last || !element.clientHeight) {
                 return;
@@ -238,10 +237,12 @@ function ApprovalJump({ scroller, column, touching, onJump, label }) {
             // must not reverse the decision that made it resize.
             const edge = row.getBoundingClientRect().bottom;
             const end = last.querySelector(".approval-actions") ?? last;
-            const place =
-                end.getBoundingClientRect().bottom <= edge && document.activeElement !== button
-                    ? "reached"
-                    : "below";
+            // In view already, the card needs no way to it: on a short screen, its row would take
+            // the room its question needs.
+            const shown =
+                end.getBoundingClientRect().bottom <= edge ||
+                last.getBoundingClientRect().top <= edge - 88;
+            const place = shown && document.activeElement !== button ? "reached" : "below";
 
             if (row.dataset.place !== place) {
                 row.dataset.place = place;
@@ -651,17 +652,19 @@ const DESKTOP = matchMedia("(min-width: 960px) and (pointer: fine) and (hover: h
 const STEP_ROOM = 144;
 
 // The question can start above the viewport even when both answers fit. Measure its
-// layout position, not the transform of a card that is still appearing.
+// layout position, not the transform of a card that is still appearing. A guard's card
+// opens at its top too, so what it asks and why show with Allow and Deny on a short screen.
 function openingQuestion(element, column) {
     const question = column?.querySelector(":scope > .ask .ask-question");
+    const target = question ?? column?.querySelector(":scope > .approval:not(.ask)");
 
-    if (!question || element.contains(document.activeElement)) {
+    if (!target || element.contains(document.activeElement)) {
         return false;
     }
 
     let top = 0;
 
-    for (let node = question; node && node !== element; node = node.offsetParent) {
+    for (let node = target; node && node !== element; node = node.offsetParent) {
         top += node.offsetTop;
     }
 
@@ -673,7 +676,7 @@ function openingQuestion(element, column) {
 
     // Leave room above the prompt for its heading. In a short pane, the docked
     // shortcut can also move the top of the transcript above the window.
-    element.scrollTop = Math.min(top - 44, end - FOLLOW_DISTANCE);
+    element.scrollTop = question ? Math.min(top - 44, end - FOLLOW_DISTANCE) : top - 8;
 
     return true;
 }

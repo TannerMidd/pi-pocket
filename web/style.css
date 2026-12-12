@@ -3902,6 +3902,29 @@ pre.diff .del {
     line-height: 1.5;
 }
 
+/* A command breaks between its words, never after the dashes of a flag (`--production`); a
+ * word longer than the line still breaks inside itself. */
+.approval .cmd-word {
+    display: inline-block;
+    max-width: 100%;
+}
+
+/* A phone on its side: the command and the answers share a row, so the reason, the command,
+ * and Allow fit in the little height left between the top bar and the message box. */
+@media (orientation: landscape) and (max-height: 500px) {
+    .approval:not(.ask):has(> pre.cmd) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+        gap: 8px 12px;
+        padding: 12px;
+    }
+
+    .approval:not(.ask):has(> pre.cmd) > :not(pre.cmd, .approval-actions) {
+        grid-column: 1 / -1;
+    }
+}
+
 /* An extension's question for the person Pi works for (`host.ask`): a field for each value, a thumb's height. */
 .ask-field {
     display: flex;
