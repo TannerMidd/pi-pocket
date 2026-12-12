@@ -4956,9 +4956,21 @@ pre.diff .del {
     flex-direction: column;
     max-height: clamp(
         var(--minimum-box) + var(--option-row, 0px) + var(--hint-row, 0px),
-        var(--compose-height) - 192px - env(safe-area-inset-top) - env(safe-area-inset-bottom),
+        var(--compose-height) - 192px - var(--rail-room, 0px) - env(safe-area-inset-top) -
+            env(safe-area-inset-bottom),
         min(var(--compose-height) * 0.66, var(--peek-limit, var(--compose-height)))
     );
+}
+
+/* A phone's rail of places (places-rail.css: a 44px row, its padding and border, and the bottom safe area, which it
+   holds) takes room from the window too. Left out of the ceiling, a list that fills it makes the window scroll from the
+   message box, and the top bar goes off the screen. */
+@media (max-width: 959px) {
+    .layout:has(> .mobile-rail) .composer-edit {
+        --rail-room: calc(
+            49px + max(4px, env(safe-area-inset-bottom)) - env(safe-area-inset-bottom)
+        );
+    }
 }
 
 .composer-edit:has(> .commands) {
@@ -27201,6 +27213,25 @@ pre.gallery-code {
     font-size: 12px;
 }
 
+/* Clear quotes and Remove quote: small words, a thumb's room around them. The strips scroll and would cut a room that
+   reaches past the button, so there the button is that tall. */
+@media (pointer: coarse) {
+    .quote-strips-clear {
+        min-height: 40px;
+    }
+
+    .quote-count .link {
+        position: relative;
+        z-index: 2;
+    }
+
+    .quote-count .link::after {
+        content: "";
+        position: absolute;
+        inset: -11px -6px;
+    }
+}
+
 .quote-strip-text {
     flex: 1;
     min-width: 0;
@@ -27263,6 +27294,23 @@ pre.gallery-code {
     position: absolute;
     overflow: hidden;
     pointer-events: none;
+}
+
+/* A long paste's placeholder: a chip's fill under its words, so that it does not read as words typed. With no quote,
+   the box keeps its own words over the drawing, and the drawing shows only the fill. */
+.composer.pasted textarea {
+    position: relative;
+    z-index: 1;
+}
+
+.composer.pasted:not(.quoting) .quote-box-drawing {
+    color: transparent;
+}
+
+.paste-mark {
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 .quote-box-drawing {

@@ -447,6 +447,17 @@ test(
                 );
 
             await until(async () => (await state())[0] === `See ${label}`, "the placeholder");
+            // It is marked in the box, over its own words, so that it does not read as words typed.
+            assert.deepEqual(
+                JSON.parse(
+                    await page.evaluate(`
+                    const mark = document.querySelector(".composer .paste-mark");
+
+                    return JSON.stringify([mark?.textContent, document.querySelector(".composer").classList.contains("pasted")]);
+                `),
+                ),
+                [label, true],
+            );
 
             // A first Backspace selects it whole, the second takes it out, and undo puts it back.
             await page.press("Backspace");

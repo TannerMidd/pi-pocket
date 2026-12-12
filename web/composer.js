@@ -890,6 +890,8 @@ export function Composer({ focusOnOpen = true }) {
     PASTED.lastIndex = 0;
     // Placeholders an edit the box could not hold back cut (an input method's): their pastes would not go.
     const broken = brokenPastes(text, pastes);
+    // The whole placeholders, marked in the box so that they do not read as words typed.
+    const pasteMarks = pasteTokens(text, pastes);
     // The @path being typed at the caret, and the files that match it. Slash command names come first.
     // The quotes of the box that are pieces: drawn under its text, and each kept whole. An @ in one is the passage's.
     const quoted = piecesIn(text, pieces);
@@ -2421,7 +2423,7 @@ export function Composer({ focusOnOpen = true }) {
                     </div>`
                 }
                 <div
-                    class=${`composer ${busy ? "busy" : ""} ${filled ? "filled" : ""} ${sending ? "sending" : ""} ${quoted.length > 0 ? "quoting" : ""}`}
+                    class=${`composer ${busy ? "busy" : ""} ${filled ? "filled" : ""} ${sending ? "sending" : ""} ${quoted.length > 0 ? "quoting" : ""} ${pasteMarks.length > 0 ? "pasted" : ""}`}
                     data-quote-style=${quoteStyle === "separate" ? undefined : quoteStyle}
                     data-part="message-box"
                     aria-busy=${sending ? "true" : undefined}
@@ -2557,13 +2559,14 @@ export function Composer({ focusOnOpen = true }) {
                         </div>`
                     }
                     ${
-                        quoted.length > 0 &&
+                        (quoted.length > 0 || pasteMarks.length > 0) &&
                         html`<${QuoteLayer}
                             box=${box}
                             text=${text}
                             blocks=${quoted}
                             marked=${marked}
                             locked=${sending}
+                            pastes=${pasteMarks}
                             onRemove=${(block) => removeQuotes([block])}
                         />`
                     }
