@@ -1,10 +1,21 @@
 // Artifacts and images, each in a viewer of its own; and sharing an artifact to anyone with a link.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { useArtifactBridge } from "../artifact-bridge.js";
 import { browserModuleState, openExtPanel } from "../extension-ui.js";
 import { api, attempt, closeSheet, notify, openSheet, store } from "../store.js";
 import { modeOf, paletteOf, themeVars } from "../theme.js";
-import { copyText, formatBytes, formatWhen, html, Icon, Loader, Sheet, timeAgo } from "../ui.js";
+import {
+    copyText,
+    formatBytes,
+    formatWhen,
+    html,
+    Icon,
+    Loader,
+    Sheet,
+    SheetBack,
+    SheetInfo,
+    timeAgo,
+} from "../ui.js";
 
 /**
  * The app's theme for a Markdown artifact's page, in its address: in its sandbox, the page cannot see the app's look,
@@ -104,8 +115,101 @@ export function ArtifactsSheet() {
     <//>`;
 }
 
+/**
+ * A full-screen viewer in place of a `Sheet`: like one, it takes the keys from what is behind it (the shared Tab loop
+ * keeps them there, `aria-modal`), and Esc closes it, or goes back along a navigation trail.
+ */
+function useViewer() {
+    const ref = useRef(null);
+    const { type, navigationTrail, closing } = useContext(SheetInfo) ?? {};
+    const back = useContext(SheetBack);
+
+    useLayoutEffect(() => {
+        const box = ref.current;
+        // What took focus from behind while it showed (the message box of a session All artifacts opened).
+        let displaced = null;
+        const active = () =>
+            store.state.sheet?.type === type && !store.state.launcher && !store.state.auth;
+
+        // Focus that moves behind it comes back; a layer after it (the launcher, PiP, a notice) keeps its own.
+        const keepFocus = () => {
+            const target = document.activeElement;
+
+            if (
+                active() &&
+                target &&
+                box.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_PRECEDING
+            ) {
+                displaced = target;
+                box.focus({ preventScroll: true });
+            }
+        };
+
+        const escape = (event) => {
+            if (
+                event.key !== "Escape" ||
+                event.defaultPrevented ||
+                event.isComposing ||
+                event.keyCode === 229 ||
+                !active()
+            ) {
+                return;
+            }
+
+            event.preventDefault();
+            (navigationTrail && back ? back : closeSheet)();
+        };
+
+        if (closing) {
+            return;
+        }
+
+        if (active() && !box.contains(document.activeElement)) {
+            box.focus({ preventScroll: true });
+        }
+
+        document.addEventListener("focusin", keepFocus);
+        addEventListener("keydown", escape);
+
+        return () => {
+            document.removeEventListener("focusin", keepFocus);
+            removeEventListener("keydown", escape);
+
+            const now = document.activeElement;
+
+            // Closed with nothing to go back to (`sheets.js`): the focus it held away goes back there.
+            if (
+                !store.state.sheet &&
+                displaced?.isConnected &&
+                (now === null || now === document.body || box.contains(now)) &&
+                !(
+                    matchMedia("(pointer: coarse)").matches &&
+                    displaced.matches("input, textarea, [contenteditable]")
+                )
+            ) {
+                displaced.focus({ preventScroll: true });
+            }
+        };
+    }, [type, navigationTrail, closing, back]);
+
+    return ref;
+}
+
+/**
+ * Tab out of the page's frame, or past an empty one, lands here, at the viewer's end, not on the app behind it: it goes
+ * round to the first control. The shared Tab loop's Shift+Tab from that control lands here too, and goes to the frame.
+ */
+function wrapFocus(event) {
+    const stops = [
+        ...event.currentTarget.parentElement.querySelectorAll("a[href], button, select, iframe"),
+    ].filter((each) => !each.disabled && each.getClientRects().length > 0);
+
+    (event.relatedTarget === stops[0] ? stops.at(-1) : stops[0])?.focus({ preventScroll: true });
+}
+
 export function ArtifactViewer({ id, version }) {
     const { view, me } = store.state;
+    const viewer = useViewer();
     const artifact = view.artifacts.find((each) => each.id === id);
     const frame = useRef(null);
 
@@ -141,7 +245,14 @@ export function ArtifactViewer({ id, version }) {
         openExtPanel("design", "design");
     };
 
-    return html`<div class="viewer">
+    return html`<div
+        class="viewer"
+        ref=${viewer}
+        role="dialog"
+        aria-modal="true"
+        aria-label=${artifact?.title ?? id}
+        tabindex="-1"
+    >
         <header class="viewer-head">
             <div class="viewer-title">
                 <strong>${artifact?.title ?? id}</strong>
@@ -220,6 +331,7 @@ export function ArtifactViewer({ id, version }) {
                       title=${artifact?.title ?? id}
                   ></iframe>`
         }
+        <span class="viewer-wrap" tabindex="0" aria-hidden="true" onFocus=${wrapFocus}></span>
     </div>`;
 }
 
@@ -431,16 +543,12 @@ export function ArtifactShareSheet({ id, version }) {
 
 /** An image full screen. Tap anywhere to close; Open shows it in its own tab to zoom, save, or share. */
 export function ImageViewer({ src, alt }) {
-    useEffect(() => {
-        const onKey = (event) => event.key === "Escape" && closeSheet();
-
-        addEventListener("keydown", onKey);
-
-        return () => removeEventListener("keydown", onKey);
-    }, []);
+    const viewer = useViewer();
 
     return html`<div
         class="lightbox"
+        ref=${viewer}
+        tabindex="-1"
         role="dialog"
         aria-modal="true"
         aria-label=${alt || "Image"}
