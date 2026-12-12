@@ -6,6 +6,7 @@ import { folderColor } from "./avatar.js";
 import { useBack } from "./back.js";
 import { api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
+import { openApproval } from "./transcript-approvals.js";
 import { html, Icon, Spinner } from "./ui.js";
 
 /** How often the board asks again while it shows. */
@@ -526,6 +527,16 @@ export function RunningBoard() {
             ) {
                 each.request = "Question";
                 each.question = ask.reason;
+
+                // The poll has no request ID. Only hand off a single, unambiguous match.
+                if (
+                    each.run.approvals === 1 &&
+                    ask.count === 1 &&
+                    ask.tool === call.tool &&
+                    ask.subject === call.subject
+                ) {
+                    each.ask = ask;
+                }
             }
 
             // The list streams; the board polls. Never attach a previous or later run's step.
@@ -654,10 +665,11 @@ export function RunningBoard() {
             .filter((each) => visible.has(each.id) && each.approvals > 0)
             .map((each) => {
                 const call = each.approval;
-                const { request, question } = visible.get(each.id);
+                const { request, question, ask } = visible.get(each.id);
 
                 return {
-                    key: `a${each.id}`,
+                    key: ask ? `q${each.id}:${ask.at}:${ask.id}` : `a${each.id}`,
+                    ask,
                     session: each.id,
                     approvalConversationId: call?.approvalConversationId,
                     title: call?.subagent ? `${call.subagent} · ${each.title}` : each.title,
@@ -1578,6 +1590,30 @@ function Needs({ needs, colorOf, onOpen, onPick }) {
 
     const count = needs.reduce((sum, each) => sum + 1 + (each.more ?? 0), 0);
 
+    const open = (each, event) => {
+        if (each.schedule) {
+            onPick(each.schedule);
+
+            return;
+        }
+
+        const { me, sessions } = store.state;
+        const { ask } = each;
+
+        if (
+            ask &&
+            me &&
+            canSteer() &&
+            ask.requestedBy === me.id &&
+            sessions.find((session) => session.id === each.session)?.approval === ask
+        ) {
+            closeRunning();
+            openApproval(ask, event);
+        } else {
+            onOpen(each.approvalConversationId ?? each.session);
+        }
+    };
+
     return html`<div class="rb-panel board-needs" data-part="running-needs">
         <div class="label">
             Needs attention <span class="board-needs-count">${count}</span>
@@ -1586,10 +1622,7 @@ function Needs({ needs, colorOf, onOpen, onPick }) {
             (each) => html`<button
                 key=${each.key}
                 class="board-need waiting"
-                onClick=${() =>
-                    each.schedule
-                        ? onPick(each.schedule)
-                        : onOpen(each.approvalConversationId ?? each.session)}
+                onClick=${(event) => open(each, event)}
             >
                 <span class="folder-mark" style=${`--folder:${colorOf(each.session)}`}></span>
                 <span class="board-need-main">
