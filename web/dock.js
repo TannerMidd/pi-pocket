@@ -49,7 +49,7 @@ const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
  * tiles) and the rest of the message box. Not the two heights added up: a conversation squeezed to nothing would make
  * that too much.
  */
-function shared(dock) {
+function shared(dock, minimum) {
     const wrap = dock.closest(".composer-wrap");
     const pane = wrap?.parentElement;
 
@@ -58,11 +58,7 @@ function shared(dock) {
     }
 
     const style = getComputedStyle(pane);
-    let room =
-        pane.clientHeight -
-        parseFloat(style.paddingTop) -
-        parseFloat(style.paddingBottom) -
-        (outer(wrap) - height(dock));
+    let room = pane.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
 
     for (const child of pane.children) {
         if (child !== wrap && !child.classList.contains("scroller")) {
@@ -70,7 +66,22 @@ function shared(dock) {
         }
     }
 
-    return Math.max(0, room);
+    // A Peek strip can take more room than a long draft leaves for the conversation. On desktop
+    // let the editor give way first. Add its current height back so the limit cannot feed on itself.
+    const editor = wrap.querySelector(":scope > .composer-edit");
+
+    if (editor) {
+        const strip = pane.querySelector(":scope > .peek-strip");
+        const reserve = Math.max(minimum, pane.clientHeight / 5);
+        const limit =
+            strip && !matchMedia("(pointer: coarse)").matches
+                ? room - (outer(wrap) - height(dock) - height(editor)) - reserve
+                : null;
+
+        editor.style.setProperty("--peek-limit", limit === null ? "" : `${Math.floor(limit)}px`);
+    }
+
+    return Math.max(0, room - (outer(wrap) - height(dock)));
 }
 
 /** Share the dock's room: set the queue's and the list's heights, and whether the queue folds and its count shows. */
@@ -87,7 +98,6 @@ export function fitDock(dock) {
         dock.querySelector(":scope > .agents-bar");
     const list = bar?.querySelector(".agents-list");
     const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    const together = shared(dock);
 
     // What the queue and the list are: their rows' own heights, whatever room they have now. A small button's tap area
     // reaches past its row, and does not count.
@@ -132,6 +142,11 @@ export function fitDock(dock) {
     delete dock.dataset.capped;
     dock.style.maxHeight = "";
     let fixed = fixedNow();
+    const pane = dock.closest(".pane");
+    const pending = pane?.querySelector(":scope > .scroller[data-approval]");
+    const answer = pending ? parseFloat(getComputedStyle(pending).minHeight) : 0;
+    const minimumRoom = (answer || 6 * rem) + Math.min(least, 4 * rem);
+    const together = shared(dock, minimumRoom + fixed);
 
     if (together - fixed - least < together * LEAST_CONVERSATION) {
         dock.dataset.compact = "on";
@@ -140,10 +155,7 @@ export function fitDock(dock) {
 
     // Keep a few lines of the conversation and at least one control of a scrolling list. If even that
     // cannot fit with the fixed bars, let the window scroll instead of cutting the controls off.
-    const pane = dock.closest(".pane");
-    const pending = pane?.querySelector(":scope > .scroller[data-approval]");
-    const answer = pending ? parseFloat(getComputedStyle(pending).minHeight) : 0;
-    const short = together < (answer || 6 * rem) + fixed + Math.min(least, 4 * rem);
+    const short = together < minimumRoom + fixed;
 
     pane?.toggleAttribute("data-short-dock", short);
 
