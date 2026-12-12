@@ -27433,8 +27433,9 @@ button.live-why.open {
     min-width: 0;
 }
 
+/* Beside its source where there is room; under it on a phone, not squeezed into a narrow column. */
 .recall-snippet {
-    flex: 1 1 12rem;
+    flex: 1 1 16rem;
     min-width: 0;
     font-size: 12px;
     color: var(--muted);
