@@ -33,6 +33,33 @@ import {
 import { parseAgentMessage } from "../agent-messages.js";
 import { memoryAvailable } from "./memory.js";
 
+// Only changed edits live here, never in the composer or browser storage. A session switch can
+// unmount the editor without calling its close handler, so keep the change at input time.
+const edits = new Map();
+const EDIT_LIMIT = 16;
+let listed;
+let person;
+
+addEventListener("pocket:signedOut", () => edits.clear());
+store.subscribe(({ me, sessions, sessionsLoaded }) => {
+    if (me === undefined || (me === person && sessions === listed)) {
+        return;
+    }
+
+    if (me?.id !== person?.id || !canSteer() || scoped()) {
+        edits.clear();
+    } else if (sessionsLoaded && edits.size) {
+        for (const [key, edit] of edits) {
+            if (!sessions.some((session) => session.id === edit.session)) {
+                edits.delete(key);
+            }
+        }
+    }
+
+    person = me;
+    listed = sessionsLoaded ? sessions : undefined;
+});
+
 /** What each mode is called where a person chooses it. */
 const MODE_NAMES = { open: "Show", folded: "Fold", hidden: "Hide" };
 
@@ -84,8 +111,8 @@ function lessonFrom(text) {
 }
 
 /** A fork or send-again row that disables while a branch request is in flight. */
-function actionItem(label, run, hint, disabled = false) {
-    return html`<button class="list-item" disabled=${disabled} onClick=${run}>
+function actionItem(label, run, hint, disabled = false, ref) {
+    return html`<button class="list-item" ref=${ref} disabled=${disabled} onClick=${run}>
         <span>${label}</span>
         ${hint && html`<span class="muted small">${hint}</span>`}
     </button>`;
@@ -156,10 +183,12 @@ function SendAgain({ prompt, worktree, branching, onBranch }) {
 
 /** What can be done with one message: fork from it, edit it, send it again, or copy it. */
 export function MessageSheet({ entryId }) {
-    const { view } = store.state;
+    const { view, conversationId, me } = store.state;
     const entry =
         view.entries.get(entryId) ?? store.state.history?.find((each) => each.id === entryId);
-    const [draft, setDraft] = useState(null);
+    // Only a return from the editor (null) moves focus to its menu row, not the first opening.
+    const [draft, setDraft] = useState(undefined);
+    const editButton = useRef(null);
     const [worktree, setWorktree] = useState(false);
     const [branching, setBranching] = useState(false);
     // A presented input the view clipped: its whole text, for Copy and Remember.
@@ -175,14 +204,26 @@ export function MessageSheet({ entryId }) {
             alive.current = false;
         };
     }, []);
-    useFocus(field, draft !== null);
+    // If the source or access changes under this sheet, the next edit starts afresh.
     useEffect(() => {
-        if (draft === null) {
+        if (draft != null && !field.current) {
+            setDraft(null);
+        }
+    });
+    useFocus(field, draft != null);
+    useFocus(editButton, draft === null);
+    useEffect(() => {
+        if (draft == null) {
             return;
         }
 
         const onKey = (event) => {
-            if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) {
+            if (
+                event.key !== "Escape" ||
+                event.isComposing ||
+                event.keyCode === 229 ||
+                !field.current?.closest(".sheet")?.contains(document.activeElement)
+            ) {
                 return;
             }
 
@@ -197,7 +238,7 @@ export function MessageSheet({ entryId }) {
         addEventListener("keydown", onKey, true);
 
         return () => removeEventListener("keydown", onKey, true);
-    }, [draft !== null, branching]);
+    }, [draft != null, branching]);
 
     const openBranch = (run) => {
         if (branching) {
@@ -279,15 +320,73 @@ export function MessageSheet({ entryId }) {
         );
     };
 
-    if (draft !== null) {
+    const canEdit = me && canBranch && toPi && again && !waiting;
+    const key = `${me?.id}:${conversationId}:${entryId}`;
+    const saved = edits.get(key);
+    const resume = saved?.source === text && saved.original === entry.text;
+
+    const startEdit = () => {
+        if (resume) {
+            setDraft(saved.value);
+
+            return;
+        }
+
+        edits.delete(key);
+
+        if (edits.size >= EDIT_LIMIT) {
+            if (
+                !confirm(`This tab holds ${EDIT_LIMIT} edits. Discard the oldest to start another?`)
+            ) {
+                return;
+            }
+
+            edits.delete(edits.keys().next().value);
+        }
+
+        setDraft(text);
+    };
+
+    if (canEdit && (draft === text || (resume && draft === saved.value))) {
         const canSubmit = draft.trim() !== "" && !branching;
+
+        const edit = (value) => {
+            edits.delete(key);
+
+            if (value !== text) {
+                edits.set(key, {
+                    session: conversationId,
+                    source: text,
+                    original: entry.text,
+                    value,
+                });
+            }
+
+            setDraft(value);
+        };
+
+        const discard = () => {
+            if (confirm("Discard your edit and start over from the original message?")) {
+                edit(text);
+            }
+
+            field.current?.focus();
+        };
 
         const submit = () => {
             if (!canSubmit) {
                 return;
             }
 
-            openBranch(() => actions.resend(entry.id, { text: draft, worktree }));
+            openBranch(async () => {
+                const created = await actions.resend(entry.id, { text: draft, worktree });
+
+                if (resume && edits.get(key) === saved) {
+                    edits.delete(key);
+                }
+
+                return created;
+            });
         };
 
         return html`<${Sheet} title="Edit and send again" onClose=${closeSheet}>
@@ -297,9 +396,10 @@ export function MessageSheet({ entryId }) {
             <textarea
                 ref=${field}
                 rows="6"
+                aria-label="Message to send again"
                 value=${draft}
                 disabled=${branching}
-                onInput=${(event) => setDraft(event.currentTarget.value)}
+                onInput=${(event) => edit(event.currentTarget.value)}
                 onKeyDown=${(event) => {
                     if (
                         (event.metaKey || event.ctrlKey) &&
@@ -319,6 +419,17 @@ export function MessageSheet({ entryId }) {
                     ${branching ? html`<${Spinner} /> Opening new session…` : "Send in a new session"}
                 </button>
             </div>
+            ${
+                resume &&
+                html`<div class="row">
+                    <span class="muted small grow" role="status">
+                        Edit kept in this tab until reload.
+                    </span>
+                    <button class="button ghost" disabled=${branching} onClick=${discard}>
+                        Discard edit
+                    </button>
+                </div>`
+            }
         <//>`;
     }
 
@@ -355,7 +466,16 @@ export function MessageSheet({ entryId }) {
         }
         <div class="sheet-list message-actions">
             ${canBranch && !toPi && actionItem("Fork from here", () => openBranch(() => actions.fork(entry.id, { worktree })), undefined, branching)}
-            ${canBranch && toPi && again && !waiting && actionItem("Edit and send again…", () => setDraft(text), undefined, branching)}
+            ${
+                canEdit &&
+                actionItem(
+                    resume ? "Resume editing…" : "Edit and send again…",
+                    startEdit,
+                    resume ? "Draft in this tab" : undefined,
+                    branching,
+                    editButton,
+                )
+            }
             ${canBranch && again && prompt && html`<${SendAgain} prompt=${prompt} worktree=${worktree} branching=${branching} onBranch=${openBranch} />`}
             ${
                 memoryAvailable() &&
