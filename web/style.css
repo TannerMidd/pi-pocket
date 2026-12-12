@@ -10093,6 +10093,91 @@ div.group-head {
     }
 }
 
+/* A desktop dialog (`Sheet`'s `size`): as wide as what it holds needs, as tall as its content up to 80% of the screen,
+   and the container its rows lay out against. Phones and tablets keep the sheet above. */
+@media (min-width: 960px) and (pointer: fine) {
+    .sheet.dialog {
+        max-width: 680px;
+        max-height: min(80dvh, 100%);
+        container: dialog / inline-size;
+    }
+    .sheet.dialog[data-size="small"] {
+        max-width: 440px;
+    }
+    .sheet.dialog[data-size="list"] {
+        max-width: 880px;
+        min-height: min(480px, 80dvh);
+    }
+    .sheet.dialog[data-size="wide"] {
+        max-width: 1080px;
+        min-height: min(600px, 80dvh);
+    }
+    /* The action bar: last in the body, held at the dialog's foot while the body scrolls. */
+    .sheet.dialog .dialog-bar {
+        position: sticky;
+        bottom: 0;
+        z-index: 1;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 8px;
+        margin: auto calc(-20px * var(--space-x)) calc(-20px * var(--space-y));
+        padding: 12px calc(20px * var(--space-x));
+        border-top: 1px solid var(--hair);
+        background: var(--panel);
+    }
+    .sheet.dialog .dialog-bar > .button {
+        width: auto;
+    }
+}
+
+/* A setting in a desktop dialog: its label and hint at the left, its control at the right, on one line. */
+@container dialog (min-width: 560px) {
+    .sheet.dialog .dialog-setting {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 280px);
+        align-items: center;
+        gap: 2px 32px;
+    }
+    .sheet.dialog .dialog-setting > :not(:first-child, p) {
+        grid-area: 1 / 2;
+    }
+    .sheet.dialog .dialog-setting:has(> p) > :not(:first-child, p) {
+        grid-row: 1 / span 2;
+    }
+    .sheet.dialog .dialog-setting:has(> p) > :first-child {
+        align-self: end;
+    }
+    .sheet.dialog .dialog-setting > :is(.switch, input[inputmode="numeric"]) {
+        justify-self: end;
+    }
+    .sheet.dialog .dialog-setting > input[inputmode="numeric"] {
+        width: 96px;
+    }
+    .sheet.dialog .dialog-setting > p {
+        grid-column: 1;
+        align-self: start;
+    }
+}
+
+/* A row of a list in a desktop dialog: one line of columns, the second one taking the room; its `.row-reveal` controls
+   show on hover or focus. The two-line row is the phone's. */
+@container dialog (min-width: 720px) {
+    .sheet.dialog .dialog-row {
+        display: grid;
+        grid-auto-flow: column;
+        grid-template-columns: auto minmax(0, 1fr);
+        align-items: center;
+        gap: 16px;
+    }
+    .sheet.dialog .dialog-row .row-reveal {
+        opacity: 0;
+    }
+    .sheet.dialog .dialog-row:is(:hover, :focus-within) .row-reveal {
+        opacity: 1;
+    }
+}
+
 /* A new level replaces the sheet in place. Only the first sheet and the final exit move the surface and scrim. */
 .sheet-host[data-swapped]:not(.leaving) .overlay[data-for="sheet"],
 .sheet-host[data-swapped]:not(.leaving) .overlay[data-for="sheet"] > .sheet {

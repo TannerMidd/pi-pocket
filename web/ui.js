@@ -2144,12 +2144,16 @@ export function useLayerViewport(ref) {
     }, [ref]);
 }
 
-/** A bottom sheet on phones, a centered dialog on wide screens. */
+/**
+ * A bottom sheet on phones, a centered dialog on wide screens. `size` (small, form, list, or wide; another word is form)
+ * sets its width on a desktop.
+ */
 export function Sheet({
     title,
     onClose,
     children,
     wide = false,
+    size = null,
     actions = null,
     className = "",
     eyebrow = null,
@@ -2160,6 +2164,7 @@ export function Sheet({
 
     const beside = info?.navigation === "beside" || info?.navigation === "sidebar";
     const hosted = info !== null;
+    const tier = size && (["small", "form", "list", "wide"].includes(size) ? size : "form");
 
     useLayerViewport(ref);
     useDragToClose(ref, { dir: "down", onClose, enabled: BOTTOM_SHEETS.matches });
@@ -2209,10 +2214,10 @@ export function Sheet({
         onMouseDown=${scrimPress(onClose)}
     >
         <section
-            class=${`sheet ${wide ? "wide" : ""} ${className}`}
+            class=${`sheet ${wide ? "wide" : ""} ${tier ? "dialog" : ""} ${className}`}
             data-part="sheet"
             data-sheet=${info?.type ?? undefined}
-            data-size=${wide ? "wide" : undefined}
+            data-size=${tier || (wide ? "wide" : undefined)}
             data-state=${info?.closing ? "closing" : undefined}
             ref=${ref}
             role=${beside ? "region" : "dialog"}
