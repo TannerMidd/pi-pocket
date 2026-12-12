@@ -329,6 +329,15 @@
     padding-inline: 1px;
 }
 
+/* Keep the usual end inset when it fits. In narrow cells, use the space beside the 19px icon. */
+.mobile-rail .rail-count {
+    left: calc(50% + 10px);
+    width: max-content;
+    max-width: calc(50% - 10px);
+    justify-self: safe end;
+    justify-content: center;
+}
+
 /* A pinned extension may send text instead of a number. */
 .desktop-rail [data-pin^="ext:"] .rail-count {
     display: block;
