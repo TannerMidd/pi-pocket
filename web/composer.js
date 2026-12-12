@@ -2349,7 +2349,7 @@ export function Composer({ focusOnOpen = true }) {
                     suggestions.length > 0 &&
                     html`<div
                         id="composer-options"
-                        class="commands"
+                        class="commands slash-options"
                         role="listbox"
                         aria-label="Slash commands"
                         ref=${list}

@@ -5013,6 +5013,23 @@ pre.diff .del {
     text-overflow: ellipsis;
 }
 
+/* On a phone, what a command does goes under its name, on up to two lines: one line cut it short. */
+@media (max-width: 699px) {
+    .slash-options .command {
+        flex-wrap: wrap;
+        row-gap: 1px;
+    }
+
+    .slash-options .command-description {
+        flex: 1 0 100%;
+        white-space: normal;
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        font-size: 12.5px;
+    }
+}
+
 /* File mentions: an icon, the name with what matched marked, then its folder. */
 .file-option {
     align-items: center;
