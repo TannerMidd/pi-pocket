@@ -17605,12 +17605,6 @@ textarea.notes {
         center / 9px no-repeat;
 }
 
-@container (max-width: 520px) {
-    .dv-viewed span {
-        display: none;
-    }
-}
-
 .dv-scroll {
     overflow-x: auto;
     padding: 4px 0 8px;
@@ -17887,6 +17881,7 @@ textarea.notes {
 /* ─── Review ─────────────────────────────────────────────── */
 
 .dr {
+    container: review / inline-size;
     display: flex;
     flex-direction: column;
     outline: none;
@@ -17990,6 +17985,25 @@ textarea.notes {
     align-items: center;
     gap: 6px;
     padding: 0 12px 10px;
+}
+
+/* A narrow review (a phone, a small dock): the branch shares its row with the layout, and the totals go under them,
+ * so the first diff starts higher. */
+@container review (max-width: 520px) {
+    .dr-summary {
+        gap: 6px 8px;
+        padding: 8px 12px 6px;
+    }
+    .dr-where {
+        flex: 1 1 0;
+    }
+    .dr-stats {
+        order: 1;
+        flex-basis: 100%;
+    }
+    .dr-tools {
+        padding-bottom: 8px;
+    }
 }
 
 .dr-filter,
@@ -20512,7 +20526,6 @@ button.ft-row:active {
     }
     .dv-viewed {
         min-height: 36px;
-        /* Its label hides on a phone: the checkbox alone, centered in a thumb's width. */
         min-width: 42px;
         justify-content: center;
         padding-inline: 10px;
