@@ -37,29 +37,8 @@ import { memoryAvailable } from "./memory.js";
 // Only changed edits live here, never in the composer or browser storage. A session switch can
 // unmount the editor without calling its close handler, so keep the change at input time.
 const edits = new Map();
-const EDIT_LIMIT = 16;
-let listed;
-let person;
 
 addEventListener("pocket:signedOut", () => edits.clear());
-store.subscribe(({ me, sessions, sessionsLoaded }) => {
-    if (me === undefined || (me === person && sessions === listed)) {
-        return;
-    }
-
-    if (me?.id !== person?.id || !canSteer() || scoped()) {
-        edits.clear();
-    } else if (sessionsLoaded && edits.size) {
-        for (const [key, edit] of edits) {
-            if (!sessions.some((session) => session.id === edit.session)) {
-                edits.delete(key);
-            }
-        }
-    }
-
-    person = me;
-    listed = sessionsLoaded ? sessions : undefined;
-});
 
 /** What each mode is called where a person chooses it. */
 const MODE_NAMES = { open: "Show", folded: "Fold", hidden: "Hide" };
@@ -112,33 +91,21 @@ function lessonFrom(text) {
 }
 
 /** A fork or send-again row that disables while a branch request is in flight. */
-function actionItem(label, run, hint, disabled = false, ref) {
-    return html`<button class="list-item" ref=${ref} disabled=${disabled} onClick=${run}>
+function actionItem(label, run, hint, disabled = false) {
+    return html`<button class="list-item" disabled=${disabled} onClick=${run}>
         <span>${label}</span>
         ${hint && html`<span class="muted small">${hint}</span>`}
     </button>`;
 }
 
 /**
- * A control that shows in a sheet already open takes the keys: the sheet focused its field marked autofocus only when
- * it opened. On a touch screen a text field does not, so that no keyboard comes up over it: the sheet has them, not
- * the button that took the place of the row tapped (Send, under the finger).
+ * A field that shows in a sheet already open takes the keys, where a keyboard is at hand: the sheet focused its field
+ * marked autofocus only when it opened.
  */
 function useFocus(ref, shown) {
     useEffect(() => {
-        const target = ref.current;
-
-        if (!shown || !target) {
-            return;
-        }
-
-        if (
-            matchMedia("(pointer: coarse)").matches &&
-            target.matches("input, textarea, [contenteditable]")
-        ) {
-            target.closest(".sheet")?.focus({ preventScroll: true });
-        } else {
-            target.focus({ preventScroll: true });
+        if (shown && !matchMedia("(pointer: coarse)").matches) {
+            ref.current?.focus({ preventScroll: true });
         }
     }, [shown]);
 }
@@ -205,9 +172,7 @@ export function MessageSheet({ entryId }) {
     const { view, conversationId, me } = store.state;
     const entry =
         view.entries.get(entryId) ?? store.state.history?.find((each) => each.id === entryId);
-    // Only a return from the editor (null) moves focus to its menu row, not the first opening.
-    const [draft, setDraft] = useState(undefined);
-    const editButton = useRef(null);
+    const [draft, setDraft] = useState(null);
     const [worktree, setWorktree] = useState(false);
     const [branching, setBranching] = useState(false);
     // A presented input the view clipped: its whole text, for Copy and Remember.
@@ -223,16 +188,9 @@ export function MessageSheet({ entryId }) {
             alive.current = false;
         };
     }, []);
-    // If the source or access changes under this sheet, the next edit starts afresh.
+    useFocus(field, draft !== null);
     useEffect(() => {
-        if (draft != null && !field.current) {
-            setDraft(null);
-        }
-    });
-    useFocus(field, draft != null);
-    useFocus(editButton, draft === null);
-    useEffect(() => {
-        if (draft == null) {
+        if (draft === null) {
             return;
         }
 
@@ -257,7 +215,7 @@ export function MessageSheet({ entryId }) {
         addEventListener("keydown", onKey, true);
 
         return () => removeEventListener("keydown", onKey, true);
-    }, [draft != null, branching]);
+    }, [draft !== null, branching]);
 
     const openBranch = (run) => {
         if (branching) {
@@ -354,17 +312,6 @@ export function MessageSheet({ entryId }) {
         }
 
         edits.delete(key);
-
-        if (edits.size >= EDIT_LIMIT) {
-            if (
-                !confirm(`This tab holds ${EDIT_LIMIT} edits. Discard the oldest to start another?`)
-            ) {
-                return;
-            }
-
-            edits.delete(edits.keys().next().value);
-        }
-
         setDraft(text);
     };
 
@@ -375,12 +322,7 @@ export function MessageSheet({ entryId }) {
             edits.delete(key);
 
             if (value !== text) {
-                edits.set(key, {
-                    session: conversationId,
-                    source: text,
-                    original: entry.text,
-                    value,
-                });
+                edits.set(key, { source: text, original: entry.text, value });
             }
 
             setDraft(value);
@@ -500,7 +442,6 @@ export function MessageSheet({ entryId }) {
                     startEdit,
                     resume ? "Draft in this tab" : undefined,
                     branching,
-                    editButton,
                 )
             }
             ${canBranch && again && prompt && html`<${SendAgain} prompt=${prompt} worktree=${worktree} branching=${branching} onBranch=${openBranch} />`}
