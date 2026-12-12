@@ -1,5 +1,6 @@
 // Phone notifications: this device subscribes to the server's pushes, and each person picks what they hear about.
 import { useEffect, useState } from "preact/hooks";
+import { isNetworkError, NETWORK_ERROR_MESSAGE } from "./api-client.js";
 import { callHost, hostCan } from "./host.js";
 import { api, attempt, closeSheet, notify, sessionUnread } from "./store.js";
 import { html, Loader, Sheet, Switch } from "./ui.js";
@@ -194,6 +195,8 @@ export function NotificationsSheet() {
     const [info, setInfo] = useState(null);
     const [subscription, setSubscription] = useState(undefined);
     const [busy, setBusy] = useState(false);
+    // Why turning notifications on failed here, said beside the switch; cleared by the next try.
+    const [failed, setFailed] = useState(null);
     const problem = blocker();
 
     useEffect(() => {
@@ -203,51 +206,55 @@ export function NotificationsSheet() {
             .then(setSubscription, () => setSubscription(null));
     }, []);
 
-    const enable = () =>
-        attempt(async () => {
-            setBusy(true);
+    const enable = async () => {
+        setBusy(true);
+        setFailed(null);
 
-            try {
-                if ((await Notification.requestPermission()) !== "granted") {
-                    throw new Error("Notifications were not allowed.");
-                }
-
-                const registration = await registerWorker();
-
-                if (!registration) {
-                    throw new Error("The service worker did not start.");
-                }
-
-                await navigator.serviceWorker.ready;
-                let current = await registration.pushManager.getSubscription();
-
-                // A subscription made for another server key cannot receive this server's pushes.
-                if (current && !sameKey(current, info.publicKey)) {
-                    await current.unsubscribe();
-                    current = null;
-                }
-
-                current ??= await registration.pushManager.subscribe({
-                    userVisibleOnly: true,
-                    applicationServerKey: keyBytes(info.publicKey),
-                });
-                await api("push/subscribe", { subscription: current.toJSON() });
-                const updated = await api("push");
-
-                setSubscription(current);
-                setInfo(updated);
-
-                if (updated.endpoint !== current.endpoint) {
-                    throw new Error(
-                        "This browser did not keep its notification sign-in. Turn notifications on again.",
-                    );
-                }
-
-                notify("info", "Notifications are on for this device.");
-            } finally {
-                setBusy(false);
+        try {
+            if ((await Notification.requestPermission()) !== "granted") {
+                throw new Error("Notifications were not allowed.");
             }
-        });
+
+            const registration = await registerWorker();
+
+            if (!registration) {
+                throw new Error("The service worker did not start.");
+            }
+
+            await navigator.serviceWorker.ready;
+            let current = await registration.pushManager.getSubscription();
+
+            // A subscription made for another server key cannot receive this server's pushes.
+            if (current && !sameKey(current, info.publicKey)) {
+                await current.unsubscribe();
+                current = null;
+            }
+
+            current ??= await registration.pushManager.subscribe({
+                userVisibleOnly: true,
+                applicationServerKey: keyBytes(info.publicKey),
+            });
+            await api("push/subscribe", { subscription: current.toJSON() });
+            const updated = await api("push");
+
+            setSubscription(current);
+            setInfo(updated);
+
+            if (updated.endpoint !== current.endpoint) {
+                throw new Error(
+                    "This browser did not keep its notification sign-in. Turn notifications on again.",
+                );
+            }
+
+            notify("info", "Notifications are on for this device.");
+        } catch (error) {
+            setFailed(
+                isNetworkError(error) ? NETWORK_ERROR_MESSAGE : error?.message || String(error),
+            );
+        } finally {
+            setBusy(false);
+        }
+    };
 
     const disable = () =>
         attempt(async () => {
@@ -290,22 +297,32 @@ export function NotificationsSheet() {
                         <div class="extension-main">
                             <div class="extension-title">This device</div>
                             ${
-                                info.devices > 0 &&
-                                html`<div class="muted small">
-                                    ${info.devices} of your ${info.devices === 1 ? "device" : "devices"} subscribed
-                                </div>`
+                                busy
+                                    ? html`<div class="muted small" role="status">
+                                          ${on ? "Turning off…" : "Turning on…"}
+                                      </div>`
+                                    : info.devices > 0 &&
+                                      html`<div class="muted small">
+                                          ${info.devices} of your devices ${info.devices === 1 ? "is" : "are"} subscribed
+                                      </div>`
                             }
                         </div>
                         <div class="extension-actions">
                             <${Switch}
                                 on=${on}
-                                disabled=${busy || (!on && problem !== null)}
+                                disabled=${!on && problem !== null}
                                 label="Notifications on this device"
-                                onChange=${on ? disable : enable}
+                                onChange=${busy ? () => {} : on ? disable : enable}
                             />
                         </div>
                     </div>
                 </div>
+                ${
+                    failed &&
+                    html`<div class="error-box small" role="alert" data-part="notifications-failed">
+                        Could not turn on notifications for this device. ${failed}
+                    </div>`
+                }
                 <div class="group-title">Notify me about</div>
                 <div class="sheet-list">
                     ${KINDS.map(
