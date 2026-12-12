@@ -53,5 +53,9 @@ export function modelText(agent, { thinking = true } = {}) {
 /** The longest step the server keeps (`MAX_STEP` in `linked-sessions.ts`): one that long was cut there. */
 const MAX_STEP = 80;
 
-/** A worker's step (`team step`) as a person reads it: one the server cut ends in "…". */
-export const stepText = (text) => (Array.from(text).length >= MAX_STEP ? `${text}…` : text);
+/**
+ * A worker's step (`team step`) as a person reads it: one the server cut ends in "…". A step of just that length that
+ * ends a sentence was whole.
+ */
+export const stepText = (text) =>
+    Array.from(text).length >= MAX_STEP && !/[.!?…]$/.test(text) ? `${text}…` : text;

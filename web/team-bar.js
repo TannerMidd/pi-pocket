@@ -492,7 +492,10 @@ function ItemRow({ item }) {
             ? [
                   session.queued > 0 && plural(session.queued, "message waits", "messages wait"),
                   activeJobs > 0 && plural(activeJobs, "job runs", "jobs run"),
-                  queuedCount > 0 && plural(queuedCount, "heavy job queued", "heavy jobs queued"),
+                  // A queued worker's own line says it.
+                  queuedCount > 0 &&
+                      state !== "queued" &&
+                      plural(queuedCount, "heavy job queued", "heavy jobs queued"),
                   session.spend >= 0.01 && formatSpend(session.spend),
               ].filter(Boolean)
             : [];
@@ -683,12 +686,19 @@ function ItemRow({ item }) {
 /** A finished one, in a line: its mark, its name, and when it ended. */
 function FinishedRow({ item }) {
     const stop = item.session?.stopped;
+    // Who or what stopped it, as its row said while it showed (`stopWords`): a person, its lead, or the app's own stops.
     const who =
         stop?.by === "person" && stop.who
             ? ` · stopped by ${stop.who}`
             : stop?.by === "lead"
               ? " · stopped by its lead"
-              : "";
+              : stop?.by === "deadline"
+                ? " · no progress"
+                : stop?.by === "spend"
+                  ? " · spend limit"
+                  : stop?.by === "access"
+                    ? " · lost access"
+                    : "";
 
     return html`<button
         class=${`team-fin-row ${item.state}`}

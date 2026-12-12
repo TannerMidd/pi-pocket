@@ -1802,10 +1802,18 @@ function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPaus
     </div>`;
 }
 
+/** The rows Needs attention shows before "Show N more", as the session list's Needs you does. */
+const NEEDS_SHOWN = 6;
+
 function Needs({ needs, colorOf, onOpen, onPick }) {
+    const [all, setAll] = useState(false);
+
     if (needs.length === 0) {
         return null;
     }
+
+    // One more row costs the room of the button: past one more, the rest wait behind it.
+    const shown = all || needs.length <= NEEDS_SHOWN + 1 ? needs : needs.slice(0, NEEDS_SHOWN);
 
     const count = needs.reduce((sum, each) => sum + 1 + (each.more ?? 0), 0);
 
@@ -1837,7 +1845,7 @@ function Needs({ needs, colorOf, onOpen, onPick }) {
         <div class="label">
             Needs attention <span class="board-needs-count">${count}</span>
         </div>
-        ${needs.map(
+        ${shown.map(
             (each) => html`<button
                 key=${each.key}
                 class="board-need waiting"
@@ -1855,6 +1863,12 @@ function Needs({ needs, colorOf, onOpen, onPick }) {
                 </span>
             </button>`,
         )}
+        ${
+            needs.length > NEEDS_SHOWN + 1 &&
+            html`<button class="board-live-more rb-needs-more" onClick=${() => setAll(!all)}>
+                ${all ? "Show fewer" : `Show ${needs.length - shown.length} more`}
+            </button>`
+        }
     </div>`;
 }
 
