@@ -822,6 +822,194 @@
     border-radius: var(--r-row);
 }
 
+/* Desktop navigation: the rail and list share one current-place treatment. A selection keeps its check and outline. */
+@media (min-width: 960px) and (pointer: fine) and (hover: hover) {
+    .places-rail.desktop-rail {
+        box-shadow: inset -1px 0 var(--hair);
+    }
+
+    .desktop-rail .rail-brand {
+        font-size: 26px;
+    }
+
+    .places-rail.desktop-rail .rail-place {
+        gap: 4px;
+        font-size: 11px;
+    }
+
+    .desktop-rail .rail-count {
+        top: 2px;
+        right: 0;
+        font-size: 10px;
+    }
+
+    .desktop-rail .rail-place.on,
+    .sidebar .session-row.active .session {
+        background: var(--accent-soft);
+        color: var(--text);
+    }
+
+    .desktop-rail .rail-place.on:hover,
+    .sidebar .session-row.active > .session:hover {
+        box-shadow: inset 0 0 0 1px var(--accent-line);
+    }
+
+    .sidebar .session-row.active .session {
+        --muted: color-mix(in oklab, var(--body) min(100%, var(--mute) + 10%), var(--panel));
+    }
+
+    .sidebar .session-row.selected .session {
+        background: var(--row-on);
+        border-color: var(--edge);
+    }
+
+    .sidebar .session:focus-visible {
+        outline-offset: -2px;
+    }
+
+    /* The existing sliding indicator becomes the underline. Keep the same total height above the list. */
+    .sidebar .session-tabs {
+        padding: 0;
+        background: none;
+        border-radius: 0;
+        border-bottom: 1px solid var(--hair-2);
+    }
+
+    .sidebar .session-tabs .slide-x {
+        top: auto;
+        bottom: -1px;
+        height: 2px;
+        border-radius: 0;
+        background: var(--accent);
+        box-shadow: none;
+    }
+
+    .sidebar .session-tabs button {
+        height: 31px;
+    }
+
+    .sidebar .session-tabs button:hover {
+        background: var(--hover);
+    }
+
+    /* Put the disclosure in the state column and the group name over the titles. */
+    .sidebar .group-head {
+        gap: 7px;
+        font-weight: 600;
+    }
+
+    .sidebar .group-head .icon {
+        order: -1;
+        width: 12px;
+        height: 12px;
+    }
+
+    .sidebar .group-count {
+        padding: 0;
+        background: none;
+        font-family: var(--sans);
+        font-weight: 400;
+    }
+
+    .sidebar .session-time {
+        font: 400 11.5px/1.25 var(--sans);
+        font-variant-numeric: tabular-nums;
+    }
+
+    @container sessions (min-width: 336px) {
+        .sidebar .sessions-head {
+            padding-inline-start: 14px;
+        }
+
+        .sidebar .sessions-name {
+            font-size: 18px;
+        }
+
+        .sidebar .session-title {
+            font-size: 14px;
+        }
+
+        .sidebar .session-row.active .session-title {
+            font-weight: 600;
+        }
+
+        .sidebar .session-time {
+            min-width: 26px;
+        }
+    }
+
+    /* Align Review with its row and keep adjacent hit areas on whole pixels at the tighter densities. */
+    .sidebar .session-quick {
+        top: 0;
+    }
+
+    .sidebar .session-row.needs-you > .session,
+    .sidebar .session-quick {
+        height: round(nearest, calc(24px + 12px * var(--space-y)), 1px);
+    }
+
+    /* In two-line rows align the state under the title, but leave the project line and extra controls alone. */
+    @container sessions (max-width: 224px) {
+        .sidebar .group-head {
+            gap: 4px;
+        }
+
+        .sidebar .group-head .icon {
+            width: 10px;
+        }
+
+        .sidebar
+            .session-row:not(.with-chips, .with-fold, .needs-you)
+            .session-title:not(.with-hit, .with-crumb)
+            + .session-side
+            > .session-status:first-child {
+            margin-inline-start: 13px;
+        }
+    }
+
+    /* The title's own width accounts for docked panes and extension buttons. Reserve the same space while loading. */
+    @container topbar (min-width: 700px) {
+        .topbar .navigation-trigger {
+            min-height: 36px;
+        }
+
+        .topbar .title {
+            display: grid;
+            grid-template-columns: minmax(0, max-content) minmax(35%, 1fr);
+            align-items: center;
+            column-gap: 14px;
+            min-height: calc(42px + 8px * var(--space-y));
+        }
+
+        .title-main,
+        .title-sub {
+            grid-column: 1 / -1;
+        }
+    }
+
+    @container session-title (min-width: 760px) {
+        .topbar .title-main {
+            grid-column: 1;
+            font-size: 17px;
+        }
+
+        .topbar .title-sub {
+            grid-column: 2;
+        }
+
+        .title-sub:not(:empty) {
+            padding-inline-start: 14px;
+            border-inline-start: 1px solid var(--hair-2);
+        }
+
+        .title-sub > span.title-folder {
+            font-size: 14px;
+            font-weight: 500;
+            color: var(--body);
+        }
+    }
+}
+
 /* ───────────────────────────── The conversation ───────────────────────────── */
 
 /* A neutral hairline around the conversation; the blue ring shows only for the keyboard's focus. */
