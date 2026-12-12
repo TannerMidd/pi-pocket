@@ -49,7 +49,9 @@ function useMemoryState(conversationId, pendingOnly = false) {
     const { me } = store.state;
     const key = `${me?.id}:${me?.role}:${id}:${pendingOnly ? "pending" : "applying"}`;
     // Followed here, not read from the render: a call's card in the conversation is not drawn again on every change.
-    const revision = (state) => `${state.memoryRev ?? 0}:${state.streamId ?? ""}`;
+    // The memory module turned on or off, or a new role, draws it again too: PiP's open panel learns it at once.
+    const revision = (state) =>
+        `${state.memoryRev ?? 0}:${state.streamId ?? ""}:${state.server?.extensions?.includes("pocket-memory") === true}:${state.me?.role ?? ""}`;
     const [rev, setRev] = useState(() => revision(store.state));
 
     useEffect(() => store.subscribe((state) => setRev(revision(state))), []);
