@@ -263,6 +263,77 @@ test("with a sheet open, notices leave its title row clear", real, async () => {
     await page.evaluate(`(await import("/store.js")).closeSheet()`);
 });
 
+test(
+    "over a modal sheet on a wide screen, notices go above the sheet, not over the sidebar",
+    real,
+    async () => {
+        await fresh();
+        await page.setViewport(VIEWPORTS.desktop);
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "notifications" })`);
+        await until(
+            async () =>
+                (await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(".sheet-head") !== null)`,
+                )) === true,
+            "the Notifications sheet",
+        );
+        await new Promise((resolve) => setTimeout(resolve, 600));
+        await show([["error", "Could not fork: the session is busy."]]);
+
+        const { notices, controls } = await boxes([".sheet-head", ".sheet"]);
+        const [head, sheet] = controls;
+
+        assert.equal(notices.length, 1);
+        assert.ok(head && sheet);
+
+        const middle = (notices[0]!.left + notices[0]!.right) / 2;
+
+        assert.ok(middle > sheet.left && middle < sheet.right, "the notice is not over the sheet");
+        assert.equal(overlaps(notices[0]!, head), false, "a notice over the sheet's title");
+
+        await clear();
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
+    },
+);
+
+test(
+    "on a phone in safe mode, its notice leaves the list's search and tabs clear",
+    real,
+    async () => {
+        await fresh();
+        await page.navigate(`${base}/?noext=1`);
+        await until(
+            async () =>
+                (await inPage<boolean>(
+                    `return JSON.stringify(document.querySelector(".notices")?.style.getPropertyValue("--notice-top") !== "" && document.querySelector(".notice") !== null)`,
+                )) === true,
+            "the safe mode notice",
+            20_000,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 400));
+
+        const { notices, controls } = await boxes([
+            ".sessions-head",
+            "label.search",
+            ".session-tabs",
+        ]);
+
+        assert.equal(notices.length, 1);
+
+        for (const control of controls) {
+            assert.ok(control);
+            assert.equal(
+                overlaps(notices[0]!, control),
+                false,
+                "the notice covers the list's controls",
+            );
+        }
+
+        await clear();
+        await page.navigate(`${base}/?noext=0`);
+    },
+);
+
 test("the first swipe up puts a new notice away", real, async () => {
     await fresh();
     await show([["error", "Could not reach the server."]]);
