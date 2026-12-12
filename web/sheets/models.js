@@ -228,7 +228,7 @@ const Ask = ({ text = "Ask the owner to set this up." }) =>
         ${text}
     </span>`;
 
-/** A switch in a card's foot: its short word shown, and its whole name for screen readers. */
+/** A switch in a card's foot: its short word, which says the switch's state, and its whole name for screen readers. */
 const FootSwitch = ({ text, label = text, on, disabled, onChange }) =>
     html`<span class="models-switch small">
         <span aria-hidden="true">${text}</span>
@@ -373,8 +373,8 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
             </button>`
         }
         <${FootSwitch}
-            text="On"
-            label=${`${name} on`}
+            text=${on ? "On" : "Off"}
+            label=${name}
             on=${on}
             disabled=${working}
             onChange=${() => setModuleOn(id, file, !on)}
@@ -661,8 +661,8 @@ function LancetCard({ owner, confirm, setConfirm }) {
                   ${
                       ready &&
                       html`<${FootSwitch}
-                          text="Guard on"
-                          label="LANCET Guard on"
+                          text=${moduleOn ? "Guard on" : "Guard off"}
+                          label="LANCET Guard"
                           on=${moduleOn}
                           disabled=${working}
                           onChange=${toggle}
@@ -1071,7 +1071,14 @@ function AssistantHero({ owner, focus }) {
             ${summary}
         </div>
         ${controls && html`<div class="models-hero-controls">${controls}</div>`}
-        ${pip && html`<${Shortcut} ready=${talksHere && !working} />`}
+        ${
+            // A viewer, or a system without Hush, cannot dictate: no shortcut to learn.
+            pip &&
+            hush &&
+            hush.state !== "hidden" &&
+            hush.state !== "unavailable" &&
+            html`<${Shortcut} ready=${talksHere && !working} />`
+        }
     </section>`;
 }
 
