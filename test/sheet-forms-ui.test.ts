@@ -276,6 +276,63 @@ test("the schedule editor takes focus, and Esc closes it before the sheet", real
 });
 
 test(
+    "the device switch looks and reads as unavailable while it turns on, and keeps focus",
+    real,
+    async () => {
+        const page = await owner(VIEWPORTS.desktop);
+
+        // A stub sign-in that waits until the test lets it answer: no real push service.
+        await page.evaluate(`
+        Notification.requestPermission = () => new Promise((resolve) => { window.__answer = resolve; });
+        (await import("/store.js")).openSheet({ type: "notifications" });
+    `);
+
+        const toggle = `document.querySelector('.sheet [aria-label="Notifications on this device"]')`;
+
+        await until(
+            holds(page, `return JSON.stringify(${toggle} !== null && !${toggle}.disabled)`),
+            "the device switch",
+            20_000,
+        );
+        await page.evaluate(`${toggle}.focus(); ${toggle}.click();`);
+        await until(
+            holds(page, `return JSON.stringify(typeof window.__answer === "function")`),
+            "the sign-in",
+        );
+
+        const busy = await inPage<{ focus: boolean; disabled: string | null }>(
+            page,
+            `return JSON.stringify({
+            focus: document.activeElement === ${toggle},
+            disabled: ${toggle}.getAttribute("aria-disabled"),
+        })`,
+        );
+
+        assert.deepEqual(
+            busy,
+            { focus: true, disabled: "true" },
+            "busy: unavailable, with the focus kept",
+        );
+        await page.evaluate(`window.__answer("denied")`);
+        await until(
+            holds(
+                page,
+                `return JSON.stringify(document.querySelector('[data-part="notifications-failed"]') !== null)`,
+            ),
+            "the failure",
+        );
+        assert.equal(
+            await inPage<boolean>(
+                page,
+                `return JSON.stringify(document.activeElement === ${toggle})`,
+            ),
+            true,
+        );
+        page.close();
+    },
+);
+
+test(
     "a failed notifications sign-in keeps focus on the switch and says what failed",
     real,
     async () => {
