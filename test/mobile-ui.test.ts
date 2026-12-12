@@ -201,6 +201,30 @@ test("back closes the open file, then the Files tile, then leaves the session", 
     await reach({ path: "/" }, "back to the list");
 });
 
+test("Assistant opens with the focused setup action in view on a short phone", real, async () => {
+    await fresh();
+
+    try {
+        await page.setViewport({ ...VIEWPORTS.mobile, width: 568, height: 320 });
+        await tap('[data-assistant-trigger="rail"]');
+        assert.ok(await page.waitFor({ selector: ".assistant-overlay.is-open" }));
+        const visible = await inPage<boolean>(`
+            const action = document.querySelector(".assistant-notice button");
+            const rect = action.getBoundingClientRect();
+            const x = rect.left + rect.width / 2;
+
+            return JSON.stringify(document.activeElement === action &&
+                action.contains(document.elementFromPoint(x, rect.top + 2)) &&
+                action.contains(document.elementFromPoint(x, rect.bottom - 2)));
+        `);
+
+        assert.ok(visible, "the setup action has focus and is visible from top to bottom");
+    } finally {
+        await page.evaluate(`(await import("/assistant-mode.js")).closeAssistant()`);
+        await fresh();
+    }
+});
+
 test(
     "Places navigation: a scoped viewer sees Find but no file tools or owner controls",
     real,
