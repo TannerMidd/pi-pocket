@@ -6601,6 +6601,15 @@ pre.diff .del {
     align-items: center;
 }
 
+/* The kinds while no device gets notifications: still set, plainly not active. */
+.notifications-sheet .notify-kinds-idle {
+    margin: -2px 2px 8px;
+}
+
+.notifications-sheet .notify-kinds-off {
+    opacity: 0.6;
+}
+
 .guard-confirm {
     display: flex;
     flex-direction: column;

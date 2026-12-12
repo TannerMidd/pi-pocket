@@ -183,7 +183,7 @@ function blocker() {
 
 const KINDS = [
     ["done", "Pi finished", "Runs you took part in"],
-    ["approval", "Approvals", "LANCET Guard prompts (allow or deny from notification)"],
+    ["approval", "Approvals", "Lancet Guard prompts (allow or deny from the notification)"],
     ["limit", "Waiting to retry", "Waits 10+ minutes to retry"],
     ["stalled", "Stalled work", "Subagent or linked session hits its stall limit"],
     ["mention", "Mentions", ""],
@@ -307,7 +307,15 @@ export function NotificationsSheet() {
                     </div>
                 </div>
                 <div class="group-title">Notify me about</div>
-                <div class="sheet-list">
+                ${
+                    // The kinds are the person's, for every device: with none on, they wait for one.
+                    !on &&
+                    !(info.devices > 0) &&
+                    html`<p class="muted small notify-kinds-idle">
+                        Nothing is sent until a device has notifications on.
+                    </p>`
+                }
+                <div class=${`sheet-list ${!on && !(info.devices > 0) ? "notify-kinds-off" : ""}`}>
                     ${KINDS.map(
                         ([key, title, hint]) => html`<div class="extension">
                             <div class="extension-main">
