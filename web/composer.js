@@ -1992,17 +1992,21 @@ export function Composer({ focusOnOpen = true }) {
     const mod = APPLE ? "⌘" : "Ctrl+";
     const sendLabel = sending
         ? "Sending"
-        : !busy
-          ? "Send"
-          : sendMode === "interrupt"
-            ? "Interrupt and send"
-            : sendMode === "followUp"
-              ? "Send to queue"
-              : "Send to steer";
+        : shell
+          ? shell.context
+              ? "Run in the folder"
+              : "Run in the folder, hidden from Pi"
+          : !busy
+            ? "Send"
+            : sendMode === "interrupt"
+              ? "Interrupt and send"
+              : sendMode === "followUp"
+                ? "Send to queue"
+                : "Send to steer";
     const sendTitle =
         coarse || sending
             ? sendLabel
-            : !busy || sendMode === "interrupt"
+            : !busy || shell || sendMode === "interrupt"
               ? `${sendLabel} (Enter)`
               : sendMode === "followUp"
                 ? `Queue (Enter · ${mod}Enter to steer)`
@@ -2643,7 +2647,7 @@ export function Composer({ focusOnOpen = true }) {
                             disabled=${sending}
                         />
                         <button
-                            class=${`send-button ${canSend ? "ready" : ""} ${busy && sendMode === "interrupt" ? "interrupt" : ""}`}
+                            class=${`send-button ${canSend ? "ready" : ""} ${busy && sendMode === "interrupt" ? "interrupt" : ""} ${shell ? "run" : ""}`}
                             data-part="send-button"
                             data-state=${canSend ? "ready" : undefined}
                             aria-label=${sendLabel}
@@ -2654,7 +2658,9 @@ export function Composer({ focusOnOpen = true }) {
                             ${
                                 sending
                                     ? html`<${Spinner} />`
-                                    : html`<${Icon} name="send" size=${16} stroke=${2.4} />`
+                                    : shell
+                                      ? html`<${Icon} name="terminal" size=${16} stroke=${2.2} />`
+                                      : html`<${Icon} name="send" size=${16} stroke=${2.4} />`
                             }
                         </button>
                         ${busy && html`<${StopButton} />`}
