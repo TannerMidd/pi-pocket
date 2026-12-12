@@ -1110,6 +1110,13 @@ a,
     border-radius: var(--r-control);
 }
 
+.approval-actions .button.primary:disabled {
+    border-color: var(--line-strong);
+    background: var(--bg);
+    color: var(--muted);
+    opacity: 1;
+}
+
 /* Code blocks in answers sit one plane down, as the tool well does. */
 .code-head {
     background: var(--card);
@@ -1223,11 +1230,6 @@ a,
     .send-button.ready:hover:where(:not([data-touch-hover])) {
         background: var(--accent-fill-hover);
     }
-}
-
-.status-line {
-    font-family: var(--mono);
-    font-size: 0.68rem;
 }
 
 .status-line .guard,
