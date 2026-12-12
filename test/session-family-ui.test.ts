@@ -4,6 +4,7 @@ import {
     context,
     newSession,
     openApp,
+    owner,
     root,
     say,
     scriptedModel,
@@ -742,3 +743,45 @@ test(
         await wait(p, ".sidebar .session-group.closed .group-trouble.waiting");
     },
 );
+
+test("a viewer can search the open session's messages and see its pins", real, async () => {
+    const guest = app.config.addUser("Proof reader", "viewer", [String(proof)]);
+    const reply = (await app.transcripts.allEntries(proof, true)).at(-1)!;
+
+    await app.collab.pin(proof, owner(app), { entryId: reply.id });
+    const p = await browsers.open(10);
+    const search = ".sidebar .search input";
+    const find = ".sidebar .sessions-empty button";
+
+    // Wide enough for the sidebar, narrow enough for Pinned to open over Find.
+    await p.setViewport({ ...desktop, width: 1024 });
+    await p.navigate(base + "/login?token=" + encodeURIComponent(guest.token));
+    await p.navigate(base + "/s/" + proof);
+    await wait(p, ".scroller .transcript");
+    await p.type({ selector: search }, "line spacing");
+    await wait(p, ".sidebar .sessions-empty");
+    assert.equal(
+        await get(p, "document.querySelector('.sidebar .session-group:not(.kept)')"),
+        null,
+    );
+
+    // The shortcut does not copy a sidebar search. Only the explicit action uses those words.
+    await p.press("Control+f");
+    await focused(p, ".find-input");
+    assert.equal(await get(p, "document.activeElement.value"), "");
+    await p.press("Escape");
+    await enter(p, find);
+    await focused(p, ".find-input");
+    assert.equal(await get(p, "document.activeElement.value"), "line spacing");
+    await wait(p, ".find-result mark");
+    await p.type(undefined, "spacing");
+    await enter(p, '.sheet-head [aria-label="Pinned messages"]');
+    await wait(p, ".pin-main");
+    assert.equal(await get(p, "document.querySelector('.tabs .on').innerText"), "Pinned 1");
+    await enter(p, ".sheet-back");
+    await focused(p, ".find-input");
+    assert.equal(await get(p, "document.activeElement.value"), "spacing");
+    await p.press("Escape");
+    await focused(p, find);
+    assert.equal(await get(p, `document.querySelector(${q(search)}).value`), "line spacing");
+});

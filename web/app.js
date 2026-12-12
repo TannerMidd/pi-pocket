@@ -626,7 +626,11 @@ function App() {
                         <${RailNav} folded=${rail} />
                         ${
                             !rail &&
-                            (sidebarNav ? html`<${SidebarNavigation} />` : html`<${SessionList} />`)
+                            (sidebarNav
+                                ? html`<${SidebarNavigation} />`
+                                : html`<${SessionList}
+                                      canFind=${!placed && !state.missing && Boolean(state.view.conversation)}
+                                  />`)
                         }
                     </div>
                     ${!rail && html`<${ResizeHandle} />`}`
