@@ -164,6 +164,7 @@ function AssistantOverlay({ snap, leaving }) {
     const extRef = useRef(null);
     const retryRef = useRef(null);
     const pinned = useRef(true);
+    const owner = store.state.me?.role === "owner";
     const [entered, setEntered] = useState(() => motionLevel() === "reduced");
     const {
         phase,
@@ -570,16 +571,15 @@ function AssistantOverlay({ snap, leaving }) {
                                       <button
                                           type="button"
                                           ref=${extRef}
-                                          class="button primary"
+                                          class=${owner ? "button primary" : "button"}
                                           onClick=${() => {
                                               closeAssistant();
                                               openSheet({ type: "models", focus: "assistant" });
                                           }}
                                       >
                                           ${
-                                              store.state.me?.role === "owner"
-                                                  ? "Set up dictation"
-                                                  : "Open Pocket Models"
+                                              // Anyone else can only see what is set up there.
+                                              owner ? "Set up dictation" : "See what is set up"
                                           }
                                       </button>
                                   </div>
