@@ -1,5 +1,5 @@
-// The model dialogs on small screens, in a real Chromium: the endpoint form keeps its focused field in view when the
-// keyboard takes part of the screen.
+// The model dialogs on small screens, in a real Chromium: a phone held sideways gets one scroll area in the model
+// picker, and the endpoint form keeps its focused field in view when the keyboard takes part of the screen.
 import { cleanUp, openApp, root, scriptedModel, until, type App } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -69,6 +69,37 @@ after(async () => {
     server?.close();
     await app?.close();
     cleanUp();
+});
+
+test("a phone held sideways scrolls the model picker as one area", real, async () => {
+    const page = await owner({ ...VIEWPORTS.mobile, width: 844, height: 390 });
+
+    await page.evaluate(`(await import("/store.js")).openSheet({ type: "model" })`);
+    await until(
+        async () =>
+            await inPage<boolean>(
+                page,
+                `return JSON.stringify(document.querySelector(".model-menu .pop-menu-list") !== null)`,
+            ),
+        "the model picker",
+        20_000,
+    );
+
+    const list = await inPage<{ overflow: string; nested: boolean }>(
+        page,
+        `
+        const list = document.querySelector(".model-menu .pop-menu-list");
+
+        return JSON.stringify({
+            overflow: getComputedStyle(list).overflowY,
+            nested: list.scrollHeight > list.clientHeight + 1,
+        });
+    `,
+    );
+
+    assert.equal(list.overflow, "visible", "the list does not scroll by itself");
+    assert.equal(list.nested, false, "the list shows all its rows inside the picker's scroll");
+    page.close();
 });
 
 test(
