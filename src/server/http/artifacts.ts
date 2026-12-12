@@ -193,9 +193,11 @@ export const RUN_FRAME = `<!doctype html><html><head><meta charset="utf-8"><meta
         return;
     }
 
-    // The page's height is its body's with its margins: the document's own is never less than the frame. "fills" says
-    // the page is as tall as its frame, as a page sized by it (100vh) is.
-    const size = '<script>(() => { const post = () => { const body = document.body; const style = body && getComputedStyle(body); const height = body ? body.scrollHeight + parseFloat(style.marginTop) + parseFloat(style.marginBottom) : document.documentElement.scrollHeight; parent.postMessage({ type: "pocket-run-size", height: Math.ceil(height), fills: document.documentElement.scrollHeight <= innerHeight + 1 && height >= innerHeight - 1 }, "*"); }; new ResizeObserver(post).observe(document.documentElement); addEventListener("load", post); post(); })();<' + '/script>';
+    // The page's height. With a doctype, the root's box holds the body and every margin, a child's that collapses
+    // through the body too. Without one (quirks mode), the body's with its margins, as before: its box can be stretched
+    // to the frame, and a page centred in it must keep its height. "fills" says the page is as tall as its frame, as a
+    // page sized by it (100vh) is.
+    const size = '<script>(() => { const post = () => { const body = document.body; const root = document.documentElement; const style = body && getComputedStyle(body); const height = !body ? root.scrollHeight : document.compatMode === "CSS1Compat" ? root.getBoundingClientRect().height : body.scrollHeight + parseFloat(style.marginTop) + parseFloat(style.marginBottom); parent.postMessage({ type: "pocket-run-size", height: Math.ceil(height), fills: root.scrollHeight <= innerHeight + 1 && height >= innerHeight - 1 }, "*"); }; new ResizeObserver(post).observe(document.documentElement); addEventListener("load", post); post(); })();<' + '/script>';
 
     // Only the app's own page may send it HTML. location.origin is this page's address, not its opaque origin.
     addEventListener("message", (event) => {
