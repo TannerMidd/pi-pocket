@@ -82,10 +82,11 @@ export function PeopleButton() {
                           class=${`online-mark ${shown.away ? "away" : ""}`}
                           aria-hidden="true"
                       ></span>
+                      ${unread > 0 && html`<span class="badge">${unread}</span>`}
                   </span>
                   ${others.length > 1 && html`<span class="people-more">+${others.length - 1}</span>`}`
         }
-        ${unread > 0 && html`<span class="badge">${unread}</span>`}
+        ${others.length === 0 && unread > 0 && html`<span class="badge">${unread}</span>`}
     </button>`;
 }
 

@@ -12509,6 +12509,18 @@ body.plain-page {
     color: var(--muted);
 }
 
+/* The unread count sits on the avatar's top corner, and "+N" drops to its foot: neither covers the other. */
+.people-button .people-here > .badge {
+    top: -6px;
+    right: -9px;
+    z-index: 1;
+}
+
+.people-button .people-here + .people-more {
+    align-self: flex-end;
+    margin-bottom: 4px;
+}
+
 .avatar {
     display: inline-grid;
     place-items: center;
