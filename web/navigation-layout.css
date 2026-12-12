@@ -40,6 +40,14 @@
     }
 }
 
+/* Center a bottom sheet in the safe width. Its own max-width can already clear both edges. */
+@media (max-width: 699px) {
+    .sheet-host[data-navigation="over"] .overlay {
+        padding-left: var(--inset-l);
+        padding-right: var(--inset-r);
+    }
+}
+
 @media (min-width: 700px) {
     .sheet-host[data-navigation] {
         --navigation-width: 320px;
