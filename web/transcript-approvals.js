@@ -292,7 +292,7 @@ function AskCard({ approval }) {
         canSteer() &&
         opening?.id === approval.id &&
         opening.conversationId === approval.conversationId &&
-        (opening.at == null || opening.at === approval.createdAt)
+        opening.at === approval.createdAt
             ? store.state.openingAsk.target
             : null;
     const first = form.fields.find((field) => !typed[field.name]) ?? form.fields[0];

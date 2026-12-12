@@ -915,6 +915,30 @@ test("Open puts typing in the question, also when its session is already open", 
         assert.equal(await page.evaluate("return document.activeElement.value"), "Bike lanes");
         assert.equal(await exists('.ask-option[aria-pressed="true"]'), false);
         assert.equal(app.approvals.forConversation(id).length, 1);
+
+        // The live card has the same ID but a later creation time than the question opened from Peek.
+        await page.navigate(`${base}/s/${other}`);
+        await present(".composer textarea:focus", "the other session before a stale Open");
+        await page.press("Alt+p");
+        await present(peek, "Open on the old question");
+        await page.evaluate(`
+            const { store } = await import("/store.js");
+            store.set({ sessions: store.state.sessions.map(session => session.id === ${id}
+                ? { ...session, approval: { ...session.approval, at: session.approval.at - 1 } }
+                : session) });
+            await Promise.resolve();
+            document.querySelector(${JSON.stringify(peek)}).click();
+        `);
+        await present(".ask-other", "the replacement question");
+        await until(
+            async () =>
+                await inPage<boolean>(`
+            const { store, viewSynced } = await import("/store.js");
+            return JSON.stringify(viewSynced(${id}) && !store.state.openingAsk);
+        `),
+            "the first live view",
+        );
+        assert.equal(await exists(".ask-other:focus"), false);
     } finally {
         app.approvals.answer("priority-ui-question", { allow: false, by: "test" });
         await answer;
