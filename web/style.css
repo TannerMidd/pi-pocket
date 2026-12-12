@@ -15639,6 +15639,7 @@ textarea.notes {
 /* One file's diff, a rounded card: a header that sticks while its lines scroll by, then the lines in a table, one or
  * two sides. (`clip`, not `hidden`: the header must still stick to the scroller that holds the card.) */
 .dv {
+    container-type: inline-size;
     --dv-n: 40px;
     --dv-add: color-mix(in srgb, var(--ok) 11%, transparent);
     --dv-del: color-mix(in srgb, var(--err) 11%, transparent);
@@ -15661,7 +15662,8 @@ textarea.notes {
     z-index: 2;
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: 4px 8px;
+    flex-wrap: wrap;
     min-height: 42px;
     padding: 0 10px;
     background: var(--card);
@@ -15725,8 +15727,10 @@ textarea.notes {
 
 .dv-title {
     flex: 1;
-    min-width: 0;
+    min-width: 12ch;
     display: flex;
+    align-items: center;
+    align-self: stretch;
     text-align: left;
     color: inherit;
 }
@@ -15745,12 +15749,17 @@ textarea.notes {
 }
 
 .dv-dir {
-    min-width: 1ch;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--faint);
     font-family: var(--mono);
+}
+
+.dv-path .dv-dir {
+    direction: rtl;
+    text-align: left;
 }
 
 .dv-name {
@@ -15806,6 +15815,7 @@ textarea.notes {
 }
 
 .dv-tool.danger {
+    min-width: max-content;
     width: auto;
     padding: 0 8px;
     color: var(--err);
@@ -15877,7 +15887,7 @@ textarea.notes {
         center / 9px no-repeat;
 }
 
-@media (max-width: 520px) {
+@container (max-width: 520px) {
     .dv-viewed span {
         display: none;
     }
@@ -15926,16 +15936,46 @@ textarea.notes {
 }
 
 /* Numbers are drawn, not written: copying lines leaves them out. */
-.dv-n::before {
+.dv-n:not(.go)::before,
+.dv-go::before {
     content: attr(data-n);
 }
 
 .dv-n.go {
-    cursor: pointer;
+    position: relative;
+    color: var(--muted);
+}
+
+.dv-go {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    justify-content: flex-end;
+    padding-right: 8px;
+    outline-offset: -2px;
+}
+
+@container (max-width: 520px) {
+    .dv-n,
+    .dv-go {
+        padding-right: 4px;
+    }
+}
+
+.dv-go:focus-visible,
+.dv-go:active {
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+@media (pointer: coarse) {
+    .dr .dv-table {
+        line-height: 2;
+    }
 }
 
 @media (hover: hover) {
-    .dv-n.go:hover {
+    .dv-go:hover {
         color: var(--accent);
         text-decoration: underline;
     }
@@ -16032,16 +16072,40 @@ textarea.notes {
 }
 
 .dv-gap td {
-    padding: 2px 8px;
+    padding: 0;
     background: var(--hover);
-    text-align: center;
+}
+
+/* Keep the controls over the visible code even when a long line scrolls sideways. */
+.dv-gap-tools {
+    position: sticky;
+    left: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: min(100%, 100cqi);
+    min-height: 30px;
 }
 
 .dv-gap button {
-    padding: 2px 10px;
+    padding: 2px 8px;
+    min-height: 30px;
+    min-width: 42px;
+    outline-offset: -2px;
     border-radius: calc(var(--r-tag) + 1px);
     color: var(--accent);
     font: 11.5px var(--mono);
+}
+
+@media (pointer: coarse) {
+    .dv-gap-tools,
+    .dv-gap button {
+        min-height: 44px;
+    }
+}
+
+.dv-gap button:active {
+    background: var(--pressed);
 }
 
 @media (hover: hover) {
@@ -16117,13 +16181,14 @@ textarea.notes {
     flex-wrap: wrap;
     align-items: center;
     gap: 8px 10px;
-    padding: 12px 14px;
+    padding: 12px;
     font-size: 13px;
     color: var(--muted);
 }
 
 /* The folder gives way when there is no room; the branch, a way to switch it, stays in sight. */
 .dr-where {
+    max-width: 100%;
     flex: 0 1 auto;
     min-width: 0;
     display: flex;
@@ -16141,7 +16206,8 @@ textarea.notes {
 }
 
 .dr-branch {
-    flex: none;
+    max-width: 100%;
+    min-width: 0;
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -16150,6 +16216,12 @@ textarea.notes {
     border-radius: calc(var(--r-tag) + 1px);
     background: var(--card);
     color: var(--muted);
+}
+
+.dr-branch > span {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
 }
 
 @media (hover: hover) {
@@ -16161,13 +16233,14 @@ textarea.notes {
 
 .dr-stats {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 10px;
+    gap: 4px 10px;
 }
 
 .dr-stats strong {
     color: var(--text);
-    font-weight: 500;
+    font-weight: 600;
 }
 
 .dr-stats .dv-counts {
@@ -16185,6 +16258,12 @@ textarea.notes {
     display: flex;
     align-items: center;
     gap: 10px;
+}
+
+@media (pointer: coarse) {
+    .dr-actions .dr-layout button {
+        min-height: 40px;
+    }
 }
 
 .dr-tools {
@@ -16247,7 +16326,7 @@ textarea.notes {
     max-height: calc(100dvh - 10rem);
 }
 
-/* A row of a tree of files, the changed ones and the folder's: a rounded 28px row in mono. */
+/* Let indentation scale with the tree, but leave room for a name and counts even ten folders down. */
 .dr-row,
 .ft-row {
     display: flex;
@@ -16255,7 +16334,7 @@ textarea.notes {
     gap: 6px;
     width: 100%;
     min-height: 28px;
-    padding: 0 8px 0 calc(8px + var(--depth, 0) * 14px);
+    padding: 4px 8px 4px calc(8px + min(30%, var(--depth, 0) * min(3%, 14px)));
     border-radius: var(--r-seg);
     text-align: left;
     color: var(--body);
@@ -16282,6 +16361,7 @@ textarea.notes {
 
 .dr-row.dir,
 .ft-row.dir {
+    font-weight: 500;
     color: var(--text);
 }
 
@@ -16292,6 +16372,11 @@ textarea.notes {
     color: var(--faint);
 }
 
+.dr-row:active,
+button.ft-row:active {
+    background: var(--pressed);
+}
+
 .dr-row.seen .dr-name {
     color: var(--muted);
 }
@@ -16300,7 +16385,28 @@ textarea.notes {
 .ft-name {
     min-width: 0;
     overflow: hidden;
-    text-overflow: ellipsis;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.ft-row.match {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 2px 8px;
+    padding-block: 6px;
+}
+
+.ft-row.match .icon {
+    grid-row: 1 / span 2;
+}
+
+.ft-row.match .ft-parent {
+    margin-left: 0;
+    padding-left: 0;
+    text-align: left;
 }
 
 .dr-pi {
@@ -16309,12 +16415,17 @@ textarea.notes {
 }
 
 .dr-tail {
+    flex: none;
     margin-left: auto;
+    max-width: 38%;
     padding-left: 6px;
     color: var(--ok);
 }
 
 .dr-tail .dv-counts {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    row-gap: 0;
     font-size: 11px;
 }
 
@@ -16329,10 +16440,9 @@ textarea.notes {
     scroll-margin-top: 0.3rem;
 }
 
-/* Going to a change (n, p) leaves room for the file's header, which sticks at the top. */
-.dr .dv-row,
-.dr .dv-hunk {
-    scroll-margin-top: 2.6rem;
+/* Leave room for the sticky header when moving through the line numbers and expansion buttons. */
+.dr .dv-scroll button {
+    scroll-margin-top: 46px;
 }
 
 .dr-clean {
@@ -16346,6 +16456,7 @@ textarea.notes {
 }
 
 .dr-clean p {
+    overflow-wrap: anywhere;
     margin: 0;
     color: var(--muted);
 }
@@ -17477,6 +17588,7 @@ textarea.notes {
 
 .file-line.on {
     background: var(--accent-soft);
+    box-shadow: inset 2px 0 var(--accent);
 }
 
 .file-line.on .ln {
@@ -18151,7 +18263,7 @@ textarea.notes {
     .ft-row {
         min-height: 44px;
         gap: 8px;
-        padding-left: calc(10px + var(--depth, 0) * 16px);
+        padding-left: calc(10px + min(30%, var(--depth, 0) * min(3%, 16px)));
         font-size: 14px;
     }
     .ft-row .icon {
@@ -18512,14 +18624,23 @@ textarea.notes {
 }
 
 /*
- * Phones: a diff's header in two lines when it would squeeze the file's name. The first line is the fold, the kind,
+ * A narrow diff (phone or dock) gives the name its own line. The first line is the fold, the kind,
  * the name, and Viewed; the counts and the file's tools take the second, which a break between the two keeps.
  */
-@media (max-width: 480px) {
+@container (max-width: 520px) {
     .dv-head {
-        flex-wrap: wrap;
         row-gap: 0;
         padding-block: 3px;
+    }
+    .dv-title {
+        min-width: 0;
+    }
+    .dv-name {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
     }
     .dv-head::after {
         content: "";
@@ -18531,7 +18652,12 @@ textarea.notes {
     }
     /* Under the name: the first of them starts where the kind's tile does. */
     .dv-head > :is(.dv-chip, .dv-counts) {
-        margin-left: 2.9rem;
+        margin-left: 32px;
+    }
+    @media (pointer: coarse) {
+        .dv-head > :is(.dv-chip, .dv-counts) {
+            margin-left: calc(44px - 0.3rem);
+        }
     }
     .dv-head > .dv-chip ~ :is(.dv-chip, .dv-counts) {
         margin-left: 0;
@@ -18549,10 +18675,8 @@ textarea.notes {
         position: absolute;
         inset: 0 -4px -4px;
     }
-    /* Going to a change (n, p) clears the header's two lines. */
-    .dr .dv-row,
-    .dr .dv-hunk {
-        scroll-margin-top: 5.6rem;
+    .dr .dv-scroll button {
+        scroll-margin-top: 86px;
     }
 }
 

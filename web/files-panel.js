@@ -5,7 +5,14 @@
 
 import { useEffect, useRef, useState } from "preact/hooks";
 import { useBack } from "./back.js";
-import { DiffReview, KIND_LETTERS, reloadChanges, useChanges, useWidth } from "./diff.js";
+import {
+    DiffReview,
+    KIND_LETTERS,
+    reloadChanges,
+    treeLabel,
+    useChanges,
+    useWidth,
+} from "./diff.js";
 import { loadFiles, suggestFiles } from "./files.js";
 import { FileView } from "./sheets/file.js";
 import { actions, canSteer, closePeople, panelsBeside, store } from "./store.js";
@@ -34,11 +41,50 @@ export const filesAvailable = () =>
     !isWorkspaceUri(store.state.view.agent?.cwd) &&
     !isWorkspaceUri(store.state.view.conversation?.cwd);
 
+/** A dock can hide its own button. Follow keyboard focus only when its control actually goes away. */
+function followDock(open) {
+    const before = document.activeElement;
+
+    if (
+        !panelsBeside() ||
+        !before?.matches(":focus-visible") ||
+        !before.closest(open ? ".files-toggle" : ".files-tile")
+    ) {
+        return;
+    }
+
+    const id = store.state.conversationId;
+
+    requestAnimationFrame(() => {
+        if (
+            store.state.conversationId !== id ||
+            store.state.filesOpen !== open ||
+            !panelsBeside() ||
+            (document.activeElement !== document.body &&
+                (document.activeElement !== before || before.getClientRects().length))
+        ) {
+            return;
+        }
+
+        const target = document.querySelector(
+            open ? '.files-tabs [aria-selected="true"]' : ".files-toggle",
+        );
+
+        if (target?.getClientRects().length) {
+            target.focus({ preventScroll: true });
+        } else if (!open && !matchMedia("(pointer: coarse)").matches) {
+            document.querySelector(".composer textarea")?.focus({ preventScroll: true });
+        }
+    });
+}
+
 /** Show or hide the tile. It takes the Browser and People panels' place. */
 export function setFilesOpen(open, tab) {
     if (open && !filesAvailable()) {
         return;
     }
+
+    followDock(open);
 
     if (open) {
         closePeople();
@@ -179,6 +225,7 @@ function TreeFolder({ path, depth, ctx }) {
             <button
                 type="button"
                 role="treeitem"
+                aria-level=${depth + 1}
                 aria-expanded=${entry.dir ? (open ? "true" : "false") : undefined}
                 class=${`ft-row ${entry.dir ? "dir" : "file"} ${ctx.selected === full ? "on" : ""} ${entry.name.startsWith(".") ? "dot" : ""} ${change ? `changed ${change}` : ""}`}
                 style=${`--depth:${depth}`}
@@ -196,7 +243,7 @@ function TreeFolder({ path, depth, ctx }) {
                         ? html`<${Icon} name="chevron" size=${11} class=${`chev ${open ? "open" : ""}`} />`
                         : html`<span class="ft-spacer"></span>`
                 }
-                <span class="ft-name">${entry.name}</span>
+                <span class="ft-name">${treeLabel(entry.name)}</span>
                 ${inside && !open && html`<span class="ft-dot" title="Has changes"></span>`}
                 ${change && html`<span class=${`ft-kind ${change}`}>${KIND_LETTERS[change]}</span>`}
             </button>
@@ -229,6 +276,7 @@ function Matches({ query, root, onPick }) {
                 type="button"
                 class="ft-row match"
                 role="option"
+                title=${entry.path}
                 data-path=${`${root}/${entry.path.replace(/\/$/, "")}`}
                 onClick=${(event) =>
                     revealAsked(event)
@@ -237,7 +285,12 @@ function Matches({ query, root, onPick }) {
             >
                 <${Icon} name=${entry.dir ? "folder" : "file"} size=${14} />
                 <span class="ft-name"><${Marked} text=${entry.name} hits=${entry.nameHits} /></span>
-                <span class="ft-parent"><${Marked} text=${entry.parent} hits=${entry.parentHits} /></span>
+                ${
+                    entry.parent &&
+                    html`<span class="ft-parent">
+                        <${Marked} text=${entry.parent} hits=${entry.parentHits} />
+                    </span>`
+                }
             </button>`,
         )}
     </div>`;
@@ -334,7 +387,7 @@ function FilesTab({ changes, covering }) {
             return;
         }
 
-        const row = ref.current.querySelector(`.ft-row[data-path="${CSS.escape(path)}"]`);
+        const row = ref.current.querySelector(`[role="treeitem"][data-path="${CSS.escape(path)}"]`);
 
         if (row) {
             row.scrollIntoView({ block: "nearest" });
@@ -761,7 +814,7 @@ export function FilesButton() {
 
     // Out of the top bar where its pane is narrow (a phone's): the menu's tiles, Alt+E, and a swipe left open it.
     return html`<button
-        class=${`icon-button top-toggle ${filesOpen ? "on" : ""}`}
+        class=${`icon-button top-toggle files-toggle ${filesOpen ? "on" : ""}`}
         aria-label="Files"
         aria-pressed=${filesOpen}
         title="Files and changes (Alt+E)"
