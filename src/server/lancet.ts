@@ -32,7 +32,7 @@ export function lancetPlatformUnsupportedReason(
     platform: NodeJS.Platform = process.platform,
     arch: string = process.arch,
 ): string | undefined {
-    return onnxPlatformUnsupportedReason("LANCET Guard", platform, arch);
+    return onnxPlatformUnsupportedReason("Lancet Guard", platform, arch);
 }
 
 /**
@@ -47,8 +47,8 @@ function installLancetPackage(installDir: string, signal: AbortSignal): Promise<
         signal,
         failure: `Installing specpi-lancet-guard@${LANCET_GUARD_VERSION}`,
         parentIsLink:
-            "The LANCET Guard models directory is a symbolic link; refusing to install into it.",
-        targetIsLink: "The LANCET Guard install path is a symbolic link; refusing to replace it.",
+            "The Lancet Guard models directory is a symbolic link; refusing to install into it.",
+        targetIsLink: "The Lancet Guard install path is a symbolic link; refusing to replace it.",
         verify(staging) {
             const pkgDir = join(staging, "node_modules", "specpi-lancet-guard");
 
@@ -299,7 +299,7 @@ export class LancetGuard {
                       state: "missing",
                       detail: `Installs specpi-lancet-guard@${LANCET_GUARD_VERSION} and downloads the LANCET Nano model (~113 MB) on demand.`,
                   }
-                : { state: "failed", detail: `LANCET Guard setup failed: ${this.#failure}` };
+                : { state: "failed", detail: `Lancet Guard setup failed: ${this.#failure}` };
         }
 
         let state: ReturnType<ModelStore["modelState"]>;
@@ -459,7 +459,7 @@ export class LancetGuard {
                         : model?.state === "unavailable"
                           ? model.detail
                           : model !== undefined
-                            ? "LANCET Guard is not set up yet. Click Set up below to install it and download the LANCET Nano model."
+                            ? "Lancet Guard is not set up yet. Click Set up below to install it and download the LANCET Nano model."
                             : "Lancet Guard is not installed in Pi; tools run unguarded.",
                 ...(model === undefined ? {} : { model }),
             };
