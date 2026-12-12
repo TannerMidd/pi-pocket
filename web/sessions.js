@@ -329,7 +329,7 @@ function markMatches(box, needle, ranges) {
     }
 
     for (const words of box.querySelectorAll(
-        "section:not(.kept) :is(.session-title:not(.with-hit), .session-hit)",
+        "section:not(.kept) :is(.session-title:not(.with-hit), .session-name, .session-hit)",
     )) {
         const first = words.firstChild;
         const text = first?.classList?.contains("session-draft") ? first.nextSibling : first;
@@ -1037,7 +1037,7 @@ function familyButton(id, kids, trouble, { expanded = false, onToggle = null } =
             aria-expanded=${expanded}
             aria-label=${label}
             title=${`${kids.toLocaleString()} linked${trouble ? `, ${trouble} need attention` : ""}`}
-            onClick=${() => onToggle(id)}
+            onClick=${(event) => onToggle(id, event.currentTarget)}
         >
             <span class="family-browse-label">${familyCount(kids, trouble, true)}</span>
         </button>`;
@@ -1300,8 +1300,13 @@ function SessionRow({
     const counts = session.subagents ?? {};
     const live = (counts.working ?? 0) + (counts.waiting ?? 0);
     const failed = failing(counts);
-    // Subagents at work, or failed ones nobody dealt with, but not over a call waiting for you: that says more.
-    const fork = !session.waiting && (live > 0 || failed > 0);
+    // Subagents at work, or failed ones nobody dealt with, but not over a call waiting for you: that says more. Failed
+    // ones alone are not counted again where the row's status already says "Agent failed" (`sessionStatus`).
+    const agentsSaid =
+        failed > 0 &&
+        !(session.failed && (unseen || marked)) &&
+        !(slot === "working" && session.limited !== undefined);
+    const fork = !session.waiting && (live > 0 || (failed > 0 && !agentsSaid));
     const person = collabs ? (session.people ?? []).find((each) => each.id !== meId) : undefined;
     const mark = stateMark(session, live > 0, marked, unseen, team);
     const ask = need === "ask" ? session.approval : undefined;
@@ -1356,6 +1361,7 @@ function SessionRow({
         data-id=${session.id}
         data-linked-depth=${depth > 0 ? depth : undefined}
         style=${acts.length > 0 ? [style, `--acts:${acts.length}`].filter(Boolean).join(";") : style}
+        onKeyDown=${expanded ? closeReview : undefined}
     >
         <${SessionBranches} branches=${branches} />
         <button
@@ -1770,7 +1776,7 @@ function NeedAsk({
                           Allow
                       </button>`
                     : html`<button
-                          class=${`need-button ${steers && !ask.form ? "" : "primary"}`}
+                          class="need-button primary"
                           data-part="session-ask-open"
                           title=${ask.form ? "See the question" : "See the whole call where it waits"}
                           onClick=${open}
@@ -1780,6 +1786,20 @@ function NeedAsk({
             }
         </div>
     </div>`;
+}
+
+/** Esc in a row whose Review is open folds it, deciding nothing, and gives the focus back to Review. */
+function closeReview(event) {
+    if (event.key !== "Escape" || event.defaultPrevented) {
+        return;
+    }
+
+    const review = event.currentTarget.querySelector("[data-review]");
+
+    event.preventDefault();
+    event.stopPropagation();
+    review?.focus({ preventScroll: true });
+    review?.click();
 }
 
 /** A row draws again when what it shows changes. Its place (`index`) counts only as it mounts, for its rise-in. */
@@ -1849,7 +1869,16 @@ const tabOf = (group) =>
  * What the full list searched for and how far it was scrolled, kept while the tab lives: on a phone the list goes when a
  * session opens, and back from the session shows it again as it was.
  */
-const listKept = { query: "", scroll: {} };
+const listKept = { query: "", scroll: {}, folds: new Set(), held: new Set() };
+// The drawer's open families, for when it opens again on the way back from an index; any other opening starts closed.
+const drawerKept = { folds: new Set(), held: new Set() };
+
+addEventListener("pocket:signedOut", () => {
+    for (const kept of [listKept, drawerKept]) {
+        kept.folds = new Set();
+        kept.held = new Set();
+    }
+});
 const OPEN_ROWS = ".session-group:not(.kept, .closed) .session-row";
 const VISIBLE_SESSION = `${OPEN_ROWS}[data-id] > .session`;
 
@@ -1954,13 +1983,60 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         }
     }, []);
     const [closed, setClosed] = useState(readClosed);
-    // Linked families expanded inline in this sidebar: always starts empty (collapsed) on page load.
-    const [expandedFamilies, setExpandedFamilies] = useState(() => new Set());
+    // Linked families expanded inline in this list: empty (collapsed) on page load, and as they were when the list comes
+    // back (Back from an index, a drawer that opens again on the way back).
+    const folds = explorer ? null : compact ? drawerKept : listKept;
+    const fresh = !folds || (compact && !store.state.drawerReturn);
+    const [expandedFamilies, setExpandedFamilies] = useState(() =>
+        fresh ? new Set() : folds.folds,
+    );
+    // Open families whose linked shortcuts stay listed: hiding them would move the row that opened the family away
+    // from under the pointer, past where the list can scroll back (`toggleFamily`).
+    const [heldShortcuts, setHeldShortcuts] = useState(() => (fresh ? new Set() : folds.held));
+
+    if (folds) {
+        folds.folds = expandedFamilies;
+        folds.held = heldShortcuts;
+    }
+
+    // The fold button that opened or closed a family, and where it was, to keep it there (`toggleFamily`).
+    const foldAnchor = useRef(null);
     const [asking, setAsking] = useState(null);
     const [answered, setAnswered] = useState(() => new Set());
     const [moved, setMoved] = useState(null);
     const [focusReview, setFocusReview] = useState(null);
     const [allNeeds, setAllNeeds] = useState(false);
+    // "Show N more" goes away as it opens the rest: the focus moves to the first row it adds, not to the page.
+    const needsFocus = useRef(null);
+
+    const showAllNeeds = (button) => {
+        const section = button.closest(".session-group");
+
+        needsFocus.current = {
+            section,
+            before: new Set(
+                [...section.querySelectorAll(".session-row[data-id]")].map((row) => row.dataset.id),
+            ),
+            keyboard: button.matches(":focus-visible"),
+        };
+        setAllNeeds(true);
+    };
+
+    useEffect(() => {
+        const wanted = needsFocus.current;
+
+        needsFocus.current = null;
+
+        if (!allNeeds || !wanted?.section.isConnected) {
+            return;
+        }
+
+        const rows = [...wanted.section.querySelectorAll(".session-row[data-id]")];
+        const added = rows.find((row) => !wanted.before.has(row.dataset.id)) ?? rows.at(-1);
+
+        added?.querySelector(".session")?.focus({ focusVisible: wanted.keyboard });
+    }, [allNeeds]);
+
     const opened = useRef({ id: null, slot: null, asked: false });
     const slotsShown = useRef(new Map());
     const askOrder = useRef([]);
@@ -2241,7 +2317,9 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
             tree,
             pinned,
             openId,
-            expandedFamilies,
+            heldShortcuts.size === 0
+                ? expandedFamilies
+                : new Set([...expandedFamilies].filter((id) => !heldShortcuts.has(id))),
         );
         const recent = tab === "recent";
         const folders = tab === "folders";
@@ -2286,6 +2364,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         store.state.server,
         answered,
         expandedFamilies,
+        heldShortcuts,
     ];
     // The list as it is with no search (`base`), and a search's matches (`found`): a search keeps the list, hidden.
     const base = useMemo(
@@ -2936,7 +3015,51 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
 
     const dismissAll = (rows) => dismissFailures(rows.map((row) => row.session));
 
-    const toggleFamily = (id) =>
+    const toggleFamily = (id, button = null) => {
+        const box = list.current;
+        const opening = !expandedFamilies.has(id);
+
+        if (button && box) {
+            foldAnchor.current = { button, id, top: button.getBoundingClientRect().top };
+        }
+
+        // Opening a family takes its sessions out of the linked shortcuts above it. Where the list cannot scroll up
+        // as far as they reach, the row would jump up from under the pointer: they stay listed until it closes.
+        const shortcuts = opening && box?.querySelector('[data-key="linked-shortcuts"]');
+
+        if (shortcuts) {
+            const rows = [...shortcuts.querySelectorAll(".session-row[data-id]")];
+            const going = rows.filter((row) => {
+                for (
+                    let node = tree.nodes.get(Number(row.dataset.id))?.parent;
+                    node;
+                    node = node.parent
+                ) {
+                    if (node.session.id === id) {
+                        return true;
+                    }
+                }
+
+                return false;
+            });
+            const lost =
+                going.length === rows.length
+                    ? shortcuts.offsetHeight
+                    : going.reduce((sum, row) => sum + row.offsetHeight, 0);
+
+            if (going.length > 0 && lost > box.scrollTop + 1) {
+                setHeldShortcuts((prev) => new Set(prev).add(id));
+            }
+        } else if (!opening && heldShortcuts.has(id)) {
+            setHeldShortcuts((prev) => {
+                const next = new Set(prev);
+
+                next.delete(id);
+
+                return next;
+            });
+        }
+
         setExpandedFamilies((prev) => {
             const next = new Set(prev);
 
@@ -2948,6 +3071,29 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
 
             return next;
         });
+    };
+
+    // The fold button stays where it was pressed, as the rows above it come and go.
+    useLayoutEffect(() => {
+        const anchor = foldAnchor.current;
+        const box = list.current;
+
+        foldAnchor.current = null;
+
+        if (!anchor || !box) {
+            return;
+        }
+
+        const button = anchor.button.isConnected
+            ? anchor.button
+            : [...box.querySelectorAll(`[data-family-toggle="${anchor.id}"]`)].find(
+                  (each) => !each.closest('[data-key="linked-shortcuts"]'),
+              );
+
+        if (button) {
+            box.scrollTop += button.getBoundingClientRect().top - anchor.top;
+        }
+    }, [expandedFamilies]);
 
     const toggleGroup = (key) => {
         const next = new Set(closed);
@@ -3005,7 +3151,9 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
     );
     const [onDismiss] = useState(() => (id) => handlers.current.dismissOne(id));
     const [onLead] = useState(() => (id) => handlers.current.openLead(id));
-    const [onToggleFamily] = useState(() => (id) => handlers.current.toggleFamily(id));
+    const [onToggleFamily] = useState(
+        () => (id, button) => handlers.current.toggleFamily(id, button),
+    );
     // What every row reads of the store, read once here: rows read none of it themselves (`SessionRow`). Marks, seen
     // marks, and read times come through `isUnread`, `finishedUnseen`, and `sessionUnread`.
     const { me, moving } = store.state;
@@ -3247,7 +3395,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                 : undefined;
 
             const head =
-                group.key !== "flat" || (needle && !explorer)
+                group.key !== "flat" || (!explorer && (needle || tab === "archived"))
                     ? html`<${foldable ? "button" : "div"}
                           class=${`group-head ${group.slot === "needs" ? "attn" : ""}`}
                           data-part="session-group-head"
@@ -3286,6 +3434,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                 class=${`session-group ${folded ? "closed" : ""} ${view === "base" && searching ? "kept" : ""}`}
                 data-part="session-group"
                 data-group=${group.slot}
+                data-key=${group.key}
                 key=${`${view}:${tab}:${group.key}`}
             >
                 ${
@@ -3335,7 +3484,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                             html`<button
                                 class="more-needs"
                                 data-part="session-more"
-                                onClick=${() => setAllNeeds(true)}
+                                onClick=${(event) => showAllNeeds(event.currentTarget)}
                             >
                                 Show ${hidden} more
                             </button>`
@@ -3360,12 +3509,23 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                 ? "Needs attention"
                 : (tree.nodes.get(Number(explorer?.scope))?.session.title ?? "Linked sessions");
 
-    const turnPage = (next) => {
+    const turnPage = (next, button = null) => {
         explorer.page = next;
         explorer.focus = null;
         explorer.scroll = 0;
         list.current.scrollTop = 0;
         setPage(next);
+
+        // The button turns itself off on the first or last page: the focus goes to the one that still turns.
+        if (button !== null && document.activeElement === button && (next === 0 || next === last)) {
+            const pager = button.parentElement;
+
+            requestAnimationFrame(() =>
+                pager
+                    ?.querySelector(`[aria-label="${next === 0 ? "Next" : "Previous"} page"]`)
+                    ?.focus(),
+            );
+        }
     };
 
     const indexLabel = searching
@@ -3696,13 +3856,14 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         </div>
         ${
             explorer &&
+            last > 0 &&
             html`<footer class="family-pager">
             <span>Page ${at + 1} of ${last + 1}</span>
             <button
                 class="button"
                 aria-label="Previous page"
                 disabled=${at === 0}
-                onClick=${() => turnPage(at - 1)}
+                onClick=${(event) => turnPage(at - 1, event.currentTarget)}
             >
                 <${Icon} name="back" size=${16} />
             </button>
@@ -3710,7 +3871,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                 class="button"
                 aria-label="Next page"
                 disabled=${at === last}
-                onClick=${() => turnPage(at + 1)}
+                onClick=${(event) => turnPage(at + 1, event.currentTarget)}
             >
                 <${Icon} name="chevron" size=${16} />
             </button>

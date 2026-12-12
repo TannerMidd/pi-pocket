@@ -108,12 +108,12 @@ export default function setup(pocket) {
         return state;
     }
 
-    function Stays({ plans }) {
+    function Stays({ plans, open = false }) {
         if (plans.length === 0) {
             return null;
         }
 
-        return html`<details class="cleanup-stays">
+        return html`<details class="cleanup-stays" open=${open}>
             <summary>
                 ${plural(plans.length, "session")} ${plans.length === 1 ? "stays" : "stay"}
             </summary>
@@ -127,6 +127,17 @@ export default function setup(pocket) {
                 )}
             </ul>
         </details>`;
+    }
+
+    /** Why nothing goes, and what to do: only an archived session can be removed. */
+    function nothingGoes(staying) {
+        const active = staying.filter((plan) => !plan.archived).length;
+
+        if (active > 0 && active === staying.length) {
+            return `Only archived sessions can be removed. Archive ${active === 1 ? "this session" : "these sessions"} first, then remove ${active === 1 ? "it" : "them"} from the Archived tab.`;
+        }
+
+        return "Nothing can be removed now. Each session below says why.";
     }
 
     const isRunningJob = (job) => Boolean(job && job.phase !== "done" && job.phase !== "failed");
@@ -302,7 +313,7 @@ export default function setup(pocket) {
         return html`<div class="cleanup-sheet">
             ${
                 going.length === 0
-                    ? html`<p>Nothing can be removed now.</p>`
+                    ? html`<p>${nothingGoes(staying)}</p>`
                     : html`<p>
                               <strong>
                                   ${going.length === 1 ? "1 session leaves" : `${going.length} sessions leave`}
@@ -333,10 +344,12 @@ export default function setup(pocket) {
                     )}
                 </ul>`
             }
-            <${Stays} plans=${staying} />
+            <${Stays} plans=${staying} open=${going.length === 0} />
             ${error && html`<div class="error-box">${error}</div>`}
             <div class="cleanup-buttons">
-                <button class="button" onClick=${close}>Cancel</button>
+                <button class="button" onClick=${close}>
+                    ${going.length === 0 ? "Close" : "Cancel"}
+                </button>
                 ${
                     going.length > 0 &&
                     html`<button class="button danger" disabled=${working} onClick=${remove}>

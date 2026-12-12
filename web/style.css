@@ -1378,14 +1378,38 @@ kbd {
 
 @media (max-width: 699px) {
     .tabstrip {
+        --fade-start: 0px;
+        --fade-end: 0px;
         gap: 6px;
         padding-inline: calc(var(--inset-l) + 12px) calc(var(--inset-r) + 12px);
+        scroll-padding-inline: calc(var(--inset-l) + 12px) calc(var(--inset-r) + 12px);
+        scroll-snap-type: x mandatory;
     }
 
+    /* A label cut at the strip's edge fades out there, where more tabs are. */
+    .tabstrip[data-more] {
+        mask-image: linear-gradient(
+            to right,
+            transparent,
+            #000 var(--fade-start),
+            #000 calc(100% - var(--fade-end)),
+            transparent
+        );
+    }
+
+    .tabstrip[data-more~="start"] {
+        --fade-start: 32px;
+    }
+
+    .tabstrip[data-more~="end"] {
+        --fade-end: 32px;
+    }
+
+    /* Three whole tabs to a screen, which the strip snaps to: a label is cut only by its own ellipsis. */
     .tabstrip-tab {
-        flex: 0 0 auto;
-        min-width: 72px;
-        max-width: 140px;
+        flex: 1 0 calc((100% - 12px) / 3);
+        min-width: 0;
+        scroll-snap-align: start;
     }
 
     .tabstrip-name {
@@ -8670,10 +8694,10 @@ div.group-head {
     color: var(--warn);
 }
 
+/* Open: pressed in, not filled, so the card's one primary button stands out. */
 .quick-pill.attn[aria-expanded="true"] {
     border-color: var(--warn);
-    background: var(--warn);
-    color: var(--bg);
+    box-shadow: inset 0 0 0 1px var(--warn);
 }
 
 .quick-pill.dismiss .icon {
@@ -8714,8 +8738,8 @@ div.group-head {
         color: var(--text);
     }
     .quick-pill.attn[aria-expanded="true"]:hover {
-        background: var(--warn);
-        color: var(--bg);
+        background: var(--warn-line);
+        color: var(--text);
     }
 }
 
@@ -17399,6 +17423,11 @@ textarea.notes {
     color: var(--ok);
 }
 
+.peek.failed .peek-status,
+.peek.failed-seen .peek-status {
+    color: var(--err);
+}
+
 /* The command a tile asks about opens its session too, as the rest of the tile does: there it shows whole. */
 .peek-ask-host {
     display: contents;
@@ -17472,23 +17501,45 @@ textarea.notes {
 }
 
 .peek-strip {
+    position: relative;
     flex: none;
     animation: peek-strip-in var(--t-in) var(--ease-out) backwards;
+    border-bottom: 1px solid var(--hair);
+}
+
+.peek-strip-list {
+    position: relative;
     display: flex;
     gap: 8px;
     overflow-x: auto;
     overscroll-behavior-x: contain;
     padding: 8px calc(12px + var(--inset-r)) 8px calc(12px + var(--inset-l));
-    border-bottom: 1px solid var(--hair);
     scroll-snap-type: x proximity;
     scroll-padding-inline: calc(12px + var(--inset-l)) calc(12px + var(--inset-r));
     scrollbar-width: none;
 }
 
+/* The way to waiting tiles out of view, at the strip's edge: over the tiles' heads, not their answers. */
+.peek-strip .peeks-jump {
+    top: 2px;
+    transform: none;
+    padding: 3px 10px;
+    font-size: 11px;
+}
+
+.peek-strip .peeks-jump.start {
+    left: calc(4px + var(--inset-l));
+}
+
+.peek-strip .peeks-jump.end {
+    left: auto;
+    right: calc(4px + var(--inset-r));
+}
+
 /* On short screens keep the tile heads reachable without pushing the composer under the rail.
  * The row scrolls as a whole, so a tile still lays out the full command before its actions. */
 @media (max-height: 600px) {
-    .peek-strip {
+    .peek-strip-list {
         display: grid;
         grid-auto-flow: column;
         grid-template-rows: max-content;
@@ -17505,7 +17556,7 @@ textarea.notes {
     }
 }
 
-.peek-strip::-webkit-scrollbar {
+.peek-strip-list::-webkit-scrollbar {
     display: none;
 }
 
