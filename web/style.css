@@ -13558,8 +13558,9 @@ body.plain-page {
 /* A pin opens its message: the card answers a pointer as a row does. */
 @media (hover: hover) {
     .pin:has(> .pin-main:hover) {
-        border-color: var(--hair-2);
-        background: var(--card-2);
+        border-color: var(--line);
+        background: var(--raised);
+        cursor: pointer;
     }
 }
 
