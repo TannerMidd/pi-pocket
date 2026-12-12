@@ -8507,6 +8507,27 @@ pre.diff .del {
     color: var(--warn);
 }
 
+/* Offline, or on its way back: a pill that is seen, as the rows show their last known states. */
+.sessions-count.offline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 8px;
+    border: 1px solid var(--warn-line);
+    border-radius: var(--r-pill);
+    background: var(--warn-soft);
+    color: var(--warn);
+    font: 600 12px var(--sans);
+}
+
+.sessions-count.offline::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+}
+
 .session-row .session-status.failed {
     color: var(--err);
 }
