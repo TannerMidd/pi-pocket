@@ -38,14 +38,19 @@ const coarse = matchMedia("(pointer: coarse)").matches;
 
 /**
  * The status line's shorter forms, in the order a narrow line takes them until it fits on one row: shorter words and
- * gaps, no "1 here" while you are alone, extensions' items' short forms, the guard's and the context's labels, the
- * usage's window ("7d"), then the cache, the usage's "used" and word, the wait for the first token, and last the
- * usage's meter ("41%" alone).
+ * gaps, no "1 here" while you are alone, then the cache, the wait for the first token, extensions' items' short forms,
+ * the usage's window ("7d"), the context's label, the usage's "used" and word, the guard's and the counts' nouns, and
+ * last the usage's meter ("41%" alone).
  */
 const SHORTER = [
-    ...["words", "here", "ext", "guard", "context", "window", "cache"],
-    ...["used", "wait", "bare"],
+    ...["words", "here", "cache", "wait", "ext", "window", "context"],
+    ...["used", "guard", "bare"],
 ];
+/**
+ * A line that fits on no row even so keeps the nouns ("2 jobs", "guard failed") on two rows: a bare "2" or "failed"
+ * says too little.
+ */
+const KEEP_NOUNS = SHORTER.slice(0, SHORTER.indexOf("guard"));
 /** What each status line was last fitted for: its text. Its width is the observer's to watch. */
 const fitted = new WeakMap();
 
@@ -94,6 +99,8 @@ function fitStatus(line, again = false) {
             return;
         }
     }
+
+    line.dataset.short = KEEP_NOUNS.join(" ");
 }
 
 /** Keep the status line in `ref` on one row: after every render, when its width changes, and once the font loads. */
