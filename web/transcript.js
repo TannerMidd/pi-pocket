@@ -1368,7 +1368,12 @@ export function Transcript() {
             ? undefined
             : sessions.find((each) => each.id === conversation.id && each.failed === true)?.failure;
 
-    return html`<main class="scroller" ref=${scroller} onScroll=${onScroll}>
+    return html`<main
+        class="scroller"
+        data-approval=${approvals.length ? "pending" : undefined}
+        ref=${scroller}
+        onScroll=${onScroll}
+    >
         <span class="reply-status" role="status" aria-live="polite" ref=${replyStatus}></span>
         <div
             class=${`transcript ${entrance.current} ${catching() ? "catching" : ""}`}
