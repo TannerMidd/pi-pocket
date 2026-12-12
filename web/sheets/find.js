@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { jumpToEntry } from "../chat.js";
 import { fromServer } from "../seen.js";
-import { actions, closeSheet, isRow, loadEarlier, store } from "../store.js";
+import { actions, closeSheet, collab, isRow, loadEarlier, openSheet, store } from "../store.js";
 import {
     clockTime,
     formatWhen,
@@ -300,7 +300,28 @@ export function FindSheet({ initial }) {
         }
     };
 
-    return html`<${Sheet} title="Find in session" onClose=${closeSheet} wide=${true}>
+    const showPins = () => {
+        // Replace the starting query on the same sheet, so Back from Pinned keeps any edits.
+        if (initial && initial !== query) {
+            openSheet({ type: "find", query });
+        }
+
+        openSheet({ type: "chat", tab: "pins" });
+    };
+
+    const pinned =
+        collab() &&
+        view.pins?.length > 0 &&
+        html`<button class="button small" aria-label="Pinned messages" onClick=${showPins}>
+            Pinned
+        </button>`;
+
+    return html`<${Sheet}
+        title="Find in session"
+        onClose=${closeSheet}
+        wide=${true}
+        actions=${pinned}
+    >
         <label class="search find-search">
             <${Icon} name="search" size=${16} />
             <input
@@ -313,7 +334,7 @@ export function FindSheet({ initial }) {
                 aria-autocomplete="list"
                 aria-controls="find-results"
                 aria-activedescendant=${chosen ? `find-match-${chosen.entry.id}` : undefined}
-                placeholder="Words in a message, a command, a file…"
+                placeholder="Messages, commands, file paths…"
                 value=${query}
                 onInput=${(event) => {
                     setQuery(event.currentTarget.value);
@@ -332,7 +353,7 @@ export function FindSheet({ initial }) {
             needle !== "" &&
             results.length === 0 &&
             earlier.done &&
-            html`<p class="muted">Nothing here says “${query.trim()}”.</p>`
+            html`<p class="muted">No matches in this session. Try part of a word.</p>`
         }
         ${
             !earlier.done &&

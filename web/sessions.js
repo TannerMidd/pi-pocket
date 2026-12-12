@@ -1926,7 +1926,7 @@ const ROW_KEYS = [
     "extensionsRev",
 ];
 
-function AllSessions({ compact = false, explorer = null }) {
+function AllSessions({ compact = false, explorer = null, canFind = false }) {
     const { sessions, sessionsLoaded, server, pinned } = store.state;
     const team = teamOf(sessions);
     const canStart = canSteer() && !scoped();
@@ -2192,7 +2192,7 @@ function AllSessions({ compact = false, explorer = null }) {
             return {
                 shown,
                 kept,
-                groups: [groupRows({ key: "flat", label: "Matches", rows })],
+                groups: [groupRows({ key: "flat", label: "Sessions shown", rows })],
                 at,
                 last,
             };
@@ -3412,7 +3412,8 @@ function AllSessions({ compact = false, explorer = null }) {
             <${Icon} name="search" size=${14} />
             <input
                 data-family-open="search"
-                placeholder=${explorer && Number(explorer.scope) ? "Search this family" : "Search sessions"}
+                placeholder=${explorer && Number(explorer.scope) ? "Search this family" : "Session title or folder…"}
+                title="Search titles, folders, models and other session details, not messages"
                 aria-label=${explorer && Number(explorer.scope) ? "Search this family" : "Search sessions"}
                 value=${query}
                 onInput=${(event) => setQuery(event.currentTarget.value)}
@@ -3613,7 +3614,7 @@ function AllSessions({ compact = false, explorer = null }) {
                 !explorer &&
                 (searching || (tab === "recent" && tree.roots.length < sessions.length)) &&
                 html`<div class="family-routes">
-                ${routeButton("all", searching ? "Search all sessions for “" + query + "”" : "Find any session", "search", query)}
+                ${routeButton("all", searching ? "View in session index" : "Find any session", "search", query)}
                 ${!searching && base.needs > 0 && routeButton("attention", "Needs attention · " + base.needs, "shield")}
                 ${!searching && base.work > 0 && routeButton("work", "Pinned & working · View all " + base.work, "pin")}
             </div>`
@@ -3626,15 +3627,27 @@ function AllSessions({ compact = false, explorer = null }) {
                         ${
                             explorer
                                 ? "No sessions match this view."
-                                : kept !== null && !needle
-                                  ? "No sessions match the filters."
-                                  : archived
-                                    ? "No archived sessions."
-                                    : needle
-                                      ? "No matches."
+                                : searching
+                                  ? "No matching sessions. Try a title or folder."
+                                  : kept !== null
+                                    ? "No sessions match the filters."
+                                    : archived
+                                      ? "No archived sessions."
                                       : "No sessions yet."
                         }
                     </p>
+                    ${
+                        searching &&
+                        (canFind
+                            ? html`<button
+                                  class="button"
+                                  title="Search the open session’s messages for these words"
+                                  onClick=${() => openSheet({ type: "find", query })}
+                              >
+                                  Find in this session
+                              </button>`
+                            : html`<p>For messages, open a session and use Menu → Find.</p>`)
+                    }
                     ${
                         !explorer &&
                         kept === null &&
@@ -3663,7 +3676,7 @@ function AllSessions({ compact = false, explorer = null }) {
                     <span>${steers ? "Nothing needs you" : "Nothing needs attention"}</span>
                 </div>`
             }
-            ${searching && sectionsOf(groups, needle, fills.current.matches, "matches")}
+            ${searching && shown.length > 0 && sectionsOf(groups, needle, fills.current.matches, "matches")}
             <${Kept} hidden=${searching}>${baseSections}<//>
         </div>
         ${
