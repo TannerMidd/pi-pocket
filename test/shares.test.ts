@@ -61,8 +61,11 @@ async function publish(content: string, title = "Demo"): Promise<ConversationId>
     return id;
 }
 
-async function get(path: string): Promise<{ status: number; body: string; type: string }> {
-    const response = await fetch(`http://127.0.0.1:${port}${path}`);
+async function get(
+    path: string,
+    headers: Record<string, string> = {},
+): Promise<{ status: number; body: string; type: string }> {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, { headers });
 
     return {
         status: response.status,
@@ -135,6 +138,20 @@ test("a share shows the artifact's body as it was written, and only at its own a
     assert.equal((await get(`/pub/${share.token}/`)).status, 200);
     assert.equal((await get(`/pub/${share.token}/x`)).status, 404);
     assert.equal((await get(`/pub/${share.token}/x/y`)).status, 404);
+
+    // A browser that opens an address with nothing there gets a page that says so; a script gets the JSON.
+    const html = { accept: "text/html,application/xhtml+xml,*/*;q=0.8" };
+    const missing = await get(`/pub/${share.token}x`, html);
+
+    assert.equal(missing.status, 404);
+    assert.match(missing.type, /^text\/html/);
+    assert.match(missing.body, /<h1>This page is not available<\/h1><p>No such page<\/p>/);
+    assert.match((await get(`/pub/${share.token}x`)).type, /^application\/json/);
+
+    const signedOut = await get(`/a/${id}/demo/1`, html);
+
+    assert.equal(signedOut.status, 401);
+    assert.match(signedOut.body, /<p>Sign in first<\/p>/);
 });
 
 test("a share closes at its time, and when it is ended", async () => {

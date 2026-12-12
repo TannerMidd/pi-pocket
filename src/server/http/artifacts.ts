@@ -15,6 +15,7 @@ import { HttpError } from "../errors.ts";
 import { ARTIFACT_INSPECT, withDeck } from "./artifact-inspect.ts";
 import { conversationId, escapeHtml, send } from "./io.ts";
 import { ARTIFACT_CSP, assetName, assetRoot, assetType, assetUser } from "./artifact-assets.ts";
+import { plainPage } from "./link-routes.ts";
 
 /**
  * A Markdown artifact's look, from a few colors: the browser's light or dark by default, the app's theme when the
@@ -276,6 +277,36 @@ export async function artifactResponse(
               : withBridge(found.content);
 
     return send(response, 200, content, "text/html; charset=utf-8", headers);
+}
+
+/**
+ * A browser that opens a missing, closed, or private artifact's address gets a page that says so, in the public pages'
+ * plain look, not the API's JSON. Only for a request that asks for HTML, and an error below 500; it answers whether it
+ * sent the page. The app's artifact frame can show it, so it does not refuse framing.
+ */
+export function artifactErrorPage(
+    request: IncomingMessage,
+    response: ServerResponse,
+    status: number,
+    message: string,
+): boolean {
+    if (status >= 500 || !/\btext\/html\b/.test(request.headers.accept ?? "")) {
+        return false;
+    }
+
+    send(
+        response,
+        status,
+        plainPage("This page is not available", message),
+        "text/html; charset=utf-8",
+        {
+            "content-security-policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+            "referrer-policy": "no-referrer",
+            "cache-control": "no-store",
+        },
+    );
+
+    return true;
 }
 
 export async function artifact(
