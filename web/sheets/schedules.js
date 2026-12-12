@@ -22,6 +22,7 @@ import {
     WEEKDAYS,
     WEEKENDS,
 } from "../ui.js";
+import { Confirm } from "../model-confirm.js";
 import { useKeepInView } from "./keep-in-view.js";
 
 const DAY_LETTERS = ["S", "M", "T", "W", "T", "F", "S"];
@@ -312,7 +313,6 @@ function ScheduleEditor({ schedule, onDone }) {
     const [draft, setDraft] = useState(() => draftOf(schedule));
     const [start] = useState(draft);
     const box = useRef(null);
-    const keep = useRef(null);
     // The version the draft started from: one edited since (by someone else) is not overwritten. A pause is no edit.
     const [version] = useState(schedule?.version);
     const [saving, setSaving] = useState(false);
@@ -349,18 +349,6 @@ function ScheduleEditor({ schedule, onDone }) {
             staleNote.current?.scrollIntoView({ block: "nearest" });
         }
     }, [changed]);
-    // Keep, or Delete again, gets the focus that Delete and the question's Delete had.
-    const asked = useRef(false);
-
-    useEffect(() => {
-        if (confirmDelete) {
-            keep.current?.focus({ preventScroll: true });
-        } else if (asked.current) {
-            box.current?.querySelector("[data-delete]")?.focus({ preventScroll: true });
-        }
-
-        asked.current = confirmDelete;
-    }, [confirmDelete]);
 
     // Esc closes the editor, not the sheet: at once when nothing changed, after asking when something did.
     const onKeyDown = (event) => {
@@ -657,25 +645,19 @@ function ScheduleEditor({ schedule, onDone }) {
         }
         ${
             confirmDelete &&
-            html`<div
-                class="sched-confirm"
-                role="group"
-                aria-label="Delete this schedule?"
-                data-part="schedule-delete-confirm"
-            >
-                <span class="sched-confirm-ask">Delete this schedule? It will not go out again.</span>
-                <button class="button" ref=${keep} onClick=${() => setConfirmDelete(false)}>
-                    Keep
-                </button>
-                <button class="button danger" onClick=${remove}>Delete</button>
-            </div>`
+            html`<${Confirm}
+                title="Delete this schedule?"
+                text="It will not go out again."
+                yes="Delete"
+                onYes=${remove}
+                onNo=${() => setConfirmDelete(false)}
+            />`
         }
         <div class="sched-actions" hidden=${confirmDelete}>
             ${
                 schedule !== undefined &&
                 html`<button
                               class="button ghost danger"
-                              data-delete
                               onClick=${() => setConfirmDelete(true)}
                           >
                               Delete
