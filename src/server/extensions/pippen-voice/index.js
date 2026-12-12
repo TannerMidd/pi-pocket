@@ -521,7 +521,7 @@ const REMOVE_WORDS =
     "This deletes the Pippen voice engine and model from this server. No one can use Pippen voice until you download the model again.";
 
 export default function setup(pocket) {
-    const { html, useEffect, useState } = pocket;
+    const { html, useEffect, useRef, useState } = pocket;
     const owner = pocket.me()?.role === "owner";
     /** Active playback stop callbacks: a reload or disable stops them at once. */
     const active = new Set();
@@ -696,12 +696,38 @@ export default function setup(pocket) {
         const [shown, setShown] = useState(status);
         const [error, setError] = useState(null);
         const [removing, setRemoving] = useState(null);
+        const root = useRef(null);
+        // Set when the person starts setup here: its progress and its end then keep the focus in the sheet.
+        const started = useRef(false);
 
         useEffect(() => {
             listeners.add(setShown);
 
             return () => listeners.delete(setShown);
         }, []);
+        useEffect(() => {
+            const box = root.current;
+            const active = document.activeElement;
+
+            if (
+                !started.current ||
+                !box ||
+                (active && active !== document.body && !box.contains(active))
+            ) {
+                return;
+            }
+
+            if (shown?.state === "failed") {
+                box.querySelector(".setup-action")?.focus();
+            } else if (!box.contains(active)) {
+                // The action button gave way to progress: the progress words take the focus.
+                box.querySelector(".setup-detail")?.focus();
+            }
+
+            if (shown?.state === "ready") {
+                started.current = false;
+            }
+        }, [shown?.state]);
 
         const act = (method) => {
             setError(null);
@@ -719,18 +745,30 @@ export default function setup(pocket) {
         const asking = removing === shown;
         const pending = removing === "pending";
 
-        return html`<div class="pippen-voice-setup">
+        return html`<div class="pippen-voice-setup" ref=${root}>
             <p>${SETUP_ABOUT}</p>
             <div class="setting">
                 <div class="grow">
                     <div class="small">Voice engine and model</div>
-                    <div class=${`small ${state === "failed" ? "warn" : "muted"}`}>${detail}</div>
+                    <div
+                        class=${`small setup-detail ${state === "failed" ? "warn" : "muted"}`}
+                        tabindex="-1"
+                        role="status"
+                    >
+                        ${detail}
+                    </div>
                 </div>
                 ${
                     state === "installing"
                         ? html`<${pocket.Loader} label="Setting up" />`
                         : state === "missing" || state === "failed"
-                          ? html`<button class="button small primary" onClick=${() => act("POST")}>
+                          ? html`<button
+                                class="button small primary setup-action"
+                                onClick=${() => {
+                                    started.current = true;
+                                    act("POST");
+                                }}
+                            >
                                 ${state === "failed" ? "Try again" : "Set up"}
                             </button>`
                           : state === "ready"
