@@ -272,6 +272,7 @@
     margin: calc(4px * var(--space-y)) calc(-1 * var(--rail-gutter)) 0;
     padding: calc(8px * var(--space-y)) var(--rail-gutter) 0;
     border-top: 1px solid var(--hair);
+    /* Past the room the folded tiles leave, the pins scroll, and fade at the edge with more. */
     flex: 0 1 auto;
     min-height: 0;
     overflow-x: hidden;
