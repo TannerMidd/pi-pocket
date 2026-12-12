@@ -127,8 +127,7 @@ export default function createGondolin(
             {
                 name: "allowedHosts",
                 label: "Allowed hosts (allowlist mode)",
-                description:
-                    "Comma- or newline-separated hostnames. Loopback and private IPs are ignored.",
+                description: "Comma-separated hostnames. Loopback and private IPs are ignored.",
                 type: "text",
                 default: DEFAULT_ALLOWED_HOSTS.join(", "),
             },

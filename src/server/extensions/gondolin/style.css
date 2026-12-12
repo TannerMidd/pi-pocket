@@ -52,6 +52,13 @@
     min-height: 40px;
 }
 
+/* The sheet's inputs take the whole width: a checkbox keeps its own size, beside its words. */
+.gondolin-check input[type="checkbox"] {
+    flex: none;
+    width: auto;
+    margin: 0;
+}
+
 .gondolin-btn {
     min-height: 40px;
     padding: 0.4rem 0.85rem;
