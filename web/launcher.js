@@ -999,7 +999,12 @@ export function Launcher({ leaving, returnTo }) {
             const sheet = document.querySelector(
                 ".sheet-host:not(.leaving) :is(.sheet, .pop-menu)",
             );
-            const back = sheet?.contains(returnTo) ? returnTo : (sheet ?? returnTo);
+            const opener = sheet?.contains(returnTo) ? returnTo : (sheet ?? returnTo);
+            // Opened with nothing in focus (its keys on the page itself): the message box, or Home's launcher button.
+            const back =
+                opener && opener !== document.body
+                    ? opener
+                    : document.querySelector(".pane .composer textarea, .splash-launcher");
 
             // A new launcher or a destination that already took focus keeps it.
             if (
