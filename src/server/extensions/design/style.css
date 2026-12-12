@@ -101,6 +101,17 @@
     white-space: nowrap;
 }
 
+/* A phone has room for a few words on a line: a long title takes two lines, not one word and an ellipsis. */
+.dsn[data-size="narrow"] .dsn-picker-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font-size: 12.5px;
+    line-height: 1.2;
+    white-space: normal;
+    overflow-wrap: break-word;
+}
+
 .dsn-version-tag {
     flex: none;
     padding: 1px 6px;
