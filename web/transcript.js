@@ -713,6 +713,11 @@ export function Transcript() {
         keep.current = store.state.transcriptPlace?.keep ?? null;
     }
 
+    // Another session starts with no room held for the way to the bottom (`holdJumpRow`).
+    useLayoutEffect(() => {
+        column.current?.style.removeProperty("--jump-hold");
+    }, [view.conversation?.id]);
+
     // Opened by a route on a phone, the scroller slides in with it: the column does not rise in as well, unless it comes
     // after the slide (a slow connection). Chosen as the column first draws, so a draw after does not start it.
     const entrance = useRef(null);
@@ -809,7 +814,12 @@ export function Transcript() {
 
     // Save and restore against the rows alone. The scroller's height includes the temporary
     // translation of a session rising or catching up while the reader scrolls.
-    const rowsHeight = (element) => column.current?.offsetHeight ?? element.scrollHeight;
+    // The room held for the way to the bottom (`holdJumpRow`) is not a row.
+    const rowsHeight = (element) =>
+        column.current
+            ? column.current.offsetHeight -
+              (parseFloat(column.current.style.getPropertyValue("--jump-hold")) || 0)
+            : element.scrollHeight;
 
     /**
      * Note where the reader is, for the tab to open this session there again (`transcriptPlace`, kept with its view):
@@ -851,6 +861,7 @@ export function Transcript() {
             FOLLOW_DISTANCE;
 
         stick.current = atBottom && !jumping.current;
+        holdJumpRow(element, atBottom);
         place(element);
 
         if (atBottom) {
@@ -858,6 +869,39 @@ export function Transcript() {
         }
 
         setShowJump(!atBottom);
+    }
+
+    /**
+     * The way to the bottom has a row of its own under the conversation, so the window grows as it goes. A reader
+     * closer to the end than the row is tall would see the words drop by the difference: its room stays at the end of
+     * the column instead (`--jump-hold`), and goes as the row comes back, out of sight below the reader.
+     */
+    function holdJumpRow(element, atBottom) {
+        const content = column.current;
+        const row = element.parentElement?.querySelector(
+            ":scope > .jump-row:not([data-place='reached'])",
+        );
+
+        if (!content) {
+            return;
+        }
+
+        if (!atBottom) {
+            content.style.removeProperty("--jump-hold");
+
+            return;
+        }
+
+        if (!row) {
+            return;
+        }
+
+        const left = element.scrollHeight - element.clientHeight - element.scrollTop;
+        const hold = Math.max(0, Math.round(row.offsetHeight - left));
+
+        if (hold > 0) {
+            content.style.setProperty("--jump-hold", `${hold}px`);
+        }
     }
 
     // A session from the device can draw while #app is hidden. Leave its position for the

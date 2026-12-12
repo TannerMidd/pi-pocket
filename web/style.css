@@ -2021,7 +2021,8 @@ button.pop-menu-row.on[data-touch-press] {
 .transcript {
     max-width: var(--transcript-width);
     margin: 0 auto;
-    padding: calc(28px * var(--space-y)) calc(28px * var(--space-x)) calc(24px * var(--space-y));
+    padding: calc(28px * var(--space-y)) calc(28px * var(--space-x))
+        calc(24px * var(--space-y) + var(--jump-hold, 0px));
     padding-inline-start: calc(28px * var(--space-x) + var(--transcript-gutter));
     display: flex;
     flex-direction: column;
@@ -2049,7 +2050,8 @@ button.pop-menu-row.on[data-touch-press] {
 
 @media (max-width: 699px) {
     .transcript {
-        padding: calc(18px * var(--space-y)) calc(16px * var(--space-x)) calc(14px * var(--space-y));
+        padding: calc(18px * var(--space-y)) calc(16px * var(--space-x))
+            calc(14px * var(--space-y) + var(--jump-hold, 0px));
         padding-inline-start: calc(16px * var(--space-x) + var(--transcript-gutter));
     }
 }
