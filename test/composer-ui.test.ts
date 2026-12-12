@@ -120,6 +120,50 @@ test("the landscape keyboard leaves commands and Send reachable", real, async ()
     });
 });
 
+test("a long landscape draft keeps Back, the conversation and Send in view", real, async () => {
+    await withComposer(async (page) => {
+        await page.setViewport({ ...landscape(320), width: 568 });
+        await page.evaluate(`
+            document.documentElement.dataset.density = "compact";
+            document.querySelector(".composer textarea").focus();
+        `);
+        const draft = "A line of the draft\n".repeat(10) + "Last line.";
+
+        await page.type(undefined, draft);
+        await page.press("ArrowLeft");
+        await page.type(undefined, " here", { append: true });
+        const result = await page.evaluate(`
+            await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            const box = document.querySelector(".composer textarea");
+            const chat = document.querySelector(".pane > .scroller");
+            const hits = selector => {
+                const button = document.querySelector(selector);
+                const r = button.getBoundingClientRect();
+
+                return [1, r.height / 2, r.height - 1].every(dy =>
+                    button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + dy)));
+            };
+
+            return JSON.stringify({
+                back: hits(".topbar-back"),
+                send: hits(".send-button"),
+                conversation: chat.clientHeight >= 6 * parseFloat(getComputedStyle(document.documentElement).fontSize),
+                editing: document.activeElement === box && box.value.endsWith("Last line here.") &&
+                    box.selectionStart === box.value.length - 1 && box.selectionEnd === box.selectionStart,
+                lastLine: box.scrollHeight - box.scrollTop - box.clientHeight <= 8,
+            });
+        `);
+
+        assert.deepEqual(JSON.parse(result), {
+            back: true,
+            send: true,
+            conversation: true,
+            editing: true,
+            lastLine: true,
+        });
+    });
+});
+
 test("a keyboard resize follows the end caret but not a reader", real, async () => {
     await withComposer(async (page) => {
         const draft = "A line of the draft\n".repeat(10) + "End of draft";

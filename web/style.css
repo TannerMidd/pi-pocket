@@ -4565,7 +4565,8 @@ pre.diff .del {
     flex-direction: column;
     max-height: clamp(
         var(--minimum-box) + var(--option-row, 0px) + var(--hint-row, 0px),
-        var(--compose-height) - 192px - env(safe-area-inset-top) - env(safe-area-inset-bottom),
+        var(--compose-height) - var(--compose-reserve, 192px) - env(safe-area-inset-top) -
+            env(safe-area-inset-bottom),
         var(--compose-height) * 0.66
     );
 }
@@ -4655,6 +4656,19 @@ pre.diff .del {
         --status-inset: calc(-3px - var(--spare));
         padding-top: min(3px + 5px * var(--space-y), 3px + var(--spare));
         padding-bottom: min(0.6rem, 3px + var(--spare));
+    }
+}
+
+/* A short phone can still fit Back above a plain draft. Reserve the rail, compact status
+ * and top bar plus the short pane's 6rem of conversation. With less room even one line
+ * can push Back out, so keep the usual keyboard layout and let the pane scroll. */
+@media (pointer: coarse) and (300px <= height <= 360px) {
+    .layout:has(> .mobile-rail)
+        .composer-wrap:has(> .dock:empty + .composer-edit > .composer:only-child):not(
+            :has(.files, .quote-strips, .quote-count)
+        ) {
+        --spare: 0px;
+        --compose-reserve: calc(128px + 12px * var(--space-y) + 6rem);
     }
 }
 
