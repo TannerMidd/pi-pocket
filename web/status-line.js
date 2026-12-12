@@ -837,9 +837,15 @@ export function StatusLine() {
 
     useStatusFit(line);
 
-    // A tap on the line says what it shows (the guard's pill has its own); with a mouse, the tooltips do.
+    // A tap on the line says what it shows (the guard's pill has its own); with a mouse, the tooltips do. A tap on a
+    // control, or inside a popover an item opened (the context's threshold field), is that control's, not the line's.
     const explain = (event) => {
-        if (coarse && !event.target.closest("button")) {
+        if (
+            coarse &&
+            !event.target.closest(
+                'button, a, input, select, textarea, label, summary, [role="dialog"], [role="menu"]',
+            )
+        ) {
             notify("info", details.join(" · "));
         }
     };
