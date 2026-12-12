@@ -423,13 +423,23 @@ function linkCompactionCitations(summary) {
     return { text, sources: [...seen.values()] };
 }
 
+/**
+ * A summary without the `<summary>` tags Pi's compaction puts around it for the model. Left in, the opening tag starts an
+ * HTML block, and the first heading under it shows as raw `## Goal`.
+ */
+function unwrapSummary(summary) {
+    return typeof summary === "string"
+        ? summary.replace(/^[ \t]*<\/?summary>[ \t]*$/gm, "")
+        : summary;
+}
+
 function Divider({ entry }) {
     const [open, setOpen] = useState(false);
     const bodyRef = useRef(null);
     const cited = useMemo(
         () =>
             entry.kind === "compaction"
-                ? linkCompactionCitations(entry.summary)
+                ? linkCompactionCitations(unwrapSummary(entry.summary))
                 : { text: "", sources: [] },
         [entry.kind, entry.summary],
     );
