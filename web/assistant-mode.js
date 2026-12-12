@@ -24,7 +24,7 @@ import {
     subscribeAssistant,
 } from "./assistant-state.js";
 import { useBack } from "./back.js";
-import { linkPipSessions, openPip, pipSessionOf } from "./pip.js";
+import { linkPipSessions, openPip, openPipFullView, pipSessionOf } from "./pip.js";
 import { unlockSpeech } from "./speech.js";
 import { navigate, openSheet, store } from "./store.js";
 import { motionLevel } from "./theme.js";
@@ -305,6 +305,26 @@ function AssistantOverlay({ snap, leaving }) {
         openPip();
     };
 
+    // The overlay never answers an approval: it leads to PiP's full view, where the person can review it.
+    const reviewInPip = () => {
+        const id = pipId ?? store.state.pip?.id;
+
+        if (id === undefined || id === null) {
+            openInPip();
+
+            return;
+        }
+
+        const appRoot = document.querySelector('.layout[data-part="app"]');
+
+        if (appRoot) {
+            appRoot.inert = false;
+        }
+
+        closeAssistant();
+        openPipFullView(id);
+    };
+
     const holdDisabled = phase === "transcribing" || sending;
 
     const onHoldPointerDown = (event) => {
@@ -408,11 +428,16 @@ function AssistantOverlay({ snap, leaving }) {
 
     const activeApprovalText =
         approvals.length > 0 ? `Waiting for approval: ${approvals[0].tool}` : "";
+    // A waiting approval shows once, in its own box with a way to review it, not also in the activity line.
     const activityText =
-        visualState === "thinking"
-            ? activity || "Thinking"
-            : activeApprovalText || (isReading ? activityDone : "");
-    const activityIsLive = visualState === "thinking" || activeApprovalText !== "";
+        activeApprovalText !== ""
+            ? ""
+            : visualState === "thinking"
+              ? activity || "Thinking"
+              : isReading
+                ? activityDone
+                : "";
+    const activityIsLive = visualState === "thinking" && activeApprovalText === "";
     const holdLabel = isListening
         ? "Release to send"
         : phase === "speaking"
@@ -591,9 +616,16 @@ function AssistantOverlay({ snap, leaving }) {
                                             approvals.length > 0 &&
                                             html`<div class="assistant-approval" role="status">
                                                 <${Icon} name="shield" size=${14} />
-                                                <span>
+                                                <span class="assistant-approval-text">
                                                     PiP waits for your approval: ${approvals[0].tool}
                                                 </span>
+                                                <button
+                                                    type="button"
+                                                    class="button small"
+                                                    onClick=${reviewInPip}
+                                                >
+                                                    Review in PiP
+                                                </button>
                                             </div>`
                                         }
                                     </article>`

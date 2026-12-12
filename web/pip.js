@@ -1331,7 +1331,7 @@ export function PipBoardBox({ children }) {
 }
 
 /** Open PiP's full conversation over the current route, so closing it returns to the session behind it. */
-function openFullView(id) {
+export function openPipFullView(id) {
     if (id === undefined) {
         return;
     }
@@ -1519,7 +1519,7 @@ function PipPanel({ leaving, scrim }) {
                 aria-label="Open full view"
                 title="Open full view"
                 disabled=${!ready}
-                onClick=${() => openFullView(id)}
+                onClick=${() => openPipFullView(id)}
             >
                 <${Icon} name="fit" size=${18} />
             </button>
@@ -1578,7 +1578,7 @@ function PipPanel({ leaving, scrim }) {
                     <button
                         type="button"
                         class="button small"
-                        onClick=${() => openFullView(id)}
+                        onClick=${() => openPipFullView(id)}
                     >
                         Review
                     </button>

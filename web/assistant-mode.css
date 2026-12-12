@@ -756,9 +756,14 @@ canvas.assistant-line {
     border: var(--border) solid var(--warn-line);
     color: var(--text);
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--gap-out);
     font-size: 13px;
+}
+
+.assistant-approval .button {
+    min-height: var(--assistant-tap);
 }
 
 /* ─── Bottom hold-to-talk mic button & hint ──────────────────────── */
