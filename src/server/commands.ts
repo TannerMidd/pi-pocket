@@ -18,6 +18,7 @@ import {
 import {
     AgentDoc,
     type CompactionResult,
+    configure,
     type Conversation,
     type ConversationId,
     type InputSubmissionDraft,
@@ -723,7 +724,7 @@ export class Commands {
             app.requireWorkspaceOwner(user, request.cwd);
         }
 
-        const conversation = await app.conversation(id);
+        await app.conversation(id);
         const current = await app.agentState(id);
         const ref = request.model ?? current?.model;
         const model =
@@ -802,7 +803,11 @@ export class Commands {
                 Object.assign(await tx.doc(AgentDoc, id), change);
             }, context);
         } else {
-            await conversation.configure(change, context);
+            // With the wheel checked again in the same commit: it may have moved meanwhile.
+            await app.harness.commit(async (tx) => {
+                await app.requireDriver(id, user, tx);
+                await configure(tx, id, change);
+            }, context);
         }
 
         if (cwd !== undefined && app.sessionMeta(id) !== undefined) {
@@ -893,9 +898,11 @@ export class Commands {
             return;
         }
 
-        await (
-            await app.conversation(id)
-        ).configure({ instructions: instructions === "" ? null : instructions }, context);
+        await app.conversation(id);
+        await app.harness.commit(async (tx) => {
+            await app.requireDriver(id, user, tx);
+            await configure(tx, id, { instructions: instructions === "" ? null : instructions });
+        }, context);
         await app.collab.activity(
             id,
             user,
