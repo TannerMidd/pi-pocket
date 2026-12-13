@@ -131,7 +131,8 @@ function LoadingSessions() {
 
 const truncate = (text, length) => (text.length > length ? `${text.slice(0, length - 1)}…` : text);
 
-const undoWord = () => (matchMedia("(pointer: coarse)").matches ? "Tap" : "Click");
+const offerUndo = (level, message, action) => notify(level, message, action, "Undo");
+const actionWord = () => (matchMedia("(pointer: coarse)").matches ? "Tap" : "Click");
 
 /**
  * Archive sessions, or bring them back, then say so in a notice that undoes it. Archiving the open session leaves it
@@ -199,9 +200,9 @@ export async function setArchived(ids, archived, { undo = true } = {}) {
               ? " It still works or waits for you."
               : ` ${going} of them still ${going === 1 ? "works or waits" : "work or wait"} for you.`;
 
-    notify(
+    offerUndo(
         going > 0 ? "warning" : "info",
-        `${archived ? "Archived" : "Unarchived"} ${what}.${still} ${undoWord()} to undo.`,
+        `${archived ? "Archived" : "Unarchived"} ${what}.${still}`,
         async () => {
             await setArchived(done, !archived, { undo: false });
 
@@ -227,8 +228,8 @@ export async function setArchived(ids, archived, { undo = true } = {}) {
         notify(
             "info",
             kept.length === 1
-                ? `${first} keeps ${schedules} running. ${undoWord()} to see ${total === 1 ? "it" : "them"}.`
-                : `${kept.length} archived sessions keep ${schedules} running. ${undoWord()} to see those of ${first}.`,
+                ? `${first} keeps ${schedules} running. ${actionWord()} to see ${total === 1 ? "it" : "them"}.`
+                : `${kept.length} archived sessions keep ${schedules} running. ${actionWord()} to see those of ${first}.`,
             () => navigate(kept[0].id, { sheet: { type: "schedules" } }),
         );
     }
@@ -854,7 +855,7 @@ export async function dismissFailures(list) {
         return;
     }
 
-    notify("info", `Dismissed ${what}. ${undoWord()} to undo.`, () => {
+    offerUndo("info", `Dismissed ${what}.`, () => {
         const back = restoreSeen(seen, set);
 
         for (const id of marked.filter((each) => back.has(each))) {
@@ -889,7 +890,7 @@ export function markRead(list, { say = true } = {}) {
     }
 
     // Undo puts back only what is still as this made it: a session read since, here or in another tab, stays read.
-    notify("info", `Marked ${list.length} read. ${undoWord()} to undo.`, () => {
+    offerUndo("info", `Marked ${list.length} read.`, () => {
         const back = restoreSeen(seen, set);
 
         for (const id of marked.filter((each) => back.has(each) && !isUnread(each))) {
