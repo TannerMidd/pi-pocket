@@ -936,10 +936,7 @@ document.addEventListener("click", (event) => {
     openSheet({ type: "image", src: image.currentSrc || image.src, alt: image.alt });
 });
 
-/**
- * A markdown image that cannot load says so instead of showing a broken icon. An SVG block's image says so itself
- * (`SvgImage`), once.
- */
+// `SvgImage` reports its own failed load.
 document.addEventListener(
     "error",
     (event) => {
@@ -1142,7 +1139,6 @@ export function formatWhen(ms) {
     return `${day} ${time}`;
 }
 
-/** A clock time "18:30" as this device shows times, the way `formatWhen` does: "6:30 PM" or "18:30". */
 export function formatClock(clock) {
     const [hour, minute] = String(clock).split(":").map(Number);
 
@@ -1153,7 +1149,6 @@ export function formatClock(clock) {
     return TIME.format(new Date(2000, 0, 1, hour, minute));
 }
 
-/** Days of the week a repeat can name together, Sunday as 0. */
 export const WEEKDAYS = [1, 2, 3, 4, 5];
 export const WEEKENDS = [0, 6];
 const SHORT_DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
@@ -1182,11 +1177,7 @@ function intervalText(minutes) {
     return `every ${minutes} minutes`;
 }
 
-/**
- * A schedule's repeat in words, its times in this device's clock format so they match the next time beside them: the
- * server's `describeRepeat`, which writes 24-hour times. Without `every`, the server's words. The Schedules sheet and
- * Running now both say it.
- */
+/** The server's `describeRepeat` writes 24-hour times: this one uses this device's clock format. */
 export function repeatText(schedule) {
     const every = schedule.every;
 
@@ -2088,7 +2079,7 @@ export const WIDE = matchMedia("(min-width: 960px)");
 /** A session list, a working pane, and a navigation drawer fit side by side. */
 export const NAV_BESIDE = matchMedia("(min-width: 1200px)");
 
-/** Where a sheet with a `size` is a desktop dialog (style.css's `.sheet.dialog`). */
+/** Must match style.css's `.sheet.dialog`. */
 export const DESKTOP = matchMedia("(min-width: 960px) and (pointer: fine)");
 
 // Each changing (a window resized, a phone turned, a mouse plugged in) draws the app again, with or without them: a sheet
@@ -2147,10 +2138,7 @@ export function useLayerViewport(ref) {
     }, [ref]);
 }
 
-/**
- * A bottom sheet on phones, a centered dialog on wide screens. `size` (small, form, list, or wide; another word is form)
- * sets its width on a desktop.
- */
+/** A bottom sheet on phones, a centered dialog on wide screens. */
 export function Sheet({
     title,
     onClose,
@@ -2437,14 +2425,13 @@ export const shortModelName = (name) =>
         .replace(/^(?:anthropic\s+)?claude\s+/i, "")
         .toLowerCase();
 
-/** An on and off switch, named for screen readers by `label`. */
-/** Whether focus fell to the page (nothing, the body, or an element now gone), so a control may take it back. */
 export function focusLost() {
     const active = document.activeElement;
 
     return active === null || active === document.body || !active.isConnected;
 }
 
+/** An on and off switch, named for screen readers by `label`. */
 export function Switch({ on, disabled, label, onChange }) {
     return html`<button
         type="button"

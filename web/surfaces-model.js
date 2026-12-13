@@ -31,10 +31,6 @@ function whoWord(who, by) {
     }
 }
 
-/**
- * Why none of an open card's controls are this person's to use, or "" when some are (or it has none). The server's
- * `can` names every control, with false for those another person must use.
- */
 function lockedFor(surface) {
     const can = Object.values(surface.can ?? {});
 
@@ -55,7 +51,7 @@ export function controlState(surface, id) {
     if (surface.can?.[id] !== true) {
         const own = surface.components?.[id]?.who;
 
-        // A card that is all closed to this person says so once, under it (`lockedFor`), not under every control.
+        // A card closed to this person as a whole says so once, under it, not under every control.
         return {
             enabled: false,
             why: lockedFor(surface)
@@ -190,11 +186,6 @@ export function bodyOfText(text, title) {
     return (lines[0] === title ? lines.slice(1) : lines).join("\n");
 }
 
-/** The surface a call made: the one whose `callId` is the call's id. */
-/**
- * What the live line says while Pi waits on an open card here (`ui` with `wait`), or "": "Waiting for input" when it is
- * this person's to answer, as the session list says, else who it waits for.
- */
 export function cardWaiting(surfaces) {
     const waiting = Object.values(surfaces ?? {}).filter(
         (each) => each.status === "open" && each.waiting,
@@ -209,6 +200,7 @@ export function cardWaiting(surfaces) {
     return theirs ? "Waiting for input" : `Waiting for ${whoWord(waiting[0].who, waiting[0].by)}`;
 }
 
+/** The surface a call made: the one whose `callId` is the call's id. */
 export function surfaceOfCall(surfaces, callId) {
     return Object.values(surfaces ?? {}).find((each) => each.callId === callId);
 }

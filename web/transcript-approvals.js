@@ -5,7 +5,6 @@ import { personStorage } from "./person-storage.js";
 import { actions, attempt, canSteer, navigate, store, viewSynced } from "./store.js";
 import { html, Icon } from "./ui.js";
 
-/** Only Open on a question asks for its answer box. Opening the session itself does not. */
 export function openApproval(approval, event) {
     navigate(approval.conversationId);
 
@@ -14,17 +13,13 @@ export function openApproval(approval, event) {
     }
 }
 
-/** A question opens in this session: its card takes the focus, not the message box. */
 export function useOpeningAsk() {
     const { openingAsk, conversationId } = store.state;
 
     return openingAsk?.approval.conversationId === conversationId;
 }
 
-/**
- * A command a word at a time, each kept whole on its line (`.cmd-word`): a narrow card breaks it between words, not
- * after the dashes of a flag. The text, and what a copy takes, stay as they were.
- */
+// A narrow card breaks a command between words, not after the dashes of a flag.
 function words(text) {
     return String(text ?? "")
         .split(/(\s+)/)

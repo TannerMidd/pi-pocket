@@ -63,8 +63,7 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
 
     close.current = onClose;
 
-    // The elements as drawn. A ref is still empty while its element first draws: listening again at the next draw,
-    // which a touch on the element can cause, would let go of the drag it starts.
+    // A ref is empty on the first draw, and listening again on a later draw would drop a drag under way.
     const [nodes, setNodes] = useState(null);
 
     useLayoutEffect(() => {

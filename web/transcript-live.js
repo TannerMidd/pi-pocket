@@ -282,7 +282,6 @@ export function LiveLine({ live, approvals, cardWaiting = "", start, entries, co
     // The request waits to retry (`limit-gate.ts`), with a fixed reason from the server.
     const limit = live.limit;
     const working = (live.tools ?? []).some((slot) => slot.status !== "done");
-    // A card Pi waits on (`ui` with `wait`) holds the run as an approval does: the list says "Input".
     const waiting = approvals.length > 0 || cardWaiting !== "";
     const seconds = retry ? Math.ceil((fromServer(retry.at) - Date.now()) / 1000) : 0;
     let state;

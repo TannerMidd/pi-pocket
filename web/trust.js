@@ -76,7 +76,6 @@ function skillNames(skills, most = 3) {
     return `${names.slice(0, most).join(", ")}, and ${names.length - most} more`;
 }
 
-/** The skills' names as `skillNames` writes them, each kept on one line: "route-check" does not break at its hyphen. */
 function SkillNames({ skills }) {
     return html`<span>${skillNames(skills)
         .split(/(, (?:and \d+ more)?)/)
@@ -244,10 +243,6 @@ function status(info, short) {
         : `${what}, as the folder it is in: ${short(info.saved.path)}.`;
 }
 
-/**
- * Trust the folder above: last, as the widest answer. It trusts every project in that folder, now and later, and says
- * so; for the home folder or the root, as a warning.
- */
 function ParentChoice({ info, saved, choose }) {
     const home = store.state.server?.home;
     const bare = (path) => path.replace(/[\\/]+$/, "");

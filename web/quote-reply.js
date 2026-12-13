@@ -17,7 +17,6 @@ const buttons = () => ({
 
 const coarse = matchMedia("(pointer: coarse)").matches;
 const REPLY_WIDTH = 84;
-// The orb and its name, and the line between it and Reply.
 const PIP_WIDTH = 98;
 const HEIGHT = 32;
 

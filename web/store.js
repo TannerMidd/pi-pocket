@@ -605,7 +605,7 @@ function coverAccount() {
     </div>`;
     cover.addEventListener("cancel", (event) => event.preventDefault());
     // Escape or Back closes a modal dialog in spite of `cancel` when the page had no user activation since the last
-    // time: it opens again while the check goes on. The page behind stays hidden (style.css) until the check ends.
+    // time: it opens again while the check goes on.
     cover.addEventListener("close", () => {
         if (accountCover === cover && cover.isConnected) {
             cover.showModal();
@@ -617,7 +617,6 @@ function coverAccount() {
     cover.showModal();
 }
 
-/** The check ended with the same person: take the cover away, and show the page again. */
 function uncoverAccount() {
     const cover = accountCover;
 

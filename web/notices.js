@@ -20,7 +20,6 @@ export function notify(level, message, action) {
     const before = store.state.notices;
     const notices = kept([...before, { id, level, message, action, life }]);
 
-    // One pushed out goes with its countdown.
     for (const gone of before.filter((notice) => !notices.includes(notice))) {
         clearTimeout(countdowns.get(gone.id)?.timer);
         countdowns.delete(gone.id);
@@ -37,7 +36,6 @@ export function notify(level, message, action) {
     return id;
 }
 
-/** The newest three notices, and up to two errors among them: a burst of other notices does not push out what went wrong. */
 function kept(notices) {
     const errors = notices.filter((notice) => notice.level === "error").slice(-2);
     const others = notices.filter((notice) => notice.level !== "error").slice(-(3 - errors.length));

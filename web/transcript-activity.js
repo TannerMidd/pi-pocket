@@ -506,7 +506,6 @@ function ToolStep({
             (_, before, note) => before + note.trim(),
         )
         .replace(/^<harness>\s*/, "")
-        // Total Recall wraps what it gives Pi in an envelope for the model: people read what is inside.
         .replace(
             /^<historical-transcript-evidence\b[^>]*>\n?|\n?<\/historical-transcript-evidence>\s*$/g,
             "",
@@ -560,7 +559,6 @@ function ToolStep({
         const parts = [];
         const toolbar = [];
 
-        // A read that failed (no such file, say) has nothing there to open.
         if (
             (call.name === "read" || call.name === "write" || call.name === "edit") &&
             !(call.name === "read" && result?.isError) &&
@@ -587,7 +585,6 @@ function ToolStep({
                   : call.name === "browser" && typeof args.script === "string" && args.script !== ""
                     ? { text: args.script, label: "script" }
                     : null;
-        // A search's hits show as sources with their words (below): its text says the same again.
         const recallListed =
             call.name === "transcript_search" &&
             !result?.isError &&

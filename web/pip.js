@@ -1370,7 +1370,6 @@ function PipPanel({ leaving, scrim }) {
         waiting.length > 0 ? "needs you" : compacting ? "compacting…" : busy ? "working…" : "";
     // Where the focus was before the panel: read as it first renders, before its box takes the focus.
     const [before] = useState(() => document.activeElement);
-    // Start fresh asks first, in the panel, as Remove does in Pocket Models.
     const [asking, setAsking] = useState(false);
 
     usePipResize(ref, me?.id);
@@ -1420,8 +1419,7 @@ function PipPanel({ leaving, scrim }) {
     // What shows now counts as seen.
     useEffect(markPipSeen, [pip?.endedAt]);
 
-    // A growing draft, a keyboard or a resize can shorten the transcript without a new message. The welcome (no rows
-    // yet) reads from its greeting, also where a short screen cannot show it whole.
+    // The welcome (no rows yet) stays at its greeting, also where a short screen cannot show it whole.
     const follow = () => {
         const box = body.current;
 
@@ -1540,7 +1538,6 @@ function PipPanel({ leaving, scrim }) {
                 yes="Start fresh"
                 onNo=${() => setAsking(false)}
                 onYes=${() => {
-                    // Start fresh turns off with nothing to forget: the panel keeps the focus.
                     ref.current?.focus({ preventScroll: true });
                     setAsking(false);
                     attempt(() => api(`c/${id}/reset`, {}));

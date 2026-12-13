@@ -13,7 +13,6 @@ export async function refreshModels() {
     }
 
     store.set({ modelRefresh: { loading: true, result: null, error: null } });
-    // The result replaces this notice, so the two never show at once.
     const pending = notify("info", "Refreshing models…");
 
     try {
