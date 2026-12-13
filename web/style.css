@@ -3771,7 +3771,13 @@ button.pop-menu-row.on[data-touch-press] {
 }
 
 /* Results land on the rule and at the end of the line, leaving the reader's place alone. */
-.step.changed:not([data-state="waiting"], [data-state="running"]) .step-mark:not([data-arrived]) {
+.step.changed:is(
+        [data-state="ok"],
+        [data-state="failed"],
+        [data-state="denied"],
+        [data-state="stopped"]
+    )
+    .step-mark:not([data-arrived]) {
     animation: mark-in var(--t-fade) var(--ease-out);
 }
 
