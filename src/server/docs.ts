@@ -927,7 +927,7 @@ export const HooksDoc = defineDoc<{ items: Record<string, Hook> }>({
 });
 
 /** What a repository watch looks for (`repo-watches.ts`). */
-export type RepoEvent = "issues" | "pulls" | "ci" | "releases" | "mentions";
+export type RepoEvent = "issues" | "pulls" | "ci" | "releases" | "mentions" | "comments";
 
 /**
  * A watch of a GitHub repository `gh`'s account can push to: what happens there (new issues and PRs, CI failing on a
@@ -941,6 +941,8 @@ export type RepoWatch = {
     events: RepoEvent[];
     /** What to do when something comes: the message's first part. */
     instructions: string;
+    /** Route comments on this issue or pull request number to `target`; required for the `comments` event. */
+    issueNumber?: number;
     /** Issues and PRs with this label only. */
     label?: string;
     /** Issues and PRs assigned to `gh`'s account only. */

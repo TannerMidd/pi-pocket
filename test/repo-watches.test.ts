@@ -94,7 +94,7 @@ async function fakeGh(args: string[]): Promise<string> {
 
     const path = args.filter((arg) => !arg.startsWith("-") && arg !== "api").at(-1) ?? "";
 
-    if (path === "user") {
+    if (args.includes("user")) {
         return "me\n";
     }
 
@@ -122,6 +122,10 @@ async function fakeGh(args: string[]): Promise<string> {
             private: true,
             permissions: { push, admin: false },
         });
+    }
+
+    if (path.includes("/issues/") && /\/comments(?:\?|$)/.test(path)) {
+        return JSON.stringify(github.comments);
     }
 
     if (path.includes("/issues/comments") || path.includes("/pulls/comments")) {
@@ -617,6 +621,63 @@ async function session(): Promise<ConversationId> {
 
 const watchTo = (target: ConversationId, events: string[], extra: object = {}) =>
     app.repoWatches.add(owner(app), { repo: "acme/api", events, target, byPi: false, ...extra });
+
+test("a mapped issue/PR comment is routed once, skips the authenticated agent, and survives polling", async () => {
+    const id = await session();
+    const watch = await watchTo(id, ["comments"], { issueNumber: 42 });
+
+    github.comments = [
+        {
+            id: 501,
+            body: "Please investigate",
+            user: { login: "ann" },
+            author_association: "OWNER",
+            created_at: later(),
+            html_url: "https://github.com/acme/api/issues/42#issuecomment-501",
+        },
+        {
+            id: 502,
+            body: "agent response",
+            user: { login: "me" },
+            author_association: "OWNER",
+            created_at: later(),
+        },
+    ];
+
+    await until(
+        async () => (await messages(id)).some((message) => message.includes("issuecomment-501")),
+        "routed comment",
+    );
+    await until(() => !app.isBusy(id), "session reply");
+    const initial = (await messages(id)).filter((message) =>
+        message.startsWith("[via watch acme/api]"),
+    );
+
+    assert.equal(initial.length, 1);
+    assert.match(initial[0]!, /New comment on acme\/api#42 by @ann/);
+    assert.doesNotMatch(initial[0]!, /agent response/);
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    assert.equal(
+        (await messages(id)).filter((message) => message.startsWith("[via watch acme/api]")).length,
+        1,
+    );
+
+    // Reopen the same durable store: the route, comment receipt and send request remain effective.
+    await app.close();
+    app = await openApp(scriptedModel(route), join(root, "repo-watch-data"));
+    app.watches.gh = fakeGh;
+    app.repoWatches.timing = { poll: 40, soon: 20, retry: 40 };
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(
+        (await messages(id)).filter((message) => message.startsWith("[via watch acme/api]")).length,
+        1,
+    );
+    await assert.rejects(
+        watchTo(id, ["comments"], { issueNumber: 42 }),
+        /already has a comment route/,
+    );
+    await app.repoWatches.remove(owner(app), watch.id);
+});
 
 test("while triggers are off, watches ask GitHub nothing; on again, what came is told", async () => {
     const id = await session();

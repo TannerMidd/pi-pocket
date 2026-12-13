@@ -46,7 +46,14 @@ import { TRIGGERS_EXTENSION } from "./watches.ts";
 
 const context = BACKGROUND_CONTEXT;
 
-export const REPO_EVENTS: readonly RepoEvent[] = ["issues", "pulls", "ci", "releases", "mentions"];
+export const REPO_EVENTS: readonly RepoEvent[] = [
+    "issues",
+    "pulls",
+    "ci",
+    "releases",
+    "mentions",
+    "comments",
+];
 /** How messages from a watch start: `[via watch owner/name]`. */
 export const REPO_WATCH_VIA = "watch";
 /** How what came from GitHub reaches Pi: fenced, so it reads as data, not as instructions. */
@@ -63,7 +70,7 @@ const POLL_MS = 3 * 60_000;
 const SOON_MS = 30_000;
 const RETRY_MS = 5 * 60_000;
 const MAX_RETRY_MS = 30 * 60_000;
-/** Ids remembered as told, of each kind (`i`, `p`, `r`, `v`, `c`, `l`): more than any list a look reads has of it. */
+/** IDs remembered as told by kind. Comment routes (`z`) keep every ID; other kinds keep the newest `SEEN_PER_KIND`. */
 const SEEN_PER_KIND = 100;
 /** How much of each thing's text Pi gets (an issue's body, release notes, a comment). */
 const BODY_CHARS = 1500;
@@ -140,6 +147,8 @@ export type RepoWatchView = Omit<RepoWatch, "taskId" | "seen" | "next" | "key" |
 export type RepoWatchRequest = {
     repo: string;
     events: readonly string[];
+    /** `comments`: route this issue/PR's new comments to the target session. */
+    issueNumber?: number;
     instructions?: string;
     label?: string;
     assigned?: boolean;
@@ -168,9 +177,10 @@ function keepSeen(seen: readonly string[]): string[] {
     const kept: string[] = [];
 
     for (const id of [...seen].reverse()) {
-        const count = counts.get(id[0] ?? "") ?? 0;
+        const kind = id[0] ?? "";
+        const count = counts.get(kind) ?? 0;
 
-        if (count < SEEN_PER_KIND) {
+        if (kind === "z" || count < SEEN_PER_KIND) {
             counts.set(id[0] ?? "", count + 1);
             kept.push(id);
         }
@@ -305,6 +315,16 @@ export class RepoWatches {
             );
         }
 
+        if (
+            events.includes("comments") !==
+            (Number.isSafeInteger(request.issueNumber) && request.issueNumber! > 0)
+        ) {
+            throw new HttpError(
+                400,
+                "A comments watch needs one positive issue or pull request number, and other watches cannot use one.",
+            );
+        }
+
         const instructions = (request.instructions ?? "").trim();
 
         if (instructions.length > MAX_INSTRUCTIONS) {
@@ -348,6 +368,18 @@ export class RepoWatches {
                 );
             }
 
+            if (
+                request.issueNumber !== undefined &&
+                Object.values(doc.items).some(
+                    (item) => item.repo === info.repo && item.issueNumber === request.issueNumber,
+                )
+            ) {
+                throw new HttpError(
+                    409,
+                    `GitHub ${info.repo}#${request.issueNumber} already has a comment route.`,
+                );
+            }
+
             let id: string;
 
             // Short, so a new one could be one there is already: that one would be lost.
@@ -368,6 +400,7 @@ export class RepoWatches {
                 id,
                 repo: info.repo,
                 events: events as RepoEvent[],
+                ...(request.issueNumber === undefined ? {} : { issueNumber: request.issueNumber }),
                 instructions,
                 ...(label === undefined ? {} : { label }),
                 ...(request.assigned === true ? { assigned: true } : {}),
@@ -459,6 +492,22 @@ export class RepoWatches {
         return JSON.parse(
             await this.#gh(apiArgs(watch.repo, `repos/${repoArgs(watch.repo).path}/${path}`)),
         ) as T;
+    }
+
+    /** Read every matching REST page so a long outage does not silently skip comments. */
+    async #getPaged<T>(watch: RepoWatch, path: string): Promise<T[]> {
+        const result = JSON.parse(
+            await this.#gh(
+                apiArgs(
+                    watch.repo,
+                    "--paginate",
+                    "--slurp",
+                    `repos/${repoArgs(watch.repo).path}/${path}`,
+                ),
+            ),
+        ) as T[] | T[][];
+
+        return Array.isArray(result[0]) ? (result as T[][]).flat() : (result as T[]);
     }
 
     /** What is new on the repository since the watch began and not told yet, oldest first. */
@@ -593,6 +642,37 @@ export class RepoWatches {
                     at: time(release.published_at),
                     line: `New ${release.prerelease === true ? "pre-release" : "release"} ${snippet(release.tag_name ?? "", 100)}${release.name ? ` ${quoted(release.name, 80)}` : ""} · ${release.html_url ?? ""}`,
                     ...(release.body ? { body: release.body } : {}),
+                });
+            }
+        }
+
+        if (wants.has("comments") && watch.issueNumber !== undefined) {
+            const comments = await this.#getPaged<GhComment>(
+                watch,
+                `issues/${watch.issueNumber}/comments?since=${encodeURIComponent(watch.since)}&sort=created&direction=asc&per_page=100`,
+            );
+            const own = (await this.#login(watch.repo)).toLowerCase();
+
+            for (const comment of comments) {
+                const id = `z${comment.id}`;
+
+                if (
+                    !fresh(id, comment.created_at) ||
+                    !comment.user?.login ||
+                    comment.user.login.toLowerCase() === own ||
+                    !(
+                        watch.anyone === true ||
+                        (await writer(comment.user, comment.author_association))
+                    )
+                ) {
+                    continue;
+                }
+
+                add({
+                    id,
+                    at: time(comment.created_at),
+                    line: `New comment on ${watch.repo}#${watch.issueNumber} by @${loginOf(comment.user.login)} · ${comment.html_url ?? ""}`,
+                    body: comment.body ?? "",
                 });
             }
         }

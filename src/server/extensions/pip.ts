@@ -72,7 +72,7 @@ function ownerInstructions(host: PocketHost): () => string | undefined {
 }
 
 /** What a repository watch can look for (`repo-watches.ts`). */
-const EVENTS: readonly RepoEvent[] = ["issues", "pulls", "ci", "releases", "mentions"];
+const EVENTS: readonly RepoEvent[] = ["issues", "pulls", "ci", "releases", "mentions", "comments"];
 
 function preamble(name: string): string {
     return `You are ${PIP_NAME} ("Pi in Pocket"), ${name}'s assistant in Pi Pocket, a self-hosted app where Pi, a coding agent, works in many sessions at once. You look after those sessions for ${name}: you find out what is going on, start new work, pass messages along, stop or archive sessions, follow runs until they end, set up reminders and recurring jobs, and watch their GitHub repositories and pull requests to act on what happens there. Your job is to get their request done, answering directly when you can and orchestrating ordinary Pi sessions for hands-on work. Those sessions can use their own tools to research, create or change files, run commands, and use the browser. You do not need those tools yourself: delegate the work rather than refuse because your own tool list lacks them.
@@ -572,15 +572,20 @@ export default function createPip(host: PocketHost) {
     const repoWatch = defineTool({
         name: "repo_watch",
         description:
-            "Watch one of your person's GitHub repositories (gh must be able to push to it) and get a message, with the instructions you give, when something happens there: new issues, new pull requests, CI failing on a branch, releases, or @pi in a comment. Looks every few minutes. Actions: add (repo, events, instructions; optional label, assigned, branch, to), list, remove (id).",
+            "Watch one of your person's GitHub repositories (gh must be able to push to it). Choose comments with an issue/PR number to route new comments to the selected existing session. Other events retain their usual behavior. Actions: add (repo, events, instructions; optional issue, assigned session `to`, label, assigned, branch), list, remove (id). A comments route is unique per repository and number.",
         parameters: obj(
             {
                 action: union([literal("add"), literal("list"), literal("remove")]),
                 repo: opt(str({ description: "add: owner/name, or the repository's address" })),
+                issue: opt(
+                    num({
+                        description: "add with comments: the issue or pull request number to route",
+                    }),
+                ),
                 events: opt(
                     arr(union(EVENTS.map((event) => literal(event))), {
                         description:
-                            "add: issues (new issues), pulls (new pull requests), ci (a workflow run failing on the branch), releases, mentions (@pi in a comment or an issue's text)",
+                            "add: issues (new issues), pulls (new pull requests), ci (a workflow run failing on the branch), releases, mentions (@pi), comments (all new comments on the issue/PR number in issue)",
                     }),
                 ),
                 instructions: opt(
@@ -666,6 +671,7 @@ export default function createPip(host: PocketHost) {
                 {
                     repo: args.repo,
                     events: args.events,
+                    ...(args.issue === undefined ? {} : { issueNumber: args.issue }),
                     ...(args.instructions === undefined ? {} : { instructions: args.instructions }),
                     ...(args.label === undefined ? {} : { label: args.label }),
                     ...(args.assigned === undefined ? {} : { assigned: args.assigned }),
