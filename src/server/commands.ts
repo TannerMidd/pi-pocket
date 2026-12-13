@@ -792,33 +792,45 @@ export class Commands {
             ...(cwd === undefined ? {} : { cwd }),
         };
 
-        if (request.pipPanel === true) {
-            // Check and save together: a turn may have started while the picker was open.
-            await app.harness.commit(async (tx) => {
-                const live = await tx.doc(LiveDoc, id);
+        const save = async () => {
+            if (request.pipPanel === true) {
+                // Check and save together: a turn may have started while the picker was open.
+                await app.harness.commit(async (tx) => {
+                    const live = await tx.doc(LiveDoc, id);
 
-                if (live.run !== undefined || (live.compactions?.length ?? 0) > 0) {
-                    throw new HttpError(409, "PiP is working. Change its model when it is idle.");
-                }
+                    if (live.run !== undefined || (live.compactions?.length ?? 0) > 0) {
+                        throw new HttpError(
+                            409,
+                            "PiP is working. Change its model when it is idle.",
+                        );
+                    }
 
-                Object.assign(await tx.doc(AgentDoc, id), change);
-            }, context);
+                    Object.assign(await tx.doc(AgentDoc, id), change);
+                }, context);
+            } else {
+                // With the wheel checked again in the same commit: it may have moved meanwhile.
+                await app.harness.commit(async (tx) => {
+                    await app.requireDriver(id, user, tx);
+                    await configure(tx, id, change);
+                }, context);
+            }
+
+            if (cwd !== undefined && app.sessionMeta(id) !== undefined) {
+                await app.harness.commit(async (tx) => {
+                    const meta = (await tx.doc(SessionsDoc)).items[String(id)];
+
+                    if (meta !== undefined) {
+                        meta.cwd = cwd;
+                    }
+                }, context);
+            }
+        };
+
+        // A move into a worktree that is being removed would leave the session in a folder that is gone.
+        if (cwd !== undefined && cwd !== currentCwd) {
+            await this.#sessions.whileMoving(cwd, save);
         } else {
-            // With the wheel checked again in the same commit: it may have moved meanwhile.
-            await app.harness.commit(async (tx) => {
-                await app.requireDriver(id, user, tx);
-                await configure(tx, id, change);
-            }, context);
-        }
-
-        if (cwd !== undefined && app.sessionMeta(id) !== undefined) {
-            await app.harness.commit(async (tx) => {
-                const meta = (await tx.doc(SessionsDoc)).items[String(id)];
-
-                if (meta !== undefined) {
-                    meta.cwd = cwd;
-                }
-            }, context);
+            await save();
         }
 
         if (ref !== undefined && request.pipPanel !== true) {
