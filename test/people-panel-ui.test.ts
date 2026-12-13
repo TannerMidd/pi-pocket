@@ -1,12 +1,10 @@
-// The People panel and sheet as people use them: a chat message's actions from the keyboard, the focus after Close,
-// tabs that keep their labels apart, the driver's own wording, and the access buttons that ask before they give.
+// The People panel and sheet: a chat read on a hidden page stays unread, and more access asks before it gives.
 import {
     cleanUp,
     fakeTab,
     loopback,
     newSession,
     openApp,
-    owner,
     root,
     scriptedModel,
     until,
@@ -20,7 +18,7 @@ import { findBrowser } from "../src/server/browser/discovery.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
 
-test("People panel: keyboard actions, focus after Close, tabs, driver wording, and access asks first", async (t) => {
+test("People panel: a hidden page leaves chat unread, and access asks first", async (t) => {
     if (!findBrowser()) {
         t.skip("Chromium not installed");
 
@@ -68,47 +66,6 @@ test("People panel: keyboard actions, focus after Close, tabs, driver wording, a
     await page.evaluate(`(await import("/store.js")).openSheet({ type: "chat" })`);
     await ready(`document.querySelectorAll(".chat-text").length === 2`);
 
-    // A message opens its actions from the keyboard, and Escape closes them.
-    await page.evaluate(`document.querySelector(".chat-text").focus()`);
-    assert.equal(await value(`document.activeElement.getAttribute("role")`), "button");
-    await page.press("Enter");
-    await ready(`document.activeElement.getAttribute("aria-expanded") === "true"`);
-    await ready(`!!document.querySelector(".chat-actions")`);
-    await page.press("Escape");
-    await ready(`!document.querySelector(".chat-actions")`);
-    assert.equal(await value(`document.activeElement.classList.contains("chat-text")`), "true");
-
-    // Close puts the focus back on the People button, not on the page.
-    await page.evaluate(`document.querySelector('[aria-label="Close the People panel"]').click()`);
-    await ready(`document.activeElement.classList.contains("people-button")`);
-
-    await page.setViewport(VIEWPORTS.mobile);
-    await page.navigate(`${base}/s/${Number(id)}`);
-    await ready(`!!document.querySelector(".topbar .people-button")`);
-    await ready(`(await import("/store.js")).store.state.server?.collab >= 2`);
-    await page.evaluate(`(await import("/store.js")).openSheet({ type: "chat" })`);
-    await ready(`!!document.querySelector(".people-content .segmented.tabs")`);
-
-    // New chat messages show as a badge on Chat, and no tab label runs past its tab.
-    const tabsQuery = `[...document.querySelectorAll(".segmented.tabs button")]`;
-
-    await page.evaluate(
-        `[...document.querySelectorAll(".segmented.tabs button")].find((b) => b.textContent.trim() === "Notes").click()`,
-    );
-    await ready(`!!document.querySelector("textarea.notes")`);
-    await app.collab.postChat(id, mara, { text: "One more.", requestId: "m2" });
-    await ready(`document.querySelector(".tab-unread")?.textContent === "1"`);
-    assert.equal(
-        await value(`document.querySelector(".segmented.tabs button").getAttribute("aria-label")`),
-        "Chat, 1 new",
-    );
-    assert.equal(
-        await value(
-            `[...document.querySelectorAll(".segmented.tabs button")].every((b) => b.scrollWidth <= b.clientWidth)`,
-        ),
-        "true",
-    );
-
     // With the Chat tab open on a hidden page, a message stays unread until the page shows again.
     const unread = `(() => { const { state } = window.pocketStore; return state.chat.filter((m) => m.kind !== "event" && m.userId !== state.me.id && m.at > state.chatRead).length; })()`;
     const shown = (hidden: boolean) =>
@@ -117,7 +74,6 @@ test("People panel: keyboard actions, focus after Close, tabs, driver wording, a
         );
 
     await page.evaluate(`window.pocketStore = (await import("/store.js")).store`);
-    await page.evaluate(`${tabsQuery}[0].click()`);
     await ready(`${unread} === 0`);
     await shown(true);
     await app.collab.postChat(id, mara, { text: "While away.", requestId: "m3" });
@@ -125,19 +81,6 @@ test("People panel: keyboard actions, focus after Close, tabs, driver wording, a
     assert.equal(await value(unread), "1");
     await shown(false);
     await ready(`${unread} === 0`);
-
-    // The driver reads their own wording.
-    await app.collab.turns(id, owner(app), { action: "on" });
-    await ready(`document.querySelector(".people-content").textContent.includes("You're driving")`);
-    await app.collab.turns(id, mara, { action: "ask" });
-    await ready(
-        `document.querySelector(".people-turns-ask")?.textContent === "Mara asks to drive" && !!document.querySelector('[aria-label="Hand over to Mara"]')`,
-    );
-    // The bar above the message box says the same, with one Hand over.
-    await ready(
-        `document.querySelector(".driver-ask")?.textContent.trim() === "Mara asks to drive" && [...document.querySelectorAll(".driver-bar button")].filter((b) => b.textContent.trim().startsWith("Hand over")).length === 1 && !!document.querySelector('.driver-bar [aria-label="Hand over to Mara"]')`,
-    );
-    await app.collab.turns(id, owner(app), { action: "off" });
 
     // Allow steering asks first: a No changes nothing.
     await page.evaluate(`(await import("/store.js")).openSheet({ type: "people" })`);

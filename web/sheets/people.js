@@ -1,6 +1,7 @@
 // People with access to this server, and invites for more.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { Avatar, avatarBlob } from "../avatar.js";
+import { ago } from "../chat.js";
 import {
     actions,
     api,
@@ -13,7 +14,7 @@ import {
     scoped,
     store,
 } from "../store.js";
-import { copyText, html, Icon, Loader, Sheet, timeAgo } from "../ui.js";
+import { copyText, html, Icon, Loader, Sheet } from "../ui.js";
 
 const ROLE_TEXT = {
     guest: "Can steer Pi, which can run commands on this machine",
@@ -353,9 +354,7 @@ function lastSeen(person) {
         return "not seen yet";
     }
 
-    const short = timeAgo(person.lastSeen);
-
-    return `seen ${short === "now" ? "just now" : /^\d+[mhd]$/.test(short) ? `${short} ago` : short}`;
+    return `seen ${ago(person.lastSeen)}`;
 }
 
 /** Your own picture: choose one (cropped and shrunk here before it is sent), or take it away. */

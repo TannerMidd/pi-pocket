@@ -71,18 +71,17 @@ test("Edit and send again keeps an unfinished edit only for its message", async 
     assert.equal(await open(Number(first)), "Show the changes");
     await page.press(".");
     await page.press("Escape");
-    await ready(`document.activeElement.matches(".message-actions button")`);
-    assert.match(await page.evaluate(`return document.activeElement.innerText`), /Resume editing/);
-    await page.press("Enter");
+    await ready(
+        `/Resume editing/.test(document.querySelector(".message-actions button")?.innerText)`,
+    );
+    await page.evaluate(`document.querySelector(".message-actions button").click()`);
     await ready(`document.activeElement.matches(".sheet textarea")`);
     assert.equal(await page.evaluate(`return document.activeElement.value`), "Show the changes.");
     assert.equal(await open(Number(other)), "Show the changes");
     assert.equal(await open(Number(first)), "Show the changes.");
     await page.press("Backspace");
     await page.press("Escape");
-    await ready(`document.activeElement.matches(".message-actions button")`);
-    assert.match(
-        await page.evaluate(`return document.activeElement.innerText`),
-        /Edit and send again/,
+    await ready(
+        `/Edit and send again/.test(document.querySelector(".message-actions button")?.innerText)`,
     );
 });

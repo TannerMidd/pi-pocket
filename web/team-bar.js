@@ -683,6 +683,13 @@ function ItemRow({ item }) {
     </div>`;
 }
 
+const STOPPED_BY = {
+    lead: " · stopped by its lead",
+    deadline: " · no progress",
+    spend: " · spend limit",
+    access: " · lost access",
+};
+
 /** A finished one, in a line: its mark, its name, and when it ended. */
 function FinishedRow({ item }) {
     const stop = item.session?.stopped;
@@ -690,15 +697,7 @@ function FinishedRow({ item }) {
     const who =
         stop?.by === "person" && stop.who
             ? ` · stopped by ${stop.who}`
-            : stop?.by === "lead"
-              ? " · stopped by its lead"
-              : stop?.by === "deadline"
-                ? " · no progress"
-                : stop?.by === "spend"
-                  ? " · spend limit"
-                  : stop?.by === "access"
-                    ? " · lost access"
-                    : "";
+            : (STOPPED_BY[stop?.by] ?? "");
 
     return html`<button
         class=${`team-fin-row ${item.state}`}
