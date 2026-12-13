@@ -385,15 +385,32 @@ const NOTICE_SIGNS = {
     warning: { word: "Warning", path: "M12 4l9 16H3zM12 10v4M12 17v.01" },
 };
 
-function Notice({ notice, leaving }) {
+function Notice({ notice, leaving, queued, visible, more, hold }) {
     const ref = useRef(null);
     const [pointed, setPointed] = useState(false);
     const [focused, setFocused] = useState(false);
-    const held = (pointed || focused) && !leaving;
+    const held = pointed || focused;
     const sign = NOTICE_SIGNS[notice.level];
 
-    // Its countdown, and the line that shows it, wait while it is being read or reached for.
-    useEffect(() => holdNotice(notice.id, held), [held]);
+    useLayoutEffect(() => {
+        if (!visible || queued || leaving) {
+            return;
+        }
+
+        if (held) {
+            hold(notice);
+
+            return () => hold(null);
+        }
+
+        const button = ref.current;
+        const progress = (left) =>
+            button.style.setProperty("--remaining", (left ?? 0) / notice.life);
+
+        progress(holdNotice(notice.id, false));
+
+        return () => progress(holdNotice(notice.id, true));
+    }, [visible, queued, held, leaving]);
 
     useDragToClose(ref, {
         dir: "up",
@@ -407,9 +424,12 @@ function Notice({ notice, leaving }) {
         ref=${ref}
         class=${`notice ${notice.level} ${notice.action ? "acts" : ""} ${held ? "held" : ""} ${leaving ? "leaving" : ""}`}
         data-part="notice"
-        style=${`--life:${notice.life ?? 4500}ms`}
+        hidden=${queued}
+        disabled=${leaving}
+        style=${`--life:${notice.life}ms`}
         onPointerEnter=${() => setPointed(true)}
         onPointerLeave=${() => setPointed(false)}
+        onMouseDown=${(event) => event.preventDefault()}
         onFocus=${() => setFocused(true)}
         onBlur=${() => setFocused(false)}
         onClick=${() => {
@@ -425,49 +445,104 @@ function Notice({ notice, leaving }) {
         <span class="notice-text">
             ${sign && html`<span class="notice-level">${sign.word}: </span>`}${notice.message}
         </span>
-        <${Icon} name=${notice.action ? "chevron" : "close"} size=${14} />
+        ${more > 0 && html`<span class="notice-more">+${more}</span>`}
+        ${
+            notice.label
+                ? html`<span class="notice-action">${notice.label}</span>`
+                : html`<${Icon} name=${notice.action ? "chevron" : "close"} size=${14} />`
+        }
     </button>`;
 }
 
-/** Notices: each slides in, counts down, and slides out when it goes. */
+/** One row in the pane. Over a sheet, use only the space outside it, or wait for it to close. */
 function Notices() {
-    const { notices } = store.state;
-    const [gone, setGone] = useState([]);
-    const before = useRef(notices);
+    const { notices, sheet, auth } = store.state;
+    const ref = useRef(null);
+    const [held, hold] = useState(null);
+    const [shown, show] = useState(null);
+    // An Undo comes first, but never replace a button under a pointer or keyboard focus.
+    const next = notices.includes(held)
+        ? held
+        : (notices.find((notice) => notice.label) ?? notices[0]);
+    const [front, leaving] = usePresence(next ?? null, 160);
+    const visible = shown === front;
 
-    useEffect(() => {
-        const removed = before.current.filter(
-            (notice) => !notices.some((each) => each.id === notice.id),
-        );
+    useLayoutEffect(() => {
+        const row = ref.current;
 
-        before.current = notices;
-
-        if (removed.length === 0) {
+        if (!row) {
             return;
         }
 
-        setGone((list) => [...list, ...removed]);
-        setTimeout(
-            () => setGone((list) => list.filter((notice) => !removed.includes(notice))),
-            160,
-        );
-    }, [notices]);
-    const all = [
-        ...notices,
-        ...gone.filter((notice) => !notices.some((each) => each.id === notice.id)),
-    ].sort((a, b) => a.id - b.id);
+        const viewport = window.visualViewport;
+        const selector = '.sheet[aria-modal="true"]:not([inert] *)';
+        // Leave a short pane to its controls. The dock itself measures this row.
+        const minimum = row.previousElementSibling?.matches(".topbar") ? 420 : 300;
 
-    if (all.length === 0) {
+        const fit = () => {
+            const height = viewport?.height ?? innerHeight;
+            const top = viewport?.offsetTop ?? 0;
+            const modal = [...document.querySelectorAll(selector)].at(-1);
+
+            row.hidden = !modal && height < minimum && row.parentElement.matches(".pane");
+            row.toggleAttribute("data-modal", Boolean(modal));
+
+            // offsetTop is where the sheet will rest, even while it is sliding in.
+            const above = (modal?.offsetTop ?? 0) + top;
+
+            row.toggleAttribute("data-below", Boolean(modal && above < row.offsetHeight + 8));
+
+            const box = row.getBoundingClientRect();
+            const clear = !modal || box.bottom <= above || box.top >= above + modal.offsetHeight;
+            const inView = box.height > 0 && box.top >= top && box.bottom <= top + height;
+
+            show(!document.hidden && clear && inView ? front : null);
+        };
+
+        const observer = new ResizeObserver(fit);
+
+        observer.observe(row);
+        observer.observe(row.parentElement);
+
+        for (const layer of document.querySelectorAll(".sheet")) {
+            observer.observe(layer);
+        }
+
+        viewport?.addEventListener("resize", fit);
+        viewport?.addEventListener("scroll", fit);
+        document.addEventListener("visibilitychange", fit);
+        fit();
+
+        return () => {
+            observer.disconnect();
+            viewport?.removeEventListener("resize", fit);
+            viewport?.removeEventListener("scroll", fit);
+            document.removeEventListener("visibilitychange", fit);
+        };
+    }, [front, sheet, auth]);
+
+    if (!front) {
         return null;
     }
 
-    return html`<div class="notices" data-part="notices" role="status" aria-live="polite">
-        ${all.map(
+    return html`<div
+        ref=${ref}
+        class="notices"
+        data-waiting=${!visible || undefined}
+        data-part="notices"
+        role="status"
+        aria-live="polite"
+    >
+        ${(leaving ? [front] : notices).map(
             (notice) =>
                 html`<${Notice}
                     key=${notice.id}
                     notice=${notice}
-                    leaving=${!notices.includes(notice)}
+                    hold=${hold}
+                    more=${notices.length - 1}
+                    queued=${notice !== front}
+                    visible=${visible}
+                    leaving=${leaving}
                 />`,
         )}
     </div>`;
@@ -678,6 +753,7 @@ function App() {
                           : inConversation
                             ? html`${prefs().sessionTabs && html`<${SessionTabs} />`}
                     <${Topbar} />
+                    <${Notices} />
                     <${LinkedSessions} />
                     ${
                         peeking &&
@@ -711,6 +787,7 @@ function App() {
                                     <${SessionList} />
                                 </div>`
             }
+            ${(!inConversation || placed) && html`<${Notices} />`}
         </div>
         ${
             inConversation &&
@@ -745,8 +822,7 @@ function App() {
         <${QuoteReplyButton} />
         <${LauncherHost} />
     </div>
-    <${AssistantHost} />
-    <${Notices} />`;
+    <${AssistantHost} />`;
 }
 
 // ─── Windows and keys ───────────────────────────────────────────────────────────
