@@ -3537,6 +3537,25 @@ button.pop-menu-row.on[data-touch-press] {
 
 /* ─── Tool cards ───────────────────────────────────────────── */
 
+/* Controls and disclosures keep their hit areas from the first frame. Only short labels move. */
+@keyframes work-in {
+    from {
+        opacity: 0.5;
+    }
+}
+
+@keyframes work-rise {
+    from {
+        opacity: 0.5;
+        transform: translateY(2px);
+    }
+}
+
+:is(.live-line, .live-thought, .approval, .step).arriving,
+.step.changed .ask-answers {
+    animation: work-in var(--t-fade) var(--ease-out);
+}
+
 /* What Pi did between its words: a card with one line ("Read 2 files, ran 1 command · 18s") that opens into a
  * timeline. */
 .activity {
@@ -3626,6 +3645,7 @@ button.pop-menu-row.on[data-touch-press] {
     font: 11.5px var(--mono);
     font-variant-numeric: tabular-nums;
     color: var(--muted);
+    transition: color var(--t-fade) var(--ease-out);
 }
 
 .activity-time.live {
@@ -3643,10 +3663,9 @@ button.pop-menu-row.on[data-touch-press] {
     padding: calc(10px * var(--space-y)) calc(12px * var(--space-x)) calc(12px * var(--space-y));
 }
 
-/* What a person opened unrolls (`unrolling`, transcript.js); what opens by itself (a session's open groups, a group
- * that goes live) shows at once. A clip-path is painted on each frame, which a phone cannot spare as a session opens. */
+/* Open in place, including long timelines. No clip over buttons or stagger between calls. */
 :is(.timeline, .activity-thought, .step-body).unrolling {
-    animation: unroll var(--t-in) var(--ease-out);
+    animation: work-in var(--t-fade) var(--ease-out);
 }
 
 /* Above a long group's newest steps: it shows the rest, from the rule's left. */
@@ -3696,15 +3715,19 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-/* Just finished: the line flashes its success color once. */
-.step.settled > .step-line > .step-head {
-    animation: settle 0.9s var(--ease-out);
+/* Results land on the rule and at the end of the line, leaving the reader's place alone. */
+.step.changed:not([data-state="waiting"], [data-state="running"]) .step-mark {
+    animation: mark-in var(--t-fade) var(--ease-out);
 }
 
-@keyframes settle {
+@keyframes mark-in {
     from {
-        background-color: color-mix(in srgb, var(--ok) 14%, transparent);
+        scale: 0.72;
     }
+}
+
+.step.changed :is(.step-meta, .step-decision) {
+    animation: work-rise var(--t-hover) var(--ease-out);
 }
 
 /* How the call went, in a circle on the rule: its tint over the window's color, so the rule does not show through. */
@@ -3720,9 +3743,10 @@ button.pop-menu-row.on[data-touch-press] {
     box-shadow: 0 0 0 3px var(--bg);
     color: var(--muted);
     font: 600 10px / 1 var(--mono);
-    transition:
-        background-color var(--t-border) var(--ease-out),
-        color var(--t-border) var(--ease-out);
+}
+
+.step.changed .step-mark {
+    transition: color var(--t-hover) var(--ease-out);
 }
 
 .step-mark.done {
@@ -3958,7 +3982,6 @@ pre.diff .del {
     border-radius: calc(var(--r-window) + 2px);
     background: var(--warn-soft);
     overflow-wrap: anywhere;
-    animation: pop 0.35s var(--ease-out);
 }
 
 .approval-head {
@@ -4135,7 +4158,9 @@ pre.diff .del {
     font: inherit;
     text-align: left;
     cursor: pointer;
-    transition: border-color var(--t-hover) var(--ease-out);
+    transition:
+        border-color var(--t-hover) var(--ease-out),
+        background-color var(--t-hover) var(--ease-out);
 }
 
 .ask-option-label {
@@ -4179,16 +4204,30 @@ pre.diff .del {
 
 .ask-option[aria-pressed="true"] .ask-option-label::before {
     border-color: var(--accent);
+}
+
+.ask-option-label::after {
+    content: "";
+    position: absolute;
+    top: 0.15em;
+    left: 0;
+    width: 15px;
+    height: 15px;
     background: radial-gradient(circle, var(--accent) 0 3.5px, transparent 4px);
+    scale: 0;
+    transition: scale var(--t-fade) var(--ease-out);
+}
+
+.ask-option[aria-pressed="true"] .ask-option-label::after {
+    scale: 1;
 }
 
 .ask-choices[data-multiple] .ask-option[aria-pressed="true"] .ask-option-label::before {
     background: var(--accent);
 }
 
-.ask-choices[data-multiple] .ask-option[aria-pressed="true"] .ask-option-label::after {
-    content: "";
-    position: absolute;
+.ask-choices[data-multiple] .ask-option-label::after {
+    background: none;
     top: calc(0.15em + 3px);
     left: 5px;
     width: 4px;
@@ -4383,7 +4422,6 @@ pre.diff .del {
     font-size: 13px;
     line-height: 1.5;
     color: var(--muted);
-    animation: fade var(--t-fade) var(--ease-almost);
 }
 
 /* A dot with a soft ring, pulsing; the warning color while a call waits for an approval. */
@@ -4395,10 +4433,21 @@ pre.diff .del {
     border-radius: 50%;
     background: var(--accent);
     box-shadow: 0 0 0 4px var(--accent-soft);
-    animation: pulse 1.4s infinite;
+    transition:
+        background-color var(--t-fade) var(--ease-out),
+        box-shadow var(--t-fade) var(--ease-out);
+    animation: live-pulse 1.8s var(--ease-in-out) infinite;
+}
+
+@keyframes live-pulse {
+    50% {
+        opacity: 0.58;
+        scale: 0.88;
+    }
 }
 
 .live-line.waiting .live-dot {
+    animation: none;
     background: var(--warn);
     box-shadow: 0 0 0 4px var(--warn-soft);
 }
@@ -4406,6 +4455,7 @@ pre.diff .del {
 .live-state {
     flex: none;
     color: var(--accent);
+    transition: color var(--t-fade) var(--ease-out);
 }
 
 .live-line.waiting .live-state {
@@ -4549,7 +4599,6 @@ pre.diff .del {
     padding: 10px 14px 12px;
     border-radius: var(--r-card);
     background: var(--card);
-    animation: fade var(--t-fade) var(--ease-almost);
 }
 
 .live-thought-label {
@@ -4571,17 +4620,6 @@ pre.diff .del {
 
 .live-thought-text.is-empty {
     color: var(--faint);
-}
-
-.live-thought-text.streaming::after {
-    content: "";
-    display: inline-block;
-    width: 2px;
-    height: 1em;
-    margin-left: 3px;
-    vertical-align: -2px;
-    background: var(--accent);
-    animation: blink 1s steps(2) infinite;
 }
 
 .error-box {
@@ -26704,13 +26742,6 @@ pre.gallery-code {
     }
 }
 
-@keyframes fluid-drop {
-    from {
-        opacity: 0;
-        transform: translateY(-5px);
-    }
-}
-
 /* The scrim: a soft frost over the app as it dims. Its blur stays still; only its opacity moves, quickly, since what
  * it holds fades with it. */
 :root[data-motion="fluid"] .overlay:not(.pop-overlay),
@@ -26911,51 +26942,8 @@ pre.gallery-code {
     }
 }
 
-/* A group of steps opening: it unrolls on the glide, and its first steps drop in one after another. */
-:root[data-motion="fluid"]
-    :is(.timeline, .activity-thought, .step-body, .presented-body).unrolling {
+:root[data-motion="fluid"] .presented-body.unrolling {
     animation: unroll var(--t-glide) var(--ease-glide);
-}
-
-:root[data-motion="fluid"] .timeline.unrolling > :nth-child(-n + 10) {
-    animation: fluid-drop var(--t-glide) var(--ease-glide) backwards;
-    animation-delay: calc(30ms + var(--fluid-i, 0) * var(--stagger));
-}
-
-:root[data-motion="fluid"] .timeline.unrolling > :nth-child(2) {
-    --fluid-i: 1;
-}
-
-:root[data-motion="fluid"] .timeline.unrolling > :nth-child(3) {
-    --fluid-i: 2;
-}
-
-:root[data-motion="fluid"] .timeline.unrolling > :nth-child(4) {
-    --fluid-i: 3;
-}
-
-:root[data-motion="fluid"] .timeline.unrolling > :nth-child(5) {
-    --fluid-i: 4;
-}
-
-:root[data-motion="fluid"] .timeline.unrolling > :nth-child(6) {
-    --fluid-i: 5;
-}
-
-:root[data-motion="fluid"] .timeline.unrolling > :nth-child(7) {
-    --fluid-i: 6;
-}
-
-:root[data-motion="fluid"] .timeline.unrolling > :nth-child(8) {
-    --fluid-i: 7;
-}
-
-:root[data-motion="fluid"] .timeline.unrolling > :nth-child(9) {
-    --fluid-i: 8;
-}
-
-:root[data-motion="fluid"] .timeline.unrolling > :nth-child(10) {
-    --fluid-i: 9;
 }
 
 /* Chevrons and the sliding tabs' thumb turn and slide on the spring. */
