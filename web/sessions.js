@@ -29,7 +29,7 @@ import {
     familyAttention,
     familyIndex,
     folderRoots,
-    inlineDirectChildren,
+    hasInlineChildren,
     NO_BRANCHES,
     recentRows,
     shortcutsMore,
@@ -739,11 +739,7 @@ function groupView(group, asking, all, expand = null) {
     if (group.slot) {
         items = familyItems(group.rows, group.slot);
     } else if (expand && expand.canExpand(group)) {
-        items = expandFamilyRows(group.rows, expand.tree, expand.expanded, {
-            shownIds: expand.shownIds,
-            sameFolder: expand.sameFolder,
-            exclude: expand.exclude,
-        });
+        items = expandFamilyRows(group.rows, expand.tree, expand.expanded, expand);
     } else {
         items = group.rows.map((row) => ({
             kind: "row",
@@ -1144,7 +1140,7 @@ const LeadRow = memo(function LeadRow({ session, kids, trouble, onLead }) {
 });
 
 /**
- * What a lead has past the few shown in one group or inline expansion: its family's index, filtered where it can. Recent's
+ * What a lead has past the few shown in a Priority group: its family's index, filtered where it can. Recent's
  * linked shortcuts give their own index (`scope`), Back's target (`opener`), and `label`.
  */
 const MoreRow = memo(function MoreRow({
@@ -2411,10 +2407,15 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                 !(key === "priority:quiet" && onlyQuiet) &&
                 !closed.has(`!${key}`)));
 
-    const total = groups.reduce(
-        (sum, group) => sum + groupView(group, asking, allNeeds, expandConfig).rows.length,
-        0,
+    // Expand and sort a family once, not again for each frame that draws another batch of its rows.
+    const views = useMemo(
+        () =>
+            new Map(
+                groups.map((group) => [group, groupView(group, asking, allNeeds, expandConfig)]),
+            ),
+        [groups, asking, allNeeds, expandConfig],
     );
+    const total = groups.reduce((sum, group) => sum + views.get(group).rows.length, 0);
 
     // The rest of the rows of the view that shows, a frame's worth at a time, until all are in.
     useLayoutEffect(() => {
@@ -2467,13 +2468,9 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
     visible.current = useMemo(
         () =>
             groups.flatMap((group) =>
-                isClosed(group.key)
-                    ? []
-                    : groupView(group, asking, allNeeds, expandConfig).rows.map(
-                          ({ session }) => session.id,
-                      ),
+                isClosed(group.key) ? [] : views.get(group).rows.map(({ session }) => session.id),
             ),
-        [groups, closed, asking, allNeeds, onlyQuiet, expandConfig],
+        [groups, closed, views, onlyQuiet],
     );
     const chosen = useMemo(() => {
         if (selected.size === 0) {
@@ -2482,17 +2479,13 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
 
         // A row a fold hides is not chosen: an action runs only on rows the person can see were picked.
         const rows = new Set(
-            groups.flatMap((group) =>
-                groupView(group, asking, allNeeds, expandConfig).rows.map(
-                    ({ session }) => session.id,
-                ),
-            ),
+            groups.flatMap((group) => views.get(group).rows.map(({ session }) => session.id)),
         );
 
         return shown
             .filter((session) => selected.has(session.id) && rows.has(session.id))
             .map((session) => session.id);
-    }, [shown, groups, selected, asking, allNeeds, expandConfig]);
+    }, [shown, groups, selected, views]);
     // Taps select while the bar shows: not for rows selected and then hidden (archived, searched away, or folded).
     const tapping = tapSelects && chosen.length > 0;
     const order = workspaceOrder();
@@ -3179,11 +3172,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
             expandConfig.canExpand(group) &&
             kids !== null &&
             kids > 0 &&
-            inlineDirectChildren(node, {
-                shownIds: expandConfig.shownIds,
-                sameFolder: expandConfig.sameFolder,
-                exclude: expandConfig.exclude,
-            }).length > 0;
+            hasInlineChildren(node, expandConfig);
         const familyExpanded = canExpand && expandedFamilies.has(session.id);
         const counts = attention.get(node);
         const trouble = (counts?.waiting ?? 0) + (counts?.failed ?? 0);
@@ -3325,7 +3314,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                 rows,
                 hidden,
                 items: all,
-            } = groupView(group, asking, allNeeds, view === "base" ? expandConfig : null);
+            } = views.get(group) ?? groupView(group, asking, allNeeds);
             const first = index;
             const items = firstItems(all, Math.max(0, fill.rows - first));
 

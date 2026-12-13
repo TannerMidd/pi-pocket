@@ -45,11 +45,11 @@ const shortcutsGroup = (p: BrowserPage, host: string) =>
             );
             const more = group?.querySelector('[data-family-open="more-shortcuts"]');
 
-            return group && {
+            return group ? {
                 count: group.querySelector(".group-count").textContent.trim(),
                 more: more?.textContent.trim() ?? null,
                 label: more?.getAttribute("aria-label") ?? null,
-            };
+            } : null;
         })()`,
     );
 const indexState = (p: BrowserPage) =>
@@ -190,7 +190,6 @@ for (const mobile of [false, true]) {
         }
 
         const toggle = sidebar + ' [data-family-toggle="' + lead + '"]';
-        const more = sidebar + ' [data-family-open="more-' + lead + '"]';
 
         await wait(p, toggle);
         assert.equal(
@@ -270,21 +269,38 @@ for (const mobile of [false, true]) {
             4,
         );
         await enter(p, '[aria-label="Back from session index"]');
-        await wait(p, toggle);
         await enter(p, toggle);
-        await wait(p, more);
-        await enter(p, more);
+        const direct = sidebar + ' [data-linked-depth="1"]';
+        const nested = sidebar + ' [data-linked-depth="2"]';
+
+        // The last direct child is pinned. Wait for the list to draw all batches, then open its sibling's branch.
+        await wait(p, direct + '[data-id="100001"]');
+        assert.equal(await get(p, `document.querySelectorAll(${q(direct)}).length`), 927);
+        assert.equal(await get(p, `document.querySelector(${q(nested)})`), null);
+        assert.equal(await get(p, `document.querySelector(${q(sidebar + " .family-more")})`), null);
+        await shot(p, device + "-expanded");
+        await enter(p, direct + ' [data-family-toggle="' + branch + '"]');
+        await wait(p, nested + '[data-id="100003"]');
+        assert.equal(await get(p, `document.querySelectorAll(${q(nested)}).length`), 464);
+        assert.equal(await shortcutsGroup(p, sidebar), null);
+        assert.equal(await get(p, "location.pathname"), "/s/" + proof);
+        assert.equal(await get(p, "document.querySelector('.family-explorer')"), null);
+        await enter(p, toggle);
+        await wait(p, moreShortcuts);
+        assert.equal(await get(p, `document.querySelector(${q(direct)})`), null);
+
+        // The separate shortcut index still pages through the family.
+        await enter(p, moreShortcuts);
         await wait(p, explorer + " .session-row");
-        assert.equal(
-            await get(p, "document.querySelector('.family-range').textContent"),
-            "13–24 of 1,391",
-        );
         const filterState = (value: string) =>
             run(
                 p,
                 `const el=document.querySelector('.family-filters select');el.value=${q(value)};el.dispatchEvent(new Event('change',{bubbles:true}));`,
             );
 
+        await filterState("all");
+        await enter(p, '[aria-label="Next page"]');
+        assert.equal((await indexState(p)).range, "13–24 of 1,391");
         await filterState("archived");
         assert.equal(
             await get(p, "document.querySelector('.family-range').textContent"),
@@ -386,6 +402,11 @@ for (const mobile of [false, true]) {
             2,
         );
         assert.equal(await get(p, "document.documentElement.scrollWidth > innerWidth"), false);
+        await run(p, "history.back()");
+        await enter(p, toggle);
+        await enter(p, direct + '[data-id="' + branch + '"] > .session');
+        await wait(p, '.family-context [data-family-open="header-family"]');
+        assert.equal(await get(p, "location.pathname"), "/s/" + branch);
     });
 }
 
