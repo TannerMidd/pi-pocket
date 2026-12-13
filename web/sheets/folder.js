@@ -452,6 +452,7 @@ export function CwdSheet({ mode, fromList = false }) {
         title=${changing ? "Move this session: pick a folder" : "New session: pick a folder"}
         onClose=${closeSheet}
         wide=${true}
+        size="wide"
         className="folder-sheet"
     >
         <div class="fp-bar">

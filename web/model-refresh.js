@@ -1,5 +1,5 @@
 // One refresh action and its persistent feedback, shared by the menu, Providers, and the launcher.
-import { api, notify, store } from "./store.js";
+import { api, dismiss, notify, store } from "./store.js";
 import { html, Icon } from "./ui.js";
 
 /** Reloading shared model configuration and contacting providers is the owner's choice. */
@@ -13,10 +13,12 @@ export async function refreshModels() {
     }
 
     store.set({ modelRefresh: { loading: true, result: null, error: null } });
-    notify("info", "Refreshing models…");
+    const pending = notify("info", "Refreshing models…");
 
     try {
         const result = await api("models/refresh", {});
+
+        dismiss(pending);
 
         store.set({ modelRefresh: { loading: false, result, error: null } });
         notify(
@@ -27,6 +29,8 @@ export async function refreshModels() {
         return result;
     } catch (error) {
         const message = error.message ?? String(error);
+
+        dismiss(pending);
 
         store.set({ modelRefresh: { loading: false, result: null, error: message } });
         notify("error", `Could not refresh models: ${message}`);

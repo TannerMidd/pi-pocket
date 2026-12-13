@@ -30,5 +30,9 @@ export function tabState(session, open, unread) {
         return "working";
     }
 
+    if (session.failed && !open && unread) {
+        return "failed";
+    }
+
     return !open && unread ? "unread" : "idle";
 }

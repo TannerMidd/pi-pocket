@@ -96,6 +96,11 @@ function WindowRow({ window, now }) {
     </div>`;
 }
 
+const fallback = (providers) =>
+    providers.some((provider) => provider.windows?.length > 0)
+        ? "showing last known usage"
+        : "no usage known yet";
+
 /** What a provider with no windows says. */
 function Silent({ status, refreshable = false, refreshing = false }) {
     if (status === "no-data") {
@@ -324,16 +329,16 @@ function Panel({ onClose }) {
                 );
 
                 setRefreshNote(
-                    refreshed.length > 0
-                        ? `Couldn’t refresh ${names.join(", ")} · showing last known usage`
-                        : `Couldn’t check ${names.join(", ")} · showing last known usage`,
+                    `Couldn’t ${refreshed.length > 0 ? "refresh" : "check"} ${names.join(", ")} · ${fallback(providers)}`,
                 );
             } else if (explicit && refreshed.length === 0 && cooldownMs > 0) {
                 setRefreshNote("cooldown");
             }
         } catch {
             if (alive.current) {
-                setRefreshNote("Couldn’t check right now · showing last known usage");
+                setRefreshNote(
+                    `Couldn’t check right now · ${fallback(store.state.usage?.providers ?? [])}`,
+                );
             }
         } finally {
             if (alive.current) {

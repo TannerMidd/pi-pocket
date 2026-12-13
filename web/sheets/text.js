@@ -1,6 +1,6 @@
 // One text field and a button: renaming, resetting, instructions, compacting, and your name.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { attempt, closeSheet } from "../store.js";
+import { attempt, closeSheet, store } from "../store.js";
 import { html, Sheet } from "../ui.js";
 
 export function TextSheet({
@@ -15,6 +15,7 @@ export function TextSheet({
     button = "Save",
     header = null,
     footer = null,
+    size = "form",
 }) {
     const [value, setValue] = useState(initial);
     const [busy, setBusy] = useState(false);
@@ -28,7 +29,7 @@ export function TextSheet({
             return;
         }
 
-        element.focus();
+        element.focus({ preventScroll: true });
 
         if (!multiline && typeof element.select === "function") {
             element.select();
@@ -40,19 +41,24 @@ export function TextSheet({
             return;
         }
 
+        const opened = store.state.sheet;
+
         setBusy(true);
 
         return attempt(async () => {
             try {
                 await submit(value);
-                closeSheet();
+
+                if (store.state.sheet === opened) {
+                    closeSheet();
+                }
             } finally {
                 setBusy(false);
             }
         });
     };
 
-    return html`<${Sheet} title=${title} onClose=${closeSheet}>
+    return html`<${Sheet} title=${title} onClose=${closeSheet} size=${size}>
         ${header}
         ${hint && html`<p class="muted small">${hint}</p>`}
         <div class="field">
@@ -62,6 +68,7 @@ export function TextSheet({
                     ? html`<textarea
                         ref=${field}
                         rows="4"
+                        readonly=${busy}
                         aria-label=${label}
                         value=${value}
                         placeholder=${placeholder}
@@ -73,11 +80,20 @@ export function TextSheet({
                         value=${value}
                         placeholder=${placeholder}
                         onInput=${(event) => setValue(event.currentTarget.value)}
-                        onKeyDown=${(event) => event.key === "Enter" && save()}
+                        readonly=${busy}
+                        onKeyDown=${(event) => {
+                            if (
+                                event.key === "Enter" &&
+                                !event.isComposing &&
+                                event.keyCode !== 229
+                            ) {
+                                save();
+                            }
+                        }}
                     />`
             }
         </div>
-        <div class="sheet-actions">
+        <div class="sheet-actions dialog-bar">
             <button type="button" class="button" disabled=${busy} onClick=${closeSheet}>
                 Cancel
             </button>

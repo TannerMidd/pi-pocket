@@ -1,8 +1,8 @@
 // Background: what the session's commands print as they run, one task at a time.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { agyViewer, isAgyTask, openAgyRun } from "../agy-links.js";
-import { api, attempt, canSteer, closeSheet, notify, store } from "../store.js";
-import { formatDuration, html, Icon, Loader, Sheet, Spinner } from "../ui.js";
+import { api, attempt, canSteer, closeSheet, notify } from "../store.js";
+import { DESKTOP, focusLost, formatDuration, html, Icon, Loader, Sheet, Spinner } from "../ui.js";
 
 /** How often the sheet asks again what the session's tasks are, and what the open one printed. */
 const LIST_EVERY_MS = 3000;
@@ -72,6 +72,29 @@ function JobStatus({ conversationId }) {
     const [after, setAfter] = useState("");
     const [page, setPage] = useState(null);
     const [error, setError] = useState("");
+    // The page's first heading takes the focus its button had.
+    const moved = useRef(false);
+    const top = useRef(null);
+
+    const turn = (to) => {
+        moved.current = true;
+        setAfter(to);
+    };
+
+    useEffect(() => {
+        const heading = top.current;
+
+        if (!moved.current || heading === null) {
+            return;
+        }
+
+        moved.current = false;
+        heading.scrollIntoView({ block: "start" });
+
+        if (focusLost()) {
+            heading.focus({ preventScroll: true });
+        }
+    }, [page]);
 
     useEffect(() => {
         if (!open) {
@@ -131,14 +154,14 @@ function JobStatus({ conversationId }) {
             open &&
             page &&
             html`<div>
-            <h3>Recent timeouts, failures, stops and losses</h3>
+            <h3 ref=${top} tabindex="-1">Recent timeouts, failures, stops and losses</h3>
             ${rows(page.failures, "None recorded on this page.")}
             <h3>Current attempts</h3>
             ${rows(page.current, "No current attempts on this page.")}
             ${page.truncated && html`<p class="muted small">Showing a limited set of recent records.</p>`}
             ${
                 page.next &&
-                html`<button class="button small" onClick=${() => setAfter(page.next)}>
+                html`<button class="button small" onClick=${() => turn(page.next)}>
                 More workers
             </button>`
             }
@@ -147,7 +170,7 @@ function JobStatus({ conversationId }) {
         ${
             open &&
             after &&
-            html`<button class="button small" onClick=${() => setAfter("")}>
+            html`<button class="button small" onClick=${() => turn("")}>
             First page
         </button>`
         }
@@ -155,10 +178,9 @@ function JobStatus({ conversationId }) {
 }
 
 /** One command and what it prints, or a row to pick one of the session's commands. */
-export function BackgroundSheet({ task: opened }) {
-    const { view } = store.state;
-    const conversationId = view.conversation?.id;
+export function BackgroundSheet({ conversationId, task: opened, job }) {
     const steer = canSteer();
+    const [error, setError] = useState("");
     const [tasks, setTasks] = useState(null);
     const [selected, setSelected] = useState(opened ?? null);
     const [received, setLog] = useState(null);
@@ -167,6 +189,7 @@ export function BackgroundSheet({ task: opened }) {
     const box = useRef(null);
     const row = useRef(null);
     const from = useRef(undefined);
+    const fail = (failure) => (job ? setError(failure.message) : notify("error", failure.message));
 
     useEffect(() => {
         let open = true;
@@ -177,6 +200,21 @@ export function BackgroundSheet({ task: opened }) {
                         return;
                     }
 
+                    // Running now knows a durable task, not the attempt ID used by output.
+                    // Resolve it once. Never fall back to another command if this one is gone.
+                    if (job) {
+                        const matches = data.tasks.filter((item) => item.taskId === job.id);
+
+                        if (matches.length === 1) {
+                            setTasks(matches);
+                            setSelected(matches[0].id);
+                        } else {
+                            setError("This job log is no longer available.");
+                        }
+
+                        return;
+                    }
+
                     setTasks(data.tasks);
                     setSelected((now) =>
                         now !== null && data.tasks.some((task) => task.id === now)
@@ -184,17 +222,17 @@ export function BackgroundSheet({ task: opened }) {
                             : (data.tasks[0]?.id ?? null),
                     );
                 },
-                (error) => open && notify("error", error.message),
+                (failure) => open && fail(failure),
             );
 
         load();
-        const timer = setInterval(load, LIST_EVERY_MS);
+        const timer = job ? undefined : setInterval(load, LIST_EVERY_MS);
 
         return () => {
             open = false;
             clearInterval(timer);
         };
-    }, [conversationId]);
+    }, [conversationId, job]);
 
     // What the open task printed: what came since the last look, while it runs; once it ends, its end.
     useEffect(() => {
@@ -239,7 +277,12 @@ export function BackgroundSheet({ task: opened }) {
                             item: data.item,
                         }));
                     },
-                    (error) => open && notify("error", error.message),
+                    (failure) => {
+                        if (open) {
+                            ended = Boolean(job);
+                            fail(failure);
+                        }
+                    },
                 );
         };
 
@@ -250,9 +293,9 @@ export function BackgroundSheet({ task: opened }) {
             open = false;
             clearInterval(timer);
         };
-    }, [conversationId, selected]);
+    }, [conversationId, selected, job]);
 
-    // The task the sheet shows is in sight, in a row of chips that scrolls when it is long.
+    // Keep the active command in view in both the desktop list and the phone strip.
     useEffect(() => {
         const strip = row.current;
         const chip = strip?.querySelector('[aria-selected="true"]');
@@ -261,15 +304,47 @@ export function BackgroundSheet({ task: opened }) {
             return;
         }
 
-        const stripAt = strip.getBoundingClientRect();
-        const chipAt = chip.getBoundingClientRect();
+        if (DESKTOP.matches) {
+            chip.scrollIntoView({ block: "nearest" });
+        } else {
+            const stripAt = strip.getBoundingClientRect();
+            const chipAt = chip.getBoundingClientRect();
 
-        if (chipAt.right > stripAt.right) {
-            strip.scrollLeft += chipAt.right - stripAt.right;
-        } else if (chipAt.left < stripAt.left) {
-            strip.scrollLeft -= stripAt.left - chipAt.left;
+            if (chipAt.right > stripAt.right) {
+                strip.scrollLeft += chipAt.right - stripAt.right;
+            } else if (chipAt.left < stripAt.left) {
+                strip.scrollLeft -= stripAt.left - chipAt.left;
+            }
         }
-    }, [selected]);
+    }, [selected, tasks?.length]);
+
+    const chips = !job && (tasks?.length ?? 0) > (DESKTOP.matches ? 1 : 0);
+
+    useEffect(() => {
+        const strip = row.current;
+
+        if (!chips || strip === null) {
+            return undefined;
+        }
+
+        const mark = () => {
+            const more = strip.scrollWidth - strip.clientWidth;
+
+            strip.toggleAttribute("data-more-start", more > 1 && strip.scrollLeft > 1);
+            strip.toggleAttribute("data-more-end", more > 1 && strip.scrollLeft < more - 1);
+        };
+
+        const sized = new ResizeObserver(mark);
+
+        mark();
+        sized.observe(strip);
+        strip.addEventListener("scroll", mark, { passive: true });
+
+        return () => {
+            sized.disconnect();
+            strip.removeEventListener("scroll", mark);
+        };
+    }, [chips, tasks]);
 
     // Its end stays in view while the sheet follows it.
     useEffect(() => {
@@ -293,17 +368,29 @@ export function BackgroundSheet({ task: opened }) {
         });
 
     return html`<${Sheet}
-        title="Background"
+        title=${job ? "Background log" : "Background"}
         wide=${true}
+        size=${error || tasks?.length === 0 ? "form" : "wide"}
         onClose=${closeSheet}
-        actions=${live && steer ? html`<button class="button small" onClick=${stop}>Stop</button>` : null}
+        actions=${
+            !job && live && steer
+                ? html`<button class="button small" onClick=${stop}>Stop</button>`
+                : null
+        }
     >
-        <${JobStatus} conversationId=${conversationId} />
-        ${tasks === null && html`<${Loader} label="Looking" />`}
+        ${!job && html`<${JobStatus} conversationId=${conversationId} />`}
+        ${error && html`<p role="alert">${error}</p>`}
+        ${!error && tasks === null && html`<${Loader} label="Looking" />`}
         ${tasks?.length === 0 && html`<p class="muted">No background commands in this session.</p>`}
         ${
-            (tasks?.length ?? 0) > 0 &&
-            html`<div class="background-tasks" role="tablist" aria-label="Background commands" ref=${row}>
+            chips &&
+            html`<div
+                class="background-tasks"
+                role="tablist"
+                aria-label="Background commands"
+                aria-orientation=${DESKTOP.matches ? "vertical" : "horizontal"}
+                ref=${row}
+            >
                 ${tasks.map((each) => {
                     const tone = taskTone(each);
                     const exitLabel = isLive(each)
@@ -318,8 +405,21 @@ export function BackgroundSheet({ task: opened }) {
                         key=${each.id}
                         class=${`background-task ${each.id === selected ? "on" : ""} ${tone}`}
                         aria-selected=${each.id === selected}
+                        tabindex=${DESKTOP.matches && each.id !== selected ? -1 : 0}
                         title=${`${each.command} — ${each.outcome}`}
                         onClick=${() => setSelected(each.id)}
+                        onKeyDown=${(event) => {
+                            const next = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+
+                            if (DESKTOP.matches && next) {
+                                event.preventDefault();
+                                const at = tasks.indexOf(each);
+                                const target = (at + next + tasks.length) % tasks.length;
+
+                                row.current.children[target].focus();
+                                setSelected(tasks[target].id);
+                            }
+                        }}
                     >
                         ${
                             isLive(each)
@@ -334,13 +434,16 @@ export function BackgroundSheet({ task: opened }) {
             </div>`
         }
         ${
+            !error &&
             task !== null &&
             html`<div class="background-view">
                 <div class="background-head">
                     <${Icon} name="terminal" size=${14} />
+                    ${!job && !chips && html`<span class="mono">${task.id}</span>`}
                     <span class="mono grow">${task.command}</span>
                 </div>
                 ${
+                    !job &&
                     isAgyTask(task) &&
                     agyViewer() &&
                     html`<div class="background-agy">
@@ -360,15 +463,17 @@ export function BackgroundSheet({ task: opened }) {
                 </div>
                 <div class="background-log" ref=${box} onScroll=${onScroll} tabindex="0">
                     ${
+                        log.skipped > 0 &&
+                        html`<p class="muted small background-cut">
+                            ${`${log.skipped} earlier bytes omitted.`}
+                        </p>`
+                    }
+                    ${
                         log.text === ""
                             ? html`<p class="muted small">No output yet.</p>`
                             : html`<pre>${log.text}</pre>`
                     }
                 </div>
-                ${
-                    log.skipped > 0 &&
-                    html`<p class="muted small">${`${log.skipped} earlier bytes omitted.`}</p>`
-                }
                 ${
                     !follow &&
                     html`<button class="link small background-end" onClick=${() => setFollow(true)}>
