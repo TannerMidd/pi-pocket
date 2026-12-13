@@ -439,3 +439,124 @@ test("Ctrl+R searches what was sent and gives the draft back", real, async () =>
         await until(async () => (await value()) === "Please check the ", "Back to draft");
     });
 });
+
+test(
+    "leaving Ctrl+R history search does not overwrite a newer draft saved in another tab",
+    real,
+    async () => {
+        await withComposer(async (page) => {
+            await page.setViewport({ width: 1280, height: 800, scale: 1, mobile: false });
+            await page.evaluate(`
+            const { remember } = await import("/history.js");
+            const { store } = await import("/store.js");
+            const scope = { person: store.state.me.id, conversation: store.state.conversationId };
+
+            remember("Check the ferry timetable import", scope);
+        `);
+            const value = async () =>
+                await page.evaluate(`return document.querySelector(".composer textarea").value`);
+
+            await page.type({ selector: ".composer textarea" }, "Old draft from tab A");
+            await page.press("Ctrl+r");
+            await until(async () => (await value()) === "", "the box empty for the search");
+            await page.type(undefined, "ferry", { append: true });
+            assert.ok(await page.waitFor({ text: "Check the ferry timetable import" }));
+
+            // Search words must stay out of saved localStorage drafts, and leaving the tab or switching
+            // sessions must not overwrite a newer draft (or its quotes) saved by another tab.
+            const results = await page.evaluate(`
+            const { drafts, store } = await import("/store.js");
+            const { loadPieces, savePieces } = await import("/composer-drafts.js");
+            const id = store.state.conversationId;
+            const whileSearching = drafts.get(id);
+            const newerDraft = "> tab B quote\\n\\nNewer draft from tab B";
+            const newerPieces = [{ start: 0, end: 13, text: "> tab B quote" }];
+
+            drafts.set(id, newerDraft);
+            savePieces(id, newerPieces);
+            dispatchEvent(new Event("pagehide"));
+            const afterPageHide = { draft: drafts.get(id), pieces: loadPieces(id) };
+
+            return JSON.stringify({ id, whileSearching, afterPageHide, newerDraft, newerPieces });
+        `);
+            const parsed = JSON.parse(results);
+
+            assert.equal(parsed.whileSearching, "Old draft from tab A");
+            assert.equal(parsed.afterPageHide.draft, parsed.newerDraft);
+            assert.deepEqual(parsed.afterPageHide.pieces, parsed.newerPieces);
+
+            // Unmounting the composer (e.g. navigating away / switching sessions) must also keep the newer draft.
+            await page.evaluate(`
+            const { navigate } = await import("/store.js");
+
+            navigate(null);
+        `);
+            await until(
+                async () =>
+                    (await page.evaluate(
+                        `return String(!document.querySelector(".composer textarea"))`,
+                    )) === "true",
+                "composer unmounted after leaving session",
+            );
+
+            const afterLeave = JSON.parse(
+                await page.evaluate(`
+                const { drafts } = await import("/store.js");
+                const { loadPieces } = await import("/composer-drafts.js");
+
+                return JSON.stringify({
+                    draft: drafts.get(${parsed.id}),
+                    pieces: loadPieces(${parsed.id}),
+                });
+            `),
+            );
+
+            assert.equal(afterLeave.draft, parsed.newerDraft);
+            assert.deepEqual(afterLeave.pieces, parsed.newerPieces);
+
+            // Return to the session: Escape after ↑ -> Ctrl+R keeps another tab's newer draft in storage.
+            await page.evaluate(`
+            const { navigate } = await import("/store.js");
+
+            navigate(${parsed.id});
+        `);
+            await until(
+                async () =>
+                    (await page.evaluate(
+                        `return String(!!document.querySelector(".composer textarea"))`,
+                    )) === "true",
+                "composer mounted again",
+            );
+            await page.evaluate(`
+            const box = document.querySelector(".composer textarea");
+
+            box.focus();
+            box.setSelectionRange(0, 0);
+        `);
+            await page.press("ArrowUp");
+            await until(
+                async () => (await value()) === "Check the ferry timetable import",
+                "browsing recalled message",
+            );
+            await page.press("Ctrl+r");
+            await until(async () => (await value()) === "", "search opened from browsing");
+            await page.evaluate(`
+            const { drafts, store } = await import("/store.js");
+
+            drafts.set(store.state.conversationId, "Even newer draft from tab C");
+        `);
+            await page.press("Escape");
+            await until(
+                async () => (await value()) === parsed.newerDraft,
+                "original draft back in this tab's box",
+            );
+            const storedAfterEscape = await page.evaluate(`
+            const { drafts, store } = await import("/store.js");
+
+            return drafts.get(store.state.conversationId);
+        `);
+
+            assert.equal(storedAfterEscape, "Even newer draft from tab C");
+        });
+    },
+);

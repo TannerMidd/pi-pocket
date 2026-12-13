@@ -303,30 +303,11 @@ export function Composer({ focusOnOpen = true }) {
     // searches it.
     const [browsing, setBrowsing] = useState(null);
     const [searching, setSearching] = useState(null);
-    const searchKept = useRef(null);
+    const searchingNow = useRef(false);
 
-    searchKept.current = searching;
-
-    // Leaving in the middle of a search keeps the draft, not the search words.
-    useEffect(() => {
-        const id = conversationId;
-
-        const keep = () => {
-            const kept = searchKept.current;
-
-            if (kept) {
-                drafts.set(id, kept.draft);
-                savePieces(id, kept.pieces);
-            }
-        };
-
-        addEventListener("pagehide", keep);
-
-        return () => {
-            removeEventListener("pagehide", keep);
-            keep();
-        };
-    }, [conversationId]);
+    searchingNow.current = searching !== null;
+    const searchQuery = searching?.query ?? null;
+    const boxText = searchQuery ?? text;
     const [inlineFiles, setInlineFiles] = useState(() => localStorage.getItem(INLINE_KEY) === "1");
     const box = useRef(null);
     const list = useRef(null);
@@ -449,7 +430,7 @@ export function Composer({ focusOnOpen = true }) {
         });
 
         return (element) => {
-            if (box.current && !composing) {
+            if (box.current && !composing && !searchingNow.current) {
                 savePosition(conversationId, box.current, top);
             }
 
@@ -492,11 +473,18 @@ export function Composer({ focusOnOpen = true }) {
     const dictation = useDictation(
         box,
         (value, at) => {
+            if (searching) {
+                setSearching((current) => current && { ...current, query: value });
+                setPick(0);
+
+                return;
+            }
+
             setBrowsing(null);
             edit(value, at);
         },
         {
-            place: (value, start, end) => writeAt(value, start, end, " "),
+            place: (value, start, end) => (searching ? null : writeAt(value, start, end, " ")),
             conversation: conversationId,
         },
     );
@@ -563,6 +551,7 @@ export function Composer({ focusOnOpen = true }) {
             }
 
             setBrowsing(null);
+            setSearching(null);
             update(drafts.get(id));
             setPastes(loadPastes(id));
             keepPieces(loadPieces(id), id);
@@ -650,6 +639,7 @@ export function Composer({ focusOnOpen = true }) {
         const at = list.at(-1).text.length;
 
         setReading(null);
+        setSearching(null);
         update(words, at);
         setFiles((current) => [...chips, ...current]);
         requestAnimationFrame(() => {
@@ -738,6 +728,7 @@ export function Composer({ focusOnOpen = true }) {
                 ? placeMention(draft, box.current.selectionEnd, taken.mention, blocks)
                 : null;
 
+        setSearching(null);
         update(placed?.text ?? taken.text, placed?.at);
         requestAnimationFrame(() => {
             const element = box.current;
@@ -790,6 +781,7 @@ export function Composer({ focusOnOpen = true }) {
         }
 
         // The pieces there move with the edit (`update`), and the new ones join them.
+        setSearching(null);
         recall(words, at);
         keepPieces([...piecesNow.current, ...added], conversationId, words);
         requestAnimationFrame(() => {
@@ -815,7 +807,7 @@ export function Composer({ focusOnOpen = true }) {
             document.removeEventListener("pocket:theme", fit);
             document.fonts?.removeEventListener("loadingdone", fit);
         };
-    }, [text]);
+    }, [boxText]);
 
     /** The quotes that are pieces, saved with the draft of `id` (this box's own by default), each still in `words`. */
     const keepPieces = (next, id = conversationId, words = drafts.get(id)) => {
@@ -876,28 +868,30 @@ export function Composer({ focusOnOpen = true }) {
     };
 
     // Ctrl+R: what was sent before that has the words in the box.
-    const recalled = searching ? searchHistory(text, historyScope) : [];
+    const recalled = searching ? searchHistory(searchQuery, historyScope) : [];
     const chosenRecall = recalled[Math.min(pick, recalled.length - 1)];
     const suggestions = hideCommands || searching ? [] : suggestCommands(text);
     const chosen = suggestions[Math.min(pick, suggestions.length - 1)];
-    const parsed = parseCommand(text);
-    const template = parsed ? null : parseTemplate(text);
+    const parsed = searching ? null : parseCommand(text);
+    const template = parsed || searching ? null : parseTemplate(text);
     const unknownCommand =
         !parsed && !template && !searching && !hideCommands && templatesKnown()
             ? /^\/([\w:-]+)(?:\s|$)/.exec(text)?.[1]
             : undefined;
     // `!command` runs in the session's folder and Pi sees it; `!!command`, only the people here.
-    const shell = text.startsWith("!")
-        ? { context: !text.startsWith("!!"), command: text.replace(/^!!?/, "").trim() }
-        : null;
+    const shell =
+        !searching && text.startsWith("!")
+            ? { context: !text.startsWith("!!"), command: text.replace(/^!!?/, "").trim() }
+            : null;
     // A file named in a quote is the passage's: only one in the person's own words goes along.
-    const mentionsFiles = !shell && !parsed && MENTIONS_FILE.test(outsideQuotes(text));
-    const pasted = PASTED.test(text);
+    const mentionsFiles =
+        !searching && !shell && !parsed && MENTIONS_FILE.test(outsideQuotes(text));
+    const pasted = !searching && PASTED.test(text);
 
     PASTED.lastIndex = 0;
     // The @path being typed at the caret, and the files that match it. Slash command names come first.
     // The quotes of the box that are pieces: drawn under its text, and each kept whole. An @ in one is the passage's.
-    const quoted = piecesIn(text, pieces);
+    const quoted = searching ? [] : piecesIn(text, pieces);
     const inQuote = quoted.some((block) => caret > block.start && caret <= block.end);
     const typed =
         suggestions.length === 0 && !searching && !shell && !inQuote
@@ -1003,13 +997,13 @@ export function Composer({ focusOnOpen = true }) {
     };
 
     // Something in the box: on a phone while Pi works, Send takes the mic's place (style.css).
-    const filled = text.trim() !== "" || strips.length > 0 || files.length > 0;
+    const filled = boxText.trim() !== "" || strips.length > 0 || files.length > 0;
     const uploading = files.some((file) => file.state === "uploading");
     const canSend =
         store.state.me != null &&
         !sending &&
         !uploading &&
-        (text.trim() !== "" || strips.length > 0 || files.some((file) => file.state === "done"));
+        (boxText.trim() !== "" || strips.length > 0 || files.some((file) => file.state === "done"));
 
     /** Take strip `index` away, or all of them. */
     const dropStrips = (index = null) => {
@@ -1259,11 +1253,21 @@ export function Composer({ focusOnOpen = true }) {
     };
 
     const openSearch = () => {
+        if (onTheWay.has(conversationId)) {
+            return;
+        }
+
         const kept = browsing ?? { draft: text, pieces: piecesNow.current };
 
         setBrowsing(null);
-        setSearching({ draft: kept.draft, pieces: kept.pieces });
-        recall("");
+        setSearching({
+            query: "",
+            draft: kept.draft,
+            pieces: kept.pieces,
+            replaced: browsing ? text : null,
+        });
+        setPick(0);
+        requestAnimationFrame(() => box.current?.setSelectionRange(0, 0));
     };
 
     const closeSearch = () => {
@@ -1271,10 +1275,28 @@ export function Composer({ focusOnOpen = true }) {
 
         setSearching(null);
 
-        if (kept) {
-            recall(kept.draft);
-            keepPieces(kept.pieces);
+        if (!kept) {
+            return;
         }
+
+        const at = kept.draft.length;
+
+        setCaret(at);
+
+        // If Ctrl+R opened while ↑-browsing, restore the original draft to the box, and to storage
+        // only when no other tab changed the saved draft since.
+        if (kept.replaced !== null) {
+            setText(kept.draft);
+            piecesNow.current = kept.pieces;
+            setPieces(kept.pieces);
+
+            if (drafts.get(conversationId) === kept.replaced) {
+                drafts.set(conversationId, kept.draft);
+                savePieces(conversationId, kept.pieces);
+            }
+        }
+
+        requestAnimationFrame(() => box.current?.setSelectionRange(at, at));
     };
 
     const useRecall = (value) => {
@@ -1282,6 +1304,7 @@ export function Composer({ focusOnOpen = true }) {
         const index = sentHistory(historyScope).lastIndexOf(value);
 
         setSearching(null);
+        keepPieces([], conversationId, "");
         recall(value);
 
         if (kept) {
@@ -1361,7 +1384,13 @@ export function Composer({ focusOnOpen = true }) {
 
         // A module's key (`pocket.composerKey`) comes first: it may take any key, the box's own too.
         const keyed = keyBox(event.currentTarget, "session", (value, start, end) => {
-            edit(value, start);
+            if (searching) {
+                setSearching((current) => current && { ...current, query: value });
+                setPick(0);
+            } else {
+                edit(value, start);
+            }
+
             requestAnimationFrame(() => box.current?.setSelectionRange(start, end));
         });
 
@@ -1583,7 +1612,7 @@ export function Composer({ focusOnOpen = true }) {
         const value = event.clipboardData?.getData("text/plain") ?? "";
         const lines = value.replace(/\n$/, "").split("\n").length;
 
-        if (sending || (lines <= PASTE_LINES && value.length <= PASTE_CHARS)) {
+        if (sending || searching || (lines <= PASTE_LINES && value.length <= PASTE_CHARS)) {
             return;
         }
 
@@ -1791,7 +1820,7 @@ export function Composer({ focusOnOpen = true }) {
 
     /** An edit about to change the box (`beforeinput`): what it does to a quote, as `quoteStep` says. */
     const onBeforeInput = (event) => {
-        if (rewriting.current || pasteEdit(event)) {
+        if (searching || rewriting.current || pasteEdit(event)) {
             return;
         }
 
@@ -2109,8 +2138,8 @@ export function Composer({ focusOnOpen = true }) {
                       >
                           <div class="file-note">
                               ${
-                                  text.trim()
-                                      ? `History · “${text.trim()}” · Enter to use · Esc for your draft`
+                                  searchQuery.trim()
+                                      ? `History · “${searchQuery.trim()}” · Enter to use · Esc for your draft`
                                       : "History · type to search · Esc for your draft"
                               }
                           </div>
@@ -2126,7 +2155,7 @@ export function Composer({ focusOnOpen = true }) {
                                   <span class="command-description history-text">
                                       <${Marked}
                                           text=${each.replace(/\s+/g, " ")}
-                                          hits=${wordHits(each.replace(/\s+/g, " "), text)}
+                                          hits=${wordHits(each.replace(/\s+/g, " "), searchQuery)}
                                       />
                                   </span>
                               </button>`,
@@ -2466,7 +2495,7 @@ export function Composer({ focusOnOpen = true }) {
                     <textarea
                         ref=${setBox}
                         rows="1"
-                        value=${text}
+                        value=${boxText}
                         readonly=${sending}
                         aria-label="Message to Pi"
                         aria-autocomplete="list"
@@ -2478,6 +2507,16 @@ export function Composer({ focusOnOpen = true }) {
                         }
                         placeholder=${placeholder}
                         onInput=${(event) => {
+                            if (searching) {
+                                setSearching(
+                                    (current) =>
+                                        current && { ...current, query: event.currentTarget.value },
+                                );
+                                setPick(0);
+
+                                return;
+                            }
+
                             setBrowsing(null);
                             edit(event.currentTarget.value, event.currentTarget.selectionStart);
 
