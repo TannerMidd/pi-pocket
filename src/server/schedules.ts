@@ -698,7 +698,12 @@ export class Schedules {
     }
 
     /** Set up a message to Pi. Throws an HttpError a person can act on when the time or the message will not do. */
-    async add(conversationId: ConversationId, request: ScheduleRequest): Promise<Schedule> {
+    async add(
+        conversationId: ConversationId,
+        request: ScheduleRequest,
+        // A tool call's own: stopped, it saves no schedule.
+        callContext: Context = context,
+    ): Promise<Schedule> {
         const app = this.#app;
 
         if (!this.running) {
@@ -807,7 +812,7 @@ export class Schedules {
             doc.items[id] = schedule;
 
             return schedule;
-        }, context);
+        }, callContext);
     }
 
     /**
