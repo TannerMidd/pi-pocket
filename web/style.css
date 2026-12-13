@@ -21188,6 +21188,113 @@ button.ft-row:active {
     gap: 0.45rem;
 }
 
+@media (min-width: 960px) and (pointer: fine) {
+    .sheet.dialog.folder-sheet {
+        height: min(80dvh, 760px);
+    }
+    .sheet.dialog[data-sheet="file"] .file-tools {
+        position: sticky;
+        top: calc(-16px * var(--space-y));
+        z-index: 1;
+        padding-block: 6px;
+        background: var(--panel);
+    }
+    .sheet.dialog[data-sheet="file"] .sheet-body {
+        scroll-padding-top: 56px;
+    }
+    .sheet.dialog[data-size="wide"]:is([data-sheet="pi-sessions"], [data-sheet="background"]) {
+        height: 80dvh;
+    }
+    .sheet.dialog .sheet-body:has(> .pi-preview) {
+        display: grid;
+        grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+        grid-template-rows: auto auto minmax(160px, 1fr);
+    }
+    .sheet.dialog .sheet-body:has(> .pi-preview) > p {
+        grid-column: 1 / -1;
+    }
+    .sheet.dialog .pi-results {
+        grid-column: 1;
+        min-height: 0;
+        margin: 0;
+        padding-right: 4px;
+        overscroll-behavior: contain;
+    }
+    .sheet.dialog .pi-preview {
+        grid-area: 2 / 2 / 4 / 3;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-width: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 16px;
+        background: var(--bg);
+        border: 1px solid var(--hair);
+        border-radius: var(--r-card);
+    }
+    .pi-preview .pi-continue {
+        bottom: -16px;
+        margin: auto -16px -16px;
+        padding: 12px 16px;
+    }
+    .pi-preview .pi-continue .button {
+        align-self: flex-end;
+        width: auto;
+    }
+    .pi-session[aria-current="true"] {
+        background: var(--accent-soft);
+        box-shadow: inset 3px 0 var(--accent);
+    }
+    .pi-session[aria-current="true"] .pi-session-title {
+        color: var(--accent);
+    }
+    .sheet.dialog .sheet-body:has(> .background-tasks) {
+        display: grid;
+        grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
+        grid-template-rows: auto minmax(200px, 1fr);
+    }
+    .sheet.dialog .job-status {
+        grid-column: 1 / -1;
+        max-height: 28dvh;
+        overflow-y: auto;
+    }
+    .sheet.dialog .background-tasks {
+        flex-direction: column;
+        overflow: auto;
+        scrollbar-width: thin;
+        mask-image: none;
+        padding: 3px;
+        overscroll-behavior: contain;
+    }
+    .sheet.dialog .background-tasks::-webkit-scrollbar {
+        display: block;
+    }
+    .sheet.dialog .background-task {
+        max-width: none;
+        display: grid;
+        grid-template-columns: auto 1fr auto;
+        border-radius: var(--r-row);
+        text-align: left;
+        padding: 10px;
+    }
+    .sheet.dialog .background-task .what {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        max-width: none;
+        font-family: var(--mono);
+    }
+    .sheet.dialog .background-view {
+        grid-area: 2 / 2;
+        flex: 1;
+    }
+    .sheet.dialog .background-log {
+        flex: 1;
+        min-height: 100px;
+        max-height: none;
+    }
+}
+
 /* Find in session. */
 .sheet[data-sheet="find"],
 .sheet[data-sheet="pi-sessions"] {

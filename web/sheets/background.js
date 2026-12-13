@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { agyViewer, isAgyTask, openAgyRun } from "../agy-links.js";
 import { api, attempt, canSteer, closeSheet, notify } from "../store.js";
-import { focusLost, formatDuration, html, Icon, Loader, Sheet, Spinner } from "../ui.js";
+import { DESKTOP, focusLost, formatDuration, html, Icon, Loader, Sheet, Spinner } from "../ui.js";
 
 /** How often the sheet asks again what the session's tasks are, and what the open one printed. */
 const LIST_EVERY_MS = 3000;
@@ -295,7 +295,7 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
         };
     }, [conversationId, selected, job]);
 
-    // The task the sheet shows is in sight, in a row of chips that scrolls when it is long.
+    // Keep the active command in view in both the desktop list and the phone strip.
     useEffect(() => {
         const strip = row.current;
         const chip = strip?.querySelector('[aria-selected="true"]');
@@ -304,15 +304,19 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
             return;
         }
 
-        const stripAt = strip.getBoundingClientRect();
-        const chipAt = chip.getBoundingClientRect();
+        if (DESKTOP.matches) {
+            chip.scrollIntoView({ block: "nearest" });
+        } else {
+            const stripAt = strip.getBoundingClientRect();
+            const chipAt = chip.getBoundingClientRect();
 
-        if (chipAt.right > stripAt.right) {
-            strip.scrollLeft += chipAt.right - stripAt.right;
-        } else if (chipAt.left < stripAt.left) {
-            strip.scrollLeft -= stripAt.left - chipAt.left;
+            if (chipAt.right > stripAt.right) {
+                strip.scrollLeft += chipAt.right - stripAt.right;
+            } else if (chipAt.left < stripAt.left) {
+                strip.scrollLeft -= stripAt.left - chipAt.left;
+            }
         }
-    }, [selected]);
+    }, [selected, tasks?.length]);
 
     const chips = !job && (tasks?.length ?? 0) > 0;
 
@@ -366,6 +370,7 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
     return html`<${Sheet}
         title=${job ? "Background log" : "Background"}
         wide=${true}
+        size=${error || tasks?.length === 0 ? "form" : "wide"}
         onClose=${closeSheet}
         actions=${
             !job && live && steer
@@ -380,7 +385,13 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
         ${
             !job &&
             (tasks?.length ?? 0) > 0 &&
-            html`<div class="background-tasks" role="tablist" aria-label="Background commands" ref=${row}>
+            html`<div
+                class="background-tasks"
+                role="tablist"
+                aria-label="Background commands"
+                aria-orientation=${DESKTOP.matches ? "vertical" : "horizontal"}
+                ref=${row}
+            >
                 ${tasks.map((each) => {
                     const tone = taskTone(each);
                     const exitLabel = isLive(each)
@@ -397,6 +408,18 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
                         aria-selected=${each.id === selected}
                         title=${`${each.command} — ${each.outcome}`}
                         onClick=${() => setSelected(each.id)}
+                        onKeyDown=${(event) => {
+                            const next = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+
+                            if (DESKTOP.matches && next) {
+                                event.preventDefault();
+                                const at = tasks.indexOf(each);
+                                const target = (at + next + tasks.length) % tasks.length;
+
+                                row.current.children[target].focus();
+                                setSelected(tasks[target].id);
+                            }
+                        }}
                     >
                         ${
                             isLive(each)
