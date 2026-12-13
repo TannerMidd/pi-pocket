@@ -14752,16 +14752,24 @@ textarea.notes {
     .sched-big {
         font-size: 13.5px;
     }
+    /* Rows share the list's columns, so each timing starts at one x and is as wide as the longest. */
     .sched-list {
-        gap: 0;
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) fit-content(40%) auto auto;
+        gap: 0 16px;
         border: 1px solid var(--hair);
         border-radius: var(--r-card);
         overflow: hidden;
+    }
+    .sched-list > * {
+        grid-column: 1 / -1;
     }
     .sched-list > * + * {
         border-top: 1px solid var(--hair);
     }
     .sched-item {
+        display: grid;
+        grid-template-columns: subgrid;
         align-items: center;
         padding-right: 10px;
     }
@@ -14777,14 +14785,17 @@ textarea.notes {
         border: 0;
         border-radius: 0;
     }
-    .sched-card {
+    .sheet.dialog .sched-card {
+        grid-column: 1 / 5;
+        grid-template-columns: subgrid;
         padding: 10px 14px;
     }
     .sched-main {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        grid-column: span 2;
+        grid-template-columns: subgrid;
         align-items: baseline;
-        gap: 2px 20px;
+        gap: 2px 16px;
     }
     .sched-main > :nth-child(n + 3) {
         grid-column: 1 / -1;
@@ -14800,15 +14811,6 @@ textarea.notes {
     .sched-aside,
     .sched-edit {
         display: none;
-    }
-    .sched-side {
-        flex-direction: row;
-        align-items: baseline;
-        gap: 12px;
-    }
-    .sched-countdown {
-        min-width: 11ch;
-        text-align: right;
     }
     .sched-pause {
         flex-direction: row;
