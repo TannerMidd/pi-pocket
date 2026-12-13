@@ -138,7 +138,6 @@ function HintContent({ visualState }) {
     return null;
 }
 
-/** The deeper top fade shows only while words are above the fold. */
 const markAbove = (box) => box?.classList.toggle("has-above", box.scrollTop > 4);
 
 function AssistantOverlay({ snap, leaving }) {
@@ -308,7 +307,6 @@ function AssistantOverlay({ snap, leaving }) {
 
     const openInPip = () => leaveFor(openPip);
 
-    // The overlay never answers an approval: it leads to PiP's full view, where the person can review it.
     const reviewInPip = () => {
         const id = pipId ?? store.state.pip?.id;
 
@@ -418,7 +416,6 @@ function AssistantOverlay({ snap, leaving }) {
 
     const activeApprovalText =
         approvals.length > 0 ? `Waiting for approval: ${approvals[0].tool}` : "";
-    // A waiting approval shows once, in its own box with a way to review it, not also in the activity line.
     const activityText =
         activeApprovalText !== ""
             ? ""
@@ -545,10 +542,7 @@ function AssistantOverlay({ snap, leaving }) {
                                               openSheet({ type: "models", focus: "assistant" });
                                           }}
                                       >
-                                          ${
-                                              // Anyone else can only see what is set up there.
-                                              owner ? "Set up dictation" : "See what is set up"
-                                          }
+                                          ${owner ? "Set up dictation" : "See what is set up"}
                                       </button>
                                   </div>
                               </div>`
@@ -656,7 +650,7 @@ function AssistantOverlay({ snap, leaving }) {
                                 aria-label="Stop speaking"
                                 onClick=${() => {
                                     stopSpeaking();
-                                    // The button goes with the speech: focus stays in the stage, on the mic.
+                                    // The button goes away with the speech.
                                     holdRef.current?.focus({ preventScroll: true });
                                 }}
                             >

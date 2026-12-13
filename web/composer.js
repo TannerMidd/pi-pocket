@@ -114,7 +114,6 @@ let openedByAlt = null;
 
 export const openingByAlt = (id) => (openedByAlt = APPLE ? id : null);
 
-/** Where each of the search's words is in `line`, as `Marked` takes them: every letter of every place it is. */
 function wordHits(line, query) {
     const lower = line.toLowerCase();
     const hits = [];
@@ -300,14 +299,14 @@ export function Composer({ focusOnOpen = true }) {
     // The passages Reply put in strips over the box instead (`loadStrips`).
     const [strips, setStrips] = useState(() => loadStrips(conversationId));
     // ↑ through what was sent before: where in that list, and the draft ↓ comes back to, with its pieces. Ctrl+R
-    // searches it, with the words typed in the emptied box: `searching` keeps the draft for Esc, or Back to draft.
+    // searches it.
     const [browsing, setBrowsing] = useState(null);
     const [searching, setSearching] = useState(null);
     const searchKept = useRef(null);
 
     searchKept.current = searching;
 
-    // Left in the middle of a search (another session, a reload): the draft is kept, not the search words.
+    // Leaving in the middle of a search keeps the draft, not the search words.
     useEffect(() => {
         const id = conversationId;
 
@@ -869,7 +868,6 @@ export function Composer({ focusOnOpen = true }) {
     const chosen = suggestions[Math.min(pick, suggestions.length - 1)];
     const parsed = parseCommand(text);
     const template = parsed ? null : parseTemplate(text);
-    // A "/name" that is no command, template, or skill: it goes to Pi as words, and the box says so.
     const unknownCommand =
         !parsed && !template && !searching && !hideCommands && templatesKnown()
             ? /^\/([\w:-]+)(?:\s|$)/.exec(text)?.[1]
@@ -1060,7 +1058,6 @@ export function Composer({ focusOnOpen = true }) {
             return;
         }
 
-        // A file that did not upload would not go: the person retries or removes it first.
         const failed = files.find((file) => file.state === "failed");
 
         if (failed) {
@@ -1069,7 +1066,7 @@ export function Composer({ focusOnOpen = true }) {
             return;
         }
 
-        // While searching, the box holds the search words, not a message: Send takes the message found, as Enter does.
+        // While searching, the box holds the search words, not a message.
         if (searching) {
             if (chosenRecall !== undefined) {
                 useRecall(chosenRecall);
@@ -1092,7 +1089,7 @@ export function Composer({ focusOnOpen = true }) {
             return notify("info", "A quote cannot go with a command. Remove the quotes to run it.");
         }
 
-        // A placeholder that an edit the box could not hold back cut (an input method's): its paste would not go.
+        // An input method's edit can cut a placeholder that `pasteEdit` could not hold back.
         const broken = brokenPastes(text, pastes);
 
         if (broken.length > 0) {
@@ -1229,7 +1226,6 @@ export function Composer({ focusOnOpen = true }) {
         requestAnimationFrame(() => box.current?.setSelectionRange(at, at));
     };
 
-    /** Ctrl+R: the draft (or the one ↑ left) is kept, and the box is empty for the words to search for. */
     const openSearch = () => {
         const kept = browsing ?? { draft: text, pieces: piecesNow.current };
 
@@ -1238,7 +1234,6 @@ export function Composer({ focusOnOpen = true }) {
         recall("");
     };
 
-    /** Esc, or Ctrl+R again: the search words go, and the draft comes back as it was. */
     const closeSearch = () => {
         const kept = searching;
 
@@ -1250,7 +1245,6 @@ export function Composer({ focusOnOpen = true }) {
         }
     };
 
-    /** A message found: in the box, with ↓ and Back to draft to return to the draft as ↑ has them. */
     const useRecall = (value) => {
         const kept = searching;
         const index = sentHistory(historyScope).lastIndexOf(value);
@@ -1492,7 +1486,6 @@ export function Composer({ focusOnOpen = true }) {
         }
     };
 
-    /** Upload one file of the box's, `key`: its chip says when it is done, or that it failed, with Retry. */
     const upload = (key, file) => {
         actions.upload(file).then(
             (attachment) =>
@@ -1584,10 +1577,6 @@ export function Composer({ focusOnOpen = true }) {
         );
     };
 
-    /**
-     * Where an edit of `start`..`end` goes so that no paste's placeholder is cut: a caret inside one moves after it, and a
-     * selection that reaches into one takes in all of it (`removed`, the placeholders it takes out).
-     */
     const outsidePastes = (value, start, end) => {
         const tokens = pasteTokens(value, pastes);
 
@@ -1608,7 +1597,6 @@ export function Composer({ focusOnOpen = true }) {
         };
     };
 
-    /** An edit that reaches into a paste's placeholder takes in all of it, and says so. True when it did. */
     const pasteEdit = (event) => {
         const element = event.currentTarget;
         const type = event.inputType ?? "";
@@ -1870,7 +1858,6 @@ export function Composer({ focusOnOpen = true }) {
         </footer>`;
     }
 
-    // A viewer reads what the bars say, without their buttons: what waits for Pi, plan mode, a goal, a PR watch.
     if (collab() && !canSteer()) {
         return html`<footer class="composer-wrap" data-part="composer">
             <div class="dock" data-part="dock" ref=${dock}>

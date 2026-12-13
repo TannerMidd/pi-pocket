@@ -63,7 +63,7 @@ function followDock(open) {
     const following =
         before?.matches(":focus-visible") && before.closest(open ? ".files-toggle" : ".files-tile");
 
-    // A resize can turn the dock into a dialog. Alt+E still returns to its original opener.
+    // A resize can turn the dock into a dialog: Alt+E still returns to its opener.
     const resized = returning && !panelsBeside() && !matchMedia("(pointer: coarse)").matches;
 
     if (panelsBeside() ? !(returning || following) : !resized) {
@@ -342,7 +342,7 @@ function ResizeEdge() {
             property: "flex-basis",
             widthAt: (each) => Math.max(0, Math.round(width + startX - each.clientX)),
             done: () => {
-                // CSS can limit a drag. Save only a visible change, not the overshoot.
+                // CSS can limit a drag: save only a visible change, not the overshoot.
                 const actual = Math.round(tile.getBoundingClientRect().width);
 
                 if (actual > 0 && actual !== Math.round(width) && panelsBeside()) {
@@ -623,7 +623,7 @@ function FilesTab({ changes, covering }) {
 
         const box = ref.current;
         const path = selected.path;
-        // While a question opens, focus on the body is reserved for the answer, not a restored file.
+        // While a question opens, the body's focus is for its answer.
         const idle = () =>
             document.activeElement === document.body &&
             store.state.openingAsk?.approval.conversationId !== id;
@@ -654,7 +654,7 @@ function FilesTab({ changes, covering }) {
         return html`<div class="ft" ref=${ref}><${Loader} label="Opening the folder" /></div>`;
     }
 
-    // A keyboard pick removes the match. Keep Tab in the viewer, then return to the tree on close.
+    // A keyboard pick removes the focused match: the focus must not fall to the body.
     const followKey = (selector) => {
         queueMicrotask(() => {
             if (document.activeElement === document.body && store.state.filesOpen) {
@@ -674,7 +674,7 @@ function FilesTab({ changes, covering }) {
                 ? html`<span>${name.slice(0, dot)}</span><span>${name.slice(dot)}</span>`
                 : name;
 
-        // A header, so notices keep clear of it where the file covers the tree (notices.js).
+        // A header: `notices.js` keeps notices clear of it.
         return html`<header class=${`ft-view-head ${controls ? "docked" : ""}`}>
             ${
                 !side &&

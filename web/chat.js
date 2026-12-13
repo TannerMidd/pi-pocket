@@ -52,7 +52,6 @@ export function chatUnread(state = store.state) {
     ).length;
 }
 
-/** Whether someone to mention is in this session now, as the roster says it: here, away, or nothing. */
 function whereIs(user, presence) {
     const seen = presence.find((person) => person.id === user.id);
 
@@ -143,7 +142,6 @@ export function TypingLine({ where }) {
 
 const clock = (at) => clockTime(new Date(at));
 
-/** "just now", "31m ago", or the date of an older one: `timeAgo` alone reads as a duration ("Saved by Mara 31m"). */
 export function ago(at) {
     const short = timeAgo(at);
 
@@ -179,10 +177,6 @@ export function jumpToEntry(entryId, { quiet = false } = {}) {
     return show(entryId, jump, quiet);
 }
 
-/**
- * Why a message to jump to has no row: from before a compaction or a reset, which "Show earlier messages" at the top
- * brings back, or no longer in the conversation at all, where that advice would point at nothing.
- */
 function missingWhy(entryId) {
     const { view } = store.state;
     const first = view.entries.get(view.order[0]);
@@ -695,7 +689,7 @@ function ChatTab({ highlight, focus, leaving = false }) {
     const seenNewest = useRef(newest);
     const highlighted = useRef(false);
 
-    // While the panel or sheet slides out, the log is no longer read: a message that comes then stays new.
+    // A message that comes while the panel or sheet slides out stays new.
     useEffect(() => {
         if (!leaving) {
             markChatRead();
@@ -1223,11 +1217,7 @@ function NotesTab() {
     </div>`;
 }
 
-/**
- * The session's people and the same take-turns shortcut as the menu, with its driver permissions. Where the panel is
- * short (a phone, a short window), both fold under one line of who is here, so the chat keeps its room: the line
- * unfolds them, and a take-turns card that is on stays as one line.
- */
+/** The session's people and the same take-turns shortcut as the menu, with its driver permissions. */
 function PeopleRoster() {
     const { presence, users, me, view, conversationId } = store.state;
     const [open, setOpen] = useState(false);
@@ -1305,7 +1295,6 @@ function PeopleTurns({ turns, presence, users, me, canToggle }) {
     const name = (id) => users.find((person) => person.id === id)?.name ?? "someone";
     const mine = turns?.on && turns.driver === me?.id;
     const asks = turns?.on ? (turns.asks ?? []) : [];
-    // Alone, there is no one to take turns with: the card says when it helps, and offers nothing to start.
     const alone = !turns?.on && !presence.some((person) => person.id !== me?.id);
     const driverHere = presence.some((person) => person.id === turns?.driver);
     const title = !turns?.on
@@ -1315,7 +1304,7 @@ function PeopleTurns({ turns, presence, users, me, canToggle }) {
           : turns.driver === undefined
             ? "No one is driving"
             : `${name(turns.driver)} is driving${driverHere ? "" : " (away)"}`;
-    // A request to drive shows here too: on a phone the sheet covers the composer's bar, where it also shows.
+    // On a phone the sheet covers the composer's bar, which also shows the request.
     const ask = mine
         ? asks.length > 0 &&
           `${asks.map(name).join(", ")} ${asks.length === 1 ? "asks" : "ask"} to drive`
@@ -1452,10 +1441,7 @@ export function ChatSheet() {
     <//>`;
 }
 
-/**
- * Back to what shows the panel: the top bar's People button, or its Menu when the button has nothing to show (no one
- * else here, nothing unread). The panel's own controls go as it closes, so the focus must not stay on them.
- */
+// The panel's own controls go as it closes: the focus must not stay on them.
 function focusOpener() {
     const opener = [
         ...document.querySelectorAll(".topbar .people-button, .topbar .navigation-trigger"),
@@ -1468,16 +1454,12 @@ function focusOpener() {
     }
 }
 
-/** Close the panel from inside it: the focus goes back to the top bar, as a sheet's does. */
 function closeFromPanel() {
     closePeople();
     requestAnimationFrame(focusOpener);
 }
 
-/**
- * Esc in the panel leaves it for the People button, which shows and hides it, and never counts toward the two that
- * stop Pi. The panel stays open.
- */
+/** Esc in the panel never counts toward the two that stop Pi. */
 function keepEscape(event) {
     if (event.key !== "Escape" || event.defaultPrevented) {
         return;

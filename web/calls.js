@@ -18,10 +18,6 @@ let ownRevision = 0;
 
 const shown = (value) => (typeof value === "string" ? value : JSON.stringify(value, null, 2));
 
-/**
- * A call's arguments in words, for a tool with no description of its own: its one value alone, or each name with its
- * value, never the JSON Pi sent.
- */
 function argsLine(args) {
     const named = Object.entries(args ?? {}).filter(
         ([, value]) => value !== undefined && value !== null && value !== "",
@@ -39,7 +35,6 @@ function argsLine(args) {
         .join(" · ");
 }
 
-/** The same, a line for each argument, as an opened step shows them. */
 export function argsText(args) {
     return Object.entries(args ?? {})
         .map(([name, value]) => `${name}: ${shown(value)}`)

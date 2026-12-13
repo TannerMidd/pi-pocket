@@ -11,10 +11,6 @@ const FOLD_LINES = 10;
 const FOLD_CHARS = 900;
 const OUTPUT_LINES = 8;
 
-/**
- * How many lines a body has when it runs longer than it folds to, else 0. Only output counts its lines on the button: prose wraps, so its
- * count of lines says nothing of its length.
- */
 function folding(body) {
     const lines = body.text.split("\n").length;
 
@@ -94,7 +90,6 @@ export function AgentCard({ card, id, time, who, unknown, go, extras, onRaw, ren
                 <span class="acard-kicker" data-part="acard-kicker">
                     <span class="acard-state" data-part="acard-state">${card.state}</span>
                     ${
-                        // Not the same word twice ("Webhook · Webhook").
                         String(card.source).toLowerCase() !== String(card.state).toLowerCase() &&
                         html`<span class="acard-source">· ${card.source}</span>`
                     }

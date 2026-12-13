@@ -44,7 +44,6 @@ function outer(element) {
 const height = (element) => element?.getBoundingClientRect().height ?? 0;
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
-/** How tall the conversation's content is, a few lines at least: less than its room when it is short. */
 function conversationHeight(pane, rem) {
     const scroller = pane?.querySelector(":scope > .scroller");
 
@@ -83,8 +82,7 @@ function shared(dock, minimum) {
         }
     }
 
-    // A Peek strip can take more room than a long draft leaves for the conversation. On desktop
-    // let the editor give way first. Add its current height back so the limit cannot feed on itself.
+    // The editor's own height is left out, so the limit cannot feed on itself.
     const editor = wrap.querySelector(":scope > .composer-edit");
 
     if (editor) {
@@ -212,8 +210,6 @@ export function fitDock(dock) {
 
         list.style.maxHeight = `${Math.max(minimum, listHeight)}px`;
     } else if (queue) {
-        // The queue takes what the bars leave: one row at least, a few rows' height at most. A short conversation leaves
-        // it more: the room the conversation does not use, so no row is cut under empty space.
         const spare = Math.max(0, together - fixed - conversationHeight(pane, rem) - queueMargin);
         const most = Math.max(
             Math.min(queueAll, innerHeight * 0.28, 12 * rem),
@@ -226,7 +222,6 @@ export function fitDock(dock) {
             queueHeight = clamp(Math.max(room, spare) - queueMargin - countHeight, row, most);
         }
 
-        // A row tapped open shows whole, with its buttons, as far as the room goes.
         const opened = rows.find((each) => each.querySelector(":scope > .queued-text.open"));
 
         if (opened) {
