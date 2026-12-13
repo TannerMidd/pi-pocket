@@ -10,7 +10,7 @@ import {
     signInAnswered,
     store,
 } from "../store.js";
-import { html, Icon, Loader, MODEL_SEARCH_AT, Sheet } from "../ui.js";
+import { DESKTOP, html, Icon, Loader, MODEL_SEARCH_AT, Sheet } from "../ui.js";
 import { RefreshModelsButton, RefreshModelsStatus } from "../model-refresh.js";
 import { favoriteModels, setModelFavorite } from "../model-favorites.js";
 import { EndpointForm, removeCustomProvider, useCustomProviders } from "./custom-providers.js";
@@ -440,7 +440,7 @@ function RowPanel({ open, children }) {
 const ADDING = ":add";
 
 // The same query as `.providers-sheet.with-side` in `style.css`.
-const SPLIT = matchMedia("(min-width: 1000px)");
+const SPLIT = matchMedia("(min-width: 1000px), (min-width: 960px) and (pointer: fine)");
 
 export function ProvidersSheet() {
     const { me, auth } = store.state;
@@ -482,7 +482,20 @@ export function ProvidersSheet() {
     const [endpointForm, setEndpointForm] = useState(null);
     const customIds = new Set((custom.list ?? []).map((endpoint) => endpoint.id));
 
-    const openEndpointForm = (id) => setEndpointForm((was) => (was === id ? null : id));
+    const endpointButton = useRef(null);
+
+    const openEndpointForm = (id, button) => {
+        endpointButton.current = button;
+        setEndpointForm((was) => (was === id ? null : id));
+    };
+
+    const cancelEndpointForm = () => {
+        setEndpointForm(null);
+
+        if (DESKTOP.matches) {
+            endpointButton.current?.focus();
+        }
+    };
 
     const endpointSaved = () => {
         setEndpointForm(null);
@@ -573,7 +586,7 @@ export function ProvidersSheet() {
                           key=${endpointForm}
                           editing=${custom.list?.find((endpoint) => endpoint.id === endpointForm)}
                           onDone=${endpointSaved}
-                          onCancel=${() => setEndpointForm(null)}
+                          onCancel=${cancelEndpointForm}
                       />`
             }
         <//>
@@ -614,7 +627,7 @@ export function ProvidersSheet() {
                     html`<button
                         class="button small"
                         aria-expanded=${endpointForm === ADDING}
-                        onClick=${() => openEndpointForm(ADDING)}
+                        onClick=${(event) => openEndpointForm(ADDING, event.currentTarget)}
                     >
                         Add
                     </button>`
@@ -624,7 +637,7 @@ export function ProvidersSheet() {
                     html`<button
                             class="button small"
                             aria-expanded=${endpointForm === provider.id}
-                            onClick=${() => openEndpointForm(provider.id)}
+                            onClick=${(event) => openEndpointForm(provider.id, event.currentTarget)}
                         >
                             Edit
                         </button>
@@ -690,9 +703,11 @@ export function ProvidersSheet() {
           ].filter(Boolean)
         : [];
     const below = !split && settings.length > 0;
+    const defaults = settings.filter(([id]) => id !== "providers-subagents");
 
     return html`<${Sheet}
         title="Providers"
+        size=${owner ? "wide" : "list"}
         onClose=${closeSheet}
         className=${`providers-sheet ${owner ? "with-side" : ""}`}
     >
@@ -722,13 +737,22 @@ export function ProvidersSheet() {
                     </nav>`
                 }
                 ${auth && !authInList && html`<${AuthDialog} inline=${true} />`}
-                ${owner && split && html`<${ClassifierModel} providers=${providers} />`}
-                ${owner && split && html`<${LimitWait} />`}
+                ${
+                    split &&
+                    defaults.length > 0 &&
+                    (DESKTOP.matches
+                        ? html`<details class="provider-defaults">
+                              <summary>${defaults.map(([, label]) => label).join(" · ")}</summary>
+                              ${defaults.map(([, , body]) => body)}
+                          </details>`
+                        : defaults.map(([, , body]) => body))
+                }
                 <label class="search">
                     <${Icon} name="search" size=${16} />
                     <input
                         type="search"
                         aria-label="Search providers"
+                        autofocus=${DESKTOP.matches && !auth}
                         placeholder="Search providers"
                         value=${query}
                         onInput=${(event) => setQuery(event.currentTarget.value)}

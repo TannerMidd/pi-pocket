@@ -11905,7 +11905,7 @@ div.group-head {
     }
 }
 
-@media (min-width: 1000px) {
+@media (min-width: 1000px), (min-width: 960px) and (pointer: fine) {
     .sheet.providers-sheet.with-side {
         max-width: 1280px;
         height: min(90dvh, 960px);
@@ -11954,7 +11954,7 @@ div.group-head {
         max-height: none;
         background: var(--bg);
     }
-    .providers-sheet.with-side .providers-main > .search {
+    .providers-main > .search {
         position: sticky;
         top: 0;
         z-index: 2;
@@ -11962,6 +11962,46 @@ div.group-head {
         min-height: 40px;
         /* Opaque, so rows scrolling under it do not show through. */
         background: linear-gradient(var(--card), var(--card)), var(--panel);
+    }
+}
+
+@media (min-width: 960px) and (pointer: fine) {
+    .sheet.dialog.providers-sheet.with-side {
+        max-width: 1280px;
+    }
+    .sheet.dialog.providers-sheet:not(.with-side) > .sheet-body {
+        scroll-padding-top: 50px;
+    }
+    .providers-main .provider {
+        padding: 10px 14px;
+    }
+    .custom-endpoint-form .auth-card {
+        display: grid;
+        grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+        gap: 10px;
+    }
+    .custom-endpoint-form .auth-card > :not(.field:nth-child(-n + 2)) {
+        grid-column: 1 / -1;
+    }
+    .provider-defaults {
+        border: 1px solid var(--hair);
+        border-radius: var(--r-row);
+        background: var(--card);
+    }
+    .provider-defaults summary {
+        padding: 10px 12px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .provider-defaults .limit-wait {
+        margin: 0 12px;
+        border-top: 1px solid var(--line);
+        border-bottom: none;
+    }
+    .provider-defaults .limit-wait select {
+        min-width: 0;
+        max-width: 100%;
     }
 }
 
