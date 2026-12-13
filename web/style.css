@@ -3173,16 +3173,41 @@ button.pop-menu-row.on[data-touch-press] {
     font-size: calc(var(--text-size, 15px) * 5 / 6);
 }
 
-.md.streaming > :last-child:not(.md-part)::after {
-    content: "█";
-    margin-left: 1px;
-    color: var(--accent);
-    animation: blink 1s steps(2) infinite;
+/* A reply can arrive whole. Its controls can also arrive later, as the stream ends. */
+[data-reply-arrive] {
+    animation: reply-arrive var(--t-fade) var(--ease-out);
 }
 
-@keyframes blink {
-    50% {
-        opacity: 0;
+@keyframes reply-arrive {
+    from {
+        opacity: 0.35;
+        translate: 0 2px;
+    }
+}
+
+/* Resolve currentColor on the text's own element, not the highlight: a link or a syntax
+ * token keeps its own ink. The range paints no box, not even at a line break. */
+@property --reply-ink {
+    syntax: "<color>";
+    inherits: false;
+    initial-value: currentColor;
+}
+
+[data-reply-ink] {
+    --reply-ink: var(--body);
+    animation: reply-ink var(--t-fade) var(--ease-out) both;
+}
+
+[data-reply-ink]::highlight(reply-ink) {
+    color: var(--reply-ink);
+}
+
+@keyframes reply-ink {
+    from {
+        --reply-ink: color-mix(in srgb, currentColor 28%, transparent);
+    }
+    to {
+        --reply-ink: currentColor;
     }
 }
 
@@ -21097,13 +21122,6 @@ button.ft-row:active {
     margin-bottom: 0;
 }
 
-.md.streaming > .md-part:last-child > :last-child::after {
-    content: "█";
-    margin-left: 1px;
-    color: var(--accent);
-    animation: blink 1s steps(2) infinite;
-}
-
 /* A code block that shows more than code: its bar also has what it can show, and Run. */
 .rich-tabs {
     display: inline-flex;
@@ -26920,26 +26938,6 @@ pre.gallery-code {
 :root[data-motion="fluid"] .user-row.sent > .prompt {
     animation-duration: var(--t-spring);
     animation-timing-function: var(--ease-spring);
-}
-
-/* While Pi answers, each new paragraph, list, or code block fades in; what is already there never moves. */
-:root[data-motion="fluid"] .md.streaming > .md-part {
-    animation: fluid-fade 320ms var(--ease-glide);
-}
-
-/* The caret breathes instead of blinking. */
-:root[data-motion="fluid"] .md.streaming > :last-child:not(.md-part)::after,
-:root[data-motion="fluid"] .md.streaming > .md-part:last-child > :last-child::after {
-    animation: fluid-caret 1.1s var(--ease-in-out) infinite alternate;
-}
-
-@keyframes fluid-caret {
-    from {
-        opacity: 1;
-    }
-    to {
-        opacity: 0.2;
-    }
 }
 
 :root[data-motion="fluid"] .presented-body.unrolling {

@@ -1,7 +1,7 @@
 // The transcript's other rows: the actions under Pi's answers (the app's own items of the `reply` slot), a turn that
 // failed and how to recover, dividers, the cards of extensions' commands and of `!` commands (also those still running),
 // and `EntryView`, which draws a stored entry that is not Pi's answer.
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { jumpToHistoricalEntry } from "./chat.js";
 import { resendable } from "./entry-presentation.js";
 import { fromServer } from "./seen.js";
@@ -346,13 +346,107 @@ function AnswerEnd({ entry, latest = false, busy = false }) {
     ${answer && html`<${AnswerActions} entry=${entry} latest=${latest} />`}`;
 }
 
+// A highlight paints a slice of a text node without splitting it or changing the selection.
+const ink =
+    typeof Highlight === "function" && globalThis.CSS?.highlights && CSS.registerProperty
+        ? new Highlight()
+        : null;
+
+if (ink) {
+    CSS.highlights.set("reply-ink", ink);
+}
+
+function arrive(element) {
+    // Markdown changes its class when it stops streaming. Keep the entrance independent of that.
+    element.toggleAttribute("data-reply-arrive", true);
+    element.addEventListener("animationend", () => element.removeAttribute("data-reply-arrive"), {
+        once: true,
+    });
+}
+
+/** Only the appended text. Walk back from the end, bounded even for a burst of syntax-colored code. */
+function reveal(md, count) {
+    const walker = document.createTreeWalker(md, NodeFilter.SHOW_TEXT);
+    const ranges = [];
+    let node = walker.lastChild();
+
+    for (let i = 0; node && count > 0 && i < 32; i++) {
+        const start = Math.max(0, node.length - count);
+
+        if (node.data.slice(start).trim() && !node.parentElement.closest("button, .code-head")) {
+            const range = new StaticRange({
+                startContainer: node,
+                startOffset: start,
+                endContainer: node,
+                endOffset: node.length,
+            });
+
+            ink.add(range);
+            ranges.push(range);
+            node.parentElement.toggleAttribute("data-reply-ink", true);
+        }
+
+        count -= node.length;
+        node = walker.previousNode();
+    }
+
+    if (!ranges.length) {
+        return;
+    }
+
+    const first = ranges[0].startContainer.parentElement;
+
+    const clear = () => {
+        first.removeEventListener("animationend", clear);
+
+        for (const range of ranges) {
+            ink.delete(range);
+            range.startContainer.parentElement?.removeAttribute("data-reply-ink");
+        }
+    };
+
+    first.addEventListener("animationend", clear);
+
+    return clear;
+}
+
 /** A run of Pi's words: plain prose, and how the answer ended when they are its last. */
 export function Reply({ item, conversationId, latest = false, busy = false }) {
-    const [fresh] = useState(() => settledFor !== null && settledFor === conversationId);
+    const fresh = settledFor !== null && settledFor === conversationId;
     const { entry, blocks } = item;
+    const root = useRef(null);
+    const previous = useRef(null);
+    const { block, growing } = blocks.at(-1) ?? {};
+
+    useLayoutEffect(() => {
+        const before = previous.current;
+        const { children } = root.current;
+        const md = children[blocks.length - 1];
+        const text = ink && (growing || before?.text) ? md?.textContent : null;
+
+        // A partial opened from history is the baseline for the next live update.
+        previous.current = { count: children.length, text: growing && text?.trimEnd() };
+
+        if (!fresh) {
+            return;
+        }
+
+        // A new run of words can arrive whole. Its actions can also arrive later, on their own.
+        for (let i = before?.count ?? 0; i < children.length; i++) {
+            if (children[i].matches(".md, .answer-actions")) {
+                arrive(children[i]);
+            }
+        }
+
+        // Markdown can reinterpret earlier words. Only paint a true append, including a final burst.
+        if (before?.count === blocks.length && before.text && text?.startsWith(before.text)) {
+            return reveal(md, text.length - before.text.length);
+        }
+    }, [blocks.length, block?.text, growing, item.end]);
 
     return html`<div
-        class=${`reply ${fresh ? "enter" : ""}`}
+        ref=${root}
+        class="reply"
         data-part="reply"
         id=${item.anchor ? `entry-${entry.id}` : undefined}
     >
