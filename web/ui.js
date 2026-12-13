@@ -2079,12 +2079,9 @@ export const WIDE = matchMedia("(min-width: 960px)");
 /** A session list, a working pane, and a navigation drawer fit side by side. */
 export const NAV_BESIDE = matchMedia("(min-width: 1200px)");
 
-/** Must match style.css's `.sheet.dialog`. */
-export const DESKTOP = matchMedia("(min-width: 960px) and (pointer: fine)");
-
 // Each changing (a window resized, a phone turned, a mouse plugged in) draws the app again, with or without them: a sheet
 // open as the phone turns gets its drag to close, or lets go of it.
-for (const query of [WIDE, NAV_BESIDE, BOTTOM_SHEETS, DESKTOP]) {
+for (const query of [WIDE, NAV_BESIDE, BOTTOM_SHEETS]) {
     query.addEventListener("change", () => store.set({}));
 }
 
