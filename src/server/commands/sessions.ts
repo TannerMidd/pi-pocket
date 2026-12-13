@@ -55,6 +55,10 @@ export class SessionCommands {
     #stopping = false;
     /** Folders that a session without a worktree of its own is being made in now (`inPlace`). */
     readonly #placing: string[] = [];
+    /** Folders that a session moves to now (`whileMoving`), until its move is committed. */
+    readonly #moving: string[] = [];
+    /** Who waits for a move in `#moving` to end (`whileRemoving`). */
+    readonly #moveEnded: (() => void)[] = [];
 
     constructor(app: PocketApp) {
         this.#app = app;
@@ -467,12 +471,17 @@ export class SessionCommands {
             throw new HttpError(409, "A session is being made in this worktree. Try again.");
         }
 
+        // A session that moves there now is not listed there yet either.
+        if (this.#moving.some(inside)) {
+            throw new HttpError(409, "A session is moving into this worktree. Try again.");
+        }
+
         const cwd = await this.whileRemoving(worktree, async () => {
             const back = await sourceFolders(worktree);
             const moves = app
                 .conversationsOf(id)
                 .filter((each) => inside(app.cwdOf(each)))
-                .map((each) => ({ id: each, cwd: back(app.cwdOf(each)) }));
+                .map((each) => ({ id: each, from: app.cwdOf(each), cwd: back(app.cwdOf(each)) }));
 
             await removeWorktree(worktree, force === true, () => this.#checkWorktree(worktree));
 
@@ -532,6 +541,11 @@ export class SessionCommands {
         this.#removing.push(worktree);
         const work = (async () => {
             try {
+                // No move there starts from now on (`whileMoving`); one that started lands first, and `remove` sees it.
+                while (this.#moving.some(inside)) {
+                    await new Promise<void>((resolve) => this.#moveEnded.push(resolve));
+                }
+
                 return await remove();
             } finally {
                 this.#removing.splice(this.#removing.lastIndexOf(worktree), 1);
@@ -566,17 +580,45 @@ export class SessionCommands {
     }
 
     /**
+     * Run `move`, which moves a session to `cwd` and commits it, as no removal of a worktree that holds `cwd` runs: one
+     * that runs refuses the move, and one that starts meanwhile is refused or waits for it (`whileRemoving`).
+     */
+    async whileMoving<T>(cwd: string, move: () => Promise<T>): Promise<T> {
+        if (this.#removing.some((tree) => inWorktree(tree, cwd))) {
+            throw new HttpError(
+                409,
+                "This worktree is being removed. Move the session to another folder.",
+            );
+        }
+
+        this.#moving.push(cwd);
+
+        try {
+            return await move();
+        } finally {
+            this.#moving.splice(this.#moving.indexOf(cwd), 1);
+
+            for (const wake of this.#moveEnded.splice(0)) {
+                wake();
+            }
+        }
+    }
+
+    /**
      * After the worktree's folder went: the session and its subagents go back to the folders the worktree came from, and
-     * the session no longer has it. Returns the session's folder.
+     * the session no longer has it. One moved elsewhere since the removal began (`from`) stays there. Returns the
+     * session's folder.
      */
     async #forget(
         id: ConversationId,
-        moves: { id: ConversationId; cwd: string }[],
+        moves: { id: ConversationId; from: string; cwd: string }[],
     ): Promise<string> {
         const app = this.#app;
 
         for (const move of moves) {
-            await (await app.conversation(move.id)).configure({ cwd: move.cwd }, context);
+            if (app.cwdOf(move.id) === move.from) {
+                await (await app.conversation(move.id)).configure({ cwd: move.cwd }, context);
+            }
         }
 
         const cwd = app.cwdOf(id);
@@ -625,7 +667,11 @@ export class SessionCommands {
                             (app.workspaceScheme(cwd) === undefined && !existsSync(cwd))
                         );
                     })
-                    .map((each) => ({ id: each, cwd: back(app.cwdOf(each)) }));
+                    .map((each) => ({
+                        id: each,
+                        from: app.cwdOf(each),
+                        cwd: back(app.cwdOf(each)),
+                    }));
 
                 await this.#forget(id, moves);
                 app.log(
