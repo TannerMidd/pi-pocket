@@ -442,6 +442,7 @@ export function ArtifactShareSheet({ id, version }) {
 
     return html`<${Sheet}
         title=${`Share ${artifact?.title ?? id}`}
+        size="form"
         onClose=${() => (fromDesign ? closeSheet() : openSheet({ type: "viewer", id, version }))}
         wide=${true}
     >
@@ -465,7 +466,7 @@ export function ArtifactShareSheet({ id, version }) {
                     Anyone with the link can view this page without signing in. It runs sandboxed with no access to Pi Pocket.
                 </p>
                 <div class="hook-form">
-                    <div class="field">
+                    <div class="field dialog-setting">
                         <div class="label">Shows</div>
                         <div class="segmented">
                             <button
@@ -483,11 +484,11 @@ export function ArtifactShareSheet({ id, version }) {
                                 Newest
                             </button>
                         </div>
-                        <div class="muted small">
+                        <p class="muted small">
                             ${pin ? "Pinned to this version." : "Always shows the latest version."}
-                        </div>
+                        </p>
                     </div>
-                    <div class="field">
+                    <div class="field dialog-setting">
                         <div class="label">Lasts</div>
                         <div class="segmented">
                             ${SHARE_LIFE.map(

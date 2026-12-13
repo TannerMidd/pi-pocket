@@ -89,7 +89,7 @@ export function ShareSheet({ share }) {
             deliver(created.id);
         });
 
-    return html`<${Sheet} title="Share to Pi" onClose=${closeSheet}>
+    return html`<${Sheet} title="Share to Pi" onClose=${closeSheet} size="form">
         ${share.text && html`<p class="share-text">${share.text}</p>`}
         ${
             share.files.length > 0 &&

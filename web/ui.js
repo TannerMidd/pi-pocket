@@ -2218,10 +2218,22 @@ export function Sheet({
             const field = matchMedia("(pointer: coarse)").matches
                 ? null
                 : sheet.querySelector("[autofocus]");
+            const opener = document.activeElement;
 
             (field ?? sheet).focus({ preventScroll: true });
+
+            // Standalone sign-in is outside the sheet trail, which normally restores focus.
+            if (!hosted && opener && !matchMedia("(pointer: coarse)").matches) {
+                return () => {
+                    const active = document.activeElement;
+
+                    if (sheet.contains(active) || active === document.body) {
+                        opener.focus({ preventScroll: true });
+                    }
+                };
+            }
         }
-    }, [beside]);
+    }, [beside, hosted]);
 
     return html`<div
         class="overlay"

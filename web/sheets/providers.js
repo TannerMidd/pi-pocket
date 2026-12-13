@@ -837,7 +837,7 @@ function AuthFrame({ title, onClose, inline, focusKey, children }) {
             </div>
             ${content}
         </section>`
-        : html`<${Sheet} title=${title} onClose=${onClose}>${content}<//>`;
+        : html`<${Sheet} title=${title} size="small" onClose=${onClose}>${content}<//>`;
 }
 
 export function AuthDialog({ inline = false }) {
@@ -931,6 +931,7 @@ export function AuthDialog({ inline = false }) {
                         <input
                             type=${prompt.type === "secret" ? "password" : "text"}
                             aria-label=${prompt.message}
+                            autofocus=${!inline && matchMedia("(pointer: fine)").matches}
                             autocomplete="off"
                             placeholder=${prompt.placeholder ?? ""}
                             value=${value}

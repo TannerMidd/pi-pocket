@@ -10112,6 +10112,43 @@ div.group-head {
     }
     .sheet.dialog .dialog-bar > .button {
         width: auto;
+        flex: none;
+    }
+    .sheet.dialog > .sheet-body:has(> .dialog-bar:last-child) {
+        scroll-padding-bottom: 72px;
+    }
+    .sheet.dialog .dialog-bar:not(:last-child) {
+        position: static;
+        margin-bottom: 0;
+        padding-bottom: 0;
+    }
+    .sheet.dialog[data-sheet="name"] .signout {
+        margin-top: 0;
+        width: auto;
+        align-self: flex-start;
+    }
+    .sheet.dialog[data-sheet="session"] .list-item {
+        min-height: 36px;
+        padding-block: 8px;
+    }
+    .sheet.dialog[data-sheet="share"] .list-item + .list-item {
+        margin-top: calc(-10px * var(--space-y));
+    }
+    .sheet.dialog[data-sheet="artifact-share"] .hook-form > .button {
+        align-self: flex-end;
+    }
+    .sheet.dialog.notifications-sheet .dialog-setting,
+    .sheet.dialog[data-sheet="artifact-share"] .dialog-setting {
+        grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .sheet.dialog.notifications-sheet .notify-kinds-off {
+        opacity: 1;
+    }
+    .sheet.dialog[data-sheet="artifact-share"] .dialog-setting > :is(.label, p) {
+        justify-self: start;
+    }
+    .sheet.dialog[data-sheet="gallery-share"] .gallery-form {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
 
@@ -13980,6 +14017,11 @@ textarea.notes {
 /* ─── Parts of sheets: share, schedules, goals, running now, changes, spend ─── */
 
 /* Share to Pi: what another app shared, before it goes into a message box. */
+.sheet[data-sheet="share"] .list-item > span:last-child,
+.sheet:is([data-sheet="trust"], [data-sheet="worktree"]) .mono {
+    overflow-wrap: anywhere;
+}
+
 .share-text {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -25953,7 +25995,7 @@ button.ft-row:active {
     .extension-hub-empty {
         flex: 1;
     }
-    .sheet.gallery:not(.extension-hub) {
+    .sheet.gallery:not(.extension-hub, .dialog) {
         max-width: 1000px;
     }
 }
