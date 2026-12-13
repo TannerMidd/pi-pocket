@@ -71,6 +71,8 @@ services:
         # file capabilities). Pi's commands and the unsandboxed Chromium run with less.
         security_opt:
             - no-new-privileges:true
+        extra_hosts:
+            - "host.docker.internal:host-gateway"
 
         healthcheck:
             test:
