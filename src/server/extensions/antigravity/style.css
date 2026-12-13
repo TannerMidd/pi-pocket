@@ -16,9 +16,11 @@
     gap: 12px;
 }
 
-.sheet:has(> .sheet-body > .agy-defaults) {
-    max-width: 600px;
-    max-height: min(92dvh, 100%);
+@media not ((min-width: 960px) and (pointer: fine)) {
+    .sheet:has(> .sheet-body > .agy-defaults) {
+        max-width: 600px;
+        max-height: min(92dvh, 100%);
+    }
 }
 
 .sheet-body:has(> .agy-defaults) {
@@ -147,12 +149,49 @@
     }
 }
 
-/* TEMPORARY until the sheet spec's `size: "list"` lands: remove at the merge. */
-@media (min-width: 960px) {
-    .sheet:has(> .sheet-body > .agy-runs-sheet) {
-        max-width: 880px;
-        min-height: min(480px, 80dvh);
-        max-height: 80dvh;
+/* A desktop dialog: quiet group titles, each with the same space above, over rows split by hairlines. */
+@container dialog (min-width: 560px) {
+    .agy-fields {
+        padding: 16px calc(20px * var(--space-x)) 24px;
+    }
+
+    .agy-section {
+        gap: 0;
+    }
+
+    .agy-section + .agy-section,
+    .agy-advanced {
+        margin-top: 20px;
+        padding-top: 0;
+        border-top: 0;
+    }
+
+    .agy-advanced > .agy-section {
+        margin-top: 0;
+    }
+
+    .agy-section h3,
+    .agy-advanced summary {
+        padding: 0 0 4px;
+        font-size: 13px;
+        line-height: 28px;
+        color: var(--muted);
+    }
+
+    .agy-section-head .button {
+        min-height: 28px;
+        padding-block: 0;
+        font-size: 12.5px;
+    }
+
+    .agy-section > :not(.agy-section-head, h3) {
+        padding-block: 10px;
+        border-top: 1px solid var(--hair);
+    }
+
+    .agy-actions {
+        padding: 12px calc(20px * var(--space-x));
+        border-top-color: var(--edge);
     }
 }
 

@@ -2088,9 +2088,12 @@ export const WIDE = matchMedia("(min-width: 960px)");
 /** A session list, a working pane, and a navigation drawer fit side by side. */
 export const NAV_BESIDE = matchMedia("(min-width: 1200px)");
 
+/** Where a sheet with a `size` is a desktop dialog (style.css's `.sheet.dialog`). */
+export const DESKTOP = matchMedia("(min-width: 960px) and (pointer: fine)");
+
 // Each changing (a window resized, a phone turned, a mouse plugged in) draws the app again, with or without them: a sheet
 // open as the phone turns gets its drag to close, or lets go of it.
-for (const query of [WIDE, NAV_BESIDE, BOTTOM_SHEETS]) {
+for (const query of [WIDE, NAV_BESIDE, BOTTOM_SHEETS, DESKTOP]) {
     query.addEventListener("change", () => store.set({}));
 }
 
@@ -2144,12 +2147,16 @@ export function useLayerViewport(ref) {
     }, [ref]);
 }
 
-/** A bottom sheet on phones, a centered dialog on wide screens. */
+/**
+ * A bottom sheet on phones, a centered dialog on wide screens. `size` (small, form, list, or wide; another word is form)
+ * sets its width on a desktop.
+ */
 export function Sheet({
     title,
     onClose,
     children,
     wide = false,
+    size = null,
     actions = null,
     className = "",
     eyebrow = null,
@@ -2160,6 +2167,7 @@ export function Sheet({
 
     const beside = info?.navigation === "beside" || info?.navigation === "sidebar";
     const hosted = info !== null;
+    const tier = size && (["small", "form", "list", "wide"].includes(size) ? size : "form");
 
     useLayerViewport(ref);
     useDragToClose(ref, { dir: "down", onClose, enabled: BOTTOM_SHEETS.matches });
@@ -2209,10 +2217,10 @@ export function Sheet({
         onMouseDown=${scrimPress(onClose)}
     >
         <section
-            class=${`sheet ${wide ? "wide" : ""} ${className}`}
+            class=${`sheet ${wide ? "wide" : ""} ${tier ? "dialog" : ""} ${className}`}
             data-part="sheet"
             data-sheet=${info?.type ?? undefined}
-            data-size=${wide ? "wide" : undefined}
+            data-size=${tier || (wide ? "wide" : undefined)}
             data-state=${info?.closing ? "closing" : undefined}
             ref=${ref}
             role=${beside ? "region" : "dialog"}

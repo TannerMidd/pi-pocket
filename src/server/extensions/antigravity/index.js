@@ -1392,7 +1392,7 @@ export default function setup(pocket) {
                             ${loadingCatalog ? "Refreshing…" : "Refresh"}
                         </button>
                     </div>
-                    <div class="agy-field">
+                    <div class="agy-field dialog-setting">
                         <label for="agy-family-select">Model</label>
                         <select
                             id="agy-family-select"
@@ -1414,7 +1414,7 @@ export default function setup(pocket) {
                     </div>
                     ${
                         activeGroup?.items.length > 1 &&
-                        html`<div class="agy-field">
+                        html`<div class="agy-field dialog-setting">
                             <label for="agy-variant-select">
                                 ${activeGroup.orchestrator ? "Planner variant" : "Thinking level"}
                             </label>
@@ -1438,7 +1438,7 @@ export default function setup(pocket) {
                     }
                     ${
                         familyChoice === CUSTOM &&
-                        html`<div class="agy-field">
+                        html`<div class="agy-field dialog-setting">
                             <label for="agy-model-custom">Custom model slug</label>
                             <input
                                 id="agy-model-custom"
@@ -1456,7 +1456,7 @@ export default function setup(pocket) {
                     }
                     ${
                         !baked &&
-                        html`<div class="agy-field">
+                        html`<div class="agy-field dialog-setting">
                             <label for="agy-effort-select">Reasoning effort</label>
                             <select
                                 id="agy-effort-select"
@@ -1480,7 +1480,7 @@ export default function setup(pocket) {
                             Could not load models from agy: ${catalog.error}
                         </div>`
                     }
-                    <div class="agy-field">
+                    <div class="agy-field dialog-setting">
                         <label for="agy-agent-select">Custom agent</label>
                         <select
                             id="agy-agent-select"
@@ -1511,7 +1511,7 @@ export default function setup(pocket) {
                     </div>
                     ${
                         agentChoice === CUSTOM &&
-                        html`<div class="agy-field">
+                        html`<div class="agy-field dialog-setting">
                             <label for="agy-agent-custom">Agent name</label>
                             <input
                                 id="agy-agent-custom"
@@ -1533,7 +1533,7 @@ export default function setup(pocket) {
                             Could not load agents from agy: ${agentCatalog.error}
                         </div>`
                     }
-                    <label class="agy-toggle">
+                    <label class="agy-toggle dialog-setting">
                         <span>
                             Pi's worker agent
                             <span class="muted">
@@ -1553,7 +1553,7 @@ export default function setup(pocket) {
                 </section>
                 <section class="agy-section">
                     <h3>Guardrails</h3>
-                    <div class="agy-field">
+                    <div class="agy-field dialog-setting">
                         <label for="agy-mode-select">Permission mode</label>
                         <select
                             id="agy-mode-select"
@@ -1571,7 +1571,7 @@ export default function setup(pocket) {
                         </select>
                         <p id="agy-mode-detail" class="muted">${modeDetail}</p>
                     </div>
-                    <label class="agy-toggle">
+                    <label class="agy-toggle dialog-setting">
                         <span>
                             Antigravity's sandbox
                             <span class="muted">Restricts terminal access during a run.</span>
@@ -1586,7 +1586,7 @@ export default function setup(pocket) {
                             }}
                         />
                     </label>
-                    <label class="agy-toggle">
+                    <label class="agy-toggle dialog-setting">
                         <span>Ask before each run</span>
                         <${pocket.Switch}
                             on=${approve}
@@ -1598,7 +1598,7 @@ export default function setup(pocket) {
                             }}
                         />
                     </label>
-                    <div class="agy-field agy-time">
+                    <div class="agy-field agy-time dialog-setting">
                         <label for="agy-limit-input">
                             Time limit (minutes)
                             <span class="muted">Use 0 for no limit.</span>
@@ -1629,7 +1629,7 @@ export default function setup(pocket) {
                 <details class="agy-advanced" open=${hasAdvanced || undefined}>
                     <summary>CLI & context options</summary>
                     <div class="agy-section">
-                        <div class="agy-field">
+                        <div class="agy-field dialog-setting">
                             <label for="agy-compact-input">Auto-compact threshold</label>
                             <input
                                 id="agy-compact-input"
@@ -1655,7 +1655,7 @@ export default function setup(pocket) {
                                 ${"Use at least 100K tokens or 20–100%. Leave blank for the agy default."}
                             </p>
                         </div>
-                        <div class="agy-field">
+                        <div class="agy-field dialog-setting">
                             <label for="agy-binary-input">Path to agy</label>
                             <input
                                 id="agy-binary-input"
@@ -1792,6 +1792,7 @@ export default function setup(pocket) {
         id: "models",
         title: "Antigravity defaults",
         component: AntigravityDefaultsSheet,
+        size: "form",
         settings: true,
     });
     pocket.sheet({ id: "run", title: "Antigravity run", component: RunSheet, wide: true });

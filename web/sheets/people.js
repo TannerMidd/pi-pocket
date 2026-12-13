@@ -157,6 +157,7 @@ export function InviteSheet({ session = null }) {
     return html`<${Sheet}
         title=${asOwner ? "Sign in your other device" : collab() ? "Invite someone" : "Sign in another device"}
         onClose=${closeSheet}
+        size="form"
     >
         ${
             me?.role === "owner" &&
@@ -333,13 +334,15 @@ export function InviteSheet({ session = null }) {
                   ? html`<p class="muted small">No invite was made. Try again with New invite.</p>`
                   : html`<${Loader} label="Making an invite" />`
         }
-        <button
-            class="button wide"
-            aria-disabled=${!invite && !failed ? "true" : null}
-            onClick=${() => (invite || failed) && create()}
-        >
-            New invite
-        </button>
+        <div class="row dialog-bar">
+            <button
+                class="button wide"
+                aria-disabled=${!invite && !failed ? "true" : null}
+                onClick=${() => (invite || failed) && create()}
+            >
+                New invite
+            </button>
+        </div>
         ${!collab() && html`<${PeopleList} />`}
     <//>`;
 }
