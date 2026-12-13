@@ -189,9 +189,10 @@ const RUN_SIZE = `<script>(() => {
 
         if (body) {
             const margin = (each) => (each ? Math.max(parseFloat(getComputedStyle(each).marginBottom) || 0, margin(each.lastElementChild)) : 0);
+            const style = getComputedStyle(body);
 
             height = Math.max(
-                body.scrollHeight + parseFloat(getComputedStyle(body).marginTop) + margin(body),
+                body.scrollHeight + parseFloat(style.marginTop) + parseFloat(style.marginBottom),
                 ...[...body.children].map((each) => each.getBoundingClientRect().bottom + scrollY + Math.max(margin(each), margin(body))),
             );
         }
