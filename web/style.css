@@ -14782,7 +14782,7 @@ textarea.notes {
     }
     .sched-main {
         display: grid;
-        grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr);
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
         align-items: baseline;
         gap: 2px 20px;
     }
@@ -14795,6 +14795,11 @@ textarea.notes {
         overflow: hidden;
         white-space: nowrap;
         text-overflow: ellipsis;
+    }
+    /* The row is the edit button, so the pause button gets the room at the right. */
+    .sched-aside,
+    .sched-edit {
+        display: none;
     }
     .sched-side {
         flex-direction: row;

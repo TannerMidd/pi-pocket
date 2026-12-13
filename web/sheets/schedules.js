@@ -743,6 +743,12 @@ function ScheduleRow({ schedule, now, setBy, steer, onEdit }) {
     const paused = schedule.paused !== undefined;
     const held = !paused && Boolean(schedule.held);
     const due = schedule.next <= now;
+    const when = repeat ? repeatWords : formatWhen(schedule.next);
+    const next = repeat && !paused ? ` · next ${formatWhen(schedule.next)}` : "";
+    const by = ` · set by ${setBy(schedule.by)}`;
+    const extra = `${repeat && schedule.runs > 0 ? ` · sent ${schedule.runs}×` : ""}${schedule.compactBefore ? " · compacts first" : ""}`;
+    // A desktop row hides the asides: the countdown says what is next, and the title keeps them all.
+    const lead = paused ? `Paused by ${setBy(schedule.pausedBy)} · ${when}` : when;
 
     return html`<div
         class=${`sched-item ${paused ? "paused" : ""} ${held ? "held" : ""}`}
@@ -760,17 +766,10 @@ function ScheduleRow({ schedule, now, setBy, steer, onEdit }) {
             </span>
             <span class="sched-main">
                 <span class="sched-text">${schedule.text}</span>
-                <span class="sched-meta">
-                    ${
-                        paused
-                            ? `Paused by ${setBy(schedule.pausedBy)} · ${repeat ? repeatWords : formatWhen(schedule.next)}`
-                            : repeat
-                              ? `${repeatWords} · next ${formatWhen(schedule.next)}`
-                              : formatWhen(schedule.next)
-                    }
-                    ${` · set by ${setBy(schedule.by)}`}
-                    ${repeat && schedule.runs > 0 ? ` · sent ${schedule.runs}×` : ""}
-                    ${schedule.compactBefore ? " · compacts first" : ""}
+                <span class="sched-meta" title=${lead + next + by + extra}>
+                    ${lead}<span class="sched-aside">${next}</span
+                    ><span class=${schedule.by === store.state.me?.id ? "sched-aside" : ""}>${by}</span
+                    ><span class="sched-aside">${extra}</span>
                 </span>
                 ${
                     held &&
@@ -789,7 +788,7 @@ function ScheduleRow({ schedule, now, setBy, steer, onEdit }) {
                 <span class=${`sched-countdown ${held ? "held" : ""}`}>
                     ${paused ? "paused" : held ? "held" : due ? "due now" : `in ${countdown(schedule.next, now)}`}
                 </span>
-                ${steer && html`<span class="sched-edit row-reveal">Edit</span>`}
+                ${steer && html`<span class="sched-edit">Edit</span>`}
             </span>
         </button>
         ${
