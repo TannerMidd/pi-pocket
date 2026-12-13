@@ -3728,7 +3728,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         ${
             filtersOn.length > 0 &&
             html`<div class="filter-note" data-part="session-filter-note" role="status">
-                <span class="filter-note-words">Filtered by</span>
+                <span>Filtered by</span>
                 ${filtersOn.map(
                     (filter) => html`<button
                         key=${filter.key}
