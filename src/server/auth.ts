@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import type { ConfigStore, Role, User } from "./config.ts";
+import type { ConfigStore, Role, StoredInvite, User } from "./config.ts";
 import { HttpError } from "./errors.ts";
 import type { PushStore } from "./push.ts";
 
@@ -186,7 +186,7 @@ export class Auth {
 
     /** End a previous account's browser push binding before redeeming a one-time invite. */
     switchBrowserForInvite(request: IncomingMessage, code: string): boolean {
-        const invite = this.#config.invite(code);
+        const invite = this.#usable(code);
 
         if (invite === undefined) {
             return false;
@@ -269,7 +269,7 @@ export class Auth {
 
     /** The grant of a live invite, or undefined when it expired or was used. */
     invite(code: string): InviteGrant | undefined {
-        const invite = this.#config.invite(code);
+        const invite = this.#usable(code);
 
         if (invite === undefined) {
             return undefined;
@@ -278,6 +278,27 @@ export class Auth {
         return invite.role === "owner" || invite.session === undefined
             ? { role: invite.role }
             : { role: invite.role, session: invite.session };
+    }
+
+    /**
+     * The person who made an invite, while they may still make it: not removed, not view only, not limited to one
+     * session, and the owner for an owner invite. Otherwise the invite grants nothing.
+     */
+    #maker(invite: StoredInvite): User | undefined {
+        const creator = this.#config.userById(invite.createdBy);
+
+        if (creator === undefined || creator.role === "viewer" || creator.sessions !== undefined) {
+            return undefined;
+        }
+
+        return invite.role === "owner" && creator.role !== "owner" ? undefined : creator;
+    }
+
+    /** A live invite whose maker may still make it: what the join page offers is what joining gives. */
+    #usable(code: string): StoredInvite | undefined {
+        const invite = this.#config.invite(code);
+
+        return invite !== undefined && this.#maker(invite) !== undefined ? invite : undefined;
     }
 
     inviteValid(code: string): boolean {
@@ -295,17 +316,14 @@ export class Auth {
             return undefined;
         }
 
-        // The person who made it must still be allowed to: not removed, not view only, not limited to one session.
-        const creator = this.#config.userById(invite.createdBy);
+        const creator = this.#maker(invite);
 
-        if (creator === undefined || creator.role === "viewer" || creator.sessions !== undefined) {
+        if (creator === undefined) {
             return undefined;
         }
 
         if (invite.role === "owner") {
-            return creator.role === "owner"
-                ? { user: creator, token: this.#config.ownerToken }
-                : undefined;
+            return { user: creator, token: this.#config.ownerToken };
         }
 
         const clean = name.replace(/\s+/g, " ").trim().slice(0, 40) || "Guest";
