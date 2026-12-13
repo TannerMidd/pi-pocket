@@ -413,6 +413,8 @@ export class RunQueue {
                         }
 
                         await this.gate(tx, id);
+                        // The wheel may have moved since the first check, or between two of these.
+                        await app.requireDriver(id, user, tx);
 
                         app.spend.check(this.requireRequester(id, user.id), id);
                         const allowed = canRequeue(id, item.requestId, this.#canSteer);
@@ -667,6 +669,12 @@ export class RunQueue {
                 }
 
                 this.requireRequester(id, user.id);
+
+                // To Steer, with the wheel checked again here: it may have moved meanwhile.
+                if (mode !== "followUp") {
+                    await app.requireDriver(id, user, tx);
+                }
+
                 item.mode = mode;
 
                 return true;
@@ -720,6 +728,12 @@ export class RunQueue {
                     }
 
                     await this.gate(tx, id, false);
+                    // Only the driver interrupts: checked again here, as the wheel may have moved meanwhile.
+                    await app.requireDriver(
+                        id,
+                        this.requireRequester(id, requestPerson(input.requestId)?.userId),
+                        tx,
+                    );
 
                     const items = (await tx.doc(InboxDoc, id)).items;
                     const item =
