@@ -543,8 +543,7 @@ const CATCH_UP_MS = 3000;
 const HOLD_MS = 2500;
 /**
  * The catch-up's glide, by how far it goes: a line or two `GLIDE_IN_MS`, a screen or more `GLIDE_LONG_MS`, and from no
- * further than 2 screens down. Long enough to follow by eye: a quicker one reads as a jump. Its rows rise in as long
- * (`.transcript.catching .enter`), so the two land together.
+ * further than 2 screens down. Long enough to follow by eye: a quicker one reads as a jump.
  */
 const GLIDE_IN_MS = 700;
 const GLIDE_LONG_MS = 1000;
@@ -681,6 +680,17 @@ function openingQuestion(element, column) {
     element.scrollTop = question ? Math.min(top - 44, end - FOLLOW_DISTANCE) : top - 8;
 
     return true;
+}
+
+// A panel can hide and then show the same DOM. CSS would play every past entrance again.
+function landed({ target, animationName }) {
+    if (
+        animationName === "sent" ||
+        animationName === "arrive" ||
+        target.matches(".transcript.rising")
+    ) {
+        target.dataset.arrived = "";
+    }
 }
 
 export function Transcript() {
@@ -1161,30 +1171,6 @@ export function Transcript() {
         );
     }
 
-    // Once the rows a session opens with are on screen, rows that mount later are new and animate in. A kept session's
-    // rows are on screen as it shows: what comes after, its catch-up first, animates in.
-    const conversationId = view.conversation?.id;
-    const hasRows = rows.length > 0 && !held;
-
-    useEffect(() => {
-        settle(null);
-
-        if (conversationId === undefined) {
-            return;
-        }
-
-        // A kept session's rows are on screen: what mounts after them, its catch-up first, is new.
-        if (due.current !== null || keptAt.current > 0) {
-            settle(conversationId);
-
-            return;
-        }
-
-        const timer = setTimeout(() => settle(conversationId), hasRows ? 350 : 0);
-
-        return () => clearTimeout(timer);
-    }, [conversationId, hasRows]);
-
     // Held for its changes, a session shows anyway if they do not come soon: the tab's copy, as without the setting.
     useEffect(() => {
         if (!held) {
@@ -1375,8 +1361,24 @@ export function Transcript() {
         return () => element.removeEventListener("load", onLoad, true);
     }, [view.conversation?.id]);
 
-    // Only a new final reply, never streamed words or history. The first synced view of each
-    // connection sets the baseline, including when this session opened from the device.
+    // Only a live update after the first synced view may animate rows. Loading earlier messages
+    // keeps `live`; a reconnect changes the stream. A catch-up already moves the column as a whole.
+    const conversationId = view.conversation?.id;
+    const previous = observed.current;
+    const arriving =
+        previous &&
+        previous.stream === store.state.streamId &&
+        previous.live !== view.live &&
+        (!previous.first || previous.first === rows[start]?.id) &&
+        open &&
+        viewSynced(conversationId) &&
+        !document.hidden &&
+        !isAssistantOpen() &&
+        motionLevel() !== "reduced";
+
+    settle(arriving ? conversationId : null);
+
+    // Only a new final reply, never streamed words or history.
     const replyStatus = useRef(null);
 
     useLayoutEffect(() => {
@@ -1384,8 +1386,11 @@ export function Transcript() {
         const newest = rows.at(-1);
         const stream = store.state.streamId;
 
+        settle(null);
         observed.current =
-            open && viewSynced(view.conversation?.id) ? { stream, id: newest?.id ?? 0 } : null;
+            open && viewSynced(conversationId)
+                ? { stream, id: newest?.id ?? 0, first: rows[start]?.id, live: view.live }
+                : null;
 
         if (!last || !observed.current || !replyStatus.current || !newest || newest.id <= last.id) {
             return;
@@ -1400,7 +1405,7 @@ export function Transcript() {
             newest.blocks.some(says)
                 ? "Pi replied."
                 : "";
-    }, [view]);
+    }, [view, start]);
 
     // A `!` command whose entry arrived is no longer pending.
     const shells = useMemo(() => rows.filter((row) => row.kind === "shell").length, [rows]);
@@ -1468,11 +1473,6 @@ export function Transcript() {
     }
 
     const keepPlace = () => {
-        // Earlier rows arriving above are not new: they appear without sliding in.
-        const id = view.conversation?.id;
-
-        settle(null);
-        setTimeout(() => settle(id), 400);
         const element = scroller.current;
 
         if (!element) {
@@ -1558,9 +1558,11 @@ export function Transcript() {
     >
         <span class="reply-status" role="status" aria-live="polite" ref=${replyStatus}></span>
         <div
-            class=${`transcript ${entrance.current} ${catching() ? "catching" : ""}`}
+            class=${`transcript ${entrance.current}`}
             data-part="transcript"
             ref=${column}
+            onAnimationEnd=${landed}
+            onAnimationCancel=${landed}
         >
             ${
                 conversation.forkedFrom &&

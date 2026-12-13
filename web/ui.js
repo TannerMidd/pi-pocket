@@ -118,10 +118,10 @@ function imageSource(src, conversationId) {
 }
 
 /** A tappable image thumbnail that opens full screen, or a chip when the image cannot load. */
-export function Thumb({ src, alt = "image" }) {
-    const [broken, setBroken] = useState(false);
+export function Thumb({ src, alt = "image", size }) {
+    const [state, setState] = useState("loading");
 
-    if (broken) {
+    if (state === "broken") {
         return html`<span class="chip" title="This image could not be loaded">🖼 ${alt}</span>`;
     }
 
@@ -135,7 +135,9 @@ export function Thumb({ src, alt = "image" }) {
             alt=${alt}
             loading="lazy"
             decoding="async"
-            onError=${() => setBroken(true)}
+            style=${state === "loading" ? size : undefined}
+            onLoad=${size && (() => setState("loaded"))}
+            onError=${() => setState("broken")}
         />
     </button>`;
 }

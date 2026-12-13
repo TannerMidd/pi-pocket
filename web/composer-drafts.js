@@ -103,8 +103,30 @@ export function saveStrips(id, strips) {
 const attachedKey = (id) => `attached.${id ?? "home"}`;
 let attachmentsStopped = false;
 
+// The message box decoded these photos before it sent them. Keep just their dimensions
+// for the transcript's first draw, not the photos or their object URLs.
+const previewSizes = new Map();
+
+export const previewSize = (path) => previewSizes.get(path);
+
+export function rememberPreview({ dataset, naturalWidth, naturalHeight }) {
+    if (!naturalWidth || !naturalHeight) {
+        return;
+    }
+
+    previewSizes.set(dataset.upload, {
+        "--photo-width": `${naturalWidth}px`,
+        "--photo-ratio": naturalWidth / naturalHeight,
+    });
+
+    if (previewSizes.size > 24) {
+        previewSizes.delete(previewSizes.keys().next().value);
+    }
+}
+
 addEventListener("pocket:signedOut", () => {
     attachmentsStopped = true;
+    previewSizes.clear();
 });
 
 /**

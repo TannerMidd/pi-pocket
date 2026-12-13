@@ -86,6 +86,7 @@ import {
     PASTED,
     pasteLabel,
     pasteTokens,
+    rememberPreview,
     requestKey,
     saveAttached,
     savePastes,
@@ -507,6 +508,19 @@ export function Composer({ focusOnOpen = true }) {
     // The message on its way from here (`onTheWay`): the box holds it, read only, until it went.
     const going = onTheWay.get(conversationId);
     const sending = going !== undefined;
+    // The receipt usually beats the room update. Keep the space a long draft or files gave up
+    // until the row takes it, so the conversation does not jump down and straight back up.
+    const [release, setRelease] = useState(null);
+
+    useEffect(() => {
+        if (!release) {
+            return;
+        }
+
+        const timer = setTimeout(() => setRelease(null), 300);
+
+        return () => clearTimeout(timer);
+    }, [release]);
     // How Reply's quotes show (Appearance): in the box's text, drawn as Fade, Tint, or Ghost; or in strips over it.
     const quoteStyle = quoteStyleOf(prefs());
 
@@ -1139,6 +1153,13 @@ export function Composer({ focusOnOpen = true }) {
             return;
         }
 
+        if (attachments.length) {
+            box.current
+                ?.closest(".composer")
+                ?.querySelectorAll(".chip-thumb[data-upload]")
+                .forEach(rememberPreview);
+        }
+
         const ok = await attempt(() =>
             actions.submit(
                 message,
@@ -1154,6 +1175,17 @@ export function Composer({ focusOnOpen = true }) {
                 record.requestId,
             ),
         );
+
+        const editor = box.current?.closest(".composer-edit");
+
+        if (ok && editor && !document.hidden) {
+            setRelease({
+                id: ok.submissionId,
+                order: view.order,
+                inbox: view.inbox,
+                height: editor.getBoundingClientRect().height,
+            });
+        }
 
         // Files pasted while it went stay for the next message.
         endSend(conversationId, record, Boolean(ok));
@@ -1814,6 +1846,8 @@ export function Composer({ focusOnOpen = true }) {
                 : "Queue a message for after this run…"
           : "Ask Pi anything…";
     const inbox = view.inbox ?? [];
+    const released = release && !filled;
+    const reserve = released && release.order === view.order && release.inbox === view.inbox;
     const { me, users } = store.state;
     const queuedBy = (item) =>
         item.by === undefined
@@ -1945,7 +1979,10 @@ export function Composer({ focusOnOpen = true }) {
                             !blocked &&
                             (item.mode === "steer" || item.mode === "followUp");
 
-                        return html`<div class="queued" key=${item.id}>
+                        return html`<div
+                            class=${`queued ${release?.id === item.id ? "received" : ""}`}
+                            key=${item.id}
+                        >
                             <span class="queued-mode">
                                 ${queuedMode(item)}
                                 <span class="muted">${queuedBy(item)}</span>
@@ -2057,7 +2094,10 @@ export function Composer({ focusOnOpen = true }) {
                           <${StopButton} />
                       </div>`
                   }`
-                : html`<div class="composer-edit">
+                : html`<div
+                    class=${`composer-edit ${released ? "released" : ""}`}
+                    style=${reserve ? { height: `${release.height}px` } : undefined}
+                >
                 ${
                     searching &&
                     html`<div
@@ -2301,6 +2341,7 @@ export function Composer({ focusOnOpen = true }) {
                         html`<div class="files" data-no-swipe aria-busy=${uploading}>
                             ${files.map(
                                 (file) => html`<span
+                                    key=${file.key}
                                     class=${`chip ${file.preview ? "with-thumb" : ""} ${file.state === "failed" ? "failed" : ""}`}
                                     title=${file.state === "failed" ? `${file.name} did not upload: ${file.error}` : undefined}
                                 >
@@ -2308,6 +2349,7 @@ export function Composer({ focusOnOpen = true }) {
                                         file.preview &&
                                         html`<img
                                             class="chip-thumb"
+                                            data-upload=${file.attachment?.path}
                                             src=${file.preview}
                                             alt=""
                                             onError=${() => {

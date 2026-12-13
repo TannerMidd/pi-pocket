@@ -2081,7 +2081,7 @@ button.pop-menu-row.on[data-touch-press] {
 }
 
 /* A session opened rises into place; on a phone, where the route slides it in, the slide alone (`transcript.js`). */
-.transcript.rising {
+.transcript.rising:not([data-arrived]) {
     animation: rise-in 0.36s var(--ease-out);
 }
 
@@ -2097,15 +2097,16 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-/* What arrives while the session is open slides up into place: a message sent, or Pi starting to answer. */
-.enter {
-    animation: rise-in 0.42s var(--ease-out) backwards;
+/* A new row comes into focus without moving the rows around it. */
+.enter:not([data-arrived]) {
+    animation: arrive var(--t-fade) var(--ease-out);
 }
 
-/* What came while away, as a kept session catches up: it rises in as long as the column glides to it (`GLIDE_LONG_MS` in
-   transcript.js), in every motion but reduced. */
-:root:not([data-motion="reduced"]) .transcript.catching .enter {
-    animation-duration: 0.9s;
+@keyframes arrive {
+    from {
+        opacity: 0.5;
+        translate: 0 4px;
+    }
 }
 
 .empty {
@@ -2192,6 +2193,20 @@ button.pop-menu-row.on[data-touch-press] {
     background: var(--card);
     color: var(--text);
     transition: background-color var(--t-hover) var(--ease-out);
+}
+
+/* The prompt picks up the message box's edge as it lifts into its place. Keep its
+ * width, line breaks, and type at reading size, including on a long send. */
+.user-row.sent > .prompt:not([data-arrived]) {
+    animation: sent var(--t-in) var(--ease-out);
+}
+
+@keyframes sent {
+    from {
+        translate: 0 12px;
+        opacity: 0.35;
+        border-color: var(--accent-line);
+    }
 }
 
 @media (max-width: 699px) {
@@ -4775,6 +4790,11 @@ pre.diff .del {
     font-size: 13px;
 }
 
+/* The dock measures the row itself. Only its words move. */
+:root:not([data-motion="reduced"]) .queued.received .queued-words {
+    animation: arrive var(--t-fade) var(--ease-out);
+}
+
 .queued-mode {
     color: var(--accent);
     font-weight: 600;
@@ -5336,43 +5356,33 @@ pre.diff .del {
     /* As tall as what is written, to the most above; browsers without this measure it in script (`fitBox`). */
     field-sizing: content;
 }
-/* A message on its way: what it says and sends stays, dimmed and still, until the server takes it. */
+
+/* Keep the draft in place until the server takes it. The spinner comes up gently
+ * so a short send does not flash it between the two states of the arrow. */
 .composer.sending textarea,
 .composer.sending .files {
-    opacity: 0.5;
-    transition: opacity var(--t-border) var(--ease-out);
+    opacity: 0.65;
+    transition: opacity var(--t-fade) var(--ease-out);
 }
 
 .composer.sending .files button {
     pointer-events: none;
 }
 
-.composer.sending::after {
-    content: "";
-    position: absolute;
-    top: -1px;
-    left: 14px;
-    right: 14px;
-    height: 2px;
-    border-radius: 1px;
-    background: linear-gradient(90deg, transparent, var(--accent), transparent) no-repeat;
-    background-size: 40% 100%;
-    animation: sending-sweep 1.2s linear infinite;
-    pointer-events: none;
+:root:not([data-motion="reduced"]) .composer.sending .send-button .spinner {
+    animation: fade var(--t-hover) var(--ease-almost);
 }
 
-@keyframes sending-sweep {
-    from {
-        background-position: -70% 0;
-    }
-
-    to {
-        background-position: 170% 0;
-    }
+.composer-edit.released {
+    justify-content: flex-end;
 }
 
-:root[data-motion="reduced"] .composer.sending::after {
-    background: var(--accent-line);
+:root:not([data-motion="reduced"]) .composer-edit.released .send-button .icon {
+    animation: arrive var(--t-fade) var(--ease-out);
+}
+
+:root:not([data-motion="reduced"]) .composer-edit.released textarea:placeholder-shown {
+    animation: fade var(--t-fade) var(--ease-almost);
 }
 
 .dictation-hint {
@@ -5891,7 +5901,14 @@ pre.diff .del {
 }
 
 .send-button.ready .icon {
-    transition: transform var(--t-in) var(--ease-out);
+    transition:
+        transform var(--t-in) var(--ease-out),
+        scale var(--t-hover) var(--ease-out);
+}
+
+:root:not([data-motion="reduced"]) .send-button.ready:is(:active, [data-touch-press]) .icon {
+    scale: 0.9;
+    transition-duration: 0s;
 }
 
 @media (hover: hover) {
@@ -12652,6 +12669,15 @@ div.group-head {
     height: auto;
     max-height: 320px;
     object-fit: contain;
+}
+
+/* The message box already decoded these. Reserve the same space while the file loads. */
+.prompt-body .thumb img {
+    aspect-ratio: auto var(--photo-ratio);
+}
+
+.prompt-body .thumb:only-child img {
+    width: min(var(--photo-width), var(--photo-ratio) * 320px);
 }
 
 .md img {
@@ -26855,27 +26881,14 @@ pre.gallery-code {
 }
 
 /* A session opened: its conversation settles up into place. */
-:root[data-motion="fluid"] .transcript.rising {
+:root[data-motion="fluid"] .transcript.rising:not([data-arrived]) {
     animation: fluid-rise var(--t-glide) var(--ease-glide);
 }
 
-/* A message sent lifts off from the message box below it, on the spring. */
-:root[data-motion="fluid"] .user-row.enter {
-    transform-origin: 100% 100%;
-    animation:
-        fluid-fade var(--t-fade) var(--ease-glide),
-        fluid-sent var(--t-spring) var(--ease-spring) backwards;
-}
-
-@keyframes fluid-sent {
-    from {
-        transform: translateY(28px) scale(0.96);
-    }
-}
-
-/* Pi's answer, what it did, and reports: quieter, a short rise. */
-:root[data-motion="fluid"] :is(.reply, .activity, .report, .presented-input).enter {
-    animation: fluid-rise var(--t-glide) var(--ease-glide) backwards;
+/* A little more sustain on a sent message, without scaling the text. */
+:root[data-motion="fluid"] .user-row.sent > .prompt {
+    animation-duration: var(--t-spring);
+    animation-timing-function: var(--ease-spring);
 }
 
 /* While Pi answers, each new paragraph, list, or code block fades in; what is already there never moves. */
