@@ -380,17 +380,11 @@ function Topbar() {
     </header>`;
 }
 
-// The level of a notice, for the eye and the ear: an error and a warning each have their own sign, not only a color.
 const NOTICE_SIGNS = {
     error: { word: "Error", path: "M12 3a9 9 0 1 1 0 18a9 9 0 1 1 0-18zM12 8v5M12 16.5v.01" },
     warning: { word: "Warning", path: "M12 4l9 16H3zM12 10v4M12 17v.01" },
 };
 
-/**
- * A notice, as a small tile: a state square in its level's color (an error's and a warning's sign instead), the
- * message, and a countdown line until it goes. A tap dismisses it, or does what it offers (a chevron says so); on a
- * phone, a swipe up puts it away.
- */
 function Notice({ notice, leaving }) {
     const ref = useRef(null);
     const [pointed, setPointed] = useState(false);
@@ -580,10 +574,9 @@ function PanelHost({ shown, panel }) {
     return html`<${panel} leaving=${leaving} />`;
 }
 
-/** An address under `/s/` that names no session (`/s/abc`): a session's or the index's are `/s/12` and `/s/index/…`. */
+// `/s/abc`: neither a session (`/s/12`) nor the index (`/s/index/…`).
 const STRAY = /^\/s\/(?!index\/|\d+(?:\/|$))/;
 
-/** An address that cannot be a session's: said so, with the way home, as a session that is gone is. */
 function NotFound() {
     return html`<main class="scroller" data-part="not-found">
         <div class="empty">
@@ -1208,8 +1201,7 @@ startSwipes((where) => {
         return {};
     }
 
-    // Back through history, where Files has its entry. Opened by the page's first gesture, a swipe and not a tap, it has
-    // none yet (`back.js` waits for a tap): history's back would leave the session, so the swipe closes Files itself.
+    // Files opened by the page's first gesture has no history entry yet: `back.js` waits for a tap.
     if (where === "files") {
         return {
             right: {
@@ -1254,7 +1246,7 @@ store.subscribe(() => {
     });
 });
 render(html`<${App} />`, root);
-// Back or forward between two addresses with no session (home and a stray one) changes nothing in the store.
+// Back or forward between two addresses with no session changes nothing in the store.
 addEventListener("popstate", () => queueMicrotask(() => render(html`<${App} />`, root)));
 
 // Wait for the server's view, after the initial panel layout. A cached conversation can appear first:

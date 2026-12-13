@@ -96,7 +96,6 @@ function WindowRow({ window, now }) {
     </div>`;
 }
 
-/** What a failed check shows instead: the last usage known, or that none is known yet. */
 const fallback = (providers) =>
     providers.some((provider) => provider.windows?.length > 0)
         ? "showing last known usage"

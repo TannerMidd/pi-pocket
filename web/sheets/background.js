@@ -72,7 +72,7 @@ function JobStatus({ conversationId }) {
     const [after, setAfter] = useState("");
     const [page, setPage] = useState(null);
     const [error, setError] = useState("");
-    // A page asked for with More workers or First page: its first heading takes the focus its button had, in view.
+    // The page's first heading takes the focus its button had.
     const moved = useRef(false);
     const top = useRef(null);
 
@@ -314,7 +314,6 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
         }
     }, [selected]);
 
-    // A row longer than the sheet fades at the side where more chips are: they would look cut off, not scrolled away.
     const chips = !job && (tasks?.length ?? 0) > 0;
 
     useEffect(() => {

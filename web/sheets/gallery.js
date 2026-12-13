@@ -39,7 +39,6 @@ function IndexAddress({ address, onChanged }) {
     const [problem, setProblem] = useState(null);
     const input = useRef(null);
     const change = useRef(null);
-    // Change gets the focus back once the form closes.
     const closed = useRef(false);
 
     useEffect(() => {

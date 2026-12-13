@@ -34,8 +34,7 @@ import {
 import { parseAgentMessage } from "../agent-messages.js";
 import { memoryAvailable } from "./memory.js";
 
-// Only changed edits live here, never in the composer or browser storage. A session switch can
-// unmount the editor without calling its close handler, so keep the change at input time.
+// A session switch can unmount the editor without its close handler: keep the change at input time.
 const edits = new Map();
 
 addEventListener("pocket:signedOut", () => edits.clear());
@@ -287,7 +286,6 @@ export function MessageSheet({ entryId }) {
     const waiting = clipped && whole === undefined;
     // A message of files alone has no words: its preview says so, and there is nothing to copy or remember.
     const filesAlone = toPi && text.trim() === "";
-    // A reply of tool calls alone has no words either: no empty preview, and nothing to copy or remember.
     const noWords = !toPi && plainText(text).trim() === "";
     const prompt = toPi ? entry : promptBefore(entryId, view);
 

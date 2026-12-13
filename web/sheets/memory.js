@@ -48,7 +48,6 @@ function useMemoryState(conversationId, pendingOnly = false) {
     const { me } = store.state;
     const key = `${me?.id}:${me?.role}:${id}:${pendingOnly ? "pending" : "applying"}`;
     // Followed here, not read from the render: a call's card in the conversation is not drawn again on every change.
-    // The memory module turned on or off, or a new role, draws it again too: PiP's open panel learns it at once.
     const revision = (state) =>
         `${state.memoryRev ?? 0}:${state.streamId ?? ""}:${state.server?.extensions?.includes("pocket-memory") === true}:${state.me?.role ?? ""}`;
     const [rev, setRev] = useState(() => revision(store.state));
@@ -217,17 +216,14 @@ function approval(lesson) {
     return lesson.proposal?.forget ? { forget: true } : { text: lesson.proposal?.text };
 }
 
-/** Who proposes a change: Pi, you, or someone by name. */
 const proposer = (proposal) => (proposal.byPi ? "Pi" : proposal.mine ? "You" : proposal.byName);
 
-/** What they propose, with the verb that agrees with them: "You propose", "Pi proposes". */
 const proposes = (proposal) => {
     const verb = proposal.byPi || !proposal.mine ? "proposes" : "propose";
 
     return proposal.forget ? `${verb} forgetting it.` : `${verb}:`;
 };
 
-/** Approve forgets a lesson when that is what waits: it looks like the removal it is. */
 const forgetsOnApprove = (lesson) => !lesson.pending && lesson.proposal?.forget === true;
 
 /** Who saved a lesson, and where it came from, in a line. */
@@ -286,7 +282,6 @@ function Lesson({ lesson, data, conversationId, pendingOnly = false }) {
     const editing = draft !== null;
     const wasEditing = useRef(false);
 
-    // The field takes focus when the edit opens; Edit gets it back after.
     useEffect(() => {
         const element = root.current;
 
@@ -525,7 +520,6 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
         <//>`;
     }
 
-    // A refresh that failed after an earlier load: the last list stays, marked as not refreshed, with Retry.
     const staleNote =
         error &&
         html`<div class="error-box small memory-error" role="alert">
@@ -543,8 +537,7 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
     );
     const waitingHere = waiting.filter((lesson) => lesson.scope === chosen);
     const sessionLabel = project ? "This session" : "PiP only";
-    // The scope's room: every lesson in force, those with a change that waits too (they are listed to approve). One at its
-    // limit takes no more: the server refuses, so say so beside Remember instead.
+    // The server refuses a lesson past the limit: say so beside Remember instead.
     const kept = data.lessons.filter((lesson) => lesson.scope === chosen && !lesson.pending).length;
     const room = data.limits[chosen];
     const full = room !== undefined && kept >= room;
@@ -786,7 +779,6 @@ export function LessonCall({ lessonId, conversationId, folded = false }) {
           ? "Forgetting this lesson"
           : "New text for this lesson";
     const text = lesson.pending || lesson.proposal.forget ? lesson.text : lesson.proposal.text;
-    // New text shows beside the text it replaces, so the owner sees the change before approving it.
     const replaces = !lesson.pending && !lesson.proposal.forget;
     const forgets = forgetsOnApprove(lesson);
 

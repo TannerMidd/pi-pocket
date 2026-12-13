@@ -115,7 +115,6 @@ export function ArtifactsSheet() {
     <//>`;
 }
 
-/** A full-screen viewer in place of a `Sheet`: like one, it takes the keys, and Esc closes it, or goes back. */
 function useViewer() {
     const ref = useRef(null);
     const { navigationTrail, closing } = useContext(SheetInfo) ?? {};

@@ -201,7 +201,6 @@ export function DriverBar() {
         const others = presence.filter(
             (person) => person.id !== me?.id && person.role !== "viewer",
         );
-        // One Hand over, as in the People panel: to the first who asked. The picker is for everyone else.
         const first = turns.asks[0];
         const unasked = others.filter((person) => person.id !== first);
 

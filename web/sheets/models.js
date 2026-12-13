@@ -228,7 +228,6 @@ const Ask = ({ text = "Ask the owner to set this up." }) =>
         ${text}
     </span>`;
 
-/** A switch in a card's foot: its short word, which says the switch's state, and its whole name for screen readers. */
 const FootSwitch = ({ text, label = text, on, disabled, onChange }) =>
     html`<span class="models-switch small">
         <span aria-hidden="true">${text}</span>
@@ -1072,7 +1071,6 @@ function AssistantHero({ owner, focus }) {
         </div>
         ${controls && html`<div class="models-hero-controls">${controls}</div>`}
         ${
-            // A viewer, or a system without Hush, cannot dictate: no shortcut to learn.
             pip &&
             hush &&
             hush.state !== "hidden" &&

@@ -690,10 +690,8 @@ function commands() {
     ];
 }
 
-/** A keyboard is likely (a fine pointer), so the key chord applies; a touch screen alone has the Assistant button. */
 const keyboardLikely = () => matchMedia("(any-pointer: fine)").matches;
 
-/** What Assistant mode does here: off, a held key chord, or (on a touch screen alone) a held Assistant button. */
 const assistantHelp = (on) =>
     !on
         ? "Off: the Assistant button and the shortcut do nothing."

@@ -228,7 +228,6 @@ export function HooksSheet() {
     const makingNow = useRef(false);
     const [fresh, setFresh] = useState(null);
     const steer = me?.role !== "viewer";
-    // Where focus goes once a removed row is gone: the list's heading, not the page behind the sheet.
     const heading = useRef(null);
     const toHeading = () =>
         requestAnimationFrame(() => {

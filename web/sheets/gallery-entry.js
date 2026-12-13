@@ -325,7 +325,7 @@ function TurnOnDialog({ title, declares, found, installed, busy, onCancel, onOff
     useEffect(() => {
         const opener = document.activeElement;
 
-        // Focus the safe answer, but keep the question in sight: on a short screen Cancel sits below it.
+        // On a short screen Cancel sits below the question: keep the question in sight.
         box.current?.querySelector("[data-cancel]")?.focus({ preventScroll: true });
         box.current?.scrollTo(0, 0);
 
@@ -462,7 +462,6 @@ export function GalleryEntrySheet({
             return;
         }
 
-        // Its button is off while it runs: focus goes back to it after, if it is still there.
         const from = document.activeElement;
 
         going.current = true;

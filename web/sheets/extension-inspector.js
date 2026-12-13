@@ -108,7 +108,7 @@ function ApprovalRule({ owner, onChanged }) {
     </div>`;
 }
 
-// A native select clips a long value to one line. Let the label wrap beneath the native control.
+// A native select clips a long value to one line: the label wraps under it.
 function SettingChoice({ id, field, value, disabled, invalid, describedBy, onChange }) {
     const selected = field.choices.find((choice) => choice.value === value);
 
@@ -140,7 +140,6 @@ function ModuleSettings({ module, onChanged }) {
     const [error, setError] = useState(null);
     const [busy, setBusy] = useState(false);
     const [saved, setSaved] = useState(false);
-    // The field an error is about: marked, and focused, so the owner lands where the fix goes.
     const [invalid, setInvalid] = useState(null);
     const path = `extension-settings/${encodeURIComponent(module)}`;
     const errorId = `ext-settings-error-${module}`;
@@ -192,7 +191,7 @@ function ModuleSettings({ module, onChanged }) {
         setDraft(next);
     };
 
-    // Save stays focusable while it works and after it saved (aria-disabled, not disabled): focus does not fall out.
+    // aria-disabled, not disabled: the focus must not fall out of Save.
     const save = async () => {
         if (busy || Object.keys(draft).length === 0) {
             return;
@@ -271,7 +270,6 @@ function ModuleSettings({ module, onChanged }) {
                   ? "Set: type to replace"
                   : (field.placeholder ?? "");
 
-            // Put back the default, or keep the saved value: before a switch, so every switch keeps the right edge.
             const reset =
                 shown.set.includes(field.name) &&
                 (cleared
@@ -346,7 +344,7 @@ function ModuleSettings({ module, onChanged }) {
             >
                 ${busy ? "Saving…" : "Save settings"}
             </button>
-            <span class="small muted ext-settings-saved" role="status">${saved ? "Saved." : ""}</span>
+            <span class="small muted" role="status">${saved ? "Saved." : ""}</span>
         </div>
     </div>`;
 }
@@ -442,7 +440,7 @@ const NEW_PROFILE_NOTES = {
         "Inactive until you pick a classifier here or in Providers. Once active, final-answer excerpts (including unwatched subagents) go to that provider. Labels are not proof of success.",
 };
 
-// A module's description is plain text, even inside a code span. Never parse it as Markdown.
+// A module's description is plain text: never parse it as Markdown.
 function description(module) {
     const summary = summaryOf(module);
     const text = module.source === "built-in" ? summary.replaceAll("in Menu → ", "in ") : summary;
@@ -498,7 +496,7 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
         if (showConfirm) {
             cancel.current?.focus();
         } else if (!busy) {
-            // Only when focus fell to the page: a person who moved on while it ran keeps their place.
+            // A person who moved on while it ran keeps their place.
             if (focusLost()) {
                 trigger.current?.focus({ preventScroll: true });
             }
@@ -507,7 +505,6 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
         }
     }, [showConfirm, busy]);
 
-    // Its control is off while the change runs: focus goes back to it, or to the switch that asked, when it is done.
     const mutate = (path, body) => {
         trigger.current ??= document.activeElement;
         setBusy(true);
@@ -535,7 +532,7 @@ function Inspector({ module, data, onChanged, installed, galleryManaged = false 
         module.enabled && module.web?.commands?.length > 0
             ? module.web.commands.map((name) => (name.startsWith("/") ? name : `/${name}`))
             : [];
-    // A settings sheet already has a button below. A hidden panel is not a usable route.
+    // A settings sheet has its own button below, and a hidden panel is no route.
     const locations = entryPoints
         .filter(
             (point) => !point.open && !["menu", "rail", "panel", "launcher"].includes(point.kind),

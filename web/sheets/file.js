@@ -52,7 +52,6 @@ function useLines(file, path) {
  * A file of the session, read-only: text with line numbers and colors (Markdown shows rendered too), an image, or a
  * folder to browse, under a bar with its path and the viewer's buttons (copy, mention, preview). `line` scrolls to and
  * marks that line. `onOpen` opens an entry of a folder. `refresh` changes when the same file is asked for again.
- * The Files tile supplies a header. Keep it mounted when its buttons move between the header and a separate bar.
  */
 export function FileView({
     path,
@@ -72,7 +71,7 @@ export function FileView({
     const [running, setRunning] = useState(false);
     const [all, setAll] = useState(line !== undefined && line > FILE_LINES);
     const body = useRef(null);
-    // Show all asked for here: the first line it adds takes the focus its button had.
+    // The first line Show all adds takes the focus its button had.
     const grown = useRef(false);
     const shownPath = useRef(path);
     const { lines, colored } = useLines(file, file?.path ?? path);

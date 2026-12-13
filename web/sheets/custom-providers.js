@@ -135,7 +135,6 @@ function ThinkingLevels({ id, thinking, onChange }) {
     </div>`;
 }
 
-/** A warning or note under what it is about. */
 const Note = ({ text, warn = false }) =>
     text &&
     html`<p class=${warn ? "warn small" : "muted small"} role=${warn ? "alert" : null}>${text}</p>`;
@@ -193,7 +192,6 @@ const priceFrom = (cost) =>
               PRICES.map(([part]) => [part, cost[part].trim() === "" ? 0 : amountFrom(cost[part])]),
           );
 
-/** What is wrong with a model's context window or maximum output; empty when nothing is. */
 function tokensProblem({ contextWindow, maxTokens }) {
     if (Number.isNaN(tokensFrom(contextWindow))) {
         return "The context window is a whole number of tokens.";
@@ -206,10 +204,8 @@ function tokensProblem({ contextWindow, maxTokens }) {
     return "";
 }
 
-/** What is wrong with a model's context window, maximum output, or price; empty when nothing is. */
 const limitsProblem = (limits) => tokensProblem(limits) || priceProblem(limits.cost);
 
-/** What is wrong with a model's price; empty when nothing is. */
 function priceProblem(cost) {
     const price = priceFrom(cost);
 
@@ -331,7 +327,6 @@ export function EndpointForm({ editing, onDone, onCancel }) {
     const [typed, setTyped] = useState("");
     const [query, setQuery] = useState("");
     const [busy, setBusy] = useState("");
-    // What went wrong with Save, under its buttons; and with Find models, under that button.
     const [problem, setProblem] = useState("");
     const [findProblem, setFindProblem] = useState("");
     const first = useRef(null);
@@ -389,7 +384,6 @@ export function EndpointForm({ editing, onDone, onCancel }) {
     };
 
     const addTyped = () => {
-        // The same ID typed twice is one model.
         const ids = [
             ...new Set(
                 typed
