@@ -336,7 +336,7 @@ test(
             async () =>
                 await inPage<boolean>(
                     page,
-                    `return JSON.stringify(document.querySelector('.agt-key[aria-pressed="true"]')?.innerText.includes('collapse') ?? false)`,
+                    `return JSON.stringify(document.querySelector('.agt-key[aria-pressed="true"]')?.innerText.includes('Collapse') ?? false)`,
                 ),
             "keyboard e expands steps",
         );
@@ -400,12 +400,9 @@ test(
         );
 
         // Open older completed run's report inside Chat A and verify report + per-run usage + terminal history.
-        await page.evaluate(`
-            const btn = [...document.querySelectorAll('[data-part="agy-open-run"]')].find((b) =>
-                /Open report/i.test(b.innerText),
-            );
-            btn.click();
-        `);
+        await page.evaluate(
+            `document.querySelector('[data-run-id="${runADone}"] [data-part="agy-open-run"]').click()`,
+        );
         await until(
             async () =>
                 await inPage<boolean>(
@@ -482,11 +479,11 @@ test(
             async () =>
                 await inPage<boolean>(
                     page,
-                    `return JSON.stringify(document.querySelector('[data-part="agy-stop-run"]')?.innerText === 'Confirm stop')`,
+                    `return JSON.stringify(document.querySelector('[data-part="agy-stop-confirm"]') !== null)`,
                 ),
             "first Stop click arms confirmation",
         );
-        await page.evaluate(`document.querySelector('[data-part="agy-stop-run"]').click()`);
+        await page.evaluate(`document.querySelector('[data-part="agy-stop-confirm"]').click()`);
         await until(
             async () =>
                 (await runsOf(chatB)).find((item) => item.id === runBLive)?.status === "stopped",

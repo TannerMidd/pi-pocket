@@ -15,10 +15,18 @@ const EFFORTS = [
 ];
 const VARIANT_ORDER = ["low", "medium", "high", "xhigh", "extra", "max"];
 const MODE_CHOICES = [
-    { value: "plan", label: "Plan: read and plan, change nothing" },
-    { value: "accept-edits", label: "Accept edits: change files without asking" },
-    { value: "auto", label: "Auto: Antigravity decides what to allow" },
-    { value: "skip-permissions", label: "Skip all permission prompts (dangerous)" },
+    { value: "plan", label: "Plan", detail: "Read and plan without changing files." },
+    {
+        value: "accept-edits",
+        label: "Accept edits",
+        detail: "Change files without asking.",
+    },
+    { value: "auto", label: "Auto", detail: "Antigravity decides what to allow." },
+    {
+        value: "skip-permissions",
+        label: "Skip permissions (dangerous)",
+        detail: "Skip all permission prompts.",
+    },
 ];
 const BAKED_SUFFIX = /-(?:low|medium|high|xhigh|max)$/i;
 
@@ -122,45 +130,70 @@ function formatAge(ms) {
     return `${hours}h ${String(remMin).padStart(2, "0")}m`;
 }
 
-function shortTokens(value) {
-    const count = Number(value) || 0;
-
-    if (count >= 1_000_000) {
-        return `${(count / 1_000_000).toFixed(1)}M`;
-    }
-
-    if (count >= 1_000) {
-        return `${(count / 1_000).toFixed(1)}k`;
-    }
-
-    return String(count);
-}
-
-function runStateBadge(run) {
+function runMark(run) {
     if (isActiveRun(run)) {
-        return {
-            label: run.status === "starting" ? "starting" : "running",
-            cls: "agy-badge agy-badge-running",
-        };
+        return { shape: "working", tone: "var(--accent)", label: "Running" };
     }
 
     if (run.finishedReason) {
-        return { label: "ended early", cls: "agy-badge agy-badge-warn" };
+        return { shape: "seen", tone: "var(--warn)", label: "Ended early" };
     }
 
     if (run.resultStatus === "SUCCESS") {
-        return { label: "done", cls: "agy-badge agy-badge-ok" };
+        return { shape: "seen", tone: "var(--ok)", label: "Done" };
     }
 
     if (run.status === "stopped") {
-        return { label: "stopped", cls: "agy-badge agy-badge-warn" };
+        return { shape: "seen", tone: "var(--muted)", label: "Stopped" };
     }
 
-    if (run.resultStatus === "ERROR" || run.status === "failed" || run.status === "lost") {
-        return { label: run.status === "lost" ? "lost" : "failed", cls: "agy-badge agy-badge-err" };
+    return {
+        shape: "failed",
+        tone: "var(--err)",
+        label: run.status === "lost" ? "Lost" : "Failed",
+    };
+}
+
+function shortTitle(text) {
+    const clean = text
+        .replace(/\*\*|`/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    if (clean.length <= 80) {
+        return clean;
     }
 
-    return { label: run.outcome || run.status, cls: "agy-badge" };
+    const cut = clean.slice(0, 80);
+    const sentence = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! "));
+
+    return sentence >= 40
+        ? cut.slice(0, sentence + 1)
+        : `${cut.slice(0, cut.lastIndexOf(" ")).replace(/[\s,;:.-]+$/, "")}…`;
+}
+
+function shortModel(slug) {
+    return slug
+        .split("-")
+        .filter((word) => !/^(gemini|\d+)$/i.test(word))
+        .map((word) => (word === "xhigh" ? "XHigh" : word[0].toUpperCase() + word.slice(1)))
+        .join(" ");
+}
+
+function shortAgo(at) {
+    const minutes = Math.round((Date.now() - at) / 60_000);
+
+    if (minutes < 1) {
+        return "now";
+    }
+
+    if (minutes < 60) {
+        return `${minutes}m ago`;
+    }
+
+    return minutes < 48 * 60
+        ? `${Math.round(minutes / 60)}h ago`
+        : `${Math.round(minutes / 1440)}d ago`;
 }
 
 function runsHint(active, finished) {
@@ -479,6 +512,7 @@ export default function setup(pocket) {
                 label: "Antigravity runs",
                 hint,
                 group: "session",
+                icon: "pulse",
                 sheet: "runs",
             };
 
@@ -690,8 +724,9 @@ export default function setup(pocket) {
         const [runsState, setRunsState] = useState(snapshot);
         const [armedId, setArmedId] = useState(null);
         const [stoppingId, setStoppingId] = useState(null);
-        const [actionError, setActionError] = useState(null);
-        const armTimer = useRef(null);
+        const [stopError, setStopError] = useState(null);
+        const [, setTick] = useState(0);
+        const root = useRef(null);
 
         useEffect(() => {
             const listener = (next) => setRunsState(next);
@@ -702,47 +737,45 @@ export default function setup(pocket) {
                 void fetchRuns(currentSession, { showLoading: currentRuns.length === 0 });
             }
 
-            return () => {
-                runListeners.delete(listener);
-
-                if (armTimer.current !== null) {
-                    clearTimeout(armTimer.current);
-                    armTimer.current = null;
-                }
-            };
+            return () => runListeners.delete(listener);
         }, []);
 
         const boundSession = runsState.session;
+        const active = runsState.runs.filter(isActiveRun);
+        const finished = runsState.runs.filter((run) => !isActiveRun(run));
 
-        const armOrStop = async (runId) => {
-            if (boundSession === null) {
+        useEffect(() => {
+            if (active.length === 0) {
                 return;
             }
 
-            if (armedId !== runId) {
-                setArmedId(runId);
-                setActionError(null);
+            const timer = setInterval(() => setTick((tick) => tick + 1), 1000);
 
-                if (armTimer.current !== null) {
-                    clearTimeout(armTimer.current);
-                }
+            return () => clearInterval(timer);
+        }, [active.length > 0]);
 
-                armTimer.current = setTimeout(() => {
-                    armTimer.current = null;
-                    setArmedId(null);
-                }, 4000);
+        const focusIn = (runId, part) =>
+            setTimeout(() =>
+                root.current
+                    ?.querySelector(`[data-run-id="${CSS.escape(runId)}"] [data-part="${part}"]`)
+                    ?.focus(),
+            );
 
-                return;
-            }
+        const arm = (runId) => {
+            setArmedId(runId);
+            setStopError(null);
+            focusIn(runId, "agy-stop-keep");
+        };
 
-            if (armTimer.current !== null) {
-                clearTimeout(armTimer.current);
-                armTimer.current = null;
-            }
+        const keep = (runId) => {
+            setArmedId(null);
+            focusIn(runId, "agy-stop-run");
+        };
 
+        const stop = async (runId) => {
             setArmedId(null);
             setStoppingId(runId);
-            setActionError(null);
+            focusIn(runId, "agy-open-run");
 
             try {
                 await pocket.api(
@@ -756,193 +789,193 @@ export default function setup(pocket) {
                     await fetchRuns(boundSession);
                 }
             } catch (failure) {
-                setActionError(failure?.message ?? String(failure));
+                setStopError({ id: runId, message: failure?.message ?? String(failure) });
             } finally {
                 setStoppingId(null);
             }
         };
 
-        const active = runsState.runs.filter(isActiveRun);
-        const finished = runsState.runs.filter((run) => !isActiveRun(run));
-
-        const renderRunCard = (run) => {
-            const activeRun = isActiveRun(run);
-            const badge = runStateBadge(run);
-            const elapsed = formatAge((run.endedAt ?? Date.now()) - run.startedAt);
-            const when =
-                !activeRun && typeof pocket.formatAgo === "function"
-                    ? pocket.formatAgo(run.endedAt ?? run.startedAt)
-                    : "";
+        const renderRun = (run) => {
+            const live = isActiveRun(run);
+            const mark = runMark(run);
+            const title = run.title || `Antigravity run ${run.id}`;
+            const took = formatAge((run.endedAt ?? Date.now()) - run.startedAt);
+            const ago = shortAgo(run.endedAt ?? run.startedAt);
+            const model = run.model ? shortModel(run.model) : "";
+            const note = live
+                ? run.activeStep || (run.status === "starting" ? "Starting…" : "")
+                : mark.shape === "failed"
+                  ? run.error || run.outcome
+                  : mark.label === "Done"
+                    ? ""
+                    : [mark.label, run.finishedReason].filter(Boolean).join(": ");
             const armed = armedId === run.id;
-            const stopping = stoppingId === run.id;
-            const usageSummary =
-                !activeRun && run.usage
-                    ? `${shortTokens(run.usage.input)} in · ${shortTokens(run.usage.output)} out${run.usage.cacheRead > 0 ? ` · ${shortTokens(run.usage.cacheRead)} cache` : ""}${run.turns ? ` · ${run.turns} ${run.turns === 1 ? "turn" : "turns"}` : ""}`
-                    : "";
+            const failedStop = stopError?.id === run.id ? stopError.message : null;
 
-            return html`<article
-                class=${`agy-run ${activeRun ? "is-active" : ""}`}
+            return html`<li
+                class=${`agy-run ${live ? "live" : ""} ${armed || stoppingId === run.id ? "armed" : ""}`}
                 key=${run.id}
                 data-part="agy-run-row"
                 data-run-id=${run.id}
-                data-state=${activeRun ? "active" : "finished"}
+                data-state=${live ? "active" : "finished"}
             >
-                <div class="agy-run-top">
-                    <div class="agy-run-copy">
-                        <div class="agy-run-title">${run.title || `Antigravity run ${run.id}`}</div>
-                        <div class="agy-run-meta">
-                            <span class="mono small muted">${run.id}</span>
-                            <span class=${badge.cls}>${badge.label}</span>
-                            <span class="muted small">${elapsed}</span>
-                            ${when && html`<span class="muted small">${when}</span>`}
-                            ${run.model && html`<span class="muted small">${run.model}</span>`}
-                            ${run.agent && html`<span class="muted small">${run.agent}</span>`}
-                        </div>
-                    </div>
-                    <div class="agy-run-actions">
-                        <button
-                            type="button"
-                            class=${`button small ${activeRun ? "primary" : ""}`}
-                            data-part="agy-open-run"
-                            onClick=${() =>
-                                openRunForSession(
-                                    boundSession,
-                                    run.id,
-                                    !activeRun && run.hasReport ? "report" : undefined,
-                                )}
-                        >
-                            ${activeRun ? "Open terminal" : run.hasReport ? "Open report" : "Open terminal"}
-                        </button>
-                        ${
-                            activeRun &&
-                            html`<button
-                                type="button"
-                                class=${`button small agy-stop-btn ${armed ? "armed" : ""}`}
-                                data-part="agy-stop-run"
-                                aria-label=${armed ? `Confirm stop run ${run.id}` : `Stop run ${run.id}`}
-                                disabled=${stopping}
-                                onClick=${() => void armOrStop(run.id)}
-                            >
-                                ${stopping ? "Stopping…" : armed ? "Confirm stop" : "Stop"}
-                            </button>`
-                        }
-                    </div>
-                </div>
+                <button
+                    type="button"
+                    class="agy-run-open"
+                    data-part="agy-open-run"
+                    title=${title}
+                    onClick=${() =>
+                        openRunForSession(
+                            boundSession,
+                            run.id,
+                            !live && run.hasReport ? "report" : undefined,
+                        )}
+                >
+                    <span
+                        class=${`state-mark ${mark.shape}`}
+                        style=${`--folder:${mark.tone}`}
+                        role="img"
+                        aria-label=${mark.label}
+                    ></span>
+                    <span class="agy-run-title">${shortTitle(title)}</span>
+                    <span class="agy-run-model">${model}</span>
+                    <span class="agy-run-took">${live ? "" : took}</span>
+                    <span class="agy-run-when">${live ? took : ago}</span>
+                    <span
+                        class=${`agy-run-note ${note ? "" : "meta"} ${mark.shape === "failed" ? "err" : ""}`}
+                    >
+                        ${note || [model, took].filter(Boolean).join(" · ")}
+                    </span>
+                    ${!live && html`<${pocket.Icon} name="chevron" size=${14} class="agy-run-chev" />`}
+                </button>
                 ${
-                    (run.activeStep || run.lastTool || run.toolCount > 0) &&
-                    html`<div class="muted small agy-run-detail">
-                        ${
-                            run.activeStep
-                                ? `Now: ${run.activeStep}`
-                                : `${run.toolCount} ${run.toolCount === 1 ? "tool" : "tools"}${run.lastTool ? ` · last: ${run.lastTool}` : ""}`
-                        }
-                    </div>`
+                    live &&
+                    (armed
+                        ? html`<div
+                              class="agy-run-stop"
+                              role="group"
+                              aria-label=${`Stop run ${run.id}?`}
+                              onKeyDown=${(event) => {
+                                  if (event.key === "Escape") {
+                                      event.preventDefault();
+                                      keep(run.id);
+                                  }
+                              }}
+                          >
+                              <button
+                                  type="button"
+                                  class="button small ghost"
+                                  data-part="agy-stop-keep"
+                                  onClick=${() => keep(run.id)}
+                              >
+                                  Keep
+                              </button>
+                              <button
+                                  type="button"
+                                  class="button small danger"
+                                  data-part="agy-stop-confirm"
+                                  onClick=${() => void stop(run.id)}
+                              >
+                                  Stop run
+                              </button>
+                          </div>`
+                        : html`<button
+                              type="button"
+                              class="button small ghost agy-run-stop"
+                              data-part="agy-stop-run"
+                              aria-label=${`Stop run ${run.id}`}
+                              disabled=${stoppingId === run.id}
+                              onClick=${() => arm(run.id)}
+                          >
+                              ${stoppingId === run.id ? "Stopping…" : "Stop"}
+                          </button>`)
                 }
-                ${
-                    activeRun &&
-                    !run.canSteer &&
-                    run.steerReason &&
-                    html`<div class="muted small agy-run-detail">${run.steerReason}</div>`
-                }
-                ${
-                    usageSummary &&
-                    html`<div class="muted small agy-run-detail" data-part="agy-run-usage">
-                        ${`Run tokens: ${usageSummary}`}
-                    </div>`
-                }
-                ${
-                    run.error &&
-                    html`<div class="small agy-run-error" role="status">${run.error}</div>`
-                }
-            </article>`;
+                ${failedStop && html`<p class="agy-run-stop-error" role="alert">${failedStop}</p>`}
+            </li>`;
         };
 
-        return html`<div class="agy-sheet agy-runs-sheet" data-part="agy-runs-sheet">
-            <div class="agy-section-head">
-                <span class="muted small">
-                    ${
-                        boundSession === null
-                            ? "Open a local chat to inspect its runs."
-                            : !runsState.eligible
-                              ? runsState.reason === "background-off"
-                                  ? "Background tasks is turned off in Extensions."
-                                  : "Antigravity runs only in ordinary local sessions on this machine."
-                              : "Runs started in this chat only."
-                    }
-                </span>
+        const group = (label, runs) =>
+            runs.length > 0 &&
+            html`<section class="agy-runs-group" aria-label=${label}>
+                <h3 class="agy-runs-label">
+                    ${label} <span class="group-count">${runs.length}</span>
+                </h3>
+                <ul class="agy-runs">
+                    ${runs.map(renderRun)}
+                </ul>
+            </section>`;
+
+        const usable = boundSession !== null && runsState.eligible;
+        const empty =
+            boundSession === null
+                ? ["Open a local chat to see its runs.", ""]
+                : !runsState.eligible && runsState.reason === "background-off"
+                  ? [
+                        "Background tasks is turned off in Extensions.",
+                        "Turn it on to run and watch Antigravity jobs.",
+                    ]
+                  : !runsState.eligible
+                    ? [
+                          "Antigravity runs only in ordinary local sessions on this machine.",
+                          "PiP, subagents, remote workspaces, and sandboxes do not run local Antigravity jobs.",
+                      ]
+                    : [
+                          "No Antigravity runs in this chat yet.",
+                          "Ask Pi to hand a task to Antigravity. Its runs show here.",
+                      ];
+
+        return html`<div class="agy-runs-sheet" data-part="agy-runs-sheet" ref=${root}>
+            <div class="agy-runs-scroll">
                 ${
-                    boundSession !== null &&
-                    runsState.eligible &&
-                    html`<button
-                        type="button"
-                        class="button small"
-                        disabled=${runsState.loading}
-                        onClick=${() => void fetchRuns(boundSession, { showLoading: true })}
-                    >
-                        ${runsState.loading ? "Refreshing…" : "Refresh"}
-                    </button>`
-                }
-            </div>
-            ${
-                (runsState.error || actionError) &&
-                html`<div class="error-box small" role="alert">
-                    ${runsState.error || actionError}
-                    ${
-                        runsState.error &&
-                        boundSession !== null &&
-                        html` <button
+                    runsState.error &&
+                    html`<div class="error-box agy-load-error" role="alert">
+                        ${runsState.error}
+                        <button
                             type="button"
-                            class="link small"
+                            class="button ghost"
                             onClick=${() => void fetchRuns(boundSession, { showLoading: true })}
                         >
                             Retry
-                        </button>`
-                    }
-                </div>`
-            }
-            ${
-                runsState.loading && runsState.runs.length === 0
-                    ? html`<${pocket.Loader} label="Loading runs" />`
-                    : runsState.runs.length === 0
-                      ? html`<p class="muted small">
-                            ${
-                                !runsState.eligible
-                                    ? runsState.reason === "background-off"
-                                        ? "Turn on Background tasks in Menu → Extensions to run and monitor Antigravity jobs."
-                                        : "PiP, subagents, remote workspaces, and isolated sandboxes do not run local Antigravity jobs."
-                                    : "No Antigravity runs in this chat yet. Ask Pi to hand a task to Antigravity."
-                            }
-                        </p>`
-                      : html`
-                            ${
-                                active.length > 0 &&
-                                html`<section class="agy-group" aria-label="Active runs">
-                                    <h4 class="agy-group-title">Active (${active.length})</h4>
-                                    <div class="agy-runs">${active.map(renderRunCard)}</div>
-                                </section>`
-                            }
-                            ${
-                                finished.length > 0 &&
-                                html`<section class="agy-group" aria-label="Finished runs">
-                                    <h4 class="agy-group-title">
-                                        Recent finished (${finished.length})
-                                    </h4>
-                                    <div class="agy-runs">${finished.map(renderRunCard)}</div>
-                                </section>`
-                            }
-                        `
-            }
-            <div class="agy-runs-foot">
-                <span class="muted small">Owner-wide CLI defaults apply to all local chats.</span>
+                        </button>
+                    </div>`
+                }
+                ${
+                    runsState.loading && runsState.runs.length === 0
+                        ? html`<${pocket.Loader} label="Loading runs" />`
+                        : runsState.runs.length === 0 && !runsState.error
+                          ? html`<div class="agy-runs-empty">
+                                <p>${empty[0]}</p>
+                                <p class="muted">${empty[1]}</p>
+                            </div>`
+                          : html`<div class="agy-runs-list">
+                                ${group("Running", active)}${group("Finished", finished)}
+                            </div>`
+                }
+            </div>
+            <footer class="agy-runs-foot">
+                ${
+                    usable &&
+                    html`<button
+                        type="button"
+                        class="icon-button"
+                        aria-label="Refresh runs"
+                        title="Refresh"
+                        disabled=${runsState.loading}
+                        onClick=${() => void fetchRuns(boundSession, { showLoading: true })}
+                    >
+                        <${pocket.Icon} name="reload" size=${16} />
+                    </button>`
+                }
                 <button
                     type="button"
-                    class="link small"
+                    class="link agy-runs-defaults"
                     data-part="agy-open-defaults"
                     onClick=${() => pocket.openSheet("models")}
                 >
-                    Owner-wide defaults
+                    Antigravity defaults
+                    <${pocket.Icon} name="chevron" size=${12} />
                 </button>
-            </div>
+            </footer>
         </div>`;
     }
 
@@ -970,6 +1003,9 @@ export default function setup(pocket) {
         const [saving, setSaving] = useState(false);
         const [saved, setSaved] = useState(false);
         const [error, setError] = useState(null);
+        const [attempt, setAttempt] = useState(0);
+        const [invalid, setInvalid] = useState(null);
+        const fields = useRef(null);
         const dirtyRef = useRef(false);
         const modelDirtyRef = useRef(false);
         const agentDirtyRef = useRef(false);
@@ -1079,7 +1115,21 @@ export default function setup(pocket) {
             void loadCatalogs(false, stop.signal);
 
             return () => stop.abort();
-        }, []);
+        }, [attempt]);
+
+        useEffect(() => {
+            if (invalid) {
+                const field = fields.current.querySelector("[aria-invalid=true]");
+                const advanced = field?.closest("details");
+
+                if (advanced) {
+                    advanced.open = true;
+                }
+
+                field?.focus({ preventScroll: true });
+                field?.scrollIntoView({ block: "center" });
+            }
+        }, [invalid]);
 
         // Once the CLI catalog arrives, map untouched saved model/agent slugs onto their discovered picker rows.
         useEffect(() => {
@@ -1128,7 +1178,18 @@ export default function setup(pocket) {
             return html`<div class="agy-sheet">
                 ${
                     error
-                        ? html`<div class="error-box small" role="alert">${error}</div>`
+                        ? html`<div class="error-box agy-load-error" role="alert">
+                              ${error}
+                              <button
+                                  class="button"
+                                  onClick=${() => {
+                                      setError(null);
+                                      setAttempt(attempt + 1);
+                                  }}
+                              >
+                                  Retry
+                              </button>
+                          </div>`
                         : html`<${pocket.Loader} label="Antigravity defaults" />`
                 }
             </div>`;
@@ -1220,7 +1281,7 @@ export default function setup(pocket) {
 
         const onSave = async () => {
             if (!Number.isFinite(parsedLimit) || parsedLimit < 0 || parsedLimit > 1440) {
-                setError("Time limit must be a number between 0 and 1440 minutes.");
+                setInvalid({ field: "limit", message: "Enter 0 to 1440 minutes." });
 
                 return;
             }
@@ -1228,7 +1289,7 @@ export default function setup(pocket) {
             const compactError = validateAutoCompact(autoCompact);
 
             if (compactError !== null) {
-                setError(compactError);
+                setInvalid({ field: "compact", message: compactError });
 
                 return;
             }
@@ -1236,7 +1297,7 @@ export default function setup(pocket) {
             const binaryError = validateBinaryPath(binary);
 
             if (binaryError !== null) {
-                setError(binaryError);
+                setInvalid({ field: "binary", message: binaryError });
 
                 return;
             }
@@ -1277,322 +1338,376 @@ export default function setup(pocket) {
         };
 
         const hasAdvanced = savedBinary !== "" || savedAutoCompact !== "";
-        const backgroundOff = catalog?.backgroundEnabled === false;
+        const agent = agents.find((item) => item.id === agentChoice);
+        const modeDetail = MODE_CHOICES.find((item) => item.value === mode)?.detail;
+        const fieldError = (name) =>
+            invalid?.field === name &&
+            html`<p id="agy-field-error" role="alert">${invalid.message}</p>`;
 
-        return html`<div class="agy-sheet" data-part="agy-defaults-sheet">
-            <p class="small muted">
-                ${"Owner-wide defaults for new Antigravity runs across all local sessions. Uses your local "}
-                <span class="mono">agy</span>
-                ${" CLI sign-in; Antigravity is a coding agent, not a model in Providers."}
-            </p>
-            ${
-                backgroundOff &&
-                html`<div class="error-box small" role="status">
-                    ${"Background tasks is turned off: enable Background tasks in Menu → Extensions to start new Antigravity runs."}
-                </div>`
-            }
-            <div class="setting wrap">
-                <div class="grow">
-                    <label class="small" for="agy-family-select">Model</label>
-                    ${
-                        loadingCatalog &&
-                        html`<div class="muted small">Reading models from agy…</div>`
-                    }
-                </div>
-                <div class="agy-row">
-                    <select
-                        id="agy-family-select"
-                        disabled=${saving}
-                        value=${familyChoice}
-                        onChange=${(event) => onFamilyChange(event.currentTarget.value)}
-                    >
-                        <option value="">Antigravity's default</option>
-                        ${groups.map(
-                            (group) => html`<option value=${group.family}>${group.family}</option>`,
-                        )}
-                        <option value=${CUSTOM}>Custom model slug…</option>
-                    </select>
-                    <button
-                        type="button"
-                        class="button small"
-                        disabled=${loadingCatalog || saving}
-                        onClick=${onRefresh}
-                    >
-                        ${loadingCatalog ? "Refreshing…" : "Refresh"}
-                    </button>
-                </div>
-            </div>
-            ${
-                activeGroup &&
-                activeGroup.items.length > 1 &&
-                html`<div class="setting wrap">
-                    <div class="grow">
-                        <label class="small" for="agy-variant-select">
-                            ${activeGroup.orchestrator ? "Planner variant" : "Thinking level"}
-                        </label>
+        return html`<div class="agy-defaults" data-part="agy-defaults-sheet">
+            <div class="agy-fields" ref=${fields}>
+                <p class="muted">
+                    ${"New runs in all local chats use these settings and your "}
+                    <span class="mono">agy</span
+                    >${" CLI sign-in. Antigravity is an agent, not a model in Providers."}
+                </p>
+                ${
+                    catalog?.backgroundEnabled === false &&
+                    html`<div class="error-box" role="status">
+                        Turn on Background tasks in Extensions to start new Antigravity runs.
+                    </div>`
+                }
+                <section class="agy-section">
+                    <div class="agy-section-head">
+                        <h3>Model and agent</h3>
+                        <button
+                            type="button"
+                            class="button ghost"
+                            aria-label="Refresh models and agents"
+                            disabled=${loadingCatalog || saving}
+                            onClick=${onRefresh}
+                        >
+                            ${loadingCatalog ? "Refreshing…" : "Refresh"}
+                        </button>
                     </div>
-                    <select
-                        id="agy-variant-select"
-                        disabled=${saving}
-                        value=${variantId}
-                        onChange=${(event) => {
-                            setVariantId(event.currentTarget.value);
-                            setSaved(false);
-                        }}
-                    >
-                        ${activeGroup.items.map(
-                            (item) =>
-                                html`<option value=${item.id}>
-                                    ${item.variant || item.label}
-                                </option>`,
-                        )}
-                    </select>
-                </div>`
-            }
-            ${
-                familyChoice === CUSTOM &&
-                html`<div class="setting wrap">
-                    <div class="grow">
-                        <label class="small" for="agy-model-custom">Custom model slug</label>
-                    </div>
-                    <div class="agy-row">
-                        <input
-                            id="agy-model-custom"
-                            type="text"
-                            autocomplete="off"
+                    <div class="agy-field dialog-setting">
+                        <label for="agy-family-select">Model</label>
+                        <select
+                            id="agy-family-select"
                             disabled=${saving}
-                            placeholder="e.g. gemini-4-neon-high"
-                            value=${customModel}
-                            onInput=${(event) => {
-                                setCustomModel(event.currentTarget.value);
+                            value=${familyChoice}
+                            onChange=${(event) => onFamilyChange(event.currentTarget.value)}
+                        >
+                            <option value="">Antigravity's default</option>
+                            ${groups.map(
+                                (group) =>
+                                    html`<option value=${group.family}>${group.family}</option>`,
+                            )}
+                            <option value=${CUSTOM}>Custom model slug…</option>
+                        </select>
+                        ${
+                            activeGroup?.family.length > 32 &&
+                            html`<p class="muted">${activeGroup.family}</p>`
+                        }
+                    </div>
+                    ${
+                        activeGroup?.items.length > 1 &&
+                        html`<div class="agy-field dialog-setting">
+                            <label for="agy-variant-select">
+                                ${activeGroup.orchestrator ? "Planner variant" : "Thinking level"}
+                            </label>
+                            <select
+                                id="agy-variant-select"
+                                disabled=${saving}
+                                value=${variantId}
+                                onChange=${(event) => {
+                                    setVariantId(event.currentTarget.value);
+                                    setSaved(false);
+                                }}
+                            >
+                                ${activeGroup.items.map(
+                                    (item) =>
+                                        html`<option value=${item.id}>
+                                            ${item.variant || item.label}
+                                        </option>`,
+                                )}
+                            </select>
+                        </div>`
+                    }
+                    ${
+                        familyChoice === CUSTOM &&
+                        html`<div class="agy-field dialog-setting">
+                            <label for="agy-model-custom">Custom model slug</label>
+                            <input
+                                id="agy-model-custom"
+                                type="text"
+                                autocomplete="off"
+                                disabled=${saving}
+                                placeholder="e.g. gemini-4-neon-high"
+                                value=${customModel}
+                                onInput=${(event) => {
+                                    setCustomModel(event.currentTarget.value);
+                                    setSaved(false);
+                                }}
+                            />
+                        </div>`
+                    }
+                    ${
+                        !baked &&
+                        html`<div class="agy-field dialog-setting">
+                            <label for="agy-effort-select">Reasoning effort</label>
+                            <select
+                                id="agy-effort-select"
+                                disabled=${saving}
+                                value=${effort}
+                                onChange=${(event) => {
+                                    setEffort(event.currentTarget.value);
+                                    setSaved(false);
+                                }}
+                            >
+                                ${EFFORTS.map(
+                                    (item) =>
+                                        html`<option value=${item.value}>${item.label}</option>`,
+                                )}
+                            </select>
+                        </div>`
+                    }
+                    ${
+                        catalog?.error &&
+                        html`<div class="error-box" role="status">
+                            Could not load models from agy: ${catalog.error}
+                        </div>`
+                    }
+                    <div class="agy-field dialog-setting">
+                        <label for="agy-agent-select">Custom agent</label>
+                        <select
+                            id="agy-agent-select"
+                            disabled=${saving}
+                            value=${agentChoice}
+                            onChange=${(event) => {
+                                const next = event.currentTarget.value;
+
+                                setAgentChoice(next);
+                                setSaved(false);
+
+                                if (next === CUSTOM && customAgent === "" && savedAgent !== "") {
+                                    setCustomAgent(savedAgent);
+                                }
+                            }}
+                        >
+                            <option value="">Use default agent</option>
+                            ${agents.map(
+                                (item) =>
+                                    html`<option value=${item.id} title=${item.description}>
+                                        ${item.id}
+                                    </option>`,
+                            )}
+                            <option value=${CUSTOM}>Custom agent name…</option>
+                        </select>
+                        ${agent?.id.length > 32 && html`<p class="mono muted">${agent.id}</p>`}
+                        ${agent?.description && html`<p class="muted">${agent.description}</p>`}
+                    </div>
+                    ${
+                        agentChoice === CUSTOM &&
+                        html`<div class="agy-field dialog-setting">
+                            <label for="agy-agent-custom">Agent name</label>
+                            <input
+                                id="agy-agent-custom"
+                                type="text"
+                                autocomplete="off"
+                                disabled=${saving}
+                                placeholder="Agent name"
+                                value=${customAgent}
+                                onInput=${(event) => {
+                                    setCustomAgent(event.currentTarget.value);
+                                    setSaved(false);
+                                }}
+                            />
+                        </div>`
+                    }
+                    ${
+                        agentCatalog?.error &&
+                        html`<div class="error-box" role="status">
+                            Could not load agents from agy: ${agentCatalog.error}
+                        </div>`
+                    }
+                    <label class="agy-toggle dialog-setting">
+                        <span>
+                            Pi's worker agent
+                            <span class="muted">
+                                ${"Use pi-worker for live steering and structured reports when no custom agent is set."}
+                            </span>
+                        </span>
+                        <${pocket.Switch}
+                            on=${worker}
+                            disabled=${saving}
+                            label="Pi's worker agent"
+                            onChange=${() => {
+                                setWorker(!worker);
                                 setSaved(false);
                             }}
                         />
-                    </div>
-                </div>`
-            }
-            ${
-                !baked &&
-                html`<div class="setting wrap">
-                    <div class="grow">
-                        <label class="small" for="agy-effort-select">Reasoning effort</label>
-                    </div>
-                    <select
-                        id="agy-effort-select"
-                        disabled=${saving}
-                        value=${effort}
-                        onChange=${(event) => {
-                            setEffort(event.currentTarget.value);
-                            setSaved(false);
-                        }}
-                    >
-                        ${EFFORTS.map(
-                            (item) => html`<option value=${item.value}>${item.label}</option>`,
-                        )}
-                    </select>
-                </div>`
-            }
-            ${
-                catalog?.error &&
-                html`<div class="error-box small">
-                    Could not load models from agy: ${catalog.error}
-                </div>`
-            }
-            <div class="setting wrap">
-                <div class="grow">
-                    <label class="small" for="agy-agent-select">Custom agent</label>
-                </div>
-                <div class="agy-row">
-                    <select
-                        id="agy-agent-select"
-                        disabled=${saving}
-                        value=${agentChoice}
-                        onChange=${(event) => {
-                            const next = event.currentTarget.value;
-
-                            setAgentChoice(next);
-                            setSaved(false);
-
-                            if (next === CUSTOM && customAgent === "" && savedAgent !== "") {
-                                setCustomAgent(savedAgent);
-                            }
-                        }}
-                    >
-                        <option value="">Antigravity's default agent</option>
-                        ${agents.map(
-                            (item) =>
-                                html`<option value=${item.id}>
-                                    ${item.description ? `${item.id} — ${item.description}` : item.id}
-                                </option>`,
-                        )}
-                        <option value=${CUSTOM}>Custom agent name…</option>
-                    </select>
-                    ${
-                        agentChoice === CUSTOM &&
-                        html`<input
-                            id="agy-agent-custom"
-                            type="text"
-                            autocomplete="off"
+                    </label>
+                </section>
+                <section class="agy-section">
+                    <h3>Guardrails</h3>
+                    <div class="agy-field dialog-setting">
+                        <label for="agy-mode-select">Permission mode</label>
+                        <select
+                            id="agy-mode-select"
+                            aria-describedby="agy-mode-detail"
                             disabled=${saving}
-                            placeholder="Agent name"
-                            value=${customAgent}
-                            onInput=${(event) => {
-                                setCustomAgent(event.currentTarget.value);
+                            value=${mode}
+                            onChange=${(event) => {
+                                setMode(event.currentTarget.value);
                                 setSaved(false);
                             }}
-                        />`
-                    }
-                </div>
-            </div>
-            <div class="setting">
-                <div class="grow">
-                    <div class="small">Pi's worker agent (pi-worker)</div>
-                    <div class="muted small">
-                        ${"Used when Custom agent is empty; enables live steering and structured reports."}
+                        >
+                            ${MODE_CHOICES.map(
+                                (item) => html`<option value=${item.value}>${item.label}</option>`,
+                            )}
+                        </select>
+                        <p id="agy-mode-detail" class="muted">${modeDetail}</p>
                     </div>
-                </div>
-                <${pocket.Switch}
-                    on=${worker}
-                    disabled=${saving}
-                    label="Pi's worker agent"
-                    onChange=${() => {
-                        setWorker(!worker);
-                        setSaved(false);
-                    }}
-                />
-            </div>
-            <div class="agy-section">
-                <div class="small">Guardrails</div>
-                <div class="setting wrap">
-                    <div class="grow">
-                        <label class="small" for="agy-mode-select">Permission mode</label>
+                    <label class="agy-toggle dialog-setting">
+                        <span>
+                            Antigravity's sandbox
+                            <span class="muted">Restricts terminal access during a run.</span>
+                        </span>
+                        <${pocket.Switch}
+                            on=${sandbox}
+                            disabled=${saving}
+                            label="Antigravity's sandbox"
+                            onChange=${() => {
+                                setSandbox(!sandbox);
+                                setSaved(false);
+                            }}
+                        />
+                    </label>
+                    <label class="agy-toggle dialog-setting">
+                        <span>Ask before each run</span>
+                        <${pocket.Switch}
+                            on=${approve}
+                            disabled=${saving}
+                            label="Ask before each run"
+                            onChange=${() => {
+                                setApprove(!approve);
+                                setSaved(false);
+                            }}
+                        />
+                    </label>
+                    <div class="agy-field agy-time dialog-setting">
+                        <label for="agy-limit-input">
+                            Time limit (minutes)
+                            <span class="muted">Use 0 for no limit.</span>
+                        </label>
+                        <input
+                            id="agy-limit-input"
+                            aria-invalid=${invalid?.field === "limit" || undefined}
+                            aria-describedby=${invalid?.field === "limit" ? "agy-field-error" : undefined}
+                            type="text"
+                            inputmode="numeric"
+                            autocomplete="off"
+                            disabled=${saving}
+                            value=${timeLimit}
+                            onInput=${(event) => {
+                                setTimeLimit(event.currentTarget.value);
+
+                                if (invalid?.field === "limit") {
+                                    setInvalid(null);
+                                }
+
+                                setSaved(false);
+                            }}
+                        />
+                        ${fieldError("limit")}
                     </div>
-                    <select
-                        id="agy-mode-select"
-                        disabled=${saving}
-                        value=${mode}
-                        onChange=${(event) => {
-                            setMode(event.currentTarget.value);
-                            setSaved(false);
-                        }}
-                    >
-                        ${MODE_CHOICES.map(
-                            (item) => html`<option value=${item.value}>${item.label}</option>`,
-                        )}
-                    </select>
-                </div>
-                <div class="setting">
-                    <div class="grow">
-                        <div class="small">Antigravity's sandbox</div>
-                        <div class="muted small">Restricts terminal access inside runs.</div>
-                    </div>
-                    <${pocket.Switch}
-                        on=${sandbox}
-                        disabled=${saving}
-                        label="Antigravity's sandbox"
-                        onChange=${() => {
-                            setSandbox(!sandbox);
-                            setSaved(false);
-                        }}
-                    />
-                </div>
-                <div class="setting">
-                    <div class="grow">
-                        <div class="small">Ask before each run</div>
-                    </div>
-                    <${pocket.Switch}
-                        on=${approve}
-                        disabled=${saving}
-                        label="Ask before each run"
-                        onChange=${() => {
-                            setApprove(!approve);
-                            setSaved(false);
-                        }}
-                    />
-                </div>
-                <div class="setting wrap">
-                    <div class="grow">
-                        <label class="small" for="agy-limit-input">Time limit (minutes)</label>
-                        <div class="muted small">0 for no limit.</div>
-                    </div>
-                    <input
-                        id="agy-limit-input"
-                        class="agy-number"
-                        type="text"
-                        inputmode="numeric"
-                        autocomplete="off"
-                        disabled=${saving}
-                        value=${timeLimit}
-                        onInput=${(event) => {
-                            setTimeLimit(event.currentTarget.value);
-                            setSaved(false);
-                        }}
-                    />
-                </div>
-            </div>
-            <details class="agy-section agy-advanced" open=${hasAdvanced || undefined}>
-                <summary class="small">CLI & context options</summary>
-                <div class="setting wrap">
-                    <div class="grow">
-                        <label class="small" for="agy-compact-input">Auto-compact threshold</label>
-                        <div class="muted small">
-                            ${"Token count (≥100K, e.g. 250K) or percentage (≥20%, e.g. 40%). Empty uses agy's default."}
+                </section>
+                <details class="agy-advanced" open=${hasAdvanced || undefined}>
+                    <summary>CLI & context options</summary>
+                    <div class="agy-section">
+                        <div class="agy-field dialog-setting">
+                            <label for="agy-compact-input">Auto-compact threshold</label>
+                            <input
+                                id="agy-compact-input"
+                                aria-invalid=${invalid?.field === "compact" || undefined}
+                                aria-describedby=${invalid?.field === "compact" ? "agy-field-error" : undefined}
+                                type="text"
+                                autocomplete="off"
+                                disabled=${saving}
+                                placeholder="e.g. 250K or 40%"
+                                value=${autoCompact}
+                                onInput=${(event) => {
+                                    setAutoCompact(event.currentTarget.value);
+
+                                    if (invalid?.field === "compact") {
+                                        setInvalid(null);
+                                    }
+
+                                    setSaved(false);
+                                }}
+                            />
+                            ${fieldError("compact")}
+                            <p class="muted">
+                                ${"Use at least 100K tokens or 20–100%. Leave blank for the agy default."}
+                            </p>
+                        </div>
+                        <div class="agy-field dialog-setting">
+                            <label for="agy-binary-input">Path to agy</label>
+                            <input
+                                id="agy-binary-input"
+                                aria-invalid=${invalid?.field === "binary" || undefined}
+                                aria-describedby=${invalid?.field === "binary" ? "agy-field-error" : undefined}
+                                type="text"
+                                autocomplete="off"
+                                disabled=${saving}
+                                placeholder="Uses PATH"
+                                value=${binary}
+                                onInput=${(event) => {
+                                    setBinary(event.currentTarget.value);
+
+                                    if (invalid?.field === "binary") {
+                                        setInvalid(null);
+                                    }
+
+                                    setSaved(false);
+                                }}
+                            />
+                            ${fieldError("binary")}
+                            <p class="muted">Use an absolute path or leave blank to use PATH.</p>
                         </div>
                     </div>
-                    <input
-                        id="agy-compact-input"
-                        type="text"
-                        autocomplete="off"
-                        disabled=${saving}
-                        placeholder="e.g. 250K or 40%"
-                        value=${autoCompact}
-                        onInput=${(event) => {
-                            setAutoCompact(event.currentTarget.value);
-                            setSaved(false);
-                        }}
-                    />
-                </div>
-                <div class="setting wrap">
-                    <div class="grow">
-                        <label class="small" for="agy-binary-input">Path to agy</label>
-                        <div class="muted small">Absolute path to agy (empty uses PATH).</div>
-                    </div>
-                    <input
-                        id="agy-binary-input"
-                        type="text"
-                        autocomplete="off"
-                        disabled=${saving}
-                        placeholder="Uses PATH"
-                        value=${binary}
-                        onInput=${(event) => {
-                            setBinary(event.currentTarget.value);
-                            setSaved(false);
-                        }}
-                    />
-                </div>
-            </details>
-            ${error && html`<div class="error-box small" role="alert">${error}</div>`}
+                </details>
+            </div>
             <div class="agy-actions">
+                ${
+                    error
+                        ? html`<span role="alert">${error}</span>`
+                        : html`<span class="muted" role="status">
+                              ${dirty ? "Unsaved changes" : saved ? "Saved." : ""}
+                          </span>`
+                }
                 <button
                     type="button"
-                    class="button small primary"
+                    class="button primary"
                     disabled=${saving || !dirty}
                     onClick=${onSave}
                 >
                     ${saving ? "Saving…" : "Save defaults"}
                 </button>
-                ${saved && !dirty && html`<span class="small muted">Saved.</span>`}
             </div>
         </div>`;
     }
 
     const RunView = createRunView(pocket);
 
+    // By part and run, not the element: the sheet under the viewer is drawn anew on Back.
+    let lastControl = null;
+
+    const noteControl = (event) => {
+        const control = event.target?.closest?.("button[data-part], a[data-part]");
+
+        if (control && !control.closest(".agt")) {
+            lastControl = {
+                part: control.dataset.part,
+                run: control.closest("[data-run-id]")?.dataset.runId ?? null,
+            };
+        }
+    };
+
+    addEventListener("pointerdown", noteControl, true);
+    addEventListener("focusin", noteControl, true);
+    pocket.onDispose(() => {
+        removeEventListener("pointerdown", noteControl, true);
+        removeEventListener("focusin", noteControl, true);
+    });
+
     // The run viewer: opened from the status pill, session runs sheet, tool card, end card, or Background sheet.
     function RunSheet({ session, id, focus }) {
         // Bind to the explicit source session (or the open session when invoked) — never drift on switch.
         const [conversation] = useState(() => Number(session ?? currentSession));
         const [runsState, setRunsState] = useState(snapshot);
+        const [opener] = useState(() => lastControl);
 
         useEffect(() => {
             const listener = (next) => setRunsState(next);
@@ -1603,6 +1718,30 @@ export default function setup(pocket) {
                 runListeners.delete(listener);
             };
         }, []);
+
+        useEffect(
+            () => () => {
+                if (opener === null) {
+                    return;
+                }
+
+                setTimeout(() => {
+                    const sheet = document.querySelector(".sheet-host:not(.leaving) .sheet");
+                    const active = document.activeElement;
+
+                    if (!sheet || (active && active !== document.body && active !== sheet)) {
+                        return;
+                    }
+
+                    const scope = opener.run
+                        ? sheet.querySelector(`[data-run-id="${CSS.escape(opener.run)}"]`)
+                        : sheet;
+
+                    scope?.querySelector(`[data-part="${CSS.escape(opener.part)}"]`)?.focus();
+                }, 260);
+            },
+            [],
+        );
 
         if (!Number.isInteger(conversation) || conversation <= 0 || typeof id !== "string") {
             return html`<p class="muted small">There is no run to show.</p>`;
@@ -1621,11 +1760,17 @@ export default function setup(pocket) {
     }
 
     pocket.style("style.css");
-    pocket.sheet({ id: "runs", title: "Antigravity runs", component: AntigravityRunsSheet });
+    pocket.sheet({
+        id: "runs",
+        title: "Antigravity runs",
+        component: AntigravityRunsSheet,
+        size: "list",
+    });
     pocket.sheet({
         id: "models",
         title: "Antigravity defaults",
         component: AntigravityDefaultsSheet,
+        size: "form",
         settings: true,
     });
     pocket.sheet({ id: "run", title: "Antigravity run", component: RunSheet, wide: true });

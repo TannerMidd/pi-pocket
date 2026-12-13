@@ -442,6 +442,11 @@ export function parseAgyStream(output: string): ParsedAgyStream {
         }
 
         if (!line.startsWith("{")) {
+            // The end of an event line whose start fell before a read window: not something agy said.
+            if (/[}\]]$/.test(line) && /"[\w$-]+":/.test(line)) {
+                continue;
+            }
+
             if (!seenNotices.has(line) && parsed.notices.length < 12) {
                 seenNotices.add(line);
                 parsed.notices.push(line);
@@ -1922,7 +1927,6 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
         return parseAgyStream(`${head.text}\n${recent.text}`);
     };
 
-    /** Bounded cache of task titles read from each run's sidecar brief (first non-empty line, max 120 chars). */
     const TITLE_CACHE_MAX = 64;
     const titleCache = new Map<string, string | null>();
 
@@ -1957,7 +1961,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
             .replace(/\s+/g, " ")
             .trim();
         const title =
-            cleaned === "" ? null : cleaned.length > 120 ? `${cleaned.slice(0, 119)}…` : cleaned;
+            cleaned === "" ? null : cleaned.length > 400 ? `${cleaned.slice(0, 399)}…` : cleaned;
 
         titleCache.set(cacheKey, title);
 
@@ -2040,6 +2044,10 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
         const convId = parsed?.conversationId ?? (await conversationOfRun(conversationId, item.id));
         const agent = parsed?.agent ?? keptAgent;
         const lastTool = parsed?.tools.at(-1);
+        const failure =
+            parsed === undefined || parsed.status === "SUCCESS"
+                ? undefined
+                : (parsed.error ?? parsed.notices[0]);
         const canSteer = live && agent === STEER_AGENT && convId !== undefined;
         const steerReason = !live
             ? undefined
@@ -2072,9 +2080,7 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
                 : {
                       lastTool: `${lastTool.name}${lastTool.detail === undefined ? "" : ` (${lastTool.detail})`}`,
                   }),
-            ...(parsed?.error !== undefined || parsed?.notices[0] !== undefined
-                ? { error: parsed?.error ?? parsed?.notices[0] }
-                : {}),
+            ...(failure === undefined ? {} : { error: failure }),
             ...(parsed?.usage === undefined ? {} : { usage: parsed.usage }),
             ...(parsed?.numTurns === undefined ? {} : { turns: parsed.numTurns }),
             canSteer,
