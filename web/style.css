@@ -12697,6 +12697,37 @@ div.group-head {
     text-overflow: ellipsis;
 }
 
+@container dialog (min-width: 720px) {
+    .artifact-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 6px;
+    }
+    .sheet.dialog .artifact-card {
+        padding-right: 48px;
+        background: var(--bg);
+        gap: 0;
+    }
+    .artifact-cover {
+        width: 52px;
+        height: 100%;
+    }
+    .artifact-cover > span {
+        display: none;
+    }
+    .artifact-info {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+    }
+    .artifact-info > :last-child {
+        grid-area: 1 / 2 / span 2;
+    }
+    .artifact-tile > .artifact-delete {
+        top: 50%;
+        transform: translateY(-50%);
+    }
+}
+
 .message-actions > .group-title {
     margin: 0;
     padding: 8px 14px;
@@ -13939,6 +13970,24 @@ textarea.notes {
     margin-left: auto;
 }
 
+@container dialog (min-width: 720px) {
+    .sheet[data-sheet="people"] .sheet-body > .button {
+        width: auto;
+        align-self: flex-end;
+    }
+    .sheet.dialog .person-row {
+        padding-block: 9px;
+        grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) 240px;
+        overflow-wrap: anywhere;
+    }
+    .person-row .person-main {
+        display: contents;
+    }
+    .person-row .person-actions {
+        margin-left: 0;
+    }
+}
+
 .invite-as-owner {
     align-items: flex-start;
     font-size: 13px;
@@ -14839,6 +14888,41 @@ textarea.notes {
 .lesson-actions .button.danger {
     border-color: var(--err);
     color: var(--err);
+}
+
+@container dialog (min-width: 720px) {
+    .lesson:has(.lesson-foot) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        column-gap: 20px;
+    }
+    .lesson .lesson-foot {
+        display: contents;
+    }
+    .lesson > *,
+    .lesson-source {
+        grid-column: 1;
+    }
+    .lesson-foot .lesson-actions {
+        grid-area: 1 / 2 / span 2;
+        align-self: center;
+        max-width: 272px;
+    }
+    .sheet-body .lesson-add {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 0 16px;
+    }
+    .lesson-add > .row {
+        display: contents;
+    }
+    .lesson-add .button {
+        grid-area: 1 / 2 / span 2;
+        align-self: center;
+    }
+    .lesson-add-for {
+        padding-left: 4px;
+    }
 }
 
 .memory-error {
@@ -16376,6 +16460,21 @@ textarea.notes {
     text-align: right;
 }
 
+@container dialog (min-width: 720px) {
+    .spend-row:not(:has(> .limit-edit)) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 22% 96px 120px 56px;
+        min-height: 42px;
+        padding-block: 7px;
+    }
+    .spend-row > :is(.spend-usage, .mono, .muted) {
+        width: auto;
+    }
+    .spend-row > .spend-usage {
+        flex: 0 1 22%;
+    }
+}
+
 .spend-teams > .sheet-list {
     margin-top: 10px;
 }
@@ -17888,6 +17987,37 @@ textarea.notes {
 @media (max-height: 500px) {
     .people-content .people-pin {
         display: none;
+    }
+}
+
+@container dialog (min-width: 760px) {
+    .people-sheet .sheet-body {
+        position: relative;
+        padding-left: 272px;
+    }
+    .people-sheet .people-content {
+        padding: 16px 20px;
+        gap: 12px;
+    }
+    .people-sheet .people-summary {
+        display: none;
+    }
+    .people-sheet .people-fold {
+        display: flex;
+        flex-direction: column;
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 272px;
+        padding: 12px;
+        border-right: 1px solid var(--hair-2);
+        overflow-y: auto;
+    }
+    .people-sheet .people-fold .people-roster {
+        display: block;
+        max-height: none;
+    }
+    .people-sheet .people-fold .people-turns:not(.on) {
+        display: flex;
     }
 }
 
@@ -21102,6 +21232,24 @@ button.ft-row:active {
     border-radius: var(--r-control);
     border: 0;
     transition: background-color var(--t-hover) var(--ease-out);
+}
+
+@container dialog (min-width: 720px) {
+    .sheet.dialog .find-result {
+        grid-template-columns: 96px minmax(0, 1fr) auto;
+        min-height: 44px;
+    }
+    .find-result .find-meta {
+        display: contents;
+    }
+    .find-time {
+        grid-column: 3;
+        grid-row: 1;
+    }
+    .find-snippet {
+        grid-column: 2;
+        grid-row: 1;
+    }
 }
 
 .find-result:focus-visible {
@@ -24883,6 +25031,43 @@ button.ft-row:active {
     overflow-wrap: anywhere;
 }
 
+@container dialog (min-width: 720px) {
+    .sheet[data-sheet="hooks"] .hook-form {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        column-gap: 20px;
+        align-items: start;
+    }
+    .hook-form .field:has(textarea) {
+        grid-row: 1 / span 2;
+        grid-column: 2;
+    }
+    .hook-form .field:has(textarea) textarea {
+        min-height: 128px;
+    }
+    .hook-form > :is(.check, .muted) {
+        grid-column: 1 / -1;
+    }
+    .hook-form > .check + .muted {
+        margin-top: -8px;
+    }
+    .sheet[data-sheet="hooks"] .hook-form > .button {
+        grid-column: 2;
+        place-self: end;
+        width: auto;
+    }
+    .sheet[data-sheet="hooks"] .hook {
+        margin-top: 0;
+        overflow-wrap: anywhere;
+    }
+    .hook .hook-actions {
+        justify-content: flex-end;
+    }
+    .hook-actions .hook-status {
+        min-width: 180px;
+    }
+}
+
 .hook-address {
     overflow-wrap: anywhere;
     user-select: all;
@@ -27615,6 +27800,19 @@ pre.gallery-code {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+@container dialog (min-width: 720px) {
+    .overview-main {
+        display: contents;
+    }
+    .overview-row .overview-version {
+        min-width: 76px;
+        text-align: center;
+    }
+    .overview-row:focus-visible {
+        outline-offset: -2px;
+    }
 }
 
 .overview-version {

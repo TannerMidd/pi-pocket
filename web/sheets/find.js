@@ -349,6 +349,7 @@ export function FindSheet({ initial }) {
         title="Find in session"
         onClose=${closeSheet}
         wide=${true}
+        size="list"
         actions=${pinned}
     >
         <label class="search find-search">
@@ -415,7 +416,7 @@ export function FindSheet({ initial }) {
                     role="option"
                     id=${`find-match-${result.entry.id}`}
                     aria-selected=${result === chosen}
-                    class=${`find-result ${result === chosen ? "on" : ""}`}
+                    class=${`find-result dialog-row ${result === chosen ? "on" : ""}`}
                     onClick=${() => jump(result.entry)}
                 >
                     <span class="find-meta">

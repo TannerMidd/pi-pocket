@@ -249,7 +249,7 @@ export function SpendSheet() {
     const save = (target) => async (budget) => setData(await api("spend", { ...target, budget }));
     const peopleMax = largest(data?.people ?? []);
 
-    return html`<${Sheet} title="Spend" onClose=${closeSheet} wide=${true}>
+    return html`<${Sheet} title="Spend" onClose=${closeSheet} wide=${true} size="list">
         ${
             error &&
             html`<div class="error-box small">

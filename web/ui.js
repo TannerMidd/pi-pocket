@@ -2077,13 +2077,14 @@ export const BOTTOM_SHEETS = matchMedia("(max-width: 699px)");
  * draw them at all: hidden, they cost a phone the list's whole draw again.
  */
 export const WIDE = matchMedia("(min-width: 960px)");
+export const DESKTOP = matchMedia("(min-width: 960px) and (pointer: fine)");
 
 /** A session list, a working pane, and a navigation drawer fit side by side. */
 export const NAV_BESIDE = matchMedia("(min-width: 1200px)");
 
 // Each changing (a window resized, a phone turned, a mouse plugged in) draws the app again, with or without them: a sheet
 // open as the phone turns gets its drag to close, or lets go of it.
-for (const query of [WIDE, NAV_BESIDE, BOTTOM_SHEETS]) {
+for (const query of [WIDE, DESKTOP, NAV_BESIDE, BOTTOM_SHEETS]) {
     query.addEventListener("change", () => store.set({}));
 }
 

@@ -411,7 +411,7 @@ function PeopleList() {
         <div class="group-title">Who has access</div>
         <div class="sheet-list">
         ${ordered.map(
-            (person) => html`<div class="person-row" key=${person.id}>
+            (person) => html`<div class="person-row dialog-row" key=${person.id}>
                 <span class="people-here">
                     <${Avatar} person=${person} size=${32} />
                     <span
@@ -492,7 +492,7 @@ function PeopleList() {
 export function PeopleSheet() {
     const canInvite = canSteer() && !scoped();
 
-    return html`<${Sheet} title="People" onClose=${closeSheet}>
+    return html`<${Sheet} title="People" onClose=${closeSheet} size="list">
         ${
             canInvite &&
             html`<button class="button primary wide" onClick=${() => openSheet({ type: "invite" })}>

@@ -70,7 +70,7 @@ export function ArtifactsSheet() {
         (a, b) => (b.versions.at(-1)?.createdAt ?? 0) - (a.versions.at(-1)?.createdAt ?? 0),
     );
 
-    return html`<${Sheet} title="Artifacts" onClose=${closeSheet} wide=${true}>
+    return html`<${Sheet} title="Artifacts" onClose=${closeSheet} wide=${true} size="list">
         ${
             items.length === 0 &&
             html`<p class="muted">
@@ -82,7 +82,7 @@ export function ArtifactsSheet() {
                 [...artifact.versions].reverse().map(
                     (version) => html`<div class="artifact-tile">
                         <button
-                            class="artifact-card"
+                            class="artifact-card dialog-row"
                             onClick=${() => openSheet({ type: "viewer", id: artifact.id, version: version.version })}
                         >
                             <span class="artifact-cover" aria-hidden="true">

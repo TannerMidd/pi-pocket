@@ -492,13 +492,13 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
     const title = pendingOnly ? "Pending memories" : "Memory";
 
     if (pendingOnly && store.state.me?.role !== "owner") {
-        return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true}>
+        return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true} size="list">
             <p class="muted">Only the owner can review pending memories.</p>
         <//>`;
     }
 
     if (!data) {
-        return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true}>
+        return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true} size="list">
             ${
                 error
                     ? html`<div class="error-box small memory-error" role="alert">
@@ -513,7 +513,7 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
     }
 
     if (pendingOnly && data.restartRequired) {
-        return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true}>
+        return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true} size="list">
             <p class="muted">
                 Restart the server from Menu → Restart server to review pending memories across projects.
             </p>
@@ -583,6 +583,7 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
             title=${title}
             onClose=${closeSheet}
             wide=${true}
+            size=${waiting.length ? "list" : "form"}
             className=${`pending-memories ${waiting.length === 0 ? "none-waiting" : ""}`}
         >
             <p class="muted small">
@@ -603,7 +604,7 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
         <//>`;
     }
 
-    return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true}>
+    return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true} size="list">
         <p class="muted small">${scopeNote}</p>
         ${staleNote}
         ${

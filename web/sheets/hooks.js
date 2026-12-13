@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { pipAvailable } from "../pip.js";
 import { api, attempt, closeSheet, navigate, notify, store } from "../store.js";
-import { copyText, focusLost, formatWhen, html, Sheet } from "../ui.js";
+import { copyText, DESKTOP, focusLost, formatWhen, html, Sheet } from "../ui.js";
 
 /** A hook's full address: the server's public one when it has one, else the one this browser uses. */
 const addressOf = (base, hook) => `${(base ?? location.origin).replace(/\/$/, "")}${hook.path}`;
@@ -31,6 +31,10 @@ function HookRow({ hook, base, fresh, editable, onSaved, onRemove, onRotate }) {
     useEffect(() => {
         if (editing) {
             field.current?.focus();
+
+            if (DESKTOP.matches) {
+                field.current?.closest(".field")?.scrollIntoView({ block: "nearest" });
+            }
         } else if (edited.current) {
             change.current?.focus();
         }
@@ -331,7 +335,12 @@ export function HooksSheet() {
         }).finally(load);
     };
 
-    return html`<${Sheet} title="Webhooks and watches" onClose=${closeSheet} wide=${true}>
+    return html`<${Sheet}
+        title="Webhooks and watches"
+        onClose=${closeSheet}
+        wide=${true}
+        size="list"
+    >
         ${
             steer &&
             targets.length > 0 &&

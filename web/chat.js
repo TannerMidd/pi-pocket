@@ -1448,6 +1448,7 @@ export function ChatSheet() {
     return html`<${Sheet}
         title="People"
         className="people-sheet"
+        size="list"
         onClose=${closeSheet}
         actions=${html`<span class="people-count">${store.state.presence.length}</span>`}
     >
