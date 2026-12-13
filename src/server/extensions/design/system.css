@@ -1424,6 +1424,14 @@
     text-align: center;
 }
 
+.dsy-empty-elsewhere {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+}
+
 .dsy-problems {
     margin: 0 0 12px;
     padding: 10px 12px;

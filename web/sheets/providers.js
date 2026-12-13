@@ -705,6 +705,22 @@ export function ProvidersSheet() {
                 </aside>`
             }
             <div class="providers-main">
+                ${
+                    below &&
+                    html`<nav class="providers-jumps" aria-label="Provider settings">
+                        <span class="small muted">Settings below</span>
+                        ${settings.map(
+                            ([id, label]) => html`<button
+                                type="button"
+                                class="button small"
+                                key=${id}
+                                onClick=${() => document.getElementById(id)?.focus()}
+                            >
+                                ${label}
+                            </button>`,
+                        )}
+                    </nav>`
+                }
                 ${auth && !authInList && html`<${AuthDialog} inline=${true} />`}
                 ${owner && split && html`<${ClassifierModel} providers=${providers} />`}
                 ${owner && split && html`<${LimitWait} />`}
@@ -752,7 +768,9 @@ export function ProvidersSheet() {
                     ${settings.map(
                         ([id, label, body]) => html`<div
                             class="providers-setting"
+                            id=${id}
                             key=${id}
+                            tabindex="-1"
                             aria-label=${label}
                             role="group"
                         >

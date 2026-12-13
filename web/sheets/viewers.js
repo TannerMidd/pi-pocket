@@ -122,6 +122,19 @@ function useViewer() {
 
     useLayoutEffect(() => {
         const box = ref.current;
+        const covered = () => store.state.launcher || store.state.auth;
+        let displaced = null;
+
+        // Focus that moves behind it comes back; a layer after it (the launcher, PiP, a notice) keeps its own.
+        const keepFocus = ({ target }) => {
+            if (
+                !covered() &&
+                box.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_PRECEDING
+            ) {
+                displaced = target;
+                box.focus({ preventScroll: true });
+            }
+        };
 
         const escape = (event) => {
             if (
@@ -129,8 +142,7 @@ function useViewer() {
                 event.defaultPrevented ||
                 event.isComposing ||
                 event.keyCode === 229 ||
-                store.state.launcher ||
-                store.state.auth
+                covered()
             ) {
                 return;
             }
@@ -147,12 +159,38 @@ function useViewer() {
             box.focus({ preventScroll: true });
         }
 
+        document.addEventListener("focusin", keepFocus);
         addEventListener("keydown", escape);
 
-        return () => removeEventListener("keydown", escape);
+        return () => {
+            document.removeEventListener("focusin", keepFocus);
+            removeEventListener("keydown", escape);
+
+            const now = document.activeElement;
+
+            // Closed with no opener to go back to (a session that All artifacts opened): its message box gets it.
+            if (
+                !store.state.sheet &&
+                displaced?.isConnected &&
+                (now === document.body || box.contains(now)) &&
+                !matchMedia("(pointer: coarse)").matches
+            ) {
+                displaced.focus({ preventScroll: true });
+            }
+        };
     }, [navigationTrail, closing, back]);
 
     return ref;
+}
+
+// Tab out of the page's frame lands here, not on the app behind: it goes round to the first control. Shift+Tab from
+// the first control (the shared Tab loop) lands here too, and goes to the frame.
+function wrapFocus(event) {
+    const stops = [
+        ...event.currentTarget.parentElement.querySelectorAll("a[href], button, select, iframe"),
+    ].filter((each) => !each.disabled && each.getClientRects().length > 0);
+
+    (event.relatedTarget === stops[0] ? stops.at(-1) : stops[0])?.focus({ preventScroll: true });
 }
 
 export function ArtifactViewer({ id, version }) {
@@ -279,6 +317,7 @@ export function ArtifactViewer({ id, version }) {
                       title=${artifact?.title ?? id}
                   ></iframe>`
         }
+        <span tabindex="0" aria-hidden="true" onFocus=${wrapFocus}></span>
     </div>`;
 }
 
