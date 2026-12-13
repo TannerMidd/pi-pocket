@@ -129,7 +129,6 @@ export default function setup(pocket) {
         </details>`;
     }
 
-    /** Why nothing goes, and what to do: only an archived session can be removed. */
     function nothingGoes(staying) {
         const active = staying.filter((plan) => !plan.archived).length;
 

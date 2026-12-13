@@ -111,7 +111,6 @@ export default function setup(pocket) {
                   return [...chosen].every((name) => own.includes(name));
               };
 
-    // The list's "Filtered by" note says which tags: the first 3, and how many more.
     const titleOf = () => {
         const names = [...chosen];
 
@@ -519,7 +518,6 @@ export default function setup(pocket) {
             run: editOpen,
         };
 
-        // The launcher offers it only while a session is open: Home has no session to tag.
         let editItem = null;
 
         pocket.onConversation((id) => {

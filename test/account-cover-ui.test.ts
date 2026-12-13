@@ -1,4 +1,3 @@
-// The cover over a page restored from the back-forward cache, while the server says whose cookie the browser has.
 import { cleanUp, newSession, openApp, root, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -55,7 +54,6 @@ test("Escape does not take the account cover away while the check runs", real, a
                     });
                 `),
             ) as { covers: number; open: boolean; hidden: boolean };
-        // What the browser does as it leaves the page to its back-forward cache and shows it again.
         const restore = () =>
             page.evaluate(`
                 dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
@@ -76,10 +74,8 @@ test("Escape does not take the account cover away while the check runs", real, a
             assert.equal((await state()).open, true, "the cover after Escape");
         }
 
-        // Nothing of the page shows behind it, even for the moment between a close and the cover opening again.
         assert.deepEqual(await state(), { covers: 1, open: true, hidden: true });
 
-        // A second cover request while one is up keeps the one.
         await restore();
         assert.deepEqual(await state(), { covers: 1, open: true, hidden: true });
 
@@ -88,7 +84,6 @@ test("Escape does not take the account cover away while the check runs", real, a
         await new Promise((resolve) => setTimeout(resolve, 300));
         assert.deepEqual(await state(), { covers: 0, open: false, hidden: false });
 
-        // The next restore covers the page again, and ends again.
         identity = Promise.withResolvers<void>();
         await restore();
         await until(async () => (await state()).open, "the second cover");

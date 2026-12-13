@@ -158,7 +158,6 @@ export default function setup(pocket) {
 
     const refresh = () => pocket.api("status").then(publish, fail);
 
-    // A first read that failed: show the read again while it runs.
     const again = () => {
         failure = null;
         tell();

@@ -222,7 +222,6 @@ export function createSystemView(env, canvas, sections, widgets) {
         const taken = data.modes.includes(slug);
         const full = data.modes.length >= 8;
         const valid = /^[a-z][a-z0-9-]{0,31}$/.test(slug) && !taken && !full;
-        // Why Add is off, so that a name it refuses says so.
         const whyNot =
             name.trim() === "" || valid
                 ? ""

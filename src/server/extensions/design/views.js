@@ -12,7 +12,7 @@ export function createViews(env, canvas) {
 
     // ─── Compare ─────────────────────────────────────────────────────────────
 
-    /** One side of a compare. `other` is the version on the other side: it is off here, or both would show one page. */
+    // `other` is off in this side's list: both sides would show one page.
     function ComparePane({ s, design, version, other, size, scale, onPick, side, onSwap }) {
         const box = useRef(null);
 
@@ -275,7 +275,6 @@ export function createViews(env, canvas) {
 
         const leave = () => store.set({ present: false });
 
-        // Start at the slide the canvas showed; after a reload of the frame, stay on the current one.
         useEffect(() => {
             const to = ready === 1 ? start.current : (store.get().deck?.current ?? 0);
 

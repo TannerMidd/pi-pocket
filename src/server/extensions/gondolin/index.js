@@ -410,7 +410,6 @@ export default function setup(pocket) {
         const [settingUp, setSettingUp] = useState(false);
         const [rowBusy, setRowBusy] = useState(null);
         const [error, setError] = useState("");
-        // Each error shows beside what failed: a long sheet would scroll the top one out of sight.
         const [createError, setCreateError] = useState("");
         const [rowError, setRowError] = useState(null);
         const [confirming, setConfirming] = useState(null);

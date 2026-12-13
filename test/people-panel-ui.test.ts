@@ -1,4 +1,3 @@
-// The People panel and sheet: a chat read on a hidden page stays unread, and more access asks before it gives.
 import {
     cleanUp,
     fakeTab,
@@ -66,7 +65,6 @@ test("People panel: a hidden page leaves chat unread, and access asks first", as
     await page.evaluate(`(await import("/store.js")).openSheet({ type: "chat" })`);
     await ready(`document.querySelectorAll(".chat-text").length === 2`);
 
-    // With the Chat tab open on a hidden page, a message stays unread until the page shows again.
     const unread = `(() => { const { state } = window.pocketStore; return state.chat.filter((m) => m.kind !== "event" && m.userId !== state.me.id && m.at > state.chatRead).length; })()`;
     const shown = (hidden: boolean) =>
         page.evaluate(
@@ -82,7 +80,6 @@ test("People panel: a hidden page leaves chat unread, and access asks first", as
     await shown(false);
     await ready(`${unread} === 0`);
 
-    // Allow steering asks first: a No changes nothing.
     await page.evaluate(`(await import("/store.js")).openSheet({ type: "people" })`);
     await ready(`!!document.querySelector(".person-role.role-viewer")`);
     await page.evaluate(`window.asked = []; window.confirm = (q) => (window.asked.push(q), false)`);
