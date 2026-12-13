@@ -471,13 +471,27 @@ export function createSystemWidgets(env) {
             }
             ${
                 canEdit &&
+                link === null &&
+                html`<button
+                    type="button"
+                    class="icon-button dsy-part-pick"
+                    title="Link to a token"
+                    aria-label=${`Link ${label} to a token`}
+                    onClick=${() => env.pickPart(token.name, mode, { layer: at, key, type })}
+                >
+                    <${Ico} name="link" size=${15} />
+                </button>`
+            }
+            ${
+                canEdit &&
+                link !== null &&
                 html`<div class="dsy-part-actions">
                     <button
                         type="button"
                         class="dsn-link"
                         onClick=${() => env.pickPart(token.name, mode, { layer: at, key, type })}
                     >
-                        ${link === null ? "Link to a token" : "Change"}
+                        Change
                     </button>
                     ${
                         now &&

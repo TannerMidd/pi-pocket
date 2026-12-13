@@ -108,3 +108,48 @@
 .ask-buttons .button {
     min-height: 40px;
 }
+
+/* A finger's target for the status item, past its 16 px line: 24 px tall, and half the 14 px gap on each side. */
+@media (pointer: coarse) {
+    .status-line button.ext-status[data-module="ask-someone"] {
+        position: relative;
+    }
+
+    .status-line button.ext-status[data-module="ask-someone"]::before {
+        content: "";
+        position: absolute;
+        inset: -4px -7px;
+    }
+}
+
+@media (min-width: 960px) and (pointer: fine) {
+    .ask-sheet .ask-card {
+        padding: 14px 16px;
+    }
+    .ask-sheet .ask-text {
+        min-height: 8em;
+    }
+    .ask-card .ask-life {
+        align-self: flex-start;
+    }
+    .ask-card .ask-life-option {
+        min-width: 96px;
+    }
+    .ask-sheet .ask-card:has(.ask-title) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) fit-content(50%);
+        gap: 8px 20px;
+    }
+    .ask-card:has(.ask-title) > * {
+        grid-column: 1 / -1;
+    }
+    .ask-card .ask-title {
+        grid-column: 1;
+        grid-row: 1;
+    }
+    .ask-card:has(.ask-title) .ask-state {
+        grid-column: 2;
+        grid-row: 1;
+        overflow-wrap: anywhere;
+    }
+}

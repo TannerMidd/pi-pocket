@@ -13,6 +13,10 @@
     align-items: flex-start;
 }
 
+.relay-empty > .error-box {
+    align-self: stretch;
+}
+
 .relay-list {
     display: flex;
     flex-direction: column;
@@ -176,28 +180,11 @@
     margin-right: auto;
 }
 
-.relay-danger {
-    border-color: var(--err-line);
-    background: var(--err-soft);
-    color: var(--err);
-}
-
 @media (hover: hover) {
-    .relay-remove:hover,
-    .relay-danger:hover {
+    .relay-remove:hover {
         color: var(--err);
         border-color: var(--err);
     }
-}
-
-.relay-confirm {
-    display: flex;
-    flex-direction: column;
-    gap: 10px;
-    padding: 12px;
-    border: 1px solid var(--err-line);
-    border-radius: var(--r-card);
-    background: var(--err-soft);
 }
 
 .relay-form {
@@ -290,5 +277,59 @@
     .relay-form input,
     .relay-form select {
         min-height: 44px;
+    }
+}
+
+.relay-invalid {
+    color: var(--err);
+    font-size: 0.85em;
+}
+
+@media (min-width: 960px) and (pointer: fine) {
+    .relay-list > .relay-card {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 8px 20px;
+    }
+    .relay-list .relay-status {
+        grid-column: 2;
+        grid-row: 1;
+    }
+    .relay-list .relay-card-head {
+        grid-column: 1;
+        grid-row: 1;
+    }
+    .relay-list .error-box {
+        grid-column: 1 / -1;
+    }
+    .relay-form,
+    .relay-list:has(.relay-kind) {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 14px 18px;
+    }
+    .relay-list .relay-kind {
+        height: 100%;
+        gap: 6px;
+        padding: 14px;
+    }
+    .relay-form > :not(.relay-field) {
+        grid-column: 1 / -1;
+    }
+    .relay-form > .relay-card {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+    }
+    .relay-form input,
+    .relay-form select,
+    .relay-form .button {
+        min-height: 36px;
+        min-width: 0;
+    }
+    .relay-form .relay-toggle {
+        gap: 12px;
+        justify-content: space-between;
     }
 }

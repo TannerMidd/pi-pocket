@@ -159,7 +159,7 @@
     padding: 4px 10px;
     border-left: 2px solid var(--hair-2);
     color: var(--muted);
-    font-size: 12px;
+    font-size: 13px;
     overflow-wrap: anywhere;
 }
 
@@ -177,5 +177,29 @@
     .classifier-hub-buttons .button,
     .classifier-hub-head .button {
         min-height: 44px;
+    }
+}
+
+@media (min-width: 960px) and (pointer: fine) {
+    .classifier-hub-totals {
+        grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    }
+    .classifier-hub-recent {
+        gap: 0;
+        border: 1px solid var(--hair);
+        border-radius: var(--r-card);
+        background: var(--card);
+    }
+    .classifier-hub-recent .classifier-hub-card {
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+    }
+    .classifier-hub-recent .classifier-hub-card + .classifier-hub-card {
+        border-top: 1px solid var(--line);
+    }
+    .classifier-hub-verdicts {
+        flex-flow: row wrap;
+        gap: 4px 12px;
     }
 }

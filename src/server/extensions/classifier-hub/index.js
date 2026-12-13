@@ -150,10 +150,14 @@ export default function setup(pocket) {
                           )}
                       </div>`
             }
-            ${head("Recent provider verdicts")}
+            ${
+                // With no calls at all, the card above says so: no second empty card.
+                (recent.length > 0 || !nothing) && head("Recent provider verdicts")
+            }
             ${
                 recent.length === 0
-                    ? html`<div class="classifier-hub-card classifier-hub-empty">
+                    ? !nothing &&
+                      html`<div class="classifier-hub-card classifier-hub-empty">
                           <div class="muted">No recent calls to show.</div>
                       </div>`
                     : html`<ul class="classifier-hub-recent">
@@ -206,6 +210,7 @@ export default function setup(pocket) {
         title: "Classifier Hub",
         component: ClassifierHub,
         wide: true,
+        size: "list",
     });
     pocket.style("style.css");
 }
