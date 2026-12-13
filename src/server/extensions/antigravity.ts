@@ -1927,7 +1927,6 @@ export default function createAntigravity(host: PocketHost, web: ExtensionWeb) {
         return parseAgyStream(`${head.text}\n${recent.text}`);
     };
 
-    /** Bounded cache of task titles read from each run's sidecar brief (first non-empty line, max 400 chars). */
     const TITLE_CACHE_MAX = 64;
     const titleCache = new Map<string, string | null>();
 

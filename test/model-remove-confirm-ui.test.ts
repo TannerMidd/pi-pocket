@@ -1,5 +1,3 @@
-// Removing a local model in Hush's and Pippen voice's setup sheets asks first. The page's requests to the setup routes
-// go to stubs in the page, so no model is set up or deleted.
 import { cleanUp, newSession, openApp, owner, root, scriptedModel, until } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -27,7 +25,6 @@ async function inPage<T>(script: string): Promise<T> {
     return JSON.parse(await page.evaluate(script)) as T;
 }
 
-/** What the page asked of the stubbed setup routes, as `module METHOD`, and whether the question shows. */
 type Seen = { calls: string[]; asking: boolean };
 
 const seen = (module: string) =>
@@ -83,7 +80,7 @@ before(async () => {
         "the Hush and Pippen voice browser modules",
         20_000,
     );
-    // Setup requests answer from the page; events reach the modules through the page's own event stream.
+    // Stubs: no model is set up or deleted. The page's own event stream carries events to the modules.
     await page.evaluate(`
         const real = fetch;
 

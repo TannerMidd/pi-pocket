@@ -130,7 +130,6 @@ function formatAge(ms) {
     return `${hours}h ${String(remMin).padStart(2, "0")}m`;
 }
 
-/** A run's square, as the session list draws it, and the word a screen reader says. */
 function runMark(run) {
     if (isActiveRun(run)) {
         return { shape: "working", tone: "var(--accent)", label: "Running" };
@@ -155,7 +154,6 @@ function runMark(run) {
     };
 }
 
-/** A title is often a whole prompt: its first 80 characters, to a sentence's end or a word's. */
 function shortTitle(text) {
     const clean = text
         .replace(/\*\*|`/g, "")
@@ -174,7 +172,6 @@ function shortTitle(text) {
         : `${cut.slice(0, cut.lastIndexOf(" ")).replace(/[\s,;:.-]+$/, "")}…`;
 }
 
-/** `gemini-4-neon-xhigh` as "Neon XHigh". */
 function shortModel(slug) {
     return slug
         .split("-")
@@ -1704,7 +1701,7 @@ export default function setup(pocket) {
 
     const RunView = createRunView(pocket);
 
-    // The last control pressed or focused outside the viewer, by its part and its run (a sheet is drawn anew).
+    // By part and run, not the element: the sheet under the viewer is drawn anew on Back.
     let lastControl = null;
 
     const noteControl = (event) => {
@@ -1726,7 +1723,6 @@ export default function setup(pocket) {
         // Bind to the explicit source session (or the open session when invoked) — never drift on switch.
         const [conversation] = useState(() => Number(session ?? currentSession));
         const [runsState, setRunsState] = useState(snapshot);
-        // The control that opened the viewer: the sheet under this one is drawn anew on Back.
         const [opener] = useState(() => lastControl);
 
         useEffect(() => {
@@ -1739,8 +1735,7 @@ export default function setup(pocket) {
             };
         }, []);
 
-        // Back to the sheet that opened the viewer: its control gets focus again, not the sheet as a whole. When the
-        // last sheet closes, the app gives focus back itself.
+        // When the last sheet closes, the app gives focus back itself.
         useEffect(
             () => () => {
                 if (opener === null) {

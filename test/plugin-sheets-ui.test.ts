@@ -4,9 +4,6 @@ import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import htm from "htm";
 
-// The plugins' sheets, drawn without a browser: `html` builds a tree, function components are called, and the hooks
-// keep their values by the order they are called in, from one drawing to the next.
-
 type Node = { type: unknown; props: Record<string, unknown>; children: unknown[] };
 type Element = { type: string; props: Record<string, unknown>; text: string };
 
@@ -21,7 +18,6 @@ const html = (
 ).bind(h);
 const extensions = join(import.meta.dirname, "..", "src", "server", "extensions");
 
-/** The app's `Confirm`, stood in for: its words, Keep it, and the danger button. */
 const CONFIRM = `export const Confirm = ({ title, text, yes, onYes, onNo }) => ({
     type: "div",
     props: {},
@@ -106,7 +102,6 @@ function hooks() {
     };
 }
 
-/** The sheets' effects to undo (timers, listeners) when a test ends. */
 const disposers: (() => void)[] = [];
 
 afterEach(() => {
@@ -116,7 +111,6 @@ afterEach(() => {
 });
 
 function fakePocket(api: (path: string, body?: unknown, options?: unknown) => Promise<unknown>) {
-    // Each sheet keeps its own hooks.
     const states = new Map<string, ReturnType<typeof hooks>>();
     let state = hooks();
 
@@ -157,7 +151,6 @@ function fakePocket(api: (path: string, body?: unknown, options?: unknown) => Pr
         insertText: () => {},
     };
 
-    /** Draws a sheet, runs its effects, waits for its reads, and draws it again. */
     const show = async (id: string, props: Record<string, unknown> = {}) => {
         state = states.get(id) ?? hooks();
         states.set(id, state);
@@ -178,7 +171,6 @@ function fakePocket(api: (path: string, body?: unknown, options?: unknown) => Pr
     return { pocket, listeners, show };
 }
 
-/** The text of a drawn tree, and each of its elements with its own text. */
 function draw(node: unknown) {
     const elements: Element[] = [];
 
@@ -218,7 +210,6 @@ function draw(node: unknown) {
     return { text: text(node).replace(/\s+/g, " "), elements };
 }
 
-/** Calls an element's onClick, as a tap does, and gives back what it returns. */
 const press = (element: Element) => (element.props.onClick as () => unknown)();
 
 const button = (elements: Element[], label: string) =>

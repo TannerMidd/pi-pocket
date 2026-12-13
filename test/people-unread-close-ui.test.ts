@@ -1,4 +1,3 @@
-// The People panel and the Chat sheet slide out for a moment after they close: a chat message that comes then is new.
 import {
     cleanUp,
     fakeTab,
@@ -56,7 +55,6 @@ test("A chat message that comes while the People panel or Chat sheet slides out 
     const ready = (condition: string) =>
         until(async () => (await value(condition)) === "true", condition);
 
-    // Close the People panel (desktop) or the Chat sheet (phone), then, after a delay, a message from Mara comes.
     const closeThenMessage = async (close: string, after: number, text: string) => {
         await page.evaluate(`(await import("/store.js")).openSheet({ type: "chat" })`);
         await ready(`!!document.querySelector(".chat-log") && !document.querySelector(".leaving")`);

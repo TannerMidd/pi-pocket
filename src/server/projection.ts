@@ -1091,11 +1091,7 @@ export type PeekLine =
 export const PEEK_LINES = 8;
 const PEEK_TEXT = 200;
 const PEEK_ARG = 300;
-/**
- * A message's text as its tile gets it: its lines kept and long enough for the app's wrapper (a linked session's notes,
- * a report's head and tags), which the tile takes off (`messageGist` in `running-board.js`) before it cuts the words
- * to `PEEK_TEXT`. As much as the running board gets (`PROMPT_CHARS`).
- */
+// Room for the app's wrapper, which the tile takes off (`messageGist`) before it cuts to `PEEK_TEXT`.
 const PEEK_MESSAGE = 2000;
 
 /** A tool call's arguments for a peek line: short scalars only, which is all a one-line description needs. */

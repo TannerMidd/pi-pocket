@@ -179,11 +179,8 @@ export function withBridge(html: string): string {
     return start + BRIDGE_TAG + html.slice(start.length);
 }
 
-/**
- * What the run frame (`RUN_FRAME`) writes after a reply's HTML: it tells the app the page's height, now and as it
- * changes. A child's bottom margin can collapse through the body, which the body's own measure leaves out. "fills" says
- * the page is as tall as its frame, as a page sized by it (100vh) is.
- */
+// A child's bottom margin can collapse through the body, out of the body's own measure.
+// "fills": the page is as tall as its frame, as a 100vh page is.
 const RUN_SIZE = `<script>(() => {
     const post = () => {
         const body = document.body;
@@ -305,11 +302,7 @@ export async function artifactResponse(
     return send(response, 200, content, "text/html; charset=utf-8", headers);
 }
 
-/**
- * A browser that opens a missing, closed, or private artifact's address gets a page that says so, in the public pages'
- * plain look, not the API's JSON. Only for a request that asks for HTML, and an error below 500; it answers whether it
- * sent the page. The app's artifact frame can show it, so it does not refuse framing.
- */
+// The app's artifact frame can show this page, so it does not refuse framing.
 export function artifactErrorPage(
     request: IncomingMessage,
     response: ServerResponse,

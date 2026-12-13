@@ -60,7 +60,6 @@ export default function setup(pocket) {
     let questions = [];
     let shown = null;
     let loading = null;
-    /** Whether the questions of `shown` came at least once, and why the last read failed. */
     let read = false;
     let failure = null;
     const listeners = new Set();
@@ -504,7 +503,6 @@ export default function setup(pocket) {
         keywords: ["ask", "share", "question", "answer"],
         sheet: "questions",
     };
-    // The launcher offers it only while a session is open, as the menu does: questions belong to a session.
     let questionsItem = null;
 
     pocket.toolCall({

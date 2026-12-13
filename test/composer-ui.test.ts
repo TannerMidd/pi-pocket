@@ -1,4 +1,3 @@
-// The session message box in Chromium, on a desktop and with a phone's touch input.
 import { cleanUp, newSession, openApp, root, scriptedModel, until, work } from "./helpers.ts";
 import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
@@ -426,11 +425,9 @@ test("Ctrl+R searches what was sent and gives the draft back", real, async () =>
         await page.type(undefined, "ferry", { append: true });
         assert.ok(await page.waitFor({ text: "Check the ferry timetable import" }));
 
-        // Esc: the search words go, and the draft is back.
         await page.press("Escape");
         await until(async () => (await value()) === "Please check the ", "the draft back");
 
-        // A pick: in the box, with Back to draft.
         await page.press("Ctrl+r");
         await page.type(undefined, "ferry", { append: true });
         await page.press("Enter");

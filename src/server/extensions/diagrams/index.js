@@ -120,10 +120,7 @@ function sourceBlock(h, source, label, error = false) {
     );
 }
 
-/**
- * The narrowest a diagram draws: 80% of its own width, so its words stay readable on a phone and it scrolls sideways
- * instead. One narrower than the column keeps its own width.
- */
+// 80%: the words stay readable on a phone, and the diagram scrolls sideways.
 function narrowest(svg) {
     const width = Number(/viewBox="[\d.-]+ [\d.-]+ ([\d.]+) /.exec(svg)?.[1]);
 

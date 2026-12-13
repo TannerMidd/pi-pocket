@@ -305,7 +305,7 @@ export default function setup(pocket) {
     function List() {
         const current = useData();
 
-        // Read the list again as it opens: a list that failed to load, or an event that was lost, stays old otherwise.
+        // A failed load or a lost event leaves the list old: read it again on open.
         useEffect(() => {
             void load();
         }, []);
@@ -528,7 +528,6 @@ export default function setup(pocket) {
         return html`<div class="relay-field">${label}${control}${wrong}${about}</div>`;
     }
 
-    /** The first thing wrong in the form, and the id of its field, or null. */
     function problem(form, kind, connector) {
         const name = form.name.trim();
 
@@ -696,7 +695,6 @@ export default function setup(pocket) {
             onYes=${onYes}
         />`;
 
-    /** A connector whose kind is not loaded: no form can show it, but it can go, or the person can go back. */
     function NotLoaded({ connector, name }) {
         const [removing, setRemoving] = useState(false);
         const [busy, setBusy] = useState(false);
@@ -743,12 +741,10 @@ export default function setup(pocket) {
     function Form({ kind, connector, sessions }) {
         const [form, setForm] = useState(() => startForm(kind, connector, sessions));
         const [error, setError] = useState(null);
-        // What is wrong in the form shows under its field, not at the foot of a long form.
         const [invalid, setInvalid] = useState(null);
         const [saving, setSaving] = useState(false);
         const [removing, setRemoving] = useState(false);
 
-        // A change takes back what was wrong: the next Save checks again.
         const set = (key, value) => {
             setInvalid(null);
             setForm((before) => ({ ...before, [key]: value }));

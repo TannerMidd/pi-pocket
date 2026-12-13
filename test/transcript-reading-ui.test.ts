@@ -20,7 +20,6 @@ import { findBrowser } from "../src/server/browser/discovery.ts";
 import { VIEWPORTS } from "../src/server/browser/viewport.ts";
 import { createHandler } from "../src/server/http.ts";
 
-// The tests share the folders of `helpers.ts`: remove them after the last one.
 after(cleanUp);
 
 test(
