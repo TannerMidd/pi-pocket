@@ -426,6 +426,11 @@ button[aria-disabled="true"] {
     select {
         font-size: 16px !important;
     }
+
+    /* Room between a field brought back above the keyboard and the sheet's edge. */
+    .sheet :is(input, textarea) {
+        scroll-margin-block: 12px;
+    }
 }
 
 input,
