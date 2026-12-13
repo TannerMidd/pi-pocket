@@ -1575,6 +1575,16 @@ export function Composer({ focusOnOpen = true }) {
             `${place.text.slice(0, place.start)}${label}${place.text.slice(place.end)}`,
             place.start + label.length,
         );
+        tellRemoved(outside.removed);
+    };
+
+    const tellRemoved = (tokens) => {
+        if (tokens.length > 0) {
+            notify(
+                "info",
+                `Pasted text #${tokens[0].n} taken out of the message. Undo (${APPLE ? "⌘" : "Ctrl+"}Z) puts it back.`,
+            );
+        }
     };
 
     const outsidePastes = (value, start, end) => {
@@ -1608,17 +1618,21 @@ export function Composer({ focusOnOpen = true }) {
             return false;
         }
 
+        // A word delete takes the spaces at the caret and at least one character past them.
         if (deleting && start === end) {
+            const word = type.startsWith("deleteWord");
+
             if (type.endsWith("Backward")) {
+                start -= word ? /\s*$/.exec(element.value.slice(0, start))[0].length : 0;
                 start = Math.max(0, start - 1);
             } else {
-                end += 1;
+                end += (word ? /^\s*/.exec(element.value.slice(end))[0].length : 0) + 1;
             }
         }
 
         const outside = outsidePastes(element.value, start, end);
 
-        if (outside.start === start && outside.end === end) {
+        if (outside.start === start && outside.end === end && outside.removed.length === 0) {
             return false;
         }
 
@@ -1633,13 +1647,7 @@ export function Composer({ focusOnOpen = true }) {
             `${element.value.slice(0, outside.start)}${put}${element.value.slice(outside.end)}`,
             outside.start + put.length,
         );
-
-        if (outside.removed.length > 0) {
-            notify(
-                "info",
-                `Pasted text #${outside.removed[0].n} taken out of the message. Undo (${APPLE ? "⌘" : "Ctrl+"}Z) puts it back.`,
-            );
-        }
+        tellRemoved(outside.removed);
 
         return true;
     };
