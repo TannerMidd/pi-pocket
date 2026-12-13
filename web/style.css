@@ -761,7 +761,6 @@ kbd {
     line-height: 1.5;
 }
 
-/* A start that failed is what the person must read and act on: plain text at reading size, and a long error scrolls. */
 .boot.failed .boot-caption {
     color: var(--text);
     font-size: 0.875rem;
@@ -1083,8 +1082,6 @@ kbd {
     right: auto;
 }
 
-/* The sidebar's handle takes the pointer 8px inside its edge and 4px past it, over the conversation's edge; with
- * tiling on, across the whole gap between the windows. Its line stays 2px, where it was. */
 .sidebar > .resize-handle {
     --handle-out: 4px;
     right: calc(-1 * var(--handle-out));
@@ -1101,7 +1098,6 @@ kbd {
     right: 3px;
 }
 
-/* The sidebar's window lets its handle out into the gap: its rounded corners cut what it holds instead. */
 :root[data-tiling="on"] .sidebar.window {
     overflow: visible;
 }
@@ -1409,7 +1405,6 @@ kbd {
     color: var(--text);
 }
 
-/* A run that failed, not read yet: the error color, and a broken bar, so not the color alone says it. */
 .tabstrip-tab[data-state="failed"] {
     color: var(--err);
 }
@@ -1428,7 +1423,6 @@ kbd {
         scroll-snap-type: x mandatory;
     }
 
-    /* A label cut at the strip's edge fades out there, where more tabs are. */
     .tabstrip[data-more] {
         mask-image: linear-gradient(
             to right,
@@ -1447,7 +1441,6 @@ kbd {
         --fade-end: 32px;
     }
 
-    /* Three whole tabs to a screen, which the strip snaps to: a label is cut only by its own ellipsis. */
     .tabstrip-tab {
         flex: 1 0 calc((100% - 12px) / 3);
         min-width: 0;
@@ -1523,7 +1516,6 @@ kbd {
     .topbar > .title {
         margin-left: -8px;
     }
-    /* The count of waiting sessions stands out past Back's arrow: the title keeps clear of it. */
     .topbar > .topbar-back:has(> .badge) + .title {
         margin-left: -2px;
     }
@@ -2067,8 +2059,7 @@ button.pop-menu-row.on[data-touch-press] {
 .transcript {
     max-width: var(--transcript-width);
     margin: 0 auto;
-    padding: calc(28px * var(--space-y)) calc(28px * var(--space-x))
-        calc(24px * var(--space-y) + var(--jump-hold, 0px));
+    padding: calc(28px * var(--space-y)) calc(28px * var(--space-x)) calc(24px * var(--space-y));
     padding-inline-start: calc(28px * var(--space-x) + var(--transcript-gutter));
     display: flex;
     flex-direction: column;
@@ -2096,8 +2087,7 @@ button.pop-menu-row.on[data-touch-press] {
 
 @media (max-width: 699px) {
     .transcript {
-        padding: calc(18px * var(--space-y)) calc(16px * var(--space-x))
-            calc(14px * var(--space-y) + var(--jump-hold, 0px));
+        padding: calc(18px * var(--space-y)) calc(16px * var(--space-x)) calc(14px * var(--space-y));
         padding-inline-start: calc(16px * var(--space-x) + var(--transcript-gutter));
     }
 }
@@ -2261,7 +2251,6 @@ button.pop-menu-row.on[data-touch-press] {
     padding-left: 30px;
 }
 
-/* On a phone the words take the whole width of the card, not a column indented under the picture. */
 @media (max-width: 699px) {
     .prompt-body {
         padding-left: 0;
@@ -2874,8 +2863,6 @@ button.pop-menu-row.on[data-touch-press] {
     text-wrap: pretty;
 }
 
-/* Comfortable keeps a shorter reading line inside the desktop column. Leave the full
- * column to code, tables and cards. Apply the same measure while the answer streams. */
 @media (min-width: 960px) and (pointer: fine) and (hover: hover) {
     :root[data-theme="pocket"][data-width="comfortable"]
         .transcript
@@ -3044,8 +3031,6 @@ button.pop-menu-row.on[data-touch-press] {
     min-width: 12ch;
 }
 
-/* A heading keeps to one line: its column is at least that wide, so a crowded table scrolls instead of
- * stacking short cells into tall rows. */
 .md table:not(.dv-table) th {
     white-space: nowrap;
     background: var(--card);
@@ -3213,7 +3198,6 @@ button.pop-menu-row.on[data-touch-press] {
     line-height: 1.6;
 }
 
-/* The reactions end a step apart from the time and the tools after them. */
 .answer-actions > .reaction + :not(.reaction) {
     margin-inline-start: 6px;
 }
@@ -3415,8 +3399,6 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-/* On a mouse-only display, keep every target in place. Name the whole-answer copy next to
- * its icon to distinguish it from Copy in a code block. Extensions keep their labels. */
 @media (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
     .answer-actions .answer-mouse {
         display: inline;
@@ -3440,7 +3422,6 @@ button.pop-menu-row.on[data-touch-press] {
         gap: 6px;
     }
 
-    /* Keep the pin icon and the next action still when Pin changes to Pinned. */
     @container (min-width: 452px) {
         .answer-actions > button.answer-tool > .answer-caption {
             display: inline;
@@ -3452,7 +3433,6 @@ button.pop-menu-row.on[data-touch-press] {
         }
     }
 
-    /* Drop redundant icons before switching to the narrow, icon-only actions. */
     @container (452px <= width < 520px) {
         .answer-actions > button.answer-tool > .answer-mouse.icon {
             display: none;
@@ -4015,8 +3995,6 @@ pre.diff .del {
     max-width: 100%;
 }
 
-/* A phone on its side: the command and the answers share a row, so the reason, the command,
- * and Allow fit in the little height left between the top bar and the message box. */
 @media (orientation: landscape) and (max-height: 500px) {
     .approval:not(.ask):has(> pre.cmd) {
         display: grid;
@@ -4141,6 +4119,8 @@ pre.diff .del {
 }
 
 .ask-option-label {
+    position: relative;
+    padding-left: 24px;
     font-size: 14px;
     font-weight: 500;
     line-height: 1.35;
@@ -4148,6 +4128,7 @@ pre.diff .del {
 }
 
 .ask-option-text {
+    padding-left: 24px;
     font-size: 12.5px;
     line-height: 1.4;
     color: var(--muted);
@@ -4158,13 +4139,6 @@ pre.diff .del {
     border-color: var(--accent);
     background: var(--accent-soft);
     box-shadow: inset 0 0 0 1px var(--accent);
-}
-
-/* Each option has a mark before its label: a ring where one answer is asked for, a box where several can be. Chosen
- * shows in the mark too, not by color alone. */
-.ask-option-label {
-    position: relative;
-    padding-left: 24px;
 }
 
 .ask-option-label::before {
@@ -4181,10 +4155,6 @@ pre.diff .del {
 
 .ask-choices[data-multiple] .ask-option-label::before {
     border-radius: 3px;
-}
-
-.ask-option-text {
-    padding-left: 24px;
 }
 
 .ask-option[aria-pressed="true"] .ask-option-label::before {
@@ -4245,8 +4215,6 @@ pre.diff .del {
     }
 }
 
-/* The answers end above a hairline; Decline and Send sit apart below it. A card taller than the window keeps them at
- * its bottom edge while its questions scroll by, so Send is always in reach (it never sends by itself). */
 .ask .approval-actions {
     position: sticky;
     bottom: 0;
@@ -4311,7 +4279,6 @@ pre.diff .del {
     }
 }
 
-/* Send before an answer is chosen: plainly off, not a second Decline. */
 .approval-actions .button.primary:disabled {
     border-color: var(--line);
     border-style: dashed;
@@ -4460,7 +4427,6 @@ pre.diff .del {
     background: var(--accent-soft);
 }
 
-/* A wait at a limit: its facts on the first line, the reason and what to do under them, after the dot. */
 .live-line:has(> .live-limit) {
     flex-wrap: wrap;
     row-gap: 4px;
@@ -4491,7 +4457,6 @@ pre.diff .del {
         flex: 0 1 auto;
     }
 
-    /* Retry now, Switch model, and Stop: a thumb's height each. */
     .live-retry {
         min-height: 40px;
     }
@@ -4729,7 +4694,6 @@ pre.diff .del {
     font-size: 12px;
 }
 
-/* A viewer's count of what waits: the queue itself is for the people who steer. */
 .queue-count {
     margin: 0 0 0.25rem 0.1rem;
     color: var(--muted);
@@ -4778,58 +4742,6 @@ pre.diff .del {
 
 .dock[data-compact] .trust-actions {
     gap: 0.5rem;
-}
-
-/* The plan, goal, and watch bars in one line: only when the dock has no room for them all (`dock.js`). */
-.bars-summary {
-    display: none;
-}
-
-.dock[data-bars] > .bars-summary {
-    --tone: var(--accent);
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 2px 10px 2px 14px;
-    margin-bottom: 5px;
-    background: var(--card);
-    border: 1px solid var(--hair);
-    border-radius: var(--r-card);
-    font-size: 13px;
-    line-height: 1.4;
-}
-
-.dock[data-bars] > .bars-summary::before {
-    content: "";
-    flex: none;
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--tone);
-}
-
-.bars-summary > .grow {
-    flex: 1 1 0;
-    min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.bars-summary > button {
-    flex: none;
-    min-height: 32px;
-}
-
-@media (pointer: coarse) {
-    .bars-summary > button {
-        min-height: 40px;
-        padding-inline: 8px;
-    }
-}
-
-.dock[data-bars="folded"] > :is(.plan-bar, .goal-bar, .watch-bar) {
-    display: none;
 }
 
 /* Messages waiting for Pi: a few rows' height at most, so the conversation stays in view; more scroll inside. */
@@ -4885,7 +4797,6 @@ pre.diff .del {
     overflow-wrap: anywhere;
 }
 
-/* Closed, the words are cut short, not the › after them that says the row opens. */
 .inbox .queued-text:not(.open) {
     display: flex;
     align-items: center;
@@ -4997,9 +4908,7 @@ pre.diff .del {
     );
 }
 
-/* A phone's rail of places (places-rail.css: a 44px row, its padding and border, and the bottom safe area, which it
-   holds) takes room from the window too. Left out of the ceiling, a list that fills it makes the window scroll from the
-   message box, and the top bar goes off the screen. */
+/* The phone's rail of places takes room from the window too: left out of the ceiling, the top bar scrolls off. */
 @media (max-width: 959px) {
     .layout:has(> .mobile-rail) .composer-edit {
         --rail-room: calc(
@@ -5259,7 +5168,6 @@ pre.diff .del {
     text-overflow: ellipsis;
 }
 
-/* On a phone, what a command does goes under its name, on up to two lines: one line cut it short. */
 @media (max-width: 699px) {
     .slash-options .command {
         flex-wrap: wrap;
@@ -5324,25 +5232,6 @@ pre.diff .del {
     text-overflow: ellipsis;
 }
 
-/* A paste's placeholder cut by an edit the box could not hold back: what is wrong, and the two ways out. */
-.command-hint.paste-broken {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 2px 14px;
-    color: var(--warn);
-}
-
-.paste-broken > button {
-    min-height: 32px;
-}
-
-@media (pointer: coarse) {
-    .paste-broken > button {
-        min-height: 40px;
-    }
-}
-
 /* The message box: a card that takes the accent's line while it has the focus. */
 .composer {
     container: composer / inline-size;
@@ -5386,7 +5275,6 @@ pre.diff .del {
     color: var(--text);
 }
 
-/* A file that did not upload: its chip stays, in the failure color, with Retry beside its ×. */
 .composer .files .chip.failed {
     border-color: var(--err);
 }
@@ -5454,7 +5342,6 @@ pre.diff .del {
     pointer-events: none;
 }
 
-/* And a line that sweeps along the box's top edge: the box is busy sending, not stuck. */
 .composer.sending::after {
     content: "";
     position: absolute;
@@ -5483,7 +5370,6 @@ pre.diff .del {
     background: var(--accent-line);
 }
 
-/* While the mic listens: a line that says so, with a dot that breathes. */
 .dictation-hint {
     display: flex;
     align-items: center;
@@ -5678,7 +5564,6 @@ pre.diff .del {
     color: var(--warn);
 }
 
-/* A model that cannot run says so in words, where the thinking level would be. */
 .model-chip .model-off {
     flex: none;
     font-size: 11px;
@@ -6830,7 +6715,6 @@ pre.diff .del {
     background: var(--pressed);
 }
 
-/* A long name wraps in its own column, so it never runs over the meter, the time, or the state. */
 .usage-row-name {
     display: flex;
     flex-wrap: wrap;
@@ -6977,7 +6861,6 @@ pre.diff .del {
     align-items: center;
 }
 
-/* The kinds while no device gets notifications: still set, plainly not active. */
 .notifications-sheet .notify-kinds-idle {
     margin: -2px 2px 8px;
 }
@@ -7316,8 +7199,6 @@ pre.diff .del {
 .rail-tiles {
     position: relative;
     flex: 1;
-    /* The sessions come first: room for all of them (`--tiles`, their count), up to a quarter of the window, and all the
-       room the rest leaves. Past that they scroll, with a count of the ones out of sight. */
     min-height: min(
         calc(var(--tiles, 2) * 36px + 2 * 6px + 2px),
         max(2 * 36px + 2 * 6px + 2px, 25vh)
@@ -7419,13 +7300,11 @@ pre.diff .del {
     border-radius: 50%;
 }
 
-/* Past the ninth: two letters of the title, in the sans face, so that they do not read as a number. */
 .ws-mark {
     font: 600 12px var(--sans);
     letter-spacing: 0.02em;
 }
 
-/* A failed session: its tile in the error's color, with a small × at its corner, not only the color. */
 .ws.failed {
     color: var(--err);
 }
@@ -7437,8 +7316,6 @@ pre.diff .del {
     color: var(--err);
 }
 
-/* How many tiles are out of sight, above or below: over the faded edge, outside the scroller's mask. A tap scrolls a
-   page toward them. */
 .rail-more {
     position: absolute;
     left: 50%;
@@ -7821,7 +7698,6 @@ pre.diff .del {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    /* A list that grows past the screen does not move its rows sideways for the scrollbar. */
     scrollbar-gutter: stable;
     overflow-x: hidden;
     overscroll-behavior: contain;
@@ -7918,7 +7794,6 @@ pre.diff .del {
     font-weight: 600;
 }
 
-/* How many, in mono, beside the name; the fold's chevron before the name (`.group-head .icon`). */
 .group-count {
     flex: none;
     margin-right: auto;
@@ -7942,7 +7817,6 @@ pre.diff .del {
     background: var(--err);
 }
 
-/* Before the name, so at a head's end it is not read as part of an action there, such as Mark all read. */
 .group-head .icon {
     order: -1;
     color: var(--faint);
@@ -8554,7 +8428,6 @@ pre.diff .del {
     color: var(--warn);
 }
 
-/* Offline, or on its way back: a pill that is seen, as the rows show their last known states. */
 .sessions-count.offline {
     display: inline-flex;
     align-items: center;
@@ -8563,7 +8436,6 @@ pre.diff .del {
     border: 1px solid var(--warn-line);
     border-radius: var(--r-pill);
     background: var(--warn-soft);
-    color: var(--warn);
     font: 600 12px var(--sans);
 }
 
@@ -8867,8 +8739,7 @@ button.session-chip {
     }
 }
 
-/* A finger's target of 40px each way: a larger chip, and past its edges half the gap on each side, so the targets of
-   wrapped lines and of chips side by side do not overlap. The chips' lines leave the title's line its own height. */
+/* A finger's target of 40px each way: past a chip's edges, half the gap on each side, so targets do not overlap. */
 @media (pointer: coarse) {
     .session-chips {
         gap: 16px 4px;
@@ -8884,7 +8755,6 @@ button.session-chip {
         position: relative;
         min-width: 36px;
     }
-    /* From the padding box, inside the 1px border: 8px past the chip's edge above and below, 2px at the sides. */
     button.session-chip::before {
         content: "";
         position: absolute;
@@ -8892,7 +8762,6 @@ button.session-chip {
     }
 }
 
-/* An extension's filter that narrows the list says so in words over it, each a button to change or clear it. */
 .filter-note {
     display: flex;
     flex-wrap: wrap;
@@ -8926,12 +8795,6 @@ button.session-chip {
 @media (hover: hover) {
     .filter-note-item:hover {
         background: var(--hover);
-    }
-}
-
-@media (pointer: coarse) {
-    .filter-note-item {
-        min-height: 40px;
     }
 }
 
@@ -9218,7 +9081,6 @@ div.group-head {
     color: var(--warn);
 }
 
-/* Open: pressed in, not filled, so the card's one primary button stands out. */
 .quick-pill.attn[aria-expanded="true"] {
     border-color: var(--warn);
     box-shadow: inset 0 0 0 1px var(--warn);
@@ -9613,7 +9475,6 @@ div.group-head {
     flex: none;
 }
 
-/* Empty Home keeps the identity and the first steps together. */
 .splash:not(:has(.splash-recent)) > * {
     max-width: 840px;
 }
@@ -9854,7 +9715,6 @@ div.group-head {
     }
 }
 
-/* One destination per row, even at 720p. Reserve the same status and age columns on quiet rows. */
 .splash-row {
     display: grid;
     width: 100%;
@@ -9949,7 +9809,6 @@ div.group-head {
     color: var(--err);
 }
 
-/* In a narrow split, keep the attention link and the shortcuts in reach. */
 @container splash (max-width: 639px) {
     .splash-link:not([data-family-open="home-attention"]) {
         display: none;
@@ -10097,8 +9956,6 @@ div.group-head {
     }
 }
 
-/* A desktop dialog (`Sheet`'s `size`): as wide as what it holds needs, as tall as its content up to 80% of the screen,
-   and the container its rows lay out against. Phones and tablets keep the sheet above. */
 @media (min-width: 960px) and (pointer: fine) {
     .sheet.dialog {
         max-width: 680px;
@@ -10119,8 +9976,6 @@ div.group-head {
     .sheet.dialog > .sheet-body {
         background: inherit;
     }
-    /* The action bar: last in the body, held at the dialog's foot while the body scrolls. Sticky offsets count from
-       inside the body's padding. */
     .sheet.dialog .dialog-bar {
         position: sticky;
         bottom: calc(-20px * var(--space-y));
@@ -10139,7 +9994,6 @@ div.group-head {
     }
 }
 
-/* A setting in a desktop dialog: its label and hint at the left, its control at the right, on one line. */
 @container dialog (min-width: 560px) {
     .sheet.dialog .dialog-setting {
         display: grid;
@@ -10168,8 +10022,6 @@ div.group-head {
     }
 }
 
-/* A row of a list in a desktop dialog: one line of columns, the second one taking the room; its `.row-reveal` controls
-   show on hover or focus. The two-line row is the phone's. */
 @container dialog (min-width: 720px) {
     .sheet.dialog .dialog-row {
         display: grid;
@@ -10312,12 +10164,10 @@ div.group-head {
     background: var(--hover);
 }
 
-/* Archive: it takes the session out of the list, so it does not read like the rows above it. */
 :is(.session-menu-item, .session-sheet-group .list-item).caution {
     color: var(--warn);
 }
 
-/* The session's sheet on a phone: its rows in titled groups, as the menu parts them with lines. */
 .session-sheet-group .group-title {
     margin-top: 0;
 }
@@ -10718,7 +10568,6 @@ div.group-head {
     font-size: 14px;
 }
 
-/* No hover on a touch screen to show a cut name in full: a long name wraps, so its version shows. */
 @media (pointer: coarse) {
     .model-menu .pop-menu-row-name {
         white-space: normal;
@@ -10808,7 +10657,6 @@ div.group-head {
     }
 }
 
-/* A short screen has room for one scroll area: the whole picker scrolls, with its search kept on top. */
 @media (max-height: 480px) {
     :is(.model-menu, .branch-picker):has(.pop-menu-search) {
         scroll-padding-top: 56px;
@@ -11864,18 +11712,6 @@ div.group-head {
     min-width: 0;
 }
 
-/* Narrow: the owner's settings come after the providers, and a row at the top leads to each. */
-.providers-jumps {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-}
-
-.providers-jumps > span {
-    margin-right: 2px;
-}
-
 .providers-settings {
     display: flex;
     flex-direction: column;
@@ -11888,10 +11724,6 @@ div.group-head {
     min-width: 0;
     scroll-margin-top: 8px;
     border-radius: var(--r-card);
-}
-
-.providers-setting:focus-visible {
-    outline-offset: 2px;
 }
 
 /*
@@ -12448,7 +12280,6 @@ div.group-head {
     border-radius: var(--r-window);
 }
 
-/* A desktop dialog: what the invite gives at the left, and its QR code and code at the right. */
 @container dialog (min-width: 560px) {
     .sheet[data-sheet="invite"] > .sheet-body {
         display: grid;
@@ -12475,7 +12306,6 @@ div.group-head {
     }
 }
 
-/* Says a made invite is ready, for a screen reader, while the focus stays on the control used. */
 .invite-ready {
     position: absolute;
     width: 1px;
@@ -12583,15 +12413,6 @@ div.group-head {
     background: var(--bg);
     display: flex;
     flex-direction: column;
-}
-
-/* Where Tab out of the page's frame goes round: focusable, never seen. */
-.viewer-wrap {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
 }
 
 .viewer-head {
@@ -12722,7 +12543,6 @@ div.group-head {
     padding: 8px 14px;
 }
 
-/* A search that matched no model: said in the list, so the rows under it do not read as results. */
 .message-model-none {
     padding: 8px 14px 10px;
 }
@@ -12927,9 +12747,6 @@ div.group-head {
 
 /* ─── Notices, sign-in, plain pages ────────────────────────── */
 
-/* Notices: small tiles that hang below the top bar, a state square in their level's color (the accent; a warning and
- * an error have their own sign) and a countdown line until they go. A tap dismisses one, or does what it offers (a
- * chevron says so); on a phone, a swipe up puts it away. */
 .notices {
     position: fixed;
     left: 50%;
@@ -12999,7 +12816,6 @@ div.group-head {
     overflow-wrap: anywhere;
 }
 
-/* An error's and a warning's sign, in place of the square: not told apart by color alone. */
 .notice > .icon.notice-sign {
     position: sticky;
     top: 2px;
@@ -13007,7 +12823,6 @@ div.group-head {
     color: var(--level);
 }
 
-/* The level's word, for a screen reader: the sign says it to the eye. */
 .notice-level {
     position: absolute;
     width: 1px;
@@ -13089,7 +12904,6 @@ div.group-head {
     animation: toast-out var(--t-out) linear forwards;
 }
 
-/* While the account check runs, nothing of the page behind shows, even when the cover closes for a moment. */
 :root[data-account-check] body > :not(.account-cover) {
     visibility: hidden;
 }
@@ -13120,13 +12934,11 @@ div.group-head {
     gap: 0.8rem;
 }
 
-/* Names and session titles in these pages come from people and can be one long word: break it, never the page. */
 .plain {
     min-width: 0;
     overflow-wrap: anywhere;
 }
 
-/* A link alone in its paragraph (Back to sign in, Stay signed in) is the page's way out: a full-size touch target. */
 .plain p > a:only-child {
     display: inline-flex;
     align-items: center;
@@ -13178,7 +12990,6 @@ body.plain-page {
     height: auto;
 }
 
-/* On a large screen, the sign-in pages sit near the eye's middle rather than against the top edge. */
 @media (min-width: 720px) and (min-height: 700px) {
     .signin,
     body.plain-page .plain {
@@ -13236,7 +13047,6 @@ body.plain-page {
     color: var(--muted);
 }
 
-/* The unread count sits on the avatar's top corner, and "+N" drops to its foot: neither covers the other. */
 .people-button .people-here > .badge {
     top: -6px;
     right: -9px;
@@ -13516,13 +13326,11 @@ body.plain-page {
     flex-wrap: nowrap;
 }
 
-/* Even segments, each at least as wide as its label: "Pinned 2" must not run into "Notes". */
 .tabs button {
     flex: 1 0 auto;
     white-space: nowrap;
 }
 
-/* New messages on the Chat tab, as the People button shows them: a count in the accent, not a total. */
 .tab-unread {
     display: inline-grid;
     place-items: center;
@@ -13550,7 +13358,6 @@ body.plain-page {
     box-shadow: inset 0 0 0 1px var(--accent-line);
 }
 
-/* A message opens its actions (Send to Pi, Pin, Copy): a press, Enter, or Space. */
 .chat-text[role="button"] {
     cursor: pointer;
     transition: box-shadow var(--t-hover) var(--ease-out);
@@ -13574,7 +13381,6 @@ body.plain-page {
     padding: 2px 4px 4px;
 }
 
-/* A thumb's width as well as the height `.link.small` gets on touch screens. */
 @media (pointer: coarse) {
     .chat-actions {
         gap: 4px;
@@ -13643,7 +13449,6 @@ body.plain-page {
     background: var(--panel);
 }
 
-/* Nothing matches what follows the @: said, so the list does not just vanish. */
 .mention-list.mention-none {
     padding: 8px 12px;
     color: var(--muted);
@@ -13680,7 +13485,6 @@ body.plain-page {
     text-align: left;
 }
 
-/* A pin opens its message: the card answers a pointer as a row does. */
 @media (hover: hover) {
     .pin:has(> .pin-main:hover) {
         border-color: var(--line);
@@ -13840,7 +13644,6 @@ textarea.notes {
     color: var(--warn);
 }
 
-/* A skill's name keeps to one line: "route-check" does not break at its hyphen. */
 .trust-bar .nowrap {
     white-space: nowrap;
 }
@@ -13900,8 +13703,6 @@ textarea.notes {
     gap: 0.35rem;
 }
 
-/* On a phone, who drives has its own line (beside the dot: 7px and the 10px gap), and the buttons go together under
- * it, at the right. */
 @media (max-width: 699px) {
     .driver-bar:not(.mine) > .driver-label {
         flex: 1 1 calc(100% - 17px);
@@ -13947,7 +13748,6 @@ textarea.notes {
     }
 }
 
-/* Room for the name and status first: the actions go under them when they would squeeze them. */
 .person-main {
     flex: 1 1 160px;
     min-width: 0;
@@ -13961,7 +13761,6 @@ textarea.notes {
     margin-left: auto;
 }
 
-/* The owner's own sign-in: a choice at the top of the sheet, with what it is for under it. */
 .invite-as-owner {
     align-items: flex-start;
     font-size: 13px;
@@ -13971,14 +13770,6 @@ textarea.notes {
     display: block;
 }
 
-@media (pointer: coarse) {
-    .invite-code-copy {
-        min-width: 44px;
-        min-height: 44px;
-    }
-}
-
-/* Notes changed meanwhile: what happened, then the 2 ways out as buttons, not links in the text. */
 .notes-conflict {
     display: flex;
     flex-wrap: wrap;
@@ -14000,7 +13791,6 @@ textarea.notes {
     }
 }
 
-/* Each other address an invite works at, on its own line with its own Copy. */
 .invite-alternative {
     display: flex;
     align-items: center;
@@ -14013,7 +13803,6 @@ textarea.notes {
     overflow-wrap: anywhere;
 }
 
-/* What each person may do now, as a status: the buttons beside it say what they change it to. */
 .person-status {
     margin-top: 3px;
 }
@@ -14109,7 +13898,6 @@ textarea.notes {
     font: 600 15px var(--mono);
 }
 
-/* "1 scheduled", "· 3 repeating" and "· 1 paused" each wrap as a whole. */
 .sched-phrase {
     white-space: nowrap;
 }
@@ -14452,21 +14240,18 @@ textarea.notes {
         color var(--t-hover) var(--ease-out);
 }
 
-/* A chosen day is filled, as a switch that is on: a tint alone read as barely lighter than a day not chosen. */
 .sched-day.on {
     border-color: var(--accent);
     background: var(--accent);
     color: var(--accent-ink);
 }
 
-/* Why Schedule or Save is off, beside it. */
 .sched-why {
     min-width: 0;
     color: var(--muted);
     font-size: 12px;
 }
 
-/* An archived session's schedules: said once above the list, not on every row. */
 .sched-archived {
     margin: 0;
 }
@@ -14525,31 +14310,6 @@ textarea.notes {
 
 .sched-actions[hidden] {
     display: none;
-}
-
-/* Delete asks first, on a row of its own: Save and Cancel go away until the answer. */
-.sched-confirm {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    padding: 10px 12px;
-    border: 1px solid var(--err-line);
-    border-radius: var(--r-control);
-    background: var(--err-soft);
-}
-
-/* Wide enough that on a phone Keep and Delete wrap together, in their order, below the question. */
-.sched-confirm-ask {
-    flex: 1 1 18rem;
-    color: var(--text);
-}
-
-/* Solid, so the words keep their contrast on the tinted row. */
-.sched-confirm .button.danger {
-    background: var(--err);
-    border-color: var(--err);
-    color: var(--bg);
 }
 
 .sched-editor:focus-visible {
@@ -14641,7 +14401,6 @@ textarea.notes {
     }
 }
 
-/* A desktop dialog: the summary and quick add on one line, then the schedules as one list of one-line rows. */
 @container dialog (min-width: 720px) {
     .sched-sheet .sheet-body {
         flex-flow: row wrap;
@@ -14668,7 +14427,6 @@ textarea.notes {
     .sched-big {
         font-size: 13.5px;
     }
-    /* Rows share the list's columns, so each timing starts at one x and is as wide as the longest. */
     .sched-list {
         display: grid;
         grid-template-columns: auto minmax(0, 1fr) fit-content(40%) auto auto;
@@ -14723,7 +14481,6 @@ textarea.notes {
         white-space: nowrap;
         text-overflow: ellipsis;
     }
-    /* The row is the edit button, so the pause button gets the room at the right. */
     .sched-aside,
     .sched-edit {
         display: none;
@@ -14766,13 +14523,11 @@ textarea.notes {
     border-left: 2px solid var(--accent);
 }
 
-/* What waits, and for whom, in small type; the lesson itself at the size of the chat around it. */
 .lesson-call-what,
 .lesson-change dt {
     font-size: 0.82rem;
 }
 
-/* Approve and Discard stay together: where the words leave no room, both go below them. */
 .lesson-call-actions {
     display: flex;
     flex: none;
@@ -14786,7 +14541,6 @@ textarea.notes {
     min-width: 0;
 }
 
-/* New text for a lesson, under the text it replaces. */
 .lesson-change {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr);
@@ -14803,7 +14557,6 @@ textarea.notes {
     margin: 0;
 }
 
-.lesson-change dt:first-of-type,
 .lesson-change dd:first-of-type {
     color: var(--muted);
 }
@@ -14905,7 +14658,6 @@ textarea.notes {
     color: var(--err);
 }
 
-/* A memory error: the words, then Retry on its own button. */
 .memory-error {
     display: flex;
     flex-wrap: wrap;
@@ -14914,11 +14666,6 @@ textarea.notes {
     gap: 6px 12px;
 }
 
-.memory-stale-tag {
-    color: var(--warn);
-}
-
-/* A scope at its limit: said where the next lesson would go. */
 .lesson-add-for.full {
     color: var(--warn);
     white-space: normal;
@@ -14982,7 +14729,6 @@ textarea.notes {
     color: var(--muted);
 }
 
-/* How many of a scope's lessons wait for approval, in words: a bare second number read as part of the first. */
 .memory-scope-pending {
     padding: 0 6px;
     border: 1px solid var(--warn-line);
@@ -14992,7 +14738,6 @@ textarea.notes {
     font: 600 11px/1.45 var(--sans);
 }
 
-/* A button whose label changes keeps the width of its longest label, so the buttons beside it stay put. */
 .label-swap {
     display: inline-grid;
 }
@@ -15042,7 +14787,6 @@ textarea.notes {
     color: var(--text);
 }
 
-/* The board could not update: what it shows is from the time it names, and its times stop there. */
 .rb-stale {
     display: flex;
     align-items: center;
@@ -15066,7 +14810,6 @@ textarea.notes {
     min-width: 0;
 }
 
-/* The first answer has not come yet. */
 .rb-scroll > .board-empty {
     display: flex;
     align-items: center;
@@ -15074,35 +14817,9 @@ textarea.notes {
     padding: 24px 16px;
 }
 
-/* The first ask for the board failed: why, and Retry. */
-.rb-load-error {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 6px;
-    padding: 24px 16px;
-    font-size: 13px;
-}
-
-.rb-load-error p {
-    margin: 0;
-}
-
-.rb-load-error .button {
-    margin-top: 6px;
-}
-
-.rb-stale .button,
-.rb-load-error .button {
+.rb-stale .button {
     flex: none;
     min-height: 36px;
-}
-
-@media (pointer: coarse) {
-    .rb-stale .button,
-    .rb-load-error .button {
-        min-height: 44px;
-    }
 }
 
 .rb-scroll {
@@ -15188,7 +14905,6 @@ textarea.notes {
     color: var(--muted);
 }
 
-/* On a phone, under the lanes. */
 .rb-tl-grid + .rb-legend {
     flex-wrap: wrap;
     padding: 8px 12px 10px;
@@ -15215,7 +14931,6 @@ textarea.notes {
     margin: 0;
 }
 
-/* A waiting session shows as the dot alone, as at the end of its lane. */
 .rb-legend .rb-runbar.waiting {
     width: 12px;
     background: none;
@@ -15597,23 +15312,13 @@ textarea.notes {
     padding: calc(10px * var(--space-y)) calc(14px * var(--space-x));
 }
 
-/* Over `.board-empty`, which has no side room: the line sits in the table, as its rows do. */
 .rb-matrix .rb-none {
     padding: 16px 14px;
 }
 
-/* A Stop asked once (`StopConfirm`), under the row it stops, across its cells. */
 .rb-row > .rb-confirm {
     grid-column: 1 / -1;
     margin: 0 14px 12px;
-    padding: 10px 12px;
-    border: 1px solid var(--err-line);
-}
-
-@media (pointer: coarse) {
-    .rb-confirm .button {
-        min-height: 44px;
-    }
 }
 
 .rb-who {
@@ -16048,14 +15753,6 @@ textarea.notes {
     margin-top: 12px;
 }
 
-/* Delete asked once: the question on its own line, then Keep and Delete. */
-.rb-ask p {
-    flex: 1 0 100%;
-    margin: 0;
-    font-size: 12.5px;
-    color: var(--text);
-}
-
 .rb-actions .button {
     white-space: nowrap;
 }
@@ -16301,7 +15998,6 @@ textarea.notes {
     display: none;
 }
 
-/* More chips past an edge: that edge fades, so the row reads as one that scrolls. */
 .background-tasks[data-more-end] {
     mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent);
 }
@@ -16442,7 +16138,6 @@ textarea.notes {
     padding: 10px 12px;
 }
 
-/* Where the kept output starts: the note on the line the cut made. */
 .background-log > .background-cut {
     padding-bottom: 6px;
     border-bottom: 1px dashed var(--hair);
@@ -16637,7 +16332,6 @@ textarea.notes {
     gap: 0.3rem;
 }
 
-/* While a limit is edited on a wide screen, its controls go under the name rather than cut it short. */
 @media (min-width: 481px) {
     .spend-row:has(> .limit-edit) > .grow {
         min-width: min(240px, 100%);
@@ -17904,7 +17598,6 @@ textarea.notes {
     overflow-y: auto;
 }
 
-/* The tabs, and beside them what the chat tab is: on one line where it fits. */
 .people-tabs-row {
     display: flex;
     flex-wrap: wrap;
@@ -17912,7 +17605,6 @@ textarea.notes {
     gap: 4px 10px;
 }
 
-/* Who is here, as one line: only where the panel is short (below). The fold's own box stays out of the layout. */
 .people-summary {
     display: none;
 }
@@ -17925,10 +17617,6 @@ textarea.notes {
     flex-shrink: 0;
 }
 
-/*
- * A short panel (a phone, a window under 900px tall) keeps its room for the chat: the roster and an idle take-turns
- * card fold under one line of who is here, a take-turns card that is on shrinks to a line, and the latest pin to one.
- */
 @media (max-height: 900px), (pointer: coarse) {
     .people-summary {
         display: flex;
@@ -17953,7 +17641,6 @@ textarea.notes {
         margin-left: -5px;
     }
 
-    /* Opaque where they overlap: the tint over the card, and a ring of it between them. */
     .people-stack .avatar {
         background:
             linear-gradient(color-mix(in srgb, var(--who, var(--accent)) 20%, transparent) 0 0),
@@ -18015,7 +17702,6 @@ textarea.notes {
     }
 }
 
-/* A phone on its side: the latest pin gives its line to the chat (the Pinned tab has it). */
 @media (max-height: 500px) {
     .people-content .people-pin {
         display: none;
@@ -18086,7 +17772,6 @@ textarea.notes {
     color: var(--muted);
 }
 
-/* Someone asks to drive: shown even where the card folds to one line, in the composer bar's color for it. */
 .people-turns-ask {
     display: block;
     font-size: 11.5px;
@@ -18151,8 +17836,6 @@ textarea.notes {
     font-size: 13.5px;
 }
 
-/* While editing, Save stays in view at the panel's foot, even when the keyboard leaves room for only the notes. The
- * background is the panel's: the window's on a wide screen, the sheet's on a phone. */
 .people-content .notes-actions.editing {
     position: sticky;
     bottom: -10px;
@@ -18569,7 +18252,6 @@ textarea.notes {
     background: var(--warn-soft);
 }
 
-/* The strip's tiles are narrow: the name over what it does, each on its own line, so neither is cut to a stub. */
 .peek-strip .agent-tiles .agent-tile {
     flex-direction: column;
     align-items: stretch;
@@ -18770,7 +18452,6 @@ textarea.notes {
     color: var(--ok);
 }
 
-/* Calls waiting for approval out of view: a way to them, at the column's edge, in a row of its own: it covers no tile. */
 .peeks-jump {
     flex: none;
     align-self: center;
@@ -18788,12 +18469,6 @@ textarea.notes {
     order: -1;
 }
 
-@media (pointer: coarse) {
-    .peeks-jump {
-        min-height: 40px;
-    }
-}
-
 .peek-strip {
     position: relative;
     flex: none;
@@ -18807,7 +18482,6 @@ textarea.notes {
     flex: 1;
     min-width: 0;
     display: flex;
-    /* Each tile as tall as what it shows, not the tallest one's height. */
     align-items: flex-start;
     gap: 8px;
     overflow-x: auto;
@@ -18818,7 +18492,6 @@ textarea.notes {
     scrollbar-width: none;
 }
 
-/* The way to waiting tiles out of view, at the strip's edge: a narrow column of its own, the arrow over the count. */
 .peek-strip .peeks-jump {
     align-self: stretch;
     display: flex;
@@ -19027,7 +18700,6 @@ textarea.notes {
     color: inherit;
 }
 
-/* A renamed file's old path, before its new one: it gives up its room first, so the new name keeps one line. */
 .dv-was {
     flex: 0 1 auto;
     margin-right: 0.5ch;
@@ -19464,7 +19136,6 @@ textarea.notes {
     position: static;
 }
 
-/* A diff in a reply has no tools or Viewed: its counts stay on the name's line, also where a narrow diff breaks it. */
 @container (max-width: 520px) {
     .dv-block .dv-head:not(:has(.dv-tool, .dv-viewed, .dv-chip))::after {
         content: none;
@@ -19585,8 +19256,6 @@ textarea.notes {
     padding: 0 12px 10px;
 }
 
-/* A narrow review (a phone, a small dock): the branch shares its row with the layout, and the totals go under them,
- * so the first diff starts higher. */
 @container review (max-width: 520px) {
     .dr-summary {
         gap: 6px 8px;
@@ -19856,7 +19525,6 @@ button.ft-row:active {
     }
 }
 
-/* A picture shows at its own size, up to the viewer's width: a tiny one is not blown up into a block. */
 .ft-view .file-image,
 .file-viewer > .file-image {
     align-self: flex-start;
@@ -19864,7 +19532,6 @@ button.ft-row:active {
     height: auto;
 }
 
-/* A folder that is still being read, or that could not be read: a line that says so, wrapped, never cut off. */
 .ft-row.ft-status {
     width: calc(100% - 18px);
     margin-inline-start: 18px;
@@ -20295,7 +19962,6 @@ button.ft-row:active {
     gap: 0.35rem;
 }
 
-/* The path keeps a readable width: past it, the buttons take a row of their own. */
 .file-tools .file-path {
     flex: 1 1 min(14rem, 100%);
     min-width: 0;
@@ -20310,15 +19976,12 @@ button.ft-row:active {
     height: 32px;
 }
 
-/* On a phone the path has a row to itself, and the buttons one together under it. */
 @media (max-width: 699px) {
     .file-tools .file-path {
         flex-basis: 100%;
     }
 }
 
-/* In the dock, the search field and file identity share one horizontal band. File actions
- * stay with the name while the document scrolls, and take a second row in a narrow split. */
 @media (min-width: 1100px) and (not (pointer: coarse)) {
     .files-resize:not(:hover)::before {
         opacity: 1;
@@ -20402,7 +20065,6 @@ button.ft-row:active {
         font-size: 14px;
         line-height: 1.5;
     }
-    /* Shorten the stem first: the extension distinguishes otherwise similar names. */
     .ft-view-name:has(span) {
         display: flex;
     }
@@ -20871,7 +20533,6 @@ button.ft-row:active {
     background: var(--pressed);
 }
 
-/* The console takes room enough to read a stack trace; the page keeps the most of the panel. */
 .browser-console {
     flex: none;
     height: min(42%, 320px);
@@ -20963,13 +20624,11 @@ button.ft-row:active {
     text-align: center;
 }
 
-/* Where the panel covers the conversation: Done goes back to it, apart from the page's own Back. */
 .browser-bar > .browser-leave {
     flex: none;
     margin-right: 4px;
 }
 
-/* The console's error count sits beside its icon, never over it. */
 .browser-bar .icon-button.badge-host:has(.badge) {
     display: inline-flex;
     align-items: center;
@@ -20988,13 +20647,6 @@ button.ft-row:active {
     animation: none;
 }
 
-@media (pointer: coarse) {
-    .browser-bar .icon-button.badge-host:has(.badge) {
-        min-width: 40px;
-    }
-}
-
-/* Phones: Done leads the first row, beside the address. */
 @media (max-width: 700px) {
     .browser-bar > .browser-leave {
         order: -2;
@@ -21003,10 +20655,6 @@ button.ft-row:active {
     .browser-bar:has(> .browser-leave) > .browser-address {
         flex-basis: calc(100% - 80px);
     }
-}
-
-/* Phones: the field to type into the page takes the whole width, its keys under it; the console has room to read. */
-@media (max-width: 700px) {
     .browser-type {
         flex-wrap: wrap;
     }
@@ -21072,8 +20720,6 @@ button.ft-row:active {
     gap: 0.35rem;
 }
 
-/* What to do with the output, on one row that wraps; on a touch screen, a thumb's height each, side by side
- * and never over each other. */
 .shell-actions {
     display: flex;
     flex-wrap: wrap;
@@ -21092,7 +20738,6 @@ button.ft-row:active {
         padding-block: 0;
     }
 
-    /* The way to earlier messages, a thumb's height. */
     .divider > .link {
         min-height: 40px;
         padding-inline: 12px;
@@ -21111,7 +20756,6 @@ button.ft-row:active {
     font-size: 13px;
 }
 
-/* A running command's Stop: a button at the end of its line, thumb-tall on a touch screen. */
 .shell-head > .shell-stop {
     margin-inline-start: auto;
 }
@@ -22284,6 +21928,21 @@ button.ft-row:active {
         padding-block: 11px;
         margin-block: -11px;
     }
+    .filter-note-item,
+    .peeks-jump,
+    .quote-strips-clear {
+        min-height: 40px;
+    }
+    .invite-code-copy,
+    .rb-stale .button {
+        min-height: 44px;
+    }
+    .invite-code-copy {
+        min-width: 44px;
+    }
+    .browser-bar .icon-button.badge-host:has(.badge) {
+        min-width: 40px;
+    }
 }
 
 /*
@@ -22677,7 +22336,6 @@ button.ft-row:active {
     text-overflow: ellipsis;
 }
 
-/* On a phone, who waits takes a line of its own under the counts, whole, rather than a cut tail beside them. */
 @media (max-width: 699px) {
     .agents-summary:has(.agents-lead) {
         flex-wrap: wrap;
@@ -22868,7 +22526,6 @@ button.ft-row:active {
     margin-right: 0.2rem;
 }
 
-/* A row's Stop, as Running now's: its word beside its mark, a full finger's target on a touch screen. */
 .agent-stop {
     display: inline-flex;
     align-items: center;
@@ -23277,7 +22934,6 @@ button.ft-row:active {
     border-top: 1px solid var(--hair);
 }
 
-/* Needs attention in Running now: under its rows, at their start. */
 .rb-needs-more {
     margin-top: 6px;
 }
@@ -24515,7 +24171,6 @@ button.ft-row:active {
     overflow: hidden;
 }
 
-/* In the middle of an empty panel, not under a tall empty band. */
 .pip-welcome {
     margin-block: auto;
     display: flex;
@@ -25199,7 +24854,6 @@ button.ft-row:active {
     color: var(--muted);
 }
 
-/* Every filter in sight: what it is on one row, what it does on the next. */
 .gallery-tags.ext-filters {
     flex-wrap: wrap;
     gap: 6px;
@@ -25406,7 +25060,6 @@ button.ft-row:active {
     color: var(--accent);
 }
 
-/* Wrap whole facts. Shrunk to a letter each, they say nothing. */
 .ext-facts {
     display: flex;
     flex-wrap: wrap;
@@ -26017,7 +25670,6 @@ button.ft-row:active {
     font: inherit;
 }
 
-/* The field an error names, in the error's color. */
 .ext-setting-input[aria-invalid="true"],
 .ext-setting-choice:has(select[aria-invalid="true"]) {
     border-color: var(--err-line);
@@ -26188,7 +25840,6 @@ button.ft-row:active {
     }
 }
 
-/* A phone on its side: the whole height, the title and tabs on one row, the search beside the filters. */
 @media (max-height: 500px) {
     .overlay:has(> .sheet:is(.extension-hub, .extension-library-sheet)) {
         padding-block: env(safe-area-inset-top) 0;
@@ -26652,7 +26303,6 @@ button.ft-row:active {
     margin: 0;
     gap: 7px 12px;
 }
-/* Give text and choices the full row. Keep Default next to its field. */
 .ext-inspector-details .setting.wrap > .grow {
     flex-basis: 10rem;
 }
@@ -27603,13 +27253,8 @@ pre.gallery-code {
     font-size: 12px;
 }
 
-/* Clear quotes and Remove quote: small words, a thumb's room around them. The strips scroll and would cut a room that
-   reaches past the button, so there the button is that tall. */
+/* The strips scroll and would cut a hit area past the button: there the button itself is that tall. */
 @media (pointer: coarse) {
-    .quote-strips-clear {
-        min-height: 40px;
-    }
-
     .quote-count .link {
         position: relative;
         z-index: 2;
@@ -27684,23 +27329,6 @@ pre.gallery-code {
     position: absolute;
     overflow: hidden;
     pointer-events: none;
-}
-
-/* A long paste's placeholder: a chip's fill under its words, so that it does not read as words typed. With no quote,
-   the box keeps its own words over the drawing, and the drawing shows only the fill. */
-.composer.pasted textarea {
-    position: relative;
-    z-index: 1;
-}
-
-.composer.pasted:not(.quoting) .quote-box-drawing {
-    color: transparent;
-}
-
-.paste-mark {
-    border-radius: 4px;
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 
 .quote-box-drawing {
@@ -27810,7 +27438,6 @@ pre.gallery-code {
     }
 }
 
-/* On a touch screen, a layer past the × takes a thumb's tap, about 40px: in the room the box keeps clear for it. */
 @media (pointer: coarse) {
     .quote-remove {
         width: 26px;
@@ -28010,7 +27637,6 @@ pre.gallery-code {
     flex-wrap: nowrap;
 }
 
-/* A button alone in a column keeps its own width on a wide screen; on a phone it takes the width, thumb-wide. */
 @media (min-width: 700px) {
     .surf-col > :is(.surf-btn, .surf-btn-cell) {
         align-self: flex-start;
@@ -28188,13 +27814,11 @@ pre.gallery-code {
     background: var(--warn-soft);
 }
 
-/* In a row, the question takes a line of its own after the row's buttons. */
 .surf-row > .surf-confirm {
     flex: 1 0 100%;
     order: 1;
 }
 
-/* Yes on a danger card is a solid red, readable on the question's amber. */
 .surf-confirm .surf-btn-danger {
     border-color: var(--err);
     background: var(--err);
@@ -28386,7 +28010,6 @@ textarea.surf-input {
         font-size: 11.5px;
     }
 
-    /* A row that can be picked keeps its box at the left of its values, not on a line alone. */
     .surf-table tr:has(> td.surf-pick) {
         display: grid;
         grid-template-columns: 44px minmax(0, 1fr);
@@ -28438,8 +28061,6 @@ textarea.surf-input {
     overflow-wrap: anywhere;
 }
 
-/* Side by side in a Row, statuses of different heights (a detail, a bar) line up at the top, and
- * each word keeps beside its label, with the same gap, not pushed to the far end of a wide item. */
 .surf-row:has(> .surf-status) {
     align-items: flex-start;
 }
@@ -29118,7 +28739,6 @@ button.live-why.open {
     min-width: 0;
 }
 
-/* Beside its source where there is room; under it on a phone, not squeezed into a narrow column. */
 .recall-snippet {
     flex: 1 1 16rem;
     min-width: 0;

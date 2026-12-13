@@ -52,7 +52,6 @@
     min-height: 40px;
 }
 
-/* The sheet's inputs take the whole width: a checkbox keeps its own size, beside its words. */
 .gondolin-check input[type="checkbox"] {
     flex: none;
     width: auto;
@@ -105,7 +104,6 @@
     color: var(--err, #dc2626);
 }
 
-/* On a phone the question takes its own line, and Keep and the danger button wrap together below it. */
 @media (max-width: 640px) {
     .gondolin-confirm-note {
         flex-basis: 100%;

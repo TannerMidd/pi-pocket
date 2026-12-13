@@ -427,7 +427,6 @@ canvas.assistant-line {
     padding: 12px 0 24px;
 }
 
-/* Words above the fold: a deeper fade at the top says that the answer goes on above. */
 .assistant-reading.has-above {
     -webkit-mask-image: linear-gradient(
         to bottom,
@@ -652,7 +651,6 @@ canvas.assistant-line {
     }
 }
 
-/* A short screen (a phone on its side): the line, the question, and the mic give their height to the answer. */
 @media (max-height: 540px) {
     canvas.assistant-line {
         height: clamp(24px, 12dvh, 56px);
