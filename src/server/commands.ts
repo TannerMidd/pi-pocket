@@ -474,9 +474,11 @@ export class Commands {
             );
         };
 
-        // In the commit that admits it, a Stop under way sends the message after it (`RunQueue.gate`).
+        // In the commit that admits it, a Stop under way sends the message after it (`RunQueue.gate`), and the wheel is
+        // checked again: it may have moved while the message was made ready.
         const gated = async (tx: Tx) => {
             await this.#queue.gate(tx, conversation.id);
+            await app.requireDriver(conversation.id, user, tx);
             await checkPolicy?.(tx);
         };
 
@@ -516,6 +518,7 @@ export class Commands {
 
                 if (!existed) {
                     await this.#queue.gate(tx, conversation.id);
+                    await app.requireDriver(conversation.id, user, tx);
                 }
 
                 const id = await conversation.admit(tx, draft);
