@@ -10102,7 +10102,7 @@ div.group-head {
         container: dialog / inline-size;
     }
     .sheet.dialog[data-size="small"] {
-        max-width: 440px;
+        max-width: 520px;
     }
     .sheet.dialog[data-size="list"] {
         max-width: 880px;
