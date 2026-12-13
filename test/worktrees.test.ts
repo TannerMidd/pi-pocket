@@ -815,6 +815,72 @@ test("no session moves into a worktree while it is removed, and a move elsewhere
     }
 });
 
+test("a move elsewhere that commits just before worktree removal updates cwd is not overwritten", async () => {
+    const { id } = await app.commands.createSession(owner(app), {
+        cwd: join(repo, "app"),
+        worktree: true,
+    });
+    const elsewhere = join(root, "elsewhere-late-move");
+    const commit = app.harness.commit;
+    const conversation = app.conversation;
+    const beforeForget = gate();
+    let armForget = false;
+
+    const pauseOnce = async () => {
+        if (!armForget) {
+            return;
+        }
+
+        armForget = false;
+        app.harness.commit = commit;
+        app.conversation = conversation;
+        beforeForget.enter();
+        await beforeForget.held;
+    };
+
+    mkdirSync(elsewhere, { recursive: true });
+    // Hold the first persistence step after git finishes removing the worktree (`#forget`).
+    setWorktreeGitForTest(async (cwd, args, options) => {
+        if (args[0] === "worktree" && args[1] === "remove") {
+            armForget = true;
+
+            return "";
+        }
+
+        return runGit(cwd, args, options);
+    });
+    app.harness.commit = (async (...args: Parameters<typeof commit>) => {
+        await pauseOnce();
+
+        return commit.apply(app.harness, args);
+    }) as typeof commit;
+    app.conversation = (async (...args: Parameters<typeof conversation>) => {
+        await pauseOnce();
+
+        return conversation.apply(app, args);
+    }) as typeof conversation;
+
+    try {
+        const removed = app.commands.removeWorktree(id, owner(app), true);
+
+        await beforeForget.entered;
+        // Move the session elsewhere after `#forget` reached its commit boundary, before that commit runs.
+        await app.commands.configure(id, owner(app), { cwd: elsewhere });
+        beforeForget.open();
+        await removed;
+
+        assert.equal(app.cwdOf(id), elsewhere, "removal must not overwrite the concurrent move");
+        assert.equal((await app.agentState(id))?.cwd, elsewhere);
+        assert.equal(app.sessionMeta(id)!.cwd, elsewhere);
+        assert.equal(app.sessionMeta(id)!.worktree, undefined);
+    } finally {
+        beforeForget.open();
+        app.harness.commit = commit;
+        app.conversation = conversation;
+        setWorktreeGitForTest();
+    }
+});
+
 test("a move into a worktree that has not committed yet holds off its removal and a removed session's cleanup", async () => {
     const { id } = await app.commands.createSession(owner(app), {
         cwd: join(repo, "app"),

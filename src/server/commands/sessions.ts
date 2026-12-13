@@ -15,7 +15,13 @@ import {
 import { basename, join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { clampThinkingLevel, type ModelThinkingLevel } from "@earendil-works/pi-ai";
-import type { ConversationId, ModelRef, Tx } from "@earendil-works/pi-durable";
+import {
+    AgentDoc,
+    configure,
+    type ConversationId,
+    type ModelRef,
+    type Tx,
+} from "@earendil-works/pi-durable";
 import type { PocketApp } from "../app.ts";
 import type { User } from "../config.ts";
 import { DeletedDoc, SessionsDoc } from "../docs.ts";
@@ -615,26 +621,29 @@ export class SessionCommands {
     ): Promise<string> {
         const app = this.#app;
 
-        for (const move of moves) {
-            if (app.cwdOf(move.id) === move.from) {
-                await (await app.conversation(move.id)).configure({ cwd: move.cwd }, context);
-            }
-        }
+        return app.harness.commit(async (tx) => {
+            const sessions = await tx.doc(SessionsDoc);
+            const currentCwd = async (each: ConversationId): Promise<string> =>
+                (await tx.doc(AgentDoc, each)).cwd ??
+                sessions.items[String(each)]?.cwd ??
+                app.defaultCwd;
 
-        const cwd = app.cwdOf(id);
-
-        await app.harness.commit(async (tx) => {
-            const meta = (await tx.doc(SessionsDoc)).items[String(id)];
-
-            if (meta === undefined) {
-                return;
+            for (const move of moves) {
+                if ((await currentCwd(move.id)) === move.from) {
+                    await configure(tx, move.id, { cwd: move.cwd });
+                }
             }
 
-            delete meta.worktree;
-            meta.cwd = cwd;
+            const cwd = await currentCwd(id);
+            const meta = sessions.items[String(id)];
+
+            if (meta !== undefined) {
+                delete meta.worktree;
+                meta.cwd = cwd;
+            }
+
+            return cwd;
         }, context);
-
-        return cwd;
     }
 
     /**
