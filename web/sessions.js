@@ -61,7 +61,15 @@ import {
 import { dismiss as dismissSubagent } from "./subagents.js";
 import { openApproval } from "./transcript-approvals.js";
 import { finishedUnseen, fromServer, markSeen, restoreSeen, seenSnapshot } from "./seen.js";
-import { isPinned, isRailPinned, prefs, setPrefs, SIDEBAR_WIDTH, togglePin } from "./theme.js";
+import {
+    isPinned,
+    isRailPinned,
+    motionLevel,
+    prefs,
+    setPrefs,
+    SIDEBAR_WIDTH,
+    togglePin,
+} from "./theme.js";
 import {
     APPLE,
     dragWidth,
@@ -1893,14 +1901,13 @@ const tabOf = (group) =>
  * What the full list searched for and how far it was scrolled, kept while the tab lives: on a phone the list goes when a
  * session opens, and back from the session shows it again as it was.
  */
-const listKept = { query: "", scroll: {}, folds: new Set(), held: new Set() };
+const listKept = { query: "", scroll: {}, folds: new Set() };
 // The drawer's open families, for when it opens again on the way back from an index; any other opening starts closed.
-const drawerKept = { folds: new Set(), held: new Set() };
+const drawerKept = { folds: new Set() };
 
 addEventListener("pocket:signedOut", () => {
     for (const kept of [listKept, drawerKept]) {
         kept.folds = new Set();
-        kept.held = new Set();
     }
 });
 const OPEN_ROWS = ".session-group:not(.kept, .closed) .session-row";
@@ -2014,13 +2021,9 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
     const [expandedFamilies, setExpandedFamilies] = useState(() =>
         fresh ? new Set() : folds.folds,
     );
-    // Open families whose linked shortcuts stay listed: hiding them would move the row that opened the family away
-    // from under the pointer, past where the list can scroll back (`toggleFamily`).
-    const [heldShortcuts, setHeldShortcuts] = useState(() => (fresh ? new Set() : folds.held));
 
     if (folds) {
         folds.folds = expandedFamilies;
-        folds.held = heldShortcuts;
     }
 
     // The fold button that opened or closed a family, and where it was, to keep it there (`toggleFamily`).
@@ -2030,53 +2033,6 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
     const [moved, setMoved] = useState(null);
     const [focusReview, setFocusReview] = useState(null);
     const [allNeeds, setAllNeeds] = useState(false);
-    // "Show N more" goes away as it opens the rest: the focus moves to the first row it adds, not to the page.
-    const needsFocus = useRef(null);
-
-    const showAllNeeds = (button) => {
-        const section = button.closest(".session-group");
-
-        needsFocus.current = {
-            section,
-            before: new Set(
-                [...section.querySelectorAll(".session-row[data-id]")].map((row) => row.dataset.id),
-            ),
-            keyboard: button.matches(":focus-visible"),
-        };
-        setAllNeeds(true);
-    };
-
-    // "Show fewer" goes too: the focus goes to the "Show N more" that comes back.
-    const showFewerNeeds = (button) => {
-        const section = button.closest(".session-group");
-
-        needsFocus.current = { section, fewer: true, keyboard: button.matches(":focus-visible") };
-        setAllNeeds(false);
-    };
-
-    useEffect(() => {
-        const wanted = needsFocus.current;
-
-        needsFocus.current = null;
-
-        if (wanted?.fewer && wanted.section.isConnected) {
-            wanted.section
-                .querySelector("[data-part=session-more]")
-                ?.focus({ focusVisible: wanted.keyboard });
-
-            return;
-        }
-
-        if (!allNeeds || !wanted?.section.isConnected) {
-            return;
-        }
-
-        const rows = [...wanted.section.querySelectorAll(".session-row[data-id]")];
-        const added = rows.find((row) => !wanted.before.has(row.dataset.id)) ?? rows.at(-1);
-
-        added?.querySelector(".session")?.focus({ focusVisible: wanted.keyboard });
-    }, [allNeeds]);
-
     const opened = useRef({ id: null, slot: null, asked: false });
     const slotsShown = useRef(new Map());
     const askOrder = useRef([]);
@@ -2146,19 +2102,13 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
 
         if (at >= PAGE_SIZE) {
             explorer.page = Math.floor(at / PAGE_SIZE);
-            explorer.seeking = true;
             setPage(explorer.page);
         }
     }, [sessionsLoaded]);
 
     useEffect(() => {
-        if (!explorer?.seeking || page !== explorer.page) {
-            return;
-        }
-
-        explorer.seeking = false;
         list.current
-            ?.querySelector('[data-id="' + CSS.escape(String(explorer.focus)) + '"] .session')
+            ?.querySelector('[data-id="' + CSS.escape(String(explorer?.focus)) + '"] .session')
             ?.focus();
     }, [page]);
 
@@ -2385,9 +2335,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
             tree,
             pinned,
             openId,
-            heldShortcuts.size === 0
-                ? expandedFamilies
-                : new Set([...expandedFamilies].filter((id) => !heldShortcuts.has(id))),
+            expandedFamilies,
         );
         const recent = tab === "recent";
         const folders = tab === "folders";
@@ -2432,7 +2380,6 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         store.state.server,
         answered,
         expandedFamilies,
-        heldShortcuts,
     ];
     // The list as it is with no search (`base`), and a search's matches (`found`): a search keeps the list, hidden.
     const base = useMemo(
@@ -3084,48 +3031,8 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
     const dismissAll = (rows) => dismissFailures(rows.map((row) => row.session));
 
     const toggleFamily = (id, button = null) => {
-        const box = list.current;
-        const opening = !expandedFamilies.has(id);
-
-        if (button && box) {
+        if (button) {
             foldAnchor.current = { button, id, top: button.getBoundingClientRect().top };
-        }
-
-        // Opening a family takes its sessions out of the linked shortcuts above it. Where the list cannot scroll up
-        // as far as they reach, the row would jump up from under the pointer: they stay listed until it closes.
-        const shortcuts = opening && box?.querySelector('[data-key="linked-shortcuts"]');
-
-        if (shortcuts) {
-            const rows = [...shortcuts.querySelectorAll(".session-row[data-id]")];
-            const going = rows.filter((row) => {
-                for (
-                    let node = tree.nodes.get(Number(row.dataset.id))?.parent;
-                    node;
-                    node = node.parent
-                ) {
-                    if (node.session.id === id) {
-                        return true;
-                    }
-                }
-
-                return false;
-            });
-            const lost =
-                going.length === rows.length
-                    ? shortcuts.offsetHeight
-                    : going.reduce((sum, row) => sum + row.offsetHeight, 0);
-
-            if (going.length > 0 && lost > box.scrollTop + 1) {
-                setHeldShortcuts((prev) => new Set(prev).add(id));
-            }
-        } else if (!opening && heldShortcuts.has(id)) {
-            setHeldShortcuts((prev) => {
-                const next = new Set(prev);
-
-                next.delete(id);
-
-                return next;
-            });
         }
 
         setExpandedFamilies((prev) => {
@@ -3551,25 +3458,16 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                                     ),
                         )}
                         ${
-                            hidden > 0 &&
+                            (hidden > 0 ||
+                                (group.slot === "needs" &&
+                                    allNeeds &&
+                                    groupView(group, asking, false).hidden > 0)) &&
                             html`<button
                                 class="more-needs"
                                 data-part="session-more"
-                                onClick=${(event) => showAllNeeds(event.currentTarget)}
+                                onClick=${() => setAllNeeds(hidden > 0)}
                             >
-                                Show ${hidden} more
-                            </button>`
-                        }
-                        ${
-                            group.slot === "needs" &&
-                            allNeeds &&
-                            groupView(group, asking, false).hidden > 0 &&
-                            html`<button
-                                class="more-needs"
-                                data-part="session-fewer"
-                                onClick=${(event) => showFewerNeeds(event.currentTarget)}
-                            >
-                                Show fewer
+                                ${hidden > 0 ? `Show ${hidden} more` : "Show fewer"}
                             </button>`
                         }
                     </div>
@@ -3592,23 +3490,16 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                 ? "Needs attention"
                 : (tree.nodes.get(Number(explorer?.scope))?.session.title ?? "Linked sessions");
 
-    const turnPage = (next, button = null) => {
+    const turnPage = (next) => {
+        if (next < 0 || next > last) {
+            return;
+        }
+
         explorer.page = next;
         explorer.focus = null;
         explorer.scroll = 0;
         list.current.scrollTop = 0;
         setPage(next);
-
-        // The button turns itself off on the first or last page: the focus goes to the one that still turns.
-        if (button !== null && document.activeElement === button && (next === 0 || next === last)) {
-            const pager = button.parentElement;
-
-            requestAnimationFrame(() =>
-                pager
-                    ?.querySelector(`[aria-label="${next === 0 ? "Next" : "Previous"} page"]`)
-                    ?.focus(),
-            );
-        }
     };
 
     const indexLabel = searching
@@ -3748,7 +3639,6 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                     key=${filter.key}
                     class=${`search-filter badge-host ${filter.on ? "on" : ""}`}
                     data-part="session-filter"
-                    data-filter=${filter.key}
                     data-state=${filter.on ? "on" : "off"}
                     title=${[filter.title, filter.badge].filter(Boolean).join(", ")}
                     aria-label=${[filter.title, filter.badge, filter.on ? "on" : ""].filter(Boolean).join(", ")}
@@ -3855,22 +3745,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
                         class="filter-note-item"
                         title=${`Change or clear: ${filter.title}`}
                         aria-label=${`Filtered by ${filter.title}. Change or clear it`}
-                        onClick=${(event) => {
-                            const note = event.currentTarget;
-                            const field = note
-                                .closest(".sessions")
-                                ?.querySelector(
-                                    `.search-filter[data-filter="${CSS.escape(filter.key)}"]`,
-                                );
-
-                            filter.run();
-                            // Cleared, the note goes: the focus goes to the filter's own button, not the page.
-                            requestAnimationFrame(() => {
-                                if (!note.isConnected) {
-                                    field?.focus({ focusVisible: false });
-                                }
-                            });
-                        }}
+                        onClick=${() => filter.run()}
                     >
                         <b>${filter.title}</b>
                         <span class="filter-note-change">Change</span>
@@ -3979,16 +3854,16 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
             <button
                 class="button"
                 aria-label="Previous page"
-                disabled=${at === 0}
-                onClick=${(event) => turnPage(at - 1, event.currentTarget)}
+                aria-disabled=${at === 0}
+                onClick=${() => turnPage(at - 1)}
             >
                 <${Icon} name="back" size=${16} />
             </button>
             <button
                 class="button"
                 aria-label="Next page"
-                disabled=${at === last}
-                onClick=${(event) => turnPage(at + 1, event.currentTarget)}
+                aria-disabled=${at === last}
+                onClick=${() => turnPage(at + 1)}
             >
                 <${Icon} name="chevron" size=${16} />
             </button>
@@ -4153,63 +4028,6 @@ function tileMark(title) {
     return first + second.toLowerCase();
 }
 
-/** How many tiles the folded rail hides above and below what it shows. */
-function useHiddenTiles() {
-    const [hidden, setHidden] = useState({ up: 0, down: 0 });
-    const [ref] = useState(() => {
-        let stop = null;
-
-        const watch = (element) => {
-            let frame = 0;
-
-            const update = () => {
-                frame = 0;
-                const box = element.getBoundingClientRect();
-                let up = 0;
-                let down = 0;
-
-                for (const tile of element.querySelectorAll(".ws")) {
-                    const rect = tile.getBoundingClientRect();
-
-                    if (rect.top < box.top - 1) {
-                        up++;
-                    } else if (rect.bottom > box.bottom + 1) {
-                        down++;
-                    }
-                }
-
-                setHidden((was) => (was.up === up && was.down === down ? was : { up, down }));
-            };
-
-            const later = () => {
-                frame ||= requestAnimationFrame(update);
-            };
-
-            const sizes = new ResizeObserver(later);
-            const content = new MutationObserver(later);
-
-            sizes.observe(element);
-            content.observe(element, { childList: true });
-            element.addEventListener("scroll", later, { passive: true });
-            later();
-
-            return () => {
-                cancelAnimationFrame(frame);
-                sizes.disconnect();
-                content.disconnect();
-                element.removeEventListener("scroll", later);
-            };
-        };
-
-        return (element) => {
-            stop?.();
-            stop = element ? watch(element) : null;
-        };
-    });
-
-    return [ref, hidden];
-}
-
 /** The folded sidebar's sessions, numbered like Waybar's workspaces. */
 function RailTiles() {
     const conversationId = markedOpen();
@@ -4219,36 +4037,55 @@ function RailTiles() {
     const at = order.findIndex((session) => session.id === conversationId);
     const indicator = useSlide(items, ".ws.active", "y", at);
     const more = useScrollMore();
-    const [count, hidden] = useHiddenTiles();
-    // One ref for all: the marker's slide reads the element, and the fades and the counts follow its scrolling.
+    // One ref for both: the marker's slide reads the element, and the fades follow its scrolling.
     const [ref] = useState(() => (element) => {
         items.current = element;
         more(element);
-        count(element);
+    });
+    const [hidden, setHidden] = useState({ up: 0, down: 0 });
+    const [count] = useState(() => () => {
+        const box = items.current?.getBoundingClientRect();
+        let up = 0;
+        let down = 0;
+
+        for (const tile of items.current?.querySelectorAll(".ws") ?? []) {
+            const rect = tile.getBoundingClientRect();
+
+            if (rect.top < box.top - 1) {
+                up++;
+            } else if (rect.bottom > box.bottom + 1) {
+                down++;
+            }
+        }
+
+        setHidden((was) => (was.up === up && was.down === down ? was : { up, down }));
     });
 
-    // The open session's tile stays in sight, past the ones a short window hides.
     useEffect(() => {
         const box = items.current;
-        const tile = box?.querySelector(".ws.active");
+        const sizes = new ResizeObserver(count);
 
-        if (!box || !tile) {
-            return;
-        }
+        sizes.observe(box);
+        box.addEventListener("scroll", count, { passive: true });
 
-        const top = tile.offsetTop;
-        const room = box.clientHeight - tile.offsetHeight;
+        return () => {
+            sizes.disconnect();
+            box.removeEventListener("scroll", count);
+        };
+    }, []);
 
-        if (top < box.scrollTop || top > box.scrollTop + room) {
-            box.scrollTop = Math.max(0, top - room / 2);
-        }
-    }, [at]);
+    useEffect(count);
+
+    useEffect(
+        () => items.current?.querySelector(".ws.active")?.scrollIntoView({ block: "nearest" }),
+        [at],
+    );
 
     // A page of tiles at a time, toward the ones a count says are hidden.
     const scroll = (dir) =>
         items.current?.scrollBy({
             top: dir * Math.max(36, items.current.clientHeight - 72),
-            behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+            behavior: motionLevel() === "reduced" ? "auto" : "smooth",
         });
 
     const counter = (dir, n) => {

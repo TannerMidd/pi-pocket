@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/ho
 import { folderColor } from "./avatar.js";
 import { stepText } from "./agent-now.js";
 import { useBack } from "./back.js";
+import { Confirm } from "./model-confirm.js";
 import { askBoard, keepBoard, lastRunningBoard, lastRunningBoardAt } from "./running-fetch.js";
 import { workCounts, workState, workWords } from "./sessions.js";
 import { api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
@@ -135,27 +136,23 @@ function boardTask(run, task, listed) {
  * subagent shows once. Its time counts from the model call.
  */
 function oneLineEach(tasks) {
-    const tools = new Map();
-
-    for (const task of tasks) {
-        if (task.kind === "pi.tool" && !tools.has(task.conversationId)) {
-            tools.set(task.conversationId, task);
-        }
-    }
+    const of = (kind) =>
+        new Map(
+            tasks.filter((task) => task.kind === kind).map((task) => [task.conversationId, task]),
+        );
+    const tools = of("pi.tool");
+    const asked = of("pi.generation");
 
     return tasks.flatMap((task) => {
         if (task.kind === "pi.generation" && tools.has(task.conversationId)) {
             return [];
         }
 
-        const asked = tasks.find(
-            (other) =>
-                other.kind === "pi.generation" && other.conversationId === task.conversationId,
-        );
+        const since = asked.get(task.conversationId)?.since;
 
         return [
-            task.kind === "pi.tool" && asked?.since !== undefined
-                ? { ...task, since: Math.min(asked.since, task.since ?? asked.since) }
+            task.kind === "pi.tool" && since !== undefined
+                ? { ...task, since: Math.min(since, task.since ?? since) }
                 : task,
         ];
     });
@@ -558,9 +555,11 @@ export function RunningBoard() {
     const stale = board !== null && (error !== null || Date.now() - boardAt > STALE_MS);
     const now = (stale ? boardAt : Date.now()) + offset.current;
     const staleWords =
-        stale &&
-        `Not updated since ${clock(boardAt, HERE, boardAt, { day: "never" })}` +
-            `${error ? `: ${error.replace(/\.$/, "")}` : ""}. Its times stop there.`;
+        board === null
+            ? error && `Running now did not load: ${error.replace(/\.$/, "")}.`
+            : stale &&
+              `Not updated since ${clock(boardAt, HERE, boardAt, { day: "never" })}` +
+                  `${error ? `: ${error.replace(/\.$/, "")}` : ""}. Its times stop there.`;
     const sessions = useMemo(() => new Map(listed.map((each) => [each.id, each])), [listed]);
 
     const rows = useMemo(() => {
@@ -618,11 +617,7 @@ export function RunningBoard() {
             // listed session (a moment before the list has it) counts by its run.
             each.work = session
                 ? workState(session)
-                : each.run
-                  ? each.run.approvals > 0 || each.run.card
-                      ? "waiting"
-                      : "working"
-                  : null;
+                : each.run && (waiting(each) ? "waiting" : "working");
 
             // The board has only the form title. Use the question if the streamed request still matches.
             each.request = call && call.tool !== "ask" ? "Needs approval" : "Waiting";
@@ -863,7 +858,7 @@ export function RunningBoard() {
             </button>
         </header>
         ${
-            stale &&
+            staleWords &&
             html`<div class="rb-stale" role="status">
                 <${Icon} name="clock" size=${15} />
                 <span>${staleWords}</span>
@@ -879,13 +874,7 @@ export function RunningBoard() {
         <div class=${`rb-scroll ${chosen && phone ? "with-bar" : ""}`}>
             ${
                 board === null
-                    ? error
-                        ? html`<div class="rb-load-error" role="alert">
-                              <p>Running now did not load.</p>
-                              <p class="err">${error}</p>
-                              <button class="button" onClick=${() => reload()}>Retry</button>
-                          </div>`
-                        : html`<div class="board-empty"><${Spinner} /> Looking…</div>`
+                    ? !error && html`<div class="board-empty"><${Spinner} /> Looking…</div>`
                     : html`
                       ${
                           rows.length > 0 &&
@@ -1515,7 +1504,8 @@ function Row({
                                 ? null
                                 : {
                                       key: "run",
-                                      question: `Stop “${row.title}”? Pi will be notified and won’t retry it.`,
+                                      title: `Stop “${row.title}”?`,
+                                      text: "Pi will be notified and won’t retry it.",
                                       stop: () => onStopRun(row.id, row.title),
                                   },
                         )}
@@ -1592,9 +1582,10 @@ function Row({
                                                         ? null
                                                         : {
                                                               key: task.id,
-                                                              question: task.subagent
-                                                                  ? `Stop ${task.subagent}? Pi hears that you stopped it.`
-                                                                  : `Stop “${task.label}”? Pi hears that you stopped it.`,
+                                                              title: task.subagent
+                                                                  ? `Stop ${task.subagent}?`
+                                                                  : `Stop “${task.label}”?`,
+                                                              text: "Pi hears that you stopped it.",
                                                               stop: () => onStopTask(task),
                                                           },
                                                 )}
@@ -1667,59 +1658,24 @@ function Row({
             // What it would stop ended meanwhile: the confirm goes.
             confirm &&
             (confirm.key === "run" ? run?.busy : tasks.some((task) => task.id === confirm.key)) &&
-            html`<${StopConfirm}
-                key=${confirm.key}
-                question=${confirm.question}
-                stop=${confirm.stop}
-                onClose=${() => setConfirm(null)}
-            />`
+            html`<div class="rb-confirm" key=${confirm.key}>
+                <${Confirm}
+                    title=${confirm.title}
+                    text=${confirm.text}
+                    yes="Stop"
+                    onYes=${async () => (await confirm.stop()) && setConfirm(null)}
+                    onNo=${() => setConfirm(null)}
+                />
+            </div>`
         }
-    </div>`;
-}
-
-/** A Stop asked once, as the work bar asks (`team-bar.js`): Keep has the focus, and the row's Stop opens and closes it. */
-function StopConfirm({ question, stop, onClose }) {
-    const [busy, setBusy] = useState(false);
-    const keep = useRef(null);
-
-    useEffect(() => keep.current?.focus({ preventScroll: true }), []);
-
-    const confirmed = async () => {
-        setBusy(true);
-        const done = await stop();
-
-        setBusy(false);
-
-        if (done) {
-            onClose();
-        }
-    };
-
-    return html`<div class="rb-confirm team-confirm" role="group" aria-label="Confirm Stop">
-        <p>${question}</p>
-        <div class="team-confirm-actions">
-            <button class="button small" ref=${keep} disabled=${busy} onClick=${onClose}>
-                Keep
-            </button>
-            <button class="button small danger" disabled=${busy} onClick=${confirmed}>
-                <${Icon} name="stop" size=${12} /> Stop
-            </button>
-        </div>
     </div>`;
 }
 
 function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPause }) {
     const [confirming, setConfirming] = useState(false);
-    const keep = useRef(null);
     const zone = zoneName(schedule.zone, schedule.next);
 
     useEffect(() => setConfirming(false), [schedule.session, schedule.id]);
-    // Asked, Keep has the focus, as for every Stop.
-    useEffect(() => {
-        if (confirming) {
-            keep.current?.focus({ preventScroll: true });
-        }
-    }, [confirming]);
 
     return html`<div class="rb-detail">
         <div class="rb-detail-head">
@@ -1789,20 +1745,17 @@ function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPaus
         </div>
         ${
             steer && confirming
-                ? html`<div class="rb-actions rb-ask" role="group" aria-label="Delete the schedule">
-                      <p>Delete this schedule? It will not go out again.</p>
-                      <button class="button" ref=${keep} onClick=${() => setConfirming(false)}>
-                          Keep
-                      </button>
-                      <button
-                          class="button danger"
-                          onClick=${() => {
+                ? html`<div class="rb-actions">
+                      <${Confirm}
+                          title="Delete this schedule?"
+                          text="It will not go out again."
+                          yes="Delete"
+                          onYes=${() => {
                               setConfirming(false);
                               onCancel(schedule);
                           }}
-                      >
-                          Delete
-                      </button>
+                          onNo=${() => setConfirming(false)}
+                      />
                   </div>`
                 : html`<div class="rb-actions">
                       <button class="button" onClick=${() => onOpen(schedule.session)}>

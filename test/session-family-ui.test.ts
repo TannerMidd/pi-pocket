@@ -273,23 +273,11 @@ for (const mobile of [false, true]) {
         await wait(p, toggle);
         await enter(p, toggle);
         await wait(p, more);
-        // "+N more" opens the index at the page of the first session it left out, with the focus on it.
-        const first = await get<string>(
-            p,
-            "document.querySelector(" + q(more) + ").dataset.familyFirst",
-        );
-
         await enter(p, more);
         await wait(p, explorer + " .session-row");
         assert.equal(
             await get(p, "document.querySelector('.family-range').textContent"),
             "13–24 of 1,391",
-        );
-        await until(
-            async () =>
-                (await get(p, "document.activeElement.closest('.session-row')?.dataset.id")) ===
-                first,
-            "the focus on the first session that the list left out",
         );
         const filterState = (value: string) =>
             run(
