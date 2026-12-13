@@ -570,7 +570,7 @@ sessionFilter(spec: SessionFilterSpec): Added<SessionFilterSpec>;
 
 Since 0.20.0 · Experimental
 
-Adds a filter button in the session list's search field. The field keeps its room: the first 3 filters show, in the order that the server lists the modules, and only those filter the list. A tap does what the button does, such as open a sheet where a person chooses. A sheet opens over the drawer, which stays. While `match` is a function, the filter is on: the button is lit (`data-state="on"`), and the list shows only the sessions that `match` keeps, with every other filter that is on and the search. `update({ match: null })` turns it off. See [`SessionFilterSpec`](#sessionfilterspec).
+Adds a filter button in the session list's search field. The field keeps its room: the first 3 filters show, in the order that the server lists the modules, and only those filter the list. A tap does what the button does, such as open a sheet where a person chooses. A sheet opens over the drawer, which stays. While `match` is a function, the filter is on: the button is lit (`data-state="on"`), a line over the list says **Filtered by** and the filter's `title` (a tap there does what the button does, so let it change or clear the filter), and the list shows only the sessions that `match` keeps, with every other filter that is on and the search. `update({ match: null })` turns it off. See [`SessionFilterSpec`](#sessionfilterspec).
 
 ### `sessionSearch`
 
@@ -919,6 +919,7 @@ interface SheetSpec<P extends object = object> {
     title: string;
     component: ComponentType<SheetProps<P>>;
     wide?: boolean;
+    size?: "small" | "form" | "list" | "wide";
     settings?: boolean;
 }
 ```
@@ -931,6 +932,7 @@ A sheet, as the app's own sheets.
 - `title`: the sheet's title.
 - `component`: what the sheet shows. It gets [`SheetProps`](#sheetprops).
 - `wide`: with `true`, the sheet is wider.
+- `size` (since 0.35.0 · experimental): its width on a desktop (960 px and wider, with a mouse or trackpad), for what it holds. `small` is 520 px: a confirm, or 1 or 2 fields. `form` is 680 px: settings and forms. `list` is 880 px: a list or a manager of items. `wide` is 1080 px: a list at the left and a detail at the right, for many items (about 8 or more) or a detail that fills the pane. A dialog is never mostly empty. Another value is `form`. On a desktop it takes the place of `wide`. The dialog is as tall as its content, up to 80% of the screen; `list` and `wide` have a minimum height. Phones and tablets show the sheet as before. [Desktop dialogs](../browser-modules.md#desktop-dialogs) has the classes for its rows and actions.
 - `settings` (since 0.34.0 · experimental): with `true`, this sheet is the module's own settings view, so the Extensions inspector links to it instead of rendering a duplicate generic settings form. Safe mode and unloaded modules still fall back to the generic form.
 
 A page or sheet can open with an id that the module never added. Then it says that the module no longer has it.
