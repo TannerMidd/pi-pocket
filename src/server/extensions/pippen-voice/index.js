@@ -1,6 +1,8 @@
 // Pippen voice's browser module: registers the local speech provider (`pocket.speech`) once set up, and provides the
 // owner's setup sheet. Audio streams as raw 24 kHz PCM16 mono chunks from `/api/x/pippen-voice/speak`, plays gaplessly
 // via Web Audio, reports live RMS levels (~30 Hz) to `onlevel`, and stops immediately on abort.
+import { Confirm } from "/model-confirm.js";
+
 export const pocketApi = 2;
 
 const LEVEL_INTERVAL_MS = 33;
@@ -509,11 +511,14 @@ async function playSpokenReply(text, options, runtime) {
 // the space at a line break.
 /** What the setup sheet says Pippen voice does. */
 const SETUP_ABOUT =
-    "Synthesizes PiP's spoken replies locally on this server; audio stays in memory with no network use after setup.";
+    "Synthesizes PiP's spoken replies locally on this server. English only for now. Audio stays in memory with no network use after setup.";
 
 /** The setup sheet's credits and licences. */
 const SETUP_CREDITS =
     "Pippen 18.2M voice model (~38 MB, CC-BY-4.0; derived from kyutai/pocket-tts-without-voice-cloning and kyutai/mimi, fine-tuned on synthetic speech from openbmb/VoxCPM2 and Qwen/Qwen3-TTS-12Hz-1.7B-Base, Apache-2.0) via ONNX Runtime (MIT), SHA-256 verified.";
+
+const REMOVE_WORDS =
+    "This deletes the Pippen voice engine and model from this server. No one can use Pippen voice until you download the model again.";
 
 export default function setup(pocket) {
     const { html, useEffect, useState } = pocket;
@@ -690,6 +695,7 @@ export default function setup(pocket) {
     function Setup() {
         const [shown, setShown] = useState(status);
         const [error, setError] = useState(null);
+        const [removing, setRemoving] = useState(null);
 
         useEffect(() => {
             listeners.add(setShown);
@@ -699,7 +705,8 @@ export default function setup(pocket) {
 
         const act = (method) => {
             setError(null);
-            pocket
+
+            return pocket
                 .api("setup", method === "POST" ? {} : undefined, { method })
                 .then(apply, (failure) => setError(failure.message));
         };
@@ -709,6 +716,8 @@ export default function setup(pocket) {
         }
 
         const { state, detail, updateAvailable, latestVersion, updateError } = shown;
+        const asking = removing === shown;
+        const pending = removing === "pending";
 
         return html`<div class="pippen-voice-setup">
             <p>${SETUP_ABOUT}</p>
@@ -718,34 +727,62 @@ export default function setup(pocket) {
                     <div class=${`small ${state === "failed" ? "warn" : "muted"}`}>${detail}</div>
                 </div>
                 ${
-                    state === "installing"
-                        ? html`<${pocket.Loader} label="Setting up" />`
-                        : state === "missing" || state === "failed"
-                          ? html`<button class="button small primary" onClick=${() => act("POST")}>
-                                ${state === "failed" ? "Try again" : "Set up"}
-                            </button>`
-                          : state === "ready"
-                            ? html`<div class="pippen-voice-actions">
-                                  ${
-                                      updateAvailable &&
-                                      html`<button
-                                          class="button small primary"
-                                          onClick=${() => act("POST")}
-                                      >
-                                          ${
-                                              latestVersion
-                                                  ? `Update to v${latestVersion}`
-                                                  : "Update model"
-                                          }
-                                      </button>`
-                                  }
-                                  <button class="button small" onClick=${() => act("DELETE")}>
-                                      Remove
-                                  </button>
-                              </div>`
-                            : null
+                    state === "installing" || state === "missing" || state === "failed"
+                        ? html`<button
+                              class="button small primary"
+                              aria-disabled=${state === "installing"}
+                              onClick=${() => state !== "installing" && act("POST")}
+                          >
+                              ${
+                                  state === "installing"
+                                      ? "Setting up…"
+                                      : state === "failed"
+                                        ? "Try again"
+                                        : "Set up"
+                              }
+                          </button>`
+                        : state === "ready"
+                          ? html`<div class="pippen-voice-actions">
+                                ${
+                                    updateAvailable &&
+                                    html`<button
+                                        class="button small primary"
+                                        disabled=${asking || pending}
+                                        onClick=${() => act("POST")}
+                                    >
+                                        ${
+                                            latestVersion
+                                                ? `Update to v${latestVersion}`
+                                                : "Update model"
+                                        }
+                                    </button>`
+                                }
+                                <button
+                                    type="button"
+                                    class="button small"
+                                    disabled=${pending}
+                                    aria-expanded=${asking}
+                                    onClick=${() => setRemoving(asking ? null : shown)}
+                                >
+                                    Remove
+                                </button>
+                            </div>`
+                          : null
                 }
             </div>
+            ${
+                asking &&
+                html`<${Confirm}
+                    title="Remove Pippen voice's model?"
+                    text=${REMOVE_WORDS}
+                    yes="Remove"
+                    onNo=${() => setRemoving(null)}
+                    onYes=${() => {
+                        setRemoving("pending");
+                        act("DELETE").finally(() => setRemoving(null));
+                    }}
+                />`
+            }
             ${
                 (error || updateError) &&
                 html`<div class="error-box small">${error || `Update failed: ${updateError}`}</div>`
@@ -756,12 +793,15 @@ export default function setup(pocket) {
                     This version of Pi Pocket cannot register a speech provider for Pippen voice.
                 </div>`
             }
-            <p class="muted small">${SETUP_CREDITS}</p>
+            <details class="models-credit">
+                <summary>Credits and licence</summary>
+                <p class="muted">${SETUP_CREDITS}</p>
+            </details>
         </div>`;
     }
 
     pocket.style("style.css");
-    pocket.sheet({ id: "setup", title: "Pippen voice", component: Setup });
+    pocket.sheet({ id: "setup", title: "Pippen voice", component: Setup, size: "form" });
     pocket.menu({
         id: "pippen-voice",
         label: "Pippen voice",
