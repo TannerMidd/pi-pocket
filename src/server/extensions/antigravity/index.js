@@ -130,45 +130,73 @@ function formatAge(ms) {
     return `${hours}h ${String(remMin).padStart(2, "0")}m`;
 }
 
-function shortTokens(value) {
-    const count = Number(value) || 0;
-
-    if (count >= 1_000_000) {
-        return `${(count / 1_000_000).toFixed(1)}M`;
-    }
-
-    if (count >= 1_000) {
-        return `${(count / 1_000).toFixed(1)}k`;
-    }
-
-    return String(count);
-}
-
-function runStateBadge(run) {
+/** A run's square, as the session list draws it, and the word a screen reader says. */
+function runMark(run) {
     if (isActiveRun(run)) {
-        return {
-            label: run.status === "starting" ? "starting" : "running",
-            cls: "agy-badge agy-badge-running",
-        };
+        return { shape: "working", tone: "var(--accent)", label: "Running" };
     }
 
     if (run.finishedReason) {
-        return { label: "ended early", cls: "agy-badge agy-badge-warn" };
+        return { shape: "seen", tone: "var(--warn)", label: "Ended early" };
     }
 
     if (run.resultStatus === "SUCCESS") {
-        return { label: "done", cls: "agy-badge agy-badge-ok" };
+        return { shape: "seen", tone: "var(--ok)", label: "Done" };
     }
 
     if (run.status === "stopped") {
-        return { label: "stopped", cls: "agy-badge agy-badge-warn" };
+        return { shape: "seen", tone: "var(--muted)", label: "Stopped" };
     }
 
-    if (run.resultStatus === "ERROR" || run.status === "failed" || run.status === "lost") {
-        return { label: run.status === "lost" ? "lost" : "failed", cls: "agy-badge agy-badge-err" };
+    return {
+        shape: "failed",
+        tone: "var(--err)",
+        label: run.status === "lost" ? "Lost" : "Failed",
+    };
+}
+
+/** A title is often a whole prompt: its first 80 characters, to a sentence's end or a word's. */
+function shortTitle(text) {
+    const clean = text
+        .replace(/\*\*|`/g, "")
+        .replace(/\s+/g, " ")
+        .trim();
+
+    if (clean.length <= 80) {
+        return clean;
     }
 
-    return { label: run.outcome || run.status, cls: "agy-badge" };
+    const cut = clean.slice(0, 80);
+    const sentence = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! "));
+
+    return sentence >= 40
+        ? cut.slice(0, sentence + 1)
+        : `${cut.slice(0, cut.lastIndexOf(" ")).replace(/[\s,;:.-]+$/, "")}…`;
+}
+
+/** `gemini-4-neon-xhigh` as "Neon XHigh". */
+function shortModel(slug) {
+    return slug
+        .split("-")
+        .filter((word) => !/^(gemini|\d+)$/i.test(word))
+        .map((word) => (word === "xhigh" ? "XHigh" : word[0].toUpperCase() + word.slice(1)))
+        .join(" ");
+}
+
+function shortAgo(at) {
+    const minutes = Math.round((Date.now() - at) / 60_000);
+
+    if (minutes < 1) {
+        return "now";
+    }
+
+    if (minutes < 60) {
+        return `${minutes}m ago`;
+    }
+
+    return minutes < 48 * 60
+        ? `${Math.round(minutes / 60)}h ago`
+        : `${Math.round(minutes / 1440)}d ago`;
 }
 
 function runsHint(active, finished) {
@@ -699,8 +727,9 @@ export default function setup(pocket) {
         const [runsState, setRunsState] = useState(snapshot);
         const [armedId, setArmedId] = useState(null);
         const [stoppingId, setStoppingId] = useState(null);
-        const [actionError, setActionError] = useState(null);
-        const armTimer = useRef(null);
+        const [stopError, setStopError] = useState(null);
+        const [, setTick] = useState(0);
+        const root = useRef(null);
 
         useEffect(() => {
             const listener = (next) => setRunsState(next);
@@ -711,47 +740,45 @@ export default function setup(pocket) {
                 void fetchRuns(currentSession, { showLoading: currentRuns.length === 0 });
             }
 
-            return () => {
-                runListeners.delete(listener);
-
-                if (armTimer.current !== null) {
-                    clearTimeout(armTimer.current);
-                    armTimer.current = null;
-                }
-            };
+            return () => runListeners.delete(listener);
         }, []);
 
         const boundSession = runsState.session;
+        const active = runsState.runs.filter(isActiveRun);
+        const finished = runsState.runs.filter((run) => !isActiveRun(run));
 
-        const armOrStop = async (runId) => {
-            if (boundSession === null) {
+        useEffect(() => {
+            if (active.length === 0) {
                 return;
             }
 
-            if (armedId !== runId) {
-                setArmedId(runId);
-                setActionError(null);
+            const timer = setInterval(() => setTick((tick) => tick + 1), 1000);
 
-                if (armTimer.current !== null) {
-                    clearTimeout(armTimer.current);
-                }
+            return () => clearInterval(timer);
+        }, [active.length > 0]);
 
-                armTimer.current = setTimeout(() => {
-                    armTimer.current = null;
-                    setArmedId(null);
-                }, 4000);
+        const focusIn = (runId, part) =>
+            setTimeout(() =>
+                root.current
+                    ?.querySelector(`[data-run-id="${CSS.escape(runId)}"] [data-part="${part}"]`)
+                    ?.focus(),
+            );
 
-                return;
-            }
+        const arm = (runId) => {
+            setArmedId(runId);
+            setStopError(null);
+            focusIn(runId, "agy-stop-keep");
+        };
 
-            if (armTimer.current !== null) {
-                clearTimeout(armTimer.current);
-                armTimer.current = null;
-            }
+        const keep = (runId) => {
+            setArmedId(null);
+            focusIn(runId, "agy-stop-run");
+        };
 
+        const stop = async (runId) => {
             setArmedId(null);
             setStoppingId(runId);
-            setActionError(null);
+            focusIn(runId, "agy-open-run");
 
             try {
                 await pocket.api(
@@ -765,193 +792,193 @@ export default function setup(pocket) {
                     await fetchRuns(boundSession);
                 }
             } catch (failure) {
-                setActionError(failure?.message ?? String(failure));
+                setStopError({ id: runId, message: failure?.message ?? String(failure) });
             } finally {
                 setStoppingId(null);
             }
         };
 
-        const active = runsState.runs.filter(isActiveRun);
-        const finished = runsState.runs.filter((run) => !isActiveRun(run));
-
-        const renderRunCard = (run) => {
-            const activeRun = isActiveRun(run);
-            const badge = runStateBadge(run);
-            const elapsed = formatAge((run.endedAt ?? Date.now()) - run.startedAt);
-            const when =
-                !activeRun && typeof pocket.formatAgo === "function"
-                    ? pocket.formatAgo(run.endedAt ?? run.startedAt)
-                    : "";
+        const renderRun = (run) => {
+            const live = isActiveRun(run);
+            const mark = runMark(run);
+            const title = run.title || `Antigravity run ${run.id}`;
+            const took = formatAge((run.endedAt ?? Date.now()) - run.startedAt);
+            const ago = shortAgo(run.endedAt ?? run.startedAt);
+            const model = run.model ? shortModel(run.model) : "";
+            const note = live
+                ? run.activeStep || (run.status === "starting" ? "Starting…" : "")
+                : mark.shape === "failed"
+                  ? run.error || run.outcome
+                  : mark.label === "Done"
+                    ? ""
+                    : [mark.label, run.finishedReason].filter(Boolean).join(": ");
             const armed = armedId === run.id;
-            const stopping = stoppingId === run.id;
-            const usageSummary =
-                !activeRun && run.usage
-                    ? `${shortTokens(run.usage.input)} in · ${shortTokens(run.usage.output)} out${run.usage.cacheRead > 0 ? ` · ${shortTokens(run.usage.cacheRead)} cache` : ""}${run.turns ? ` · ${run.turns} ${run.turns === 1 ? "turn" : "turns"}` : ""}`
-                    : "";
+            const failedStop = stopError?.id === run.id ? stopError.message : null;
 
-            return html`<article
-                class="agy-run"
+            return html`<li
+                class=${`agy-run ${live ? "live" : ""} ${armed || stoppingId === run.id ? "armed" : ""}`}
                 key=${run.id}
                 data-part="agy-run-row"
                 data-run-id=${run.id}
-                data-state=${activeRun ? "active" : "finished"}
+                data-state=${live ? "active" : "finished"}
             >
-                <div class="agy-run-copy">
-                    <div class="agy-run-title">${run.title || `Antigravity run ${run.id}`}</div>
-                    <div class="agy-run-meta muted">
-                        <span class=${badge.cls}>${badge.label}</span>
-                        <span class="mono">${run.id}</span>
-                        <span>${elapsed}</span>
-                        ${when && html`<span>${when}</span>`}
-                    </div>
-                    ${
-                        (run.model || run.agent) &&
-                        html`<div class="muted">
-                            ${[run.model, run.agent].filter(Boolean).join(" · ")}
-                        </div>`
-                    }
-                    ${
-                        (run.activeStep || run.lastTool || run.toolCount > 0) &&
-                        html`<div class="muted">
-                            ${
-                                run.activeStep
-                                    ? `Now: ${run.activeStep}`
-                                    : `${run.toolCount} ${run.toolCount === 1 ? "tool" : "tools"}${run.lastTool ? ` · last: ${run.lastTool}` : ""}`
-                            }
-                        </div>`
-                    }
-                    ${
-                        activeRun &&
-                        !run.canSteer &&
-                        run.steerReason &&
-                        html`<div class="muted">${run.steerReason}</div>`
-                    }
-                    ${
-                        usageSummary &&
-                        html`<div class="muted" data-part="agy-run-usage">
-                            ${`Run tokens: ${usageSummary}`}
-                        </div>`
-                    }
-                    ${
-                        run.error &&
-                        html`<div class="agy-run-error" role="status">${run.error}</div>`
-                    }
-                </div>
-                <div class="agy-run-actions">
-                    <button
-                        type="button"
-                        class=${`button small ${activeRun ? "primary" : ""}`}
-                        data-part="agy-open-run"
-                        onClick=${() =>
-                            openRunForSession(
-                                boundSession,
-                                run.id,
-                                !activeRun && run.hasReport ? "report" : undefined,
-                            )}
+                <button
+                    type="button"
+                    class="agy-run-open"
+                    data-part="agy-open-run"
+                    title=${title}
+                    onClick=${() =>
+                        openRunForSession(
+                            boundSession,
+                            run.id,
+                            !live && run.hasReport ? "report" : undefined,
+                        )}
+                >
+                    <span
+                        class=${`state-mark ${mark.shape}`}
+                        style=${`--folder:${mark.tone}`}
+                        role="img"
+                        aria-label=${mark.label}
+                    ></span>
+                    <span class="agy-run-title">${shortTitle(title)}</span>
+                    <span class="agy-run-model">${model}</span>
+                    <span class="agy-run-took">${live ? "" : took}</span>
+                    <span class="agy-run-when">${live ? took : ago}</span>
+                    <span
+                        class=${`agy-run-note ${note ? "" : "meta"} ${mark.shape === "failed" ? "err" : ""}`}
                     >
-                        ${activeRun ? "Open terminal" : run.hasReport ? "Open report" : "Open terminal"}
-                    </button>
-                    ${
-                        activeRun &&
-                        html`<button
-                            type="button"
-                            class=${`button small agy-stop-btn ${armed ? "armed" : ""}`}
-                            data-part="agy-stop-run"
-                            aria-label=${armed ? `Confirm stop run ${run.id}` : `Stop run ${run.id}`}
-                            disabled=${stopping}
-                            onClick=${() => void armOrStop(run.id)}
-                        >
-                            ${stopping ? "Stopping…" : armed ? "Confirm stop" : "Stop"}
-                        </button>`
-                    }
-                </div>
-            </article>`;
+                        ${note || [model, took].filter(Boolean).join(" · ")}
+                    </span>
+                    ${!live && html`<${pocket.Icon} name="chevron" size=${14} class="agy-run-chev" />`}
+                </button>
+                ${
+                    live &&
+                    (armed
+                        ? html`<div
+                              class="agy-run-stop"
+                              role="group"
+                              aria-label=${`Stop run ${run.id}?`}
+                              onKeyDown=${(event) => {
+                                  if (event.key === "Escape") {
+                                      event.preventDefault();
+                                      keep(run.id);
+                                  }
+                              }}
+                          >
+                              <button
+                                  type="button"
+                                  class="button small ghost"
+                                  data-part="agy-stop-keep"
+                                  onClick=${() => keep(run.id)}
+                              >
+                                  Keep
+                              </button>
+                              <button
+                                  type="button"
+                                  class="button small danger"
+                                  data-part="agy-stop-confirm"
+                                  onClick=${() => void stop(run.id)}
+                              >
+                                  Stop run
+                              </button>
+                          </div>`
+                        : html`<button
+                              type="button"
+                              class="button small ghost agy-run-stop"
+                              data-part="agy-stop-run"
+                              aria-label=${`Stop run ${run.id}`}
+                              disabled=${stoppingId === run.id}
+                              onClick=${() => arm(run.id)}
+                          >
+                              ${stoppingId === run.id ? "Stopping…" : "Stop"}
+                          </button>`)
+                }
+                ${failedStop && html`<p class="agy-run-stop-error" role="alert">${failedStop}</p>`}
+            </li>`;
         };
 
-        return html`<div class="agy-sheet agy-runs-sheet" data-part="agy-runs-sheet">
-            <div class="agy-section-head">
-                <span class="muted">
-                    ${
-                        boundSession === null
-                            ? "Open a local chat to inspect its runs."
-                            : !runsState.eligible
-                              ? runsState.reason === "background-off"
-                                  ? "Background tasks is turned off in Extensions."
-                                  : "Antigravity runs only in ordinary local sessions on this machine."
-                              : "Runs in this chat"
-                    }
-                </span>
+        const group = (label, runs) =>
+            runs.length > 0 &&
+            html`<section class="agy-runs-group" aria-label=${label}>
+                <h3 class="agy-runs-label">
+                    ${label} <span class="group-count">${runs.length}</span>
+                </h3>
+                <ul class="agy-runs">
+                    ${runs.map(renderRun)}
+                </ul>
+            </section>`;
+
+        const usable = boundSession !== null && runsState.eligible;
+        const empty =
+            boundSession === null
+                ? ["Open a local chat to see its runs.", ""]
+                : !runsState.eligible && runsState.reason === "background-off"
+                  ? [
+                        "Background tasks is turned off in Extensions.",
+                        "Turn it on to run and watch Antigravity jobs.",
+                    ]
+                  : !runsState.eligible
+                    ? [
+                          "Antigravity runs only in ordinary local sessions on this machine.",
+                          "PiP, subagents, remote workspaces, and sandboxes do not run local Antigravity jobs.",
+                      ]
+                    : [
+                          "No Antigravity runs in this chat yet.",
+                          "Ask Pi to hand a task to Antigravity. Its runs show here.",
+                      ];
+
+        return html`<div class="agy-runs-sheet" data-part="agy-runs-sheet" ref=${root}>
+            <div class="agy-runs-scroll">
                 ${
-                    boundSession !== null &&
-                    runsState.eligible &&
-                    html`<button
-                        type="button"
-                        class="button ghost"
-                        disabled=${runsState.loading}
-                        onClick=${() => void fetchRuns(boundSession, { showLoading: true })}
-                    >
-                        ${runsState.loading ? "Refreshing…" : "Refresh"}
-                    </button>`
-                }
-            </div>
-            ${
-                (runsState.error || actionError) &&
-                html`<div class="error-box agy-load-error" role="alert">
-                    ${runsState.error || actionError}
-                    ${
-                        runsState.error &&
-                        boundSession !== null &&
-                        html`<button
+                    runsState.error &&
+                    html`<div class="error-box agy-load-error" role="alert">
+                        ${runsState.error}
+                        <button
                             type="button"
                             class="button ghost"
                             onClick=${() => void fetchRuns(boundSession, { showLoading: true })}
                         >
                             Retry
-                        </button>`
-                    }
-                </div>`
-            }
-            ${
-                runsState.loading && runsState.runs.length === 0
-                    ? html`<${pocket.Loader} label="Loading runs" />`
-                    : runsState.runs.length === 0 && !runsState.error
-                      ? html`<p class="muted">
-                            ${
-                                !runsState.eligible
-                                    ? runsState.reason === "background-off"
-                                        ? "Turn on Background tasks in Extensions to run and monitor Antigravity jobs."
-                                        : "PiP, subagents, remote workspaces, and isolated sandboxes do not run local Antigravity jobs."
-                                    : "No Antigravity runs in this chat yet. Ask Pi to hand a task to Antigravity."
-                            }
-                        </p>`
-                      : html`
-                            ${
-                                active.length > 0 &&
-                                html`<section class="agy-group" aria-label="Active runs">
-                                    <h4 class="agy-group-title">Active (${active.length})</h4>
-                                    <div class="agy-runs">${active.map(renderRunCard)}</div>
-                                </section>`
-                            }
-                            ${
-                                finished.length > 0 &&
-                                html`<section class="agy-group" aria-label="Finished runs">
-                                    <h4 class="agy-group-title">Finished (${finished.length})</h4>
-                                    <div class="agy-runs">${finished.map(renderRunCard)}</div>
-                                </section>`
-                            }
-                        `
-            }
-            <div class="agy-runs-foot">
-                <span class="muted">Settings apply to all local chats.</span>
+                        </button>
+                    </div>`
+                }
+                ${
+                    runsState.loading && runsState.runs.length === 0
+                        ? html`<${pocket.Loader} label="Loading runs" />`
+                        : runsState.runs.length === 0 && !runsState.error
+                          ? html`<div class="agy-runs-empty">
+                                <p>${empty[0]}</p>
+                                <p class="muted">${empty[1]}</p>
+                            </div>`
+                          : html`<div class="agy-runs-list">
+                                ${group("Running", active)}${group("Finished", finished)}
+                            </div>`
+                }
+            </div>
+            <footer class="agy-runs-foot">
+                ${
+                    usable &&
+                    html`<button
+                        type="button"
+                        class="icon-button"
+                        aria-label="Refresh runs"
+                        title="Refresh"
+                        disabled=${runsState.loading}
+                        onClick=${() => void fetchRuns(boundSession, { showLoading: true })}
+                    >
+                        <${pocket.Icon} name="reload" size=${16} />
+                    </button>`
+                }
                 <button
                     type="button"
-                    class="button ghost"
+                    class="link agy-runs-defaults"
                     data-part="agy-open-defaults"
                     onClick=${() => pocket.openSheet("models")}
                 >
-                    Edit defaults
+                    Antigravity defaults
+                    <${pocket.Icon} name="chevron" size=${12} />
                 </button>
-            </div>
+            </footer>
         </div>`;
     }
 
@@ -1755,7 +1782,12 @@ export default function setup(pocket) {
     }
 
     pocket.style("style.css");
-    pocket.sheet({ id: "runs", title: "Antigravity runs", component: AntigravityRunsSheet });
+    pocket.sheet({
+        id: "runs",
+        title: "Antigravity runs",
+        component: AntigravityRunsSheet,
+        size: "list",
+    });
     pocket.sheet({
         id: "models",
         title: "Antigravity defaults",
