@@ -1941,7 +1941,6 @@ kbd {
 
 @media (pointer: coarse) {
     .changes-button {
-        position: relative;
         min-width: 44px;
     }
     .changes-button::before {
@@ -10476,12 +10475,6 @@ div.group-head {
     outline: 7px solid var(--sheet, var(--panel));
 }
 
-@media (pointer: coarse) {
-    :is(.model-menu, .branch-picker) > .pop-menu-search {
-        min-height: 44px;
-    }
-}
-
 :is(.model-menu, .branch-picker) .pop-menu-row:focus-visible {
     outline-offset: -2px;
 }
@@ -10691,6 +10684,10 @@ div.group-head {
 }
 
 @media (pointer: coarse) {
+    :is(.model-menu, .branch-picker) > .pop-menu-search {
+        min-height: 44px;
+    }
+
     .model-menu .pop-menu-row-name {
         white-space: normal;
         overflow-wrap: anywhere;
@@ -12789,12 +12786,6 @@ div.group-head {
     padding: 0.3rem 0.4rem;
 }
 
-@media (pointer: coarse) {
-    .viewer select {
-        min-height: 40px;
-    }
-}
-
 .viewer iframe {
     flex: 1;
     border: 0;
@@ -14429,12 +14420,6 @@ textarea.notes {
     display: flex;
     align-items: center;
     gap: 8px;
-}
-
-.sched-row .switch {
-    height: 24px;
-    border-block: 1px solid transparent;
-    background-clip: padding-box;
 }
 
 .sched-when .check {
@@ -17222,6 +17207,7 @@ textarea.notes {
 }
 
 /* Give the track a 24px target without changing the switch or its larger touch area. */
+.sched-row .switch,
 .appearance-sheet .switch {
     height: 24px;
     border-block: 1px solid transparent;
@@ -18875,13 +18861,6 @@ textarea.notes {
     }
 }
 
-@media (pointer: coarse) {
-    .agent-tiles .agent-tile,
-    .agent-more {
-        min-height: 40px;
-    }
-}
-
 .peek-strip-list::-webkit-scrollbar {
     display: none;
 }
@@ -19410,13 +19389,6 @@ textarea.notes {
     font: 11.5px var(--mono);
 }
 
-@media (pointer: coarse) {
-    .dv-gap-tools,
-    .dv-gap button {
-        min-height: 44px;
-    }
-}
-
 .dv-gap button:active {
     background: var(--pressed);
 }
@@ -19583,12 +19555,6 @@ textarea.notes {
     display: flex;
     align-items: center;
     gap: 10px;
-}
-
-@media (pointer: coarse) {
-    .dr-actions .dr-layout button {
-        min-height: 40px;
-    }
 }
 
 .dr-tools {
@@ -22090,8 +22056,7 @@ button.ft-row:active {
         contain-intrinsic-size: auto var(--row-line);
     }
     .session,
-    .session-quick,
-    .session-fold {
+    .session-quick {
         height: var(--row-line);
     }
     .session-quick,
@@ -22386,11 +22351,17 @@ button.ft-row:active {
         padding-block: 11px;
         margin-block: -11px;
     }
+    .viewer select,
+    .agent-tiles .agent-tile,
+    .agent-more,
+    .dr-actions .dr-layout button,
     .filter-note-item,
     .peeks-jump,
     .quote-strips-clear {
         min-height: 40px;
     }
+    .dv-gap-tools,
+    .dv-gap button,
     .invite-code-copy,
     .rb-stale .button {
         min-height: 44px;

@@ -23,7 +23,8 @@
     }
 }
 
-.sheet-body:has(> .agy-defaults) {
+.sheet-body:has(> .agy-defaults),
+.sheet-body:has(> .agy-runs-sheet) {
     padding: 0;
     overflow: hidden;
 }
@@ -192,11 +193,6 @@
         padding: 12px calc(20px * var(--space-x));
         border-top-color: var(--edge);
     }
-}
-
-.sheet-body:has(> .agy-runs-sheet) {
-    padding: 0;
-    overflow: hidden;
 }
 
 .agy-runs-sheet {
