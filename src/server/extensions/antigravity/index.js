@@ -1117,25 +1117,6 @@ export default function setup(pocket) {
             return () => stop.abort();
         }, [attempt]);
 
-        // A keyboard or rotation can make the sheet shorter without moving the focused field.
-        useEffect(() => {
-            const node = fields.current;
-
-            if (!node) {
-                return;
-            }
-
-            const observer = new ResizeObserver(() => {
-                if (node.contains(document.activeElement)) {
-                    document.activeElement.scrollIntoView({ block: "nearest" });
-                }
-            });
-
-            observer.observe(node);
-
-            return () => observer.disconnect();
-        }, [settings !== null]);
-
         useEffect(() => {
             if (invalid) {
                 const field = fields.current.querySelector("[aria-invalid=true]");
