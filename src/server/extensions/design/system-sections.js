@@ -4,6 +4,8 @@ import {
     cssOf,
     groupsOf,
     matches,
+    SECTIONS,
+    sectionOf,
     millisecondsOf,
     pixelsOf,
     safeCss,
@@ -169,13 +171,48 @@ export function createSystemSections(env, widgets) {
             .filter((group) => group.tokens.length > 0);
     }
 
+    function Empty({ ctx, section }) {
+        const found = SECTIONS.map((each) => ({
+            ...each,
+            count: ctx.query
+                ? ctx.model.tokens.filter(
+                      (token) => sectionOf(token) === each.id && matches(token, ctx.query),
+                  ).length
+                : 0,
+        })).filter((each) => each.id !== section && each.count > 0);
+
+        return html`<div class="dsy-empty muted">
+            <p>${EMPTY[section][ctx.query ? 0 : 1]}</p>
+            ${
+                found.length > 0 &&
+                html`<p class="dsy-empty-elsewhere">
+                    Other tabs have matches:
+                    ${found.map(
+                        (each) =>
+                            html`<button
+                                type="button"
+                                class="button small"
+                                key=${each.id}
+                                onClick=${() => {
+                                    env.setSection(each.id);
+                                    document.getElementById(`dsy-tab-${each.id}`)?.focus();
+                                }}
+                            >
+                                ${each.label} ${each.count}
+                            </button>`,
+                    )}
+                </p>`
+            }
+        </div>`;
+    }
+
     const listed =
         (section, render) =>
         ({ ctx }) => {
             const groups = groupsFor(ctx, section);
 
             return groups.length === 0
-                ? html`<p class="dsy-empty muted">${EMPTY[section][ctx.query ? 0 : 1]}</p>`
+                ? html`<${Empty} ctx=${ctx} section=${section} />`
                 : render(ctx, groups);
         };
 
