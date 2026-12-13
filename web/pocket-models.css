@@ -4,55 +4,9 @@
 /* ─── The sheet's head: the eyebrow over the title, as in Extensions ─── */
 
 .sheet.models-sheet {
+    max-width: 960px;
+    max-height: min(90dvh, 100%);
     overflow-wrap: anywhere;
-}
-
-@media not ((min-width: 960px) and (pointer: fine)) {
-    .sheet.models-sheet {
-        max-width: 960px;
-        max-height: min(90dvh, 100%);
-    }
-}
-
-/* A desktop dialog: the Assistant and the models as a sidebar at the left, the one chosen at the right. */
-.models-sheet .sheet-body:has(> .models-nav) {
-    display: grid;
-    grid-template-columns: 248px minmax(0, 1fr);
-    gap: 0;
-    padding: 0;
-}
-
-.models-nav {
-    position: sticky;
-    top: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 12px 6px;
-    border-right: 1px solid var(--hair);
-    background: var(--hover);
-}
-
-.models-detail {
-    padding: 16px 20px 20px;
-}
-
-.models-nav .list-item {
-    justify-content: flex-start;
-    background: transparent;
-}
-
-.models-nav .list-item.active {
-    background: var(--accent-soft);
-}
-
-.models-nav .models-head {
-    margin: 14px 2px 4px;
-}
-
-.models-nav .models-head h3 {
-    font-size: 13px;
-    color: var(--muted);
 }
 
 .models-sheet .button {
