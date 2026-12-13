@@ -12444,6 +12444,33 @@ div.group-head {
     border-radius: var(--r-window);
 }
 
+/* A desktop dialog: what the invite gives at the left, and its QR code and code at the right. */
+@container dialog (min-width: 560px) {
+    .sheet[data-sheet="invite"] > .sheet-body {
+        display: grid;
+        grid-template: repeat(4, auto) 1fr / minmax(0, 1fr) 216px;
+        column-gap: 32px;
+        align-items: start;
+    }
+    .sheet[data-sheet="invite"] :is(.sheet-body, .invite) > * {
+        grid-column: 1;
+    }
+    .sheet[data-sheet="invite"] .invite {
+        display: contents;
+    }
+    .sheet[data-sheet="invite"] .invite > .invite-details {
+        grid-area: 1 / 2 / 6;
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .invite-details .qr {
+        width: auto;
+    }
+    .sheet[data-sheet="invite"] > .sheet-body > .dialog-bar {
+        grid-column: 1 / -1;
+    }
+}
+
 /* Says a made invite is ready, for a screen reader, while the focus stays on the control used. */
 .invite-ready {
     position: absolute;

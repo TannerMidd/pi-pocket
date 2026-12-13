@@ -447,6 +447,7 @@ function sheetBody(sheet) {
                 renamed &&
                 html`<${TextSheet}
                 title="Rename"
+                size="small"
                 label="Session title"
                 initial=${renamed.title ?? ""}
                 submit=${(value) => actions.updateSession(renamed.id, { title: value })}
