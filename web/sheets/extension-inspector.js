@@ -146,15 +146,6 @@ function ModuleSettings({ module, onChanged }) {
     const errorId = `ext-settings-error-${module}`;
     const fieldId = (name) => `ext-setting-${module}-${name}`;
 
-    const saveButton = useRef(null);
-
-    // Not when the person moved on while it saved: they keep their place, and the field stays marked.
-    useEffect(() => {
-        if (invalid !== null && (focusLost() || document.activeElement === saveButton.current)) {
-            document.getElementById(fieldId(invalid))?.focus();
-        }
-    }, [invalid, error]);
-
     useEffect(() => {
         // Only the answer for the module shown now: a slower one for another module never takes its place.
         let live = true;
@@ -223,6 +214,7 @@ function ModuleSettings({ module, onChanged }) {
         if (unreadable !== undefined) {
             setError(`${unreadable.label} must be a number.`);
             setInvalid(unreadable.name);
+            document.getElementById(fieldId(unreadable.name))?.focus();
 
             return;
         }
@@ -254,6 +246,10 @@ function ModuleSettings({ module, onChanged }) {
 
             setError(failure.message);
             setInvalid(field?.name ?? null);
+
+            if (field) {
+                document.getElementById(fieldId(field.name))?.focus();
+            }
         } finally {
             setBusy(false);
         }
@@ -344,7 +340,6 @@ function ModuleSettings({ module, onChanged }) {
         ${error && html`<div class="error-box small" id=${errorId} role="alert">${error}</div>`}
         <div class="ext-step-actions">
             <button
-                ref=${saveButton}
                 class="button small primary"
                 aria-disabled=${busy || Object.keys(draft).length === 0 ? "true" : undefined}
                 onClick=${save}

@@ -135,29 +135,10 @@ function ThinkingLevels({ id, thinking, onChange }) {
     </div>`;
 }
 
-/**
- * A warning or note under what it is about. It scrolls into view when it shows or changes, also inside the model
- * list's own scroll, so an error from Find models, Save, or a field is never out of sight.
- */
-function Note({ text, warn = false }) {
-    const ref = useRef(null);
-
-    useEffect(() => {
-        ref.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    }, [text]);
-
-    if (!text) {
-        return null;
-    }
-
-    return html`<p
-        ref=${ref}
-        class=${warn ? "warn small" : "muted small"}
-        role=${warn ? "alert" : null}
-    >
-        ${text}
-    </p>`;
-}
+/** A warning or note under what it is about. */
+const Note = ({ text, warn = false }) =>
+    text &&
+    html`<p class=${warn ? "warn small" : "muted small"} role=${warn ? "alert" : null}>${text}</p>`;
 
 /** A model's tiers are ready to save: each level but off sends something. */
 const tiersReady = (thinking) =>
@@ -363,19 +344,6 @@ export function EndpointForm({ editing, onDone, onCancel }) {
 
         first.current?.focus({ preventScroll: true });
         first.current?.closest(anchor)?.scrollIntoView({ block: "start", behavior: "smooth" });
-
-        // A phone's keyboard, or a smaller window, can cover the focused field: bring it back.
-        const keep = () => {
-            const field = document.activeElement;
-
-            if (field?.closest(".custom-endpoint-form") && field.matches("input, select")) {
-                field.scrollIntoView({ block: "nearest" });
-            }
-        };
-
-        visualViewport?.addEventListener("resize", keep);
-
-        return () => visualViewport?.removeEventListener("resize", keep);
     }, []);
 
     // A new model starts with no images, no thinking, no price, and Pi's default output; its

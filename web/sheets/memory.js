@@ -1,8 +1,7 @@
 // Memory: the lessons Pi keeps, for this session's project, for everywhere, and for this session alone.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, attempt, closeSheet, navigate, notify, openSheet, store } from "../store.js";
-import { html, Loader, Sheet, timeAgo } from "../ui.js";
-import { useKeepInView } from "./keep-in-view.js";
+import { focusLost, html, Loader, Sheet, timeAgo } from "../ui.js";
 
 /** Memory needs its extension, and a conversation to say which project: `id`, or the one open. */
 export const memoryAvailable = (id) =>
@@ -287,19 +286,14 @@ function Lesson({ lesson, data, conversationId, pendingOnly = false }) {
     const editing = draft !== null;
     const wasEditing = useRef(false);
 
-    // The field takes focus when the edit opens, and stays in view above a phone's keyboard; Edit gets it back after.
-    useKeepInView(root, editing);
+    // The field takes focus when the edit opens; Edit gets it back after.
     useEffect(() => {
         const element = root.current;
 
         if (editing) {
             element?.querySelector("textarea")?.focus({ preventScroll: true });
-        } else if (wasEditing.current) {
-            const active = document.activeElement;
-
-            if (active === null || active === document.body || !active.isConnected) {
-                element?.querySelector("[data-edit]")?.focus({ preventScroll: true });
-            }
+        } else if (wasEditing.current && focusLost()) {
+            element?.querySelector("[data-edit]")?.focus({ preventScroll: true });
         }
 
         wasEditing.current = editing;
@@ -431,19 +425,9 @@ function Lesson({ lesson, data, conversationId, pendingOnly = false }) {
 }
 
 /** A group of lessons with its title, or nothing when it has none. */
-function Group({
-    title,
-    lessons,
-    data,
-    empty,
-    conversationId,
-    pendingOnly = false,
-    stale = false,
-}) {
-    return html`<div class=${`group ${stale ? "memory-stale" : ""}`}>
-        <div class="group-title">
-            ${title}${stale && html`<span class="memory-stale-tag"> · not refreshed</span>`}
-        </div>
+function Group({ title, lessons, data, empty, conversationId, pendingOnly = false }) {
+    return html`<div class="group">
+        <div class="group-title">${title}</div>
         ${lessons.length === 0 && empty && html`<p class="muted small">${empty}</p>`}
         ${
             lessons.length > 0 &&
@@ -542,9 +526,8 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
     }
 
     // A refresh that failed after an earlier load: the last list stays, marked as not refreshed, with Retry.
-    const stale = Boolean(error);
     const staleNote =
-        stale &&
+        error &&
         html`<div class="error-box small memory-error" role="alert">
             <span>Memories did not refresh. ${error} The list below is the last one loaded.</span>
             <button type="button" class="button small" onClick=${reload}>Retry</button>
@@ -622,7 +605,6 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
                           data=${data}
                           conversationId=${id}
                           pendingOnly=${true}
-                          stale=${stale}
                       />`
             }
         <//>`;
@@ -686,7 +668,6 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
                 lessons=${waitingHere}
                 data=${data}
                 conversationId=${id}
-                stale=${stale}
             />`
         }
         ${
@@ -697,7 +678,6 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
                 data=${data}
                 conversationId=${id}
                 empty="Nothing yet."
-                stale=${stale}
             />`
         }
         ${
@@ -708,7 +688,6 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
                 data=${data}
                 conversationId=${id}
                 empty="Nothing yet."
-                stale=${stale}
             />`
         }
         ${
@@ -719,7 +698,6 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
                 data=${data}
                 conversationId=${id}
                 empty=${sessionEmpty}
-                stale=${stale}
             />`
         }
     <//>`;

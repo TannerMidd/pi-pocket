@@ -11,6 +11,7 @@ import {
 } from "../store.js";
 import {
     countdown,
+    focusLost,
     formatClock,
     formatWhen,
     html,
@@ -22,7 +23,7 @@ import {
     WEEKDAYS,
     WEEKENDS,
 } from "../ui.js";
-import { useKeepInView } from "./keep-in-view.js";
+import { Confirm } from "../model-confirm.js";
 
 const DAY_LETTERS = ["S", "M", "T", "W", "T", "F", "S"];
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
@@ -312,7 +313,6 @@ function ScheduleEditor({ schedule, onDone }) {
     const [draft, setDraft] = useState(() => draftOf(schedule));
     const [start] = useState(draft);
     const box = useRef(null);
-    const keep = useRef(null);
     // The version the draft started from: one edited since (by someone else) is not overwritten. A pause is no edit.
     const [version] = useState(schedule?.version);
     const [saving, setSaving] = useState(false);
@@ -340,27 +340,6 @@ function ScheduleEditor({ schedule, onDone }) {
 
         field?.focus({ preventScroll: true });
     }, []);
-    useKeepInView(box);
-    // An edit made elsewhere is said at the top of the editor, and brought into view when it comes.
-    const staleNote = useRef(null);
-
-    useEffect(() => {
-        if (changed) {
-            staleNote.current?.scrollIntoView({ block: "nearest" });
-        }
-    }, [changed]);
-    // Keep, or Delete again, gets the focus that Delete and the question's Delete had.
-    const asked = useRef(false);
-
-    useEffect(() => {
-        if (confirmDelete) {
-            keep.current?.focus({ preventScroll: true });
-        } else if (asked.current) {
-            box.current?.querySelector("[data-delete]")?.focus({ preventScroll: true });
-        }
-
-        asked.current = confirmDelete;
-    }, [confirmDelete]);
 
     // Esc closes the editor, not the sheet: at once when nothing changed, after asking when something did.
     const onKeyDown = (event) => {
@@ -605,7 +584,7 @@ function ScheduleEditor({ schedule, onDone }) {
     >
         ${
             changed &&
-            html`<p class="sched-changed" role="alert" ref=${staleNote}>
+            html`<p class="sched-changed" role="alert">
                 <${Icon} name="reload" size=${13} />
                 <span>Someone else edited this schedule while you did. Cancel and open it again to see it.</span>
             </p>`
@@ -657,25 +636,19 @@ function ScheduleEditor({ schedule, onDone }) {
         }
         ${
             confirmDelete &&
-            html`<div
-                class="sched-confirm"
-                role="group"
-                aria-label="Delete this schedule?"
-                data-part="schedule-delete-confirm"
-            >
-                <span class="sched-confirm-ask">Delete this schedule? It will not go out again.</span>
-                <button class="button" ref=${keep} onClick=${() => setConfirmDelete(false)}>
-                    Keep
-                </button>
-                <button class="button danger" onClick=${remove}>Delete</button>
-            </div>`
+            html`<${Confirm}
+                title="Delete this schedule?"
+                text="It will not go out again."
+                yes="Delete"
+                onYes=${remove}
+                onNo=${() => setConfirmDelete(false)}
+            />`
         }
         <div class="sched-actions" hidden=${confirmDelete}>
             ${
                 schedule !== undefined &&
                 html`<button
                               class="button ghost danger"
-                              data-delete
                               onClick=${() => setConfirmDelete(true)}
                           >
                               Delete
@@ -845,26 +818,18 @@ export function SchedulesSheet() {
 
     useEffect(() => {
         const was = lastEditing.current;
-        const active = document.activeElement;
 
         lastEditing.current = editing;
 
-        if (editing !== null || was === null) {
-            return;
+        if (editing === null && was !== null && focusLost()) {
+            document
+                .querySelector(
+                    was === "new"
+                        ? '.sched-sheet [data-part="schedule-new"]'
+                        : `.sched-sheet [data-schedule="${CSS.escape(was)}"] .sched-card`,
+                )
+                ?.focus({ preventScroll: true });
         }
-
-        if (active !== null && active !== document.body && active.isConnected) {
-            return;
-        }
-
-        const target =
-            was === "new"
-                ? document.querySelector('.sched-sheet [data-part="schedule-new"]')
-                : document.querySelector(
-                      `.sched-sheet [data-schedule="${CSS.escape(was)}"] .sched-card`,
-                  );
-
-        target?.focus({ preventScroll: true });
     }, [editing]);
 
     // One that went away while open (sent, or cancelled elsewhere) closes the editor.

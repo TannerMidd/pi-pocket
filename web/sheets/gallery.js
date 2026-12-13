@@ -39,9 +39,8 @@ function IndexAddress({ address, onChanged }) {
     const [problem, setProblem] = useState(null);
     const input = useRef(null);
     const change = useRef(null);
-    const saveButton = useRef(null);
-    // Where focus goes once the form closes or says what is wrong.
-    const after = useRef(null);
+    // Change gets the focus back once the form closes.
+    const closed = useRef(false);
 
     useEffect(() => {
         if (editing && fallback === null) {
@@ -53,21 +52,15 @@ function IndexAddress({ address, onChanged }) {
     }, [editing]);
 
     useEffect(() => {
-        // Only from where the person left it (Save, or the form that closed): one who moved on keeps their place.
-        const to =
-            after.current === "input" &&
-            (focusLost() || document.activeElement === saveButton.current)
-                ? input.current
-                : after.current === "change" && focusLost()
-                  ? change.current
-                  : null;
+        if (closed.current && focusLost()) {
+            change.current?.focus();
+        }
 
-        after.current = null;
-        to?.focus();
-    }, [editing, problem]);
+        closed.current = false;
+    }, [editing]);
 
     const close = () => {
-        after.current = "change";
+        closed.current = true;
         setEditing(false);
     };
 
@@ -86,8 +79,8 @@ function IndexAddress({ address, onChanged }) {
             close();
             onChanged();
         } catch (error) {
-            after.current = "input";
             setProblem(error.message);
+            input.current?.focus();
         } finally {
             setBusy(false);
         }
@@ -154,7 +147,6 @@ function IndexAddress({ address, onChanged }) {
             }
             <button type="button" class="button small" onClick=${close}>Cancel</button>
             <button
-                ref=${saveButton}
                 class="button small primary"
                 aria-disabled=${busy ? "true" : undefined}
             >

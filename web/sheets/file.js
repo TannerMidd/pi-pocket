@@ -12,6 +12,7 @@ import {
     copyText,
     downloadUrl,
     fileUrl,
+    focusLost,
     formatBytes,
     html,
     Icon,
@@ -130,9 +131,8 @@ export function FileView({
         grown.current = false;
 
         const next = body.current?.querySelector(`[data-line="${FILE_LINES + 1}"]`);
-        const active = document.activeElement;
 
-        if (next && (active === null || active === document.body || !active.isConnected)) {
+        if (next && focusLost()) {
             next.tabIndex = -1;
             next.focus();
         }
