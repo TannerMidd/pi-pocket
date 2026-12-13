@@ -750,7 +750,7 @@ function ScheduleRow({ schedule, now, setBy, steer, onEdit }) {
         data-schedule=${schedule.id}
     >
         <button
-            class="sched-card"
+            class="sched-card dialog-row"
             disabled=${!steer}
             onClick=${onEdit}
             aria-label=${`${schedule.text}, ${paused ? "paused" : held ? `held: ${schedule.held}` : repeat ? repeatWords : formatWhen(schedule.next)}${steer ? ". Edit" : ""}`}
@@ -789,7 +789,7 @@ function ScheduleRow({ schedule, now, setBy, steer, onEdit }) {
                 <span class=${`sched-countdown ${held ? "held" : ""}`}>
                     ${paused ? "paused" : held ? "held" : due ? "due now" : `in ${countdown(schedule.next, now)}`}
                 </span>
-                ${steer && html`<span class="sched-edit">Edit</span>`}
+                ${steer && html`<span class="sched-edit row-reveal">Edit</span>`}
             </span>
         </button>
         ${
@@ -879,6 +879,7 @@ export function SchedulesSheet() {
         onClose=${closeSheet}
         className="sched-sheet"
         wide=${true}
+        size="list"
     >
         <div class="sched-summary" data-part="schedules-summary">
             <div>

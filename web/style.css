@@ -14698,6 +14698,101 @@ textarea.notes {
     }
 }
 
+/* A desktop dialog: the summary and quick add on one line, then the schedules as one list of one-line rows. */
+@container dialog (min-width: 720px) {
+    .sched-sheet .sheet-body {
+        flex-flow: row wrap;
+        align-content: flex-start;
+    }
+    .sched-sheet .sheet-body > * {
+        flex-basis: 100%;
+    }
+    .sched-sheet .sched-summary {
+        flex: 1 1 0;
+        padding: 0;
+        background: none;
+    }
+    .sched-sheet .sched-add {
+        flex: 0 1 480px;
+    }
+    .sched-add > [data-part="schedule-new"] {
+        order: 1;
+    }
+    .sched-summary b {
+        font: inherit;
+        font-weight: 600;
+    }
+    .sched-big {
+        font-size: 13.5px;
+    }
+    .sched-list {
+        gap: 0;
+        border: 1px solid var(--hair);
+        border-radius: var(--r-card);
+        overflow: hidden;
+    }
+    .sched-list > * + * {
+        border-top: 1px solid var(--hair);
+    }
+    .sched-item {
+        align-items: center;
+        padding-right: 10px;
+    }
+    .sched-item:hover {
+        background: var(--hover);
+    }
+    .sched-card,
+    .sched-item.paused .sched-card {
+        background: transparent;
+    }
+    .sched-card,
+    .sched-list > .sched-editor {
+        border: 0;
+        border-radius: 0;
+    }
+    .sched-card {
+        padding: 10px 14px;
+    }
+    .sched-main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 0.8fr);
+        align-items: baseline;
+        gap: 2px 20px;
+    }
+    .sched-main > :nth-child(n + 3) {
+        grid-column: 1 / -1;
+    }
+    .sched-text,
+    .sched-meta {
+        display: block;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+    .sched-side {
+        flex-direction: row;
+        align-items: baseline;
+        gap: 12px;
+    }
+    .sched-countdown {
+        min-width: 11ch;
+        text-align: right;
+    }
+    .sched-pause {
+        flex-direction: row;
+        width: 32px;
+        height: 32px;
+        border: 0;
+        background: transparent;
+    }
+    .sched-pause > span {
+        display: none;
+    }
+    .sched-item:not(.paused, :hover, :focus-within) .sched-pause {
+        opacity: 0;
+    }
+}
+
 /* A change to a lesson that waits for the owner, under the lesson it would change. */
 .lesson-proposal {
     margin-top: 0.35rem;
