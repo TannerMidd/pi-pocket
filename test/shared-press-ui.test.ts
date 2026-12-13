@@ -51,19 +51,29 @@ test(
                 window.buttons = document.querySelectorAll('button');
                 window.taps = await import('data:text/javascript;base64,${taps}');
                 window.clicks = 0;
-                buttons[0].onclick = () => clicks++;
+                buttons.forEach((button) => {
+                    button.onclick = () => clicks++;
+                });
                 return Array.from(buttons, button => {
                     const { left, right, top, bottom } = button.getBoundingClientRect();
                     return { x: (left + right) / 2, y: (top + bottom) / 2, right };
                 });
             })()`);
             const edge = { x: first.right - 1, y: first.y, button: "left", clickCount: 1 };
-            const touch = (type: string, point?: { x: number; y: number }) =>
-                cdp.send(
+
+            // Passive touch listeners let Chromium acknowledge Input.dispatchTouchEvent before the
+            // main thread delivers the pointer/touch event, so wait for the matching DOM event.
+            const touch = async (type: string, point?: { x: number; y: number }) => {
+                await run(
+                    `window.touchDone = new Promise(resolve => addEventListener(${JSON.stringify(type.toLowerCase())}, () => resolve(true), { once: true, passive: true })); null`,
+                );
+                await cdp.send(
                     "Input.dispatchTouchEvent",
                     { type, touchPoints: point ? [{ x: point.x, y: point.y }] : [] },
                     sessionId,
                 );
+                await run("window.touchDone");
+            };
 
             await cdp.send(
                 "Input.dispatchMouseEvent",
@@ -99,7 +109,10 @@ test(
                 );
                 await touch("touchCancel");
                 assert.equal(await run("document.querySelector('[data-touch-press]')"), null);
+                assert.equal(await run("taps.spendTap()"), false);
             }
+
+            assert.equal(await run("clicks"), 1);
 
             await touch("touchStart", first);
             await touch("touchEnd");
