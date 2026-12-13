@@ -238,7 +238,7 @@ export function InviteSheet({ session = null }) {
         }
         ${
             asOwner
-                ? html`<div class="error-box invite-owner-warning" role="note">
+                ? html`<div class="error-box" role="note">
                       <b>Full owner control.</b> ${OWNER_WARNING}
                   </div>`
                 : html`<p class="muted small">Single-use · expires ${lasting} · sees ${where}.</p>`
@@ -307,7 +307,7 @@ export function InviteSheet({ session = null }) {
                     </div>
                     ${
                         invite.alternatives?.length > 0 &&
-                        html`<div class="muted small invite-alternatives">
+                        html`<div class="muted small">
                             Also reachable at:
                             ${invite.alternatives.map(
                                 (url) => html`<span class="invite-alternative">

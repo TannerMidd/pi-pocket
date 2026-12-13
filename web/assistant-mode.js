@@ -599,7 +599,7 @@ function AssistantOverlay({ snap, leaving }) {
                                             approvals.length > 0 &&
                                             html`<div class="assistant-approval" role="status">
                                                 <${Icon} name="shield" size=${14} />
-                                                <span class="assistant-approval-text">
+                                                <span>
                                                     PiP waits for your approval: ${approvals[0].tool}
                                                 </span>
                                                 <button

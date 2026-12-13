@@ -344,7 +344,7 @@ function ModuleSettings({ module, onChanged }) {
             >
                 ${busy ? "Saving…" : "Save settings"}
             </button>
-            <span class="small muted ext-settings-saved" role="status">${saved ? "Saved." : ""}</span>
+            <span class="small muted" role="status">${saved ? "Saved." : ""}</span>
         </div>
     </div>`;
 }

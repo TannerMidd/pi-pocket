@@ -927,7 +927,7 @@ function ChatTab({ highlight, focus, leaving = false }) {
     return html`<div class="chat-log" ref=${log}>
         ${
             chat.every((message) => message.kind === "event") &&
-            html`<div class="muted small chat-empty">
+            html`<div class="muted small">
                 No messages yet. Talk here with the people in this session: Pi does not see this chat.
             </div>`
         }

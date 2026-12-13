@@ -2330,7 +2330,7 @@ export function Composer({ focusOnOpen = true }) {
                                                       Retry
                                                   </button>`
                                             : file.state === "uploading"
-                                              ? html`<span class="muted chip-uploading">Uploading…</span>`
+                                              ? html`<span class="muted">Uploading…</span>`
                                               : html`<span class="muted">${formatBytes(file.size)}</span>`
                                     }
                                     <button
