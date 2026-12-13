@@ -184,6 +184,87 @@ test("the served SVG icon decodes as an image", real, async () => {
     assert.ok(width > 0 && height > 0, "the icon has image dimensions");
 });
 
+test("a sheet enters once per opening, not on a new level or Back", real, async () => {
+    // Read the CSS names even if a slow browser has already finished the animations.
+    const entrance = () =>
+        inPage<string[]>(`
+            const sheet = document.querySelector('.sheet-host .sheet');
+            const scrim = sheet.closest('.overlay');
+
+            return JSON.stringify([getComputedStyle(scrim).animationName, getComputedStyle(sheet).animationName]);
+        `);
+
+    await fresh();
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await tap('.topbar [aria-label="Menu"]');
+    await reach({ sheet: "menu", layers: 1 }, "the menu");
+    const initial = await entrance();
+
+    assert.ok(initial.every((name) => name !== "none"));
+    await clickNavigation(page, { row: "Appearance" });
+    await reach({ sheet: "appearance", layers: 2 }, "Appearance over the menu");
+    assert.deepEqual(await entrance(), ["none", "none"]);
+    await back();
+    await reach({ sheet: "menu", layers: 1 }, "back to the menu");
+    assert.deepEqual(await entrance(), ["none", "none"]);
+    assert.equal(
+        await page.evaluate("return document.activeElement.textContent.trim()"),
+        "Appearance",
+    );
+
+    await page.evaluate(`
+        const { closeSheet, openSheet } = await import('/store.js');
+
+        closeSheet();
+        openSheet({ type: 'menu' });
+    `);
+    assert.deepEqual(await entrance(), initial);
+    await back();
+    await reach({ sheet: null, layers: 0, path: `/s/${first}` }, "back to the conversation");
+});
+
+test(
+    "Pocket Models fits a phone and pairs the cards under Assistant on desktop",
+    real,
+    async () => {
+        await fresh();
+        await page.setViewport({ ...VIEWPORTS.mobile, width: 320 });
+        await page.evaluate(`(await import("/store.js")).openSheet({ type: "models" })`);
+        assert.ok(await page.waitFor({ selector: ".models-go" }));
+
+        const layout = () =>
+            inPage<{ rows: number[]; fits: boolean; full: boolean }>(`
+                await document.fonts.ready;
+                const body = document.querySelector(".models-sheet .sheet-body");
+                const hero = body.querySelector(".models-hero");
+                const cards = [...body.querySelectorAll(".models-card")];
+                const fields = [body, ...body.querySelectorAll("dd")];
+
+                return JSON.stringify({
+                    rows: cards.map(card => card.offsetTop),
+                    fits: fields.every(el => el.scrollWidth <= el.clientWidth),
+                    full: hero.offsetWidth === body.querySelector(".models-cards").offsetWidth,
+                });
+            `);
+        const phone = await layout();
+
+        assert.ok(phone.fits && phone.full);
+        assert.equal(new Set(phone.rows).size, 4);
+        await page.setViewport(VIEWPORTS.desktop);
+        const desktop = await layout();
+
+        assert.ok(desktop.fits && desktop.full);
+        const [hush, voice, pulse, guard] = desktop.rows;
+
+        assert.equal(hush, voice);
+        assert.equal(pulse, guard);
+        assert.ok(hush! < pulse!);
+        await page.evaluate(`(await import("/store.js")).closeSheet()`);
+        await page.setViewport(VIEWPORTS.mobile);
+    },
+);
+
 test("back closes the open file, then the Files tile, then leaves the session", real, async () => {
     await fresh();
     await tap(row(first));
@@ -199,6 +280,87 @@ test("back closes the open file, then the Files tile, then leaves the session", 
     await reach({ files: false, layers: 0, path: `/s/${first}` }, "back to the conversation");
     await back();
     await reach({ path: "/" }, "back to the list");
+});
+
+test("Alt+E sends typing to Go to file and returns to the selected draft", real, async () => {
+    const id = await newSession(app);
+    const draft = "Compare these steps";
+
+    await fresh();
+    await tap(row(id));
+    await reach({ path: `/s/${id}` }, "the session");
+    await page.setViewport(VIEWPORTS.desktop);
+    assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+    await page.type({ selector: ".composer textarea" }, draft);
+    await page.evaluate(`document.activeElement.setSelectionRange(8, 13)`);
+    await page.press("Alt+E");
+    await reach({ files: true, layers: 0 }, "the Files dock");
+    await page.type(undefined, "read", { append: true });
+    assert.equal(await page.evaluate(`return document.activeElement.value`), "read");
+    assert.ok(await page.waitFor({ selector: '.ft-row.match[title="README.md"]' }));
+    await page.press("Alt+E");
+    await reach({ files: false }, "back to the draft");
+    const restored = await inPage(`
+        const box = document.activeElement;
+
+        return JSON.stringify([box.value, box.selectionStart, box.selectionEnd]);
+    `);
+
+    assert.deepEqual(restored, [draft, 8, 13]);
+});
+
+test("Mention returns from the file and tree to the visible draft", real, async () => {
+    const id = await newSession(app);
+
+    await fresh();
+    await tap(row(id));
+    await reach({ path: `/s/${id}` }, "the session");
+    assert.ok(await page.waitFor({ selector: ".composer textarea" }));
+    await page.type({ selector: ".composer textarea" }, "Read the opening of ");
+    await openFiles();
+    await tap('.ft-row[data-path$="/README.md"]');
+    await reach({ file: "README.md", layers: 2 }, "the file over the tree");
+    await tap('.file-tools [title="Mention it in the message box"]');
+    await reach({ path: `/s/${id}`, files: false, layers: 0 }, "back to the conversation");
+    await until(
+        () =>
+            inPage<boolean>(`
+                const box = document.querySelector(".composer textarea");
+                const r = box.getBoundingClientRect();
+
+                return JSON.stringify(document.activeElement === box &&
+                    document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2) === box &&
+                    box.value === "Read the opening of @README.md " &&
+                    box.selectionStart === box.value.length && box.selectionEnd === box.value.length);
+            `),
+        "one mention in the visible message box, with the caret after it",
+    );
+    await back();
+    await reach({ path: "/" }, "back to the list");
+});
+
+test("Assistant opens with the focused setup action in view on a short phone", real, async () => {
+    await fresh();
+
+    try {
+        await page.setViewport({ ...VIEWPORTS.mobile, width: 568, height: 320 });
+        await tap('[data-assistant-trigger="rail"]');
+        assert.ok(await page.waitFor({ selector: ".assistant-overlay.is-open" }));
+        const visible = await inPage<boolean>(`
+            const action = document.querySelector(".assistant-notice button");
+            const rect = action.getBoundingClientRect();
+            const x = rect.left + rect.width / 2;
+
+            return JSON.stringify(document.activeElement === action &&
+                action.contains(document.elementFromPoint(x, rect.top + 2)) &&
+                action.contains(document.elementFromPoint(x, rect.bottom - 2)));
+        `);
+
+        assert.ok(visible, "the setup action has focus and is visible from top to bottom");
+    } finally {
+        await page.evaluate(`(await import("/assistant-mode.js")).closeAssistant()`);
+        await fresh();
+    }
 });
 
 test(
@@ -252,6 +414,125 @@ test(
         }
     },
 );
+
+test("a delayed Chat send clears only the draft it sent", real, async () => {
+    await fresh();
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await tap(".topbar .people-button");
+    assert.ok(await page.waitFor({ selector: ".chat-compose textarea" }));
+    const results = await inPage<string[][]>(`
+        const { actions, drafts, store } = await import("/store.js");
+        const chat = actions.chat;
+        const box = document.querySelector(".chat-compose textarea");
+        const button = document.querySelector(".chat-compose .send");
+        const tick = () => new Promise(requestAnimationFrame);
+        const edit = async (value) => {
+            box.value = value;
+            box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+            await tick();
+        };
+        const results = [];
+
+        try {
+            for (const replacement of ["next", "sent", null]) {
+                let finish;
+
+                actions.chat = () => new Promise((resolve) => { finish = resolve; });
+                await edit("sent");
+                button.click();
+                await tick();
+
+                if (replacement !== null) {
+                    await edit("");
+                    await edit(replacement);
+                }
+
+                finish({ ok: true });
+                await tick();
+                results.push([box.value, drafts.get("chat-" + store.state.conversationId)]);
+            }
+        } finally {
+            actions.chat = chat;
+        }
+
+        return JSON.stringify(results);
+    `);
+
+    assert.deepEqual(results, [
+        ["next", "next"],
+        ["sent", "sent"],
+        ["", ""],
+    ]);
+});
+
+test(
+    "a Chat notification focuses the docked Chat, an ordinary visit focuses Pi",
+    real,
+    async () => {
+        await fresh();
+        await page.setViewport(VIEWPORTS.desktop);
+        const session = `${base}/s/${first}`;
+        const focused = (selector: string) =>
+            inPage<boolean>(`return JSON.stringify(document.activeElement.matches("${selector}"))`);
+
+        await page.navigate(`${session}?chat=1`);
+        await until(() => focused(".chat-compose textarea"), "focus in Chat");
+        assert.equal(
+            await page.evaluate("return location.pathname + location.search"),
+            `/s/${first}`,
+        );
+
+        await page.navigate(session);
+        await until(() => focused(".composer textarea"), "focus in Pi's box");
+        assert.ok(await page.waitFor({ selector: ".people .chat-compose" }));
+        await tap(".people-head button");
+        await fresh();
+    },
+);
+
+test("Chat keeps the active mention and the field visible in a short sheet", real, async () => {
+    await fresh();
+    await page.setViewport({ width: 568, height: 320, scale: 1, mobile: true });
+    await tap(row(first));
+    await reach({ path: `/s/${first}` }, "the session");
+    await tap(".topbar .people-button");
+    assert.ok(await page.waitFor({ selector: ".chat-compose textarea" }));
+    await page.evaluate(`
+        const { store } = await import("/store.js");
+        const names = ["Jo", "Kay", "Lia", "Max", "Noor"];
+        const users = names.map(name => ({ name, id: name, role: "guest" }));
+
+        store.set({ users: [store.state.me, ...users] });
+        await new Promise(requestAnimationFrame);
+        const box = document.querySelector(".chat-compose textarea");
+
+        box.focus();
+        box.value = "@";
+        box.dispatchEvent(new InputEvent("input", { bubbles: true }));
+    `);
+    await page.press("ArrowUp");
+    await until(
+        () =>
+            inPage<boolean>(`
+                const box = document.activeElement;
+                const option = document.getElementById(box.getAttribute("aria-activedescendant"));
+                const visible = (element) => {
+                    const r = element.getBoundingClientRect();
+
+                    return [2, r.height - 2].every(y =>
+                        element.contains(document.elementFromPoint(r.x + r.width / 2, r.top + y)));
+                };
+
+                return JSON.stringify(!!option && option.textContent.includes("Noor") &&
+                    visible(option) && visible(box) && visible(document.querySelector(".chat-compose .send")));
+            `),
+        "the last mention, Chat field and Send button",
+    );
+    await page.press("Enter");
+    assert.equal(await page.evaluate("return document.activeElement.value"), "@Noor ");
+    await fresh();
+});
 
 test("a session no longer shared is not kept, whatever the tab hears first", real, async () => {
     const other = await newSession(app);

@@ -315,10 +315,25 @@ test(
                 await wait(`!!document.querySelector('.artifact-card')`);
                 await run(`document.querySelector('.artifact-card').click()`);
 
+                await wait(`!!document.querySelector('.viewer-head select[aria-label="Version"]')`);
+                // A narrow pane in a wide window must not lose the title or push Close off the edge.
+                assert.equal(
+                    await run(`(() => {
+                        const viewer = document.querySelector('.viewer');
+                        const head = viewer.querySelector('.viewer-head');
+                        viewer.style.width = '360px';
+                        const fits = head.scrollWidth <= head.clientWidth &&
+                            head.querySelector('.viewer-title').clientWidth > 0 &&
+                            head.querySelector('.viewer-close').getBoundingClientRect().right <=
+                                head.getBoundingClientRect().right;
+                        viewer.style.width = '';
+                        return fits;
+                    })()`),
+                    true,
+                    "the artifact toolbar fits the pane",
+                );
+
                 return async (ver: number, name: string, expect?: string) => {
-                    await wait(
-                        `!!document.querySelector('.viewer-head select[aria-label="Version"]')`,
-                    );
                     await run(
                         `(() => { const s = document.querySelector('.viewer-head select[aria-label="Version"]'); s.value = "${ver}"; s.dispatchEvent(new Event("change", { bubbles: true })); })()`,
                     );
