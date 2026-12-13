@@ -4650,11 +4650,14 @@ pre.diff .del {
     }
 }
 
-/* The way back to the newest message: in a row of its own between the conversation and the message box (`.jump-row`),
- * so it covers no control, at the right end of the message box, not at the far edge of a wide pane. A margin's
- * percentage is of the row's width, as the column's width is. */
+/* The way back to the newest message: right above the end of the message box, beside the conversation's rows, not at
+ * the far edge of a wide pane. A margin's percentage is of the scroller's width, as the column's width is. */
 .jump {
-    position: relative;
+    position: sticky;
+    bottom: 0.8rem;
+    left: 100%;
+    /* The button overlays the column. It must not move the bottom that decides when to show it. */
+    margin-top: -40px;
     margin-right: max(
         0.8rem,
         calc((100% - min(100%, var(--composer-width))) / 2 + 24px * var(--space-x))
@@ -4668,6 +4671,7 @@ pre.diff .del {
     color: var(--body);
     display: grid;
     place-items: center;
+    float: right;
     animation: popin var(--t-in) var(--ease-out);
     transition:
         border-color var(--t-hover) var(--ease-out),
@@ -21996,6 +22000,10 @@ button.ft-row:active {
         position: absolute;
         inset: -8px 0;
     }
+    /* Over them, as they scroll by: the way to the bottom keeps its taps. */
+    .jump {
+        z-index: 2;
+    }
     .code-head .copy::after,
     .rich-tabs button::after,
     .rich-run::after {
@@ -28552,6 +28560,10 @@ button.live-why.open {
     }
 }
 
+.jump {
+    position: sticky;
+}
+
 .jump.jump-pill {
     width: auto;
     padding: 0 0.85rem;
@@ -28560,22 +28572,28 @@ button.live-why.open {
     gap: 0.3rem;
 }
 
-/* The row the way to the bottom takes while it shows: 40px and a 4px gap above. Beside an approval
- * whose answers are in view, the shortcut leaves it (reached). */
+/* The same button stays at the same edge. Reserve a row and a 4px gap only next to an
+ * approval, where a floating button can cover an answer or a field. */
 .jump-row {
     display: flex;
     flex: none;
     align-items: flex-end;
     justify-content: flex-end;
+    height: 0;
+}
+
+.jump-row[data-place="below"] {
     height: 44px;
 }
 
 .jump-row[data-place="reached"] {
-    height: 0;
     visibility: hidden;
 }
 
 .jump.jump-approval {
+    position: relative;
+    inset: auto;
+    margin-top: 0;
     border-color: var(--warn);
     color: var(--warn);
     background: color-mix(in srgb, var(--warn) 12%, var(--bg));

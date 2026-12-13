@@ -205,8 +205,8 @@ function toBottom(element) {
     );
 }
 
-// The approval shortcut has a row of its own under the conversation, as the way to the bottom
-// does: floating, it would cover a field, Allow or Send.
+// The approval shortcut has a row of its own under the conversation: floating, it would cover
+// a field, Allow or Send.
 function ApprovalJump({ scroller, column, touching, onJump, label }) {
     const ref = useRef(null);
 
@@ -648,14 +648,6 @@ function placeOf(scroller, column, anchor) {
 }
 
 const FOLLOW_DISTANCE = 60;
-// How long after the reader's own wheel, finger, or scroll key a scroll up is still theirs (a smooth scroll, a fling).
-const OWN_MS = 1000;
-const UP_KEYS = new Set(["PageUp", "Home", "ArrowUp"]);
-// The keys that scroll the transcript, and where they edit text instead.
-const SCROLL_KEYS = new Set(["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "]);
-const EDITABLE = "input, textarea, select, [contenteditable]:not([contenteditable='false'])";
-// How long a restored place holds while what draws late (pictures, diagrams, code) settles.
-const SETTLE_MS = 1200;
 const DESKTOP = matchMedia("(min-width: 960px) and (pointer: fine) and (hover: hover)");
 const STEP_ROOM = 144;
 
@@ -704,18 +696,12 @@ export function Transcript() {
     const pendingFollow = useRef(false);
     /** A jump to a message is under way: the reader has not scrolled or tapped since. */
     const jumping = useRef(false);
-    // Where the transcript last put the reader at the end (`toEnd`), or where they were at it: what draws late can grow
-    // the end again before that scroll's event comes, and only a scroll above this place is the reader's own.
-    const endTop = useRef(null);
-    // When the reader last used the scroller themselves (wheel, finger, scroll bar, scroll key), and where its last
-    // scroll left it: a scroll up just after that is theirs, however near the end it stays.
-    const ownAt = useRef(-Infinity);
-    const lastTop = useRef(null);
     /** Distance from the bottom to restore after rows are added above, so the reader stays in place. */
     const keep = useRef(store.state.transcriptPlace?.keep ?? null);
+    // The row at the top of the view, and its place: what draws late below it moves it nowhere.
+    const keepRow = useRef(store.state.transcriptPlace?.row ?? null);
     const previewTop = useRef(null);
-    // While a restored place holds for what draws late (`restore`): until when, and the last row then.
-    const settling = useRef(null);
+    const lastTop = useRef(0);
     const counted = useRef(0);
     // The last synced row and connection, updated after positioning (see replyStatus).
     const observed = useRef(null);
@@ -728,12 +714,8 @@ export function Transcript() {
         placed.current = true;
         stick.current = store.state.transcriptPlace === null;
         keep.current = store.state.transcriptPlace?.keep ?? null;
+        keepRow.current = store.state.transcriptPlace?.row ?? null;
     }
-
-    // Another session starts with no room held for the way to the bottom (`holdJumpRow`).
-    useLayoutEffect(() => {
-        column.current?.style.removeProperty("--jump-hold");
-    }, [view.conversation?.id]);
 
     // Opened by a route on a phone, the scroller slides in with it: the column does not rise in as well, unless it comes
     // after the slide (a slow connection). Chosen as the column first draws, so a draw after does not start it.
@@ -827,17 +809,11 @@ export function Transcript() {
         }
 
         element.scrollTop = endOf(element, column.current, glide.current, glideBase.current);
-        endTop.current = element.scrollTop;
     };
 
     // Save and restore against the rows alone. The scroller's height includes the temporary
     // translation of a session rising or catching up while the reader scrolls.
-    // The room held for the way to the bottom (`holdJumpRow`) is not a row.
-    const rowsHeight = (element) =>
-        column.current
-            ? column.current.offsetHeight -
-              (parseFloat(column.current.style.getPropertyValue("--jump-hold")) || 0)
-            : element.scrollHeight;
+    const rowsHeight = (element) => column.current?.offsetHeight ?? element.scrollHeight;
 
     /**
      * Note where the reader is, for the tab to open this session there again (`transcriptPlace`, kept with its view):
@@ -855,7 +831,10 @@ export function Transcript() {
         const keepNow = stick.current ? null : rowsHeight(element) - element.scrollTop;
 
         if ((store.state.transcriptPlace?.keep ?? null) !== keepNow) {
-            store.note({ transcriptPlace: keepNow === null ? null : { keep: keepNow } });
+            const top = keepNow === null ? null : anchorOf(element, column.current, false);
+            const row = top?.row.id ? { id: top.row.id, at: top.at } : null;
+
+            store.note({ transcriptPlace: keepNow === null ? null : { keep: keepNow, row } });
         }
     }
 
@@ -874,34 +853,19 @@ export function Transcript() {
         previewTop.current = null;
         element.style.removeProperty("overflow-anchor");
 
-        // The reader's own scroll up ends the follow at once, also a small one that stays near the end.
+        // A scroll up ends the follow, also a small one near the end; not the end that came down to a taller view.
         const up =
-            lastTop.current !== null &&
             element.scrollTop < lastTop.current - 0.5 &&
-            // Not the end that came down to the reader because the view got taller (a keyboard closed).
-            element.scrollHeight - element.clientHeight - element.scrollTop > 1 &&
-            (touching.current || performance.now() - ownAt.current < OWN_MS);
+            element.scrollHeight - element.clientHeight - element.scrollTop > 1;
 
         lastTop.current = element.scrollTop;
         // Not what a catch-up's glide has still to go: the reader is at the bottom it glides to.
-        const near =
+        const atBottom =
             !up &&
             endOf(element, column.current, glide.current, glideBase.current) - element.scrollTop <
                 FOLLOW_DISTANCE;
-        // Still near where the transcript put them at the end: what grew below since is no scroll of theirs.
-        const atBottom =
-            near ||
-            (!up &&
-                stick.current &&
-                endTop.current !== null &&
-                endTop.current - element.scrollTop < FOLLOW_DISTANCE);
-
-        if (near) {
-            endTop.current = element.scrollTop;
-        }
 
         stick.current = atBottom && !jumping.current;
-        holdJumpRow(element, atBottom);
         place(element);
 
         if (atBottom) {
@@ -911,47 +875,19 @@ export function Transcript() {
         setShowJump(!atBottom);
     }
 
-    /**
-     * The way to the bottom has a row of its own under the conversation, so the window grows as it goes. A reader
-     * closer to the end than the row is tall would see the words drop by the difference: its room stays at the end of
-     * the column instead (`--jump-hold`), and goes as the row comes back, out of sight below the reader.
-     */
-    function holdJumpRow(element, atBottom) {
-        const content = column.current;
-        const row = element.parentElement?.querySelector(
-            ":scope > .jump-row:not([data-place='reached'])",
-        );
+    // A picture in view, or in the row the place is kept by, that has still to load: it would move the place.
+    function drawing(element, row) {
+        const view = element.getBoundingClientRect();
 
-        if (!content) {
-            return;
-        }
+        return [...(column.current?.querySelectorAll("img") ?? [])].some((image) => {
+            const { top, bottom } = image.getBoundingClientRect();
 
-        if (!atBottom) {
-            content.style.removeProperty("--jump-hold");
-
-            return;
-        }
-
-        if (!row) {
-            return;
-        }
-
-        const left = element.scrollHeight - element.clientHeight - element.scrollTop;
-        const hold = Math.max(0, Math.round(row.offsetHeight - left));
-
-        if (hold > 0) {
-            content.style.setProperty("--jump-hold", `${hold}px`);
-        }
+            return (
+                !image.complete &&
+                (row?.contains(image) || (bottom >= view.top && top < view.bottom))
+            );
+        });
     }
-
-    // The hold of a restored place ends: a place kept later (`keepPlace`) is no part of it.
-    function endSettle() {
-        clearTimeout(settling.current?.timer);
-        settling.current = null;
-    }
-
-    // Only as the transcript goes: a session that replaces another has its hold started already.
-    useEffect(() => endSettle, []);
 
     // A session from the device can draw while #app is hidden. Leave its position for the
     // ResizeObserver until the scroller has a height, including when a pane stays hidden.
@@ -962,29 +898,23 @@ export function Transcript() {
             return;
         }
 
-        // A new row ends the hold: the reader stays where they are, as for any row that comes while they read. So does a
-        // scroll of the reader's own that its scroll event has not told yet (a smooth scroll in progress, say).
-        const last = column.current?.lastElementChild?.id;
-        const moved = previewTop.current !== null && element.scrollTop !== previewTop.current;
-
-        if (moved || (settling.current !== null && settling.current.last !== last)) {
-            endSettle();
-            keep.current = null;
-            readPosition(element);
-
-            return;
-        }
-
-        // The place is held from the bottom here: the browser's own anchoring would move it too, and its scroll would
-        // read as the reader's (`readPosition`).
+        // The browser's own anchoring would move the place too, and its scroll would read as the reader's.
         element.style.overflowAnchor = "none";
-        element.scrollTop = rowsHeight(element) - keep.current;
+        const row = keepRow.current && document.getElementById(keepRow.current.id);
+        const top =
+            row && column.current?.contains(row)
+                ? element.scrollTop + placeOf(element, column.current, { row }) - keepRow.current.at
+                : rowsHeight(element) - keep.current;
+
+        element.scrollTop = top;
 
         // Show the cached rows even offline. Identity adds reply actions and Ask fields.
         // A draft can then shrink the scroller: do not turn a clamped preview into follow
-        // while the cached view is still opening.
+        // while the cached view is still opening. Nor while what is below the row, or a picture in view, still draws.
         if (
             !store.state.me ||
+            Math.abs(element.scrollTop - top) >= 1 ||
+            drawing(element, row) ||
             (keep.current < element.clientHeight + FOLLOW_DISTANCE &&
                 !viewSynced(view.conversation?.id))
         ) {
@@ -993,29 +923,6 @@ export function Transcript() {
             return;
         }
 
-        // Pictures, diagrams and code draw after the view: hold the place while they settle, or each moves the reader
-        // by what it adds below them. A scroll of the reader's own ends the hold (`readPosition`).
-        if (settling.current === null) {
-            const hold = { until: performance.now() + SETTLE_MS, last, timer: 0 };
-
-            settling.current = hold;
-            hold.timer = setTimeout(() => {
-                // A timer can fire a little before the page's clock reaches its end: it is the end all the same.
-                hold.until = -Infinity;
-
-                if (keep.current !== null && previewTop.current === element.scrollTop) {
-                    restore(element);
-                }
-            }, SETTLE_MS);
-        }
-
-        if (performance.now() < settling.current.until) {
-            previewTop.current = element.scrollTop;
-
-            return;
-        }
-
-        endSettle();
         keep.current = null;
         // Restoring to the very top fires no scroll event to show the way back down.
         readPosition(element);
@@ -1324,8 +1231,6 @@ export function Transcript() {
 
             touching.current = false;
             released = performance.now();
-            // A fling goes on after the finger lifts.
-            ownAt.current = released;
 
             // After a hold with no scroll, catch the updates that arrived under the finger, even the last one.
             if (stick.current && pendingFollow.current) {
@@ -1363,88 +1268,21 @@ export function Transcript() {
         // Other changes near a tap or a key can also be something the reader opened.
         let pressed = -Infinity;
 
-        // Not End: it asks for the end, and what grows after it is no step the reader opened (`own`).
-        const press = (event) => {
-            if (event.key !== "End") {
-                pressed = performance.now();
-            }
+        const press = () => {
+            pressed = performance.now();
         };
 
-        // The reader's own wheel, touch, press, or scroll key ends a restored place's hold before its scroll shows: a
-        // smooth scroll moves only in the next frame, and a hold that set the place again then would stop it.
-        const own = (event) => {
-            if (
-                event.type === "wheel" ||
-                event.type === "touchstart" ||
-                (event.type === "pointerdown" && event.target === element) ||
-                (event.type === "keydown" &&
-                    UP_KEYS.has(event.key) &&
-                    !event.target.closest?.(EDITABLE))
-            ) {
-                ownAt.current = performance.now();
-            }
-
-            // A wheel or a key that goes up ends the follow before its scroll shows: what grows in between must not take
-            // the reader back to the end.
-            if (
-                element.scrollTop > 0 &&
-                ((event.type === "wheel" && event.deltaY < 0 && !event.ctrlKey) ||
-                    (event.type === "keydown" &&
-                        UP_KEYS.has(event.key) &&
-                        !event.altKey &&
-                        (event.target === document.body || element.contains(event.target)) &&
-                        !event.target.closest?.(EDITABLE)))
-            ) {
+        // A wheel up ends the follow before its smooth scroll moves: what grows in between must not take the reader down.
+        const wheel = (event) => {
+            if (event.deltaY < 0 && !event.ctrlKey && element.scrollTop > 0) {
                 stick.current = false;
             }
-
-            // End goes to the end and stays there while what draws late still grows it, as the way to the bottom does.
-            if (
-                event.type === "keydown" &&
-                event.key === "End" &&
-                !event.altKey &&
-                !event.shiftKey &&
-                (event.target === document.body || element.contains(event.target)) &&
-                !event.target.closest?.(EDITABLE)
-            ) {
-                keep.current = null;
-                previewTop.current = null;
-                element.style.removeProperty("overflow-anchor");
-                jumping.current = false;
-                stick.current = true;
-                endTop.current = element.scrollTop;
-
-                // With the focus on the page, the key scrolls nothing here: go to the end now, not at the next word.
-                // As the way to the bottom does (`toBottom`).
-                if (!element.contains(event.target)) {
-                    toBottom(element);
-                    endTop.current = element.scrollTop;
-                }
-
-                return;
-            }
-
-            if (
-                keep.current === null ||
-                (event.type === "keydown" &&
-                    (!SCROLL_KEYS.has(event.key) || event.target.closest?.(EDITABLE)))
-            ) {
-                return;
-            }
-
-            keep.current = null;
-            previewTop.current = null;
-            element.style.removeProperty("overflow-anchor");
         };
 
         const opened = (changes) =>
             performance.now() - pressed < OPENED_MS &&
             changes.every((change) => change.target !== element);
         const observer = new ResizeObserver((changes) => {
-            if (keep.current === null) {
-                element.style.removeProperty("overflow-anchor");
-            }
-
             if (keep.current !== null) {
                 restore(element);
             } else if (stick.current && !gliding() && !opened(changes)) {
@@ -1462,10 +1300,7 @@ export function Transcript() {
         element.addEventListener("scroll", scrolled, { passive: true });
         element.addEventListener("pointerdown", press, { capture: true, passive: true });
         element.addEventListener("keydown", press, { capture: true, passive: true });
-        element.addEventListener("wheel", own, { capture: true, passive: true });
-        element.addEventListener("touchstart", own, { capture: true, passive: true });
-        element.addEventListener("pointerdown", own, { capture: true, passive: true });
-        document.addEventListener("keydown", own, { capture: true, passive: true });
+        element.addEventListener("wheel", wheel, { passive: true });
         observer.observe(element);
 
         if (column.current) {
@@ -1483,10 +1318,7 @@ export function Transcript() {
             element.removeEventListener("scroll", scrolled);
             element.removeEventListener("pointerdown", press, { capture: true });
             element.removeEventListener("keydown", press, { capture: true });
-            element.removeEventListener("wheel", own, { capture: true });
-            element.removeEventListener("touchstart", own, { capture: true });
-            element.removeEventListener("pointerdown", own, { capture: true });
-            document.removeEventListener("keydown", own, { capture: true });
+            element.removeEventListener("wheel", wheel);
         };
     }, [view.conversation?.id]);
 
@@ -1498,8 +1330,6 @@ export function Transcript() {
             jumping.current = true;
             stick.current = false;
             keep.current = null;
-            // The hold of a restored place ends with it, also when the jump scrolls nothing.
-            endSettle();
             scroller.current?.style.removeProperty("overflow-anchor");
         };
 
@@ -1644,8 +1474,8 @@ export function Transcript() {
             return;
         }
 
-        endSettle();
         keep.current = rowsHeight(element) - element.scrollTop;
+        keepRow.current = null;
         stick.current = false;
     };
 
@@ -1805,12 +1635,10 @@ export function Transcript() {
                 />`
             }
         </div>
-    </main>
-    ${
-        showJump &&
-        approvals.length === 0 &&
-        html`<div class="jump-row" data-place="below">
-            <button
+        ${
+            showJump &&
+            approvals.length === 0 &&
+            html`<button
                 class=${`jump ${busy ? "jump-busy" : ""} ${newWhileAway ? "jump-new" : ""}`}
                 aria-label=${newWhileAway ? "New messages, jump to bottom" : "To the bottom"}
                 onClick=${jumpToBottom}
@@ -1820,9 +1648,9 @@ export function Transcript() {
                     (busy || newWhileAway) &&
                     html`<span class=${`jump-dot ${busy ? "pulse" : ""}`} aria-hidden="true"></span>`
                 }
-            </button>
-        </div>`
-    }
+            </button>`
+        }
+    </main>
     ${
         showJump &&
         approvals.length > 0 &&
