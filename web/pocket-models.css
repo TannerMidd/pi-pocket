@@ -3,12 +3,22 @@
 
 /* ─── The sheet's head: the eyebrow over the title, as in Extensions ─── */
 
+.sheet.models-sheet {
+    max-width: 960px;
+    max-height: min(90dvh, 100%);
+    overflow-wrap: anywhere;
+}
+
+.models-sheet .button {
+    white-space: normal;
+}
+
 .models-sheet .sheet-head {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 2px 8px;
-    padding-top: calc(14px * var(--space-y));
-    padding-bottom: calc(10px * var(--space-y));
+    padding-top: calc(10px * var(--space-y));
+    padding-bottom: calc(6px * var(--space-y));
 }
 
 .models-sheet .sheet-back {
@@ -30,7 +40,15 @@
 }
 
 .models-sheet .sheet-body {
+    container-type: inline-size;
     gap: calc(12px * var(--space-y));
+    padding-block: calc(12px * var(--space-y)) calc(16px * var(--space-y));
+}
+
+@media (max-width: 699px) {
+    .models-sheet .sheet-body {
+        padding-inline: calc(12px * var(--space-x));
+    }
 }
 
 .models-sr {
@@ -50,22 +68,32 @@
 .models-hero {
     position: relative;
     display: grid;
-    gap: 12px;
-    padding: 16px;
-    border: 1px solid var(--accent-line);
+    gap: 8px 32px;
+    padding: 12px;
+    border: 1px solid var(--hair-2);
     border-radius: var(--r-sheet);
-    background:
-        radial-gradient(120% 90% at 100% 0%, var(--accent-soft), transparent 60%), var(--card);
+    background: var(--card);
     color: var(--body);
 }
 
 .models-hero[data-tone="err"] {
     border-color: var(--err-line);
-    background: radial-gradient(120% 90% at 100% 0%, var(--err-soft), transparent 60%), var(--card);
 }
 
-.models-hero p {
-    margin: 0;
+.models-hero-summary,
+.models-hero-controls {
+    display: grid;
+    align-content: center;
+    gap: 8px;
+}
+
+.models-hero-summary p {
+    max-width: 52ch;
+    text-wrap: pretty;
+}
+
+.models-hero-controls p {
+    text-wrap: balance;
 }
 
 .models-hero-top {
@@ -119,8 +147,9 @@
 .models-hero h3 {
     margin: 0;
     color: var(--text);
-    font-size: 22px;
+    font-size: clamp(18px, 5.75cqi, 22px);
     font-weight: 600;
+    text-wrap: balance;
     line-height: 1.2;
     letter-spacing: -0.015em;
     outline: none;
@@ -139,7 +168,7 @@
 }
 
 .models-go {
-    width: 100%;
+    width: min(100%, 420px);
     min-height: 48px;
     font-size: 16px;
 }
@@ -154,7 +183,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px 12px;
-    padding-top: 12px;
+    padding-top: 8px;
     border-top: 1px solid var(--hair);
 }
 
@@ -164,12 +193,29 @@
 }
 
 .models-hero-shortcut {
-    gap: 8px;
+    grid-column: 1 / -1;
+    justify-content: space-between;
+    gap: 4px;
 }
 
-.models-keys {
-    display: inline-flex;
+.models-keys,
+.models-shortcut-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     gap: 4px;
+}
+
+@media not (any-pointer: fine) {
+    .models-keys,
+    .models-hero-shortcut .models-link,
+    .models-hero-shortcut:not(:has(.button)) {
+        display: none;
+    }
+}
+
+.models-hero .check input[type="checkbox"]:not(:checked) {
+    border-color: var(--muted);
 }
 
 .models-link {
@@ -259,7 +305,6 @@
     align-items: baseline;
     justify-content: space-between;
     gap: 4px 12px;
-    margin-top: 8px;
 }
 
 .models-head h3 {
@@ -275,8 +320,9 @@
 }
 
 .models-card {
+    --card-pad: 12px;
     display: grid;
-    overflow: hidden;
+    align-content: start;
     border: 1px solid var(--hair-2);
     border-radius: var(--r-card);
     background: var(--card);
@@ -299,18 +345,23 @@
     background: transparent;
 }
 
-.models-card-main {
+.models-card-head {
     display: grid;
     grid-template-columns: 40px minmax(0, 1fr);
-    gap: 8px 12px;
-    padding: 16px;
+    align-content: start;
+    gap: 2px 12px;
+    padding: 12px var(--card-pad) 8px;
 }
 
-.models-card-main > :not(.models-card-icon, .models-card-title, .models-card-does) {
-    grid-column: 1 / -1;
+.models-card-main {
+    display: grid;
+    align-content: start;
+    gap: 6px;
+    padding: 0 var(--card-pad) 12px;
 }
 
 .models-card-icon {
+    grid-row: span 2;
     display: grid;
     place-items: center;
     width: 40px;
@@ -344,7 +395,8 @@
 
 .models-card-does {
     grid-column: 2;
-    margin: -4px 0 0;
+    margin: 0;
+    text-wrap: pretty;
     color: var(--body);
     font-size: 12.5px;
 }
@@ -401,7 +453,7 @@
 
 .models-facts {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: 1fr 1fr 1.2fr;
     margin: 0;
     border: 1px solid var(--hair);
     border-radius: var(--r-row);
@@ -409,7 +461,7 @@
 
 .models-facts > div {
     min-width: 0;
-    padding: 6px 12px;
+    padding: 6px clamp(6px, 2cqi, 12px);
 }
 
 .models-facts > div + div {
@@ -425,11 +477,8 @@
 
 .models-facts dd {
     margin: 0;
-    overflow: hidden;
     color: var(--text);
     font: 500 12px var(--mono);
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 
 .models-facts dd.none {
@@ -481,8 +530,9 @@
 
 .models-tier-name {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 8px;
+    gap: 2px 8px;
     color: var(--text);
     font-size: 13px;
     font-weight: 600;
@@ -497,10 +547,17 @@
 .models-tier-facts {
     color: var(--muted);
     font-size: 11.5px;
+    text-wrap: balance;
 }
 
-.models-note {
-    margin: 0;
+.models-info {
+    display: flex;
+    min-height: 26px;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    column-gap: 12px;
+    text-wrap: pretty;
 }
 
 .models-card .error-box {
@@ -546,13 +603,9 @@
 .models-credit summary {
     display: inline-flex;
     align-items: center;
-    min-height: 32px;
+    min-height: 26px;
     color: var(--accent);
     cursor: pointer;
-}
-
-.models-credit p {
-    margin: 0;
 }
 
 .models-confirm {
@@ -582,7 +635,7 @@
     flex-wrap: wrap;
     align-items: center;
     gap: 8px;
-    padding: 8px 16px;
+    padding: 8px var(--card-pad);
     border-top: 1px solid var(--hair);
 }
 
@@ -602,8 +655,66 @@
     min-height: 32px;
 }
 
+@container (min-width: 600px) {
+    .models-hero {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        padding-inline: 16px;
+    }
+
+    .models-hero-summary {
+        gap: 4px;
+    }
+
+    .models-hero-controls {
+        grid-area: 1 / 2 / 3;
+        justify-self: end;
+        width: min(100%, 360px);
+    }
+
+    .models-go {
+        min-height: 42px;
+        font-size: 15px;
+    }
+
+    .models-hero-row:first-child {
+        padding-top: 0;
+        border-top: 0;
+    }
+
+    .models-hero-shortcut {
+        grid-column: 1;
+        justify-content: start;
+        gap: 4px 16px;
+        padding-top: 0;
+        border-top: 0;
+    }
+}
+
+/* The sheet body, after the overlay's insets and the scrollbar, fits two phone-sized cards. */
+@container (min-width: 680px) {
+    .models-cards {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    /* Match each pair's heading, facts and actions, not the heights of all four cards. */
+    .models-card {
+        --card-pad: 16px;
+        grid-row: span 3;
+        grid-template-rows: subgrid;
+        row-gap: 0;
+    }
+}
+
+.models-sheet .switch {
+    height: 24px;
+}
+
+.models-sheet .switch span {
+    top: 4px;
+}
+
 /* Touch screens: every control a thumb's size. */
-@media (pointer: coarse) {
+@media (pointer: coarse), (max-width: 699px) {
     .models-card-foot .button.small,
     .models-hero .button,
     .models-hero .check,

@@ -1,7 +1,7 @@
 // Memory: the lessons Pi keeps, for this session's project, for everywhere, and for this session alone.
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api, attempt, closeSheet, navigate, notify, openSheet, store } from "../store.js";
-import { html, Loader, Sheet, timeAgo } from "../ui.js";
+import { focusLost, html, Loader, Sheet, timeAgo } from "../ui.js";
 
 /** Memory needs its extension, and a conversation to say which project: `id`, or the one open. */
 export const memoryAvailable = (id) =>
@@ -48,10 +48,18 @@ function useMemoryState(conversationId, pendingOnly = false) {
     const { me } = store.state;
     const key = `${me?.id}:${me?.role}:${id}:${pendingOnly ? "pending" : "applying"}`;
     // Followed here, not read from the render: a call's card in the conversation is not drawn again on every change.
-    const revision = (state) => `${state.memoryRev ?? 0}:${state.streamId ?? ""}`;
+    const revision = (state) =>
+        `${state.memoryRev ?? 0}:${state.streamId ?? ""}:${state.server?.extensions?.includes("pocket-memory") === true}:${state.me?.role ?? ""}`;
     const [rev, setRev] = useState(() => revision(store.state));
 
-    useEffect(() => store.subscribe((state) => setRev(revision(state))), []);
+    useEffect(() => {
+        const stop = store.subscribe((state) => setRev(revision(state)));
+
+        // A change between the first draw and this effect told no one: read the state once more.
+        setRev(revision(store.state));
+
+        return stop;
+    }, []);
     const on = memoryAvailable(id) && (!pendingOnly || me?.role === "owner");
     const [data, setData] = useState(last?.key === key ? last : null);
     const [error, setError] = useState(null);
@@ -208,6 +216,16 @@ function approval(lesson) {
     return lesson.proposal?.forget ? { forget: true } : { text: lesson.proposal?.text };
 }
 
+const proposer = (proposal) => (proposal.byPi ? "Pi" : proposal.mine ? "You" : proposal.byName);
+
+const proposes = (proposal) => {
+    const verb = proposal.byPi || !proposal.mine ? "proposes" : "propose";
+
+    return proposal.forget ? `${verb} forgetting it.` : `${verb}:`;
+};
+
+const forgetsOnApprove = (lesson) => !lesson.pending && lesson.proposal?.forget === true;
+
 /** Who saved a lesson, and where it came from, in a line. */
 function Source({ lesson }) {
     const { me } = store.state;
@@ -260,6 +278,21 @@ function Lesson({ lesson, data, conversationId, pendingOnly = false }) {
     const id = conversationId ?? store.state.conversationId;
     const [draft, setDraft] = useState(null);
     const [forgetting, setForgetting] = useState(false);
+    const root = useRef(null);
+    const editing = draft !== null;
+    const wasEditing = useRef(false);
+
+    useEffect(() => {
+        const element = root.current;
+
+        if (editing) {
+            element?.querySelector("textarea")?.focus({ preventScroll: true });
+        } else if (wasEditing.current && focusLost()) {
+            element?.querySelector("[data-edit]")?.focus({ preventScroll: true });
+        }
+
+        wasEditing.current = editing;
+    }, [editing]);
     const act = (rest, body = {}, done = "") =>
         attempt(async () => {
             // Fetched again either way: after a refusal (it changed since), the sheet shows what waits now.
@@ -282,6 +315,7 @@ function Lesson({ lesson, data, conversationId, pendingOnly = false }) {
     if (draft !== null) {
         return html`<div
             class="lesson"
+            ref=${root}
             onKeyDown=${(event) => {
                 if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
                     event.preventDefault();
@@ -311,13 +345,13 @@ function Lesson({ lesson, data, conversationId, pendingOnly = false }) {
         </div>`;
     }
 
-    return html`<div class=${`lesson ${lesson.pending ? "pending" : ""}`}>
+    return html`<div class=${`lesson ${lesson.pending ? "pending" : ""}`} ref=${root}>
         <div class="lesson-text">${lesson.text}</div>
         ${
             lesson.proposal &&
             html`<div class="lesson-proposal">
                 <span class="muted small">
-                    ${lesson.proposal.byPi ? "Pi" : lesson.proposal.mine ? "You" : lesson.proposal.byName} ${lesson.proposal.forget ? "proposes forgetting it." : "proposes:"}
+                    ${proposer(lesson.proposal)} ${proposes(lesson.proposal)}
                 </span>
                 ${lesson.proposal.text && html`<div class="lesson-text">${lesson.proposal.text}</div>`}
             </div>`
@@ -335,12 +369,15 @@ function Lesson({ lesson, data, conversationId, pendingOnly = false }) {
                     ${
                         approving &&
                         html`<button
-                            class="button small primary"
+                            class=${`button small ${forgetsOnApprove(lesson) ? "danger" : "primary"}`}
+                            aria-label=${forgetsOnApprove(lesson) ? "Approve: forget this lesson" : undefined}
                             onClick=${() =>
                                 act(
                                     "/approve",
                                     approval(lesson),
-                                    "Approved: Pi goes by it from its next message.",
+                                    forgetsOnApprove(lesson)
+                                        ? "Forgotten: Pi no longer goes by it."
+                                        : "Approved: Pi goes by it from its next message.",
                                 )}
                         >
                             Approve
@@ -356,6 +393,7 @@ function Lesson({ lesson, data, conversationId, pendingOnly = false }) {
                         lesson.mine &&
                         html`<button
                             class="button small ghost"
+                            data-edit
                             onClick=${() => setDraft(lesson.text)}
                         >
                             Edit
@@ -369,7 +407,10 @@ function Lesson({ lesson, data, conversationId, pendingOnly = false }) {
                             onClick=${() => (forgetting ? act("/remove") : setForgetting(true))}
                             onBlur=${() => setForgetting(false)}
                         >
-                            ${forgetting ? "Forget it" : "Forget"}
+                            <span class="label-swap">
+                                <span class=${forgetting ? "off" : ""}>Forget</span>
+                                <span class=${forgetting ? "" : "off"}>Forget it</span>
+                            </span>
                         </button>`
                     }
                 </div>`
@@ -422,7 +463,13 @@ function ScopeSwitch({ scope, setScope, scopes, lessons, waiting }) {
             <span class="memory-scope-long">${label}</span>
             <span class="memory-scope-short">${short ?? label}</span>
             <span class="memory-scope-count">${count}</span>
-            ${pending > 0 && html`<span class="tab-count">${pending}</span>`}
+            ${
+                pending > 0 &&
+                html`<span class="memory-scope-pending" aria-hidden="true">
+                    <span class="memory-scope-long">${pending} to approve</span>
+                    <span class="memory-scope-short">+${pending}</span>
+                </span>`
+            }
         </button>`;
     };
 
@@ -445,18 +492,20 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
     const title = pendingOnly ? "Pending memories" : "Memory";
 
     if (pendingOnly && store.state.me?.role !== "owner") {
-        return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true}>
+        return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true} size="list">
             <p class="muted">Only the owner can review pending memories.</p>
         <//>`;
     }
 
     if (!data) {
-        return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true}>
+        return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true} size="list">
             ${
                 error
-                    ? html`<div class="error-box small">
-                          ${error}
-                          <button type="button" class="link" onClick=${reload}>Retry</button>
+                    ? html`<div class="error-box small memory-error" role="alert">
+                          <span>${error}</span>
+                          <button type="button" class="button small" onClick=${reload}>
+                              Retry
+                          </button>
                       </div>`
                     : html`<${Loader} label="Loading memories" />`
             }
@@ -464,13 +513,19 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
     }
 
     if (pendingOnly && data.restartRequired) {
-        return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true}>
+        return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true} size="list">
             <p class="muted">
                 Restart the server from Menu → Restart server to review pending memories across projects.
             </p>
         <//>`;
     }
 
+    const staleNote =
+        error &&
+        html`<div class="error-box small memory-error" role="alert">
+            <span>Memories did not refresh. ${error} The list below is the last one loaded.</span>
+            <button type="button" class="button small" onClick=${reload}>Retry</button>
+        </div>`;
     const project = data.project;
     const scopes = pendingOnly ? [] : scopesOf(data);
     const chosen = scopes.some(([which]) => which === scope) ? scope : "everywhere";
@@ -482,10 +537,10 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
     );
     const waitingHere = waiting.filter((lesson) => lesson.scope === chosen);
     const sessionLabel = project ? "This session" : "PiP only";
-    // The session's room: every lesson in force, those with a change that waits too (they are listed to approve).
-    const inForce = data.lessons.filter(
-        (lesson) => lesson.scope === "session" && !lesson.pending,
-    ).length;
+    // The server refuses a lesson past the limit: say so beside Remember instead.
+    const kept = data.lessons.filter((lesson) => lesson.scope === chosen && !lesson.pending).length;
+    const room = data.limits[chosen];
+    const full = room !== undefined && kept >= room;
     const sessionEmpty = project
         ? "Nothing yet. These last for the rest of this session."
         : "Nothing yet.";
@@ -528,24 +583,30 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
             title=${title}
             onClose=${closeSheet}
             wide=${true}
-            className="pending-memories"
+            size=${waiting.length ? "list" : "form"}
+            className=${`pending-memories ${waiting.length === 0 ? "none-waiting" : ""}`}
         >
             <p class="muted small">
                 Pending memories across all projects and sessions. Unapproved memories are not used.
             </p>
-            <${Group}
-                title=${`To approve · ${waiting.length}`}
-                lessons=${waiting}
-                data=${data}
-                conversationId=${id}
-                pendingOnly=${true}
-                empty="No memories waiting for approval."
-            />
+            ${staleNote}
+            ${
+                waiting.length === 0
+                    ? html`<p class="muted small">No memories wait for approval.</p>`
+                    : html`<${Group}
+                          title=${`To approve · ${waiting.length}`}
+                          lessons=${waiting}
+                          data=${data}
+                          conversationId=${id}
+                          pendingOnly=${true}
+                      />`
+            }
         <//>`;
     }
 
-    return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true}>
+    return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${true} size="list">
         <p class="muted small">${scopeNote}</p>
+        ${staleNote}
         ${
             scopes.length > 1 &&
             html`<${ScopeSwitch}
@@ -569,17 +630,24 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
                     onKeyDown=${(event) => {
                         if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
                             event.preventDefault();
-                            add();
+
+                            if (!full) {
+                                add();
+                            }
                         }
                     }}
                 ></textarea>
                 <div class="row">
-                    <span class="muted small lesson-add-for">
-                        ${goesTo}
+                    <span
+                        class=${`small lesson-add-for ${full ? "full" : "muted"}`}
+                        id="memory-add-for"
+                    >
+                        ${full ? `Full: ${kept} of ${room}. Forget one to add another.` : goesTo}
                     </span>
                     <button
                         class="button primary"
-                        disabled=${busy || text.trim() === ""}
+                        aria-describedby="memory-add-for"
+                        disabled=${busy || full || text.trim() === ""}
                         onClick=${add}
                     >
                         Remember
@@ -599,7 +667,7 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
         ${
             chosen === "project" &&
             html`<${Group}
-                title=${`This project: ${project.name}`}
+                title=${`This project: ${project.name} · ${kept} of ${data.limits.project}`}
                 lessons=${shown}
                 data=${data}
                 conversationId=${id}
@@ -609,7 +677,7 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
         ${
             chosen === "everywhere" &&
             html`<${Group}
-                title="Everywhere"
+                title=${`Everywhere · ${kept} of ${data.limits.everywhere}`}
                 lessons=${shown}
                 data=${data}
                 conversationId=${id}
@@ -619,7 +687,7 @@ export function MemorySheet({ draft: initial = "", conversationId, pendingOnly =
         ${
             chosen === "session" &&
             html`<${Group}
-                title=${`${sessionLabel} · ${inForce} of ${data.limits.session}`}
+                title=${`${sessionLabel} · ${kept} of ${data.limits.session}`}
                 lessons=${shown}
                 data=${data}
                 conversationId=${id}
@@ -712,21 +780,38 @@ export function LessonCall({ lessonId, conversationId, folded = false }) {
           ? "Forgetting this lesson"
           : "New text for this lesson";
     const text = lesson.pending || lesson.proposal.forget ? lesson.text : lesson.proposal.text;
+    const replaces = !lesson.pending && !lesson.proposal.forget;
+    const forgets = forgetsOnApprove(lesson);
 
     return html`<div class="lesson-call waiting">
         <div class="grow">
-            <div>${what}, for ${reach(lesson)}, waits for ${data.owner ? "you" : "the owner"}:</div>
-            <div class=${`lesson-text ${folded ? "clamped" : ""}`}>${text}</div>
+            <div class="lesson-call-what">
+                ${what}, for ${reach(lesson)}, waits for ${data.owner ? "you" : "the owner"}:
+            </div>
+            ${
+                replaces
+                    ? html`<dl class="lesson-change">
+                          <dt>Now</dt>
+                          <dd class=${`lesson-text ${folded ? "clamped" : ""}`}>${lesson.text}</dd>
+                          <dt>New</dt>
+                          <dd class=${`lesson-text ${folded ? "clamped" : ""}`}>${text}</dd>
+                      </dl>`
+                    : html`<div class=${`lesson-text ${folded ? "clamped" : ""}`}>${text}</div>`
+            }
         </div>
         ${
             data.owner &&
-            html`<button
-                    class="button small primary"
+            html`<div class="lesson-call-actions">
+                <button
+                    class=${`button small ${forgets ? "danger" : "primary"}`}
+                    aria-label=${forgets ? "Approve: forget this lesson" : undefined}
                     onClick=${() =>
                         act(
                             "/approve",
                             approval(lesson),
-                            "Approved: Pi goes by it from its next message.",
+                            forgets
+                                ? "Forgotten: Pi no longer goes by it."
+                                : "Approved: Pi goes by it from its next message.",
                         )}
                 >
                     Approve
@@ -736,7 +821,8 @@ export function LessonCall({ lessonId, conversationId, folded = false }) {
                     onClick=${() => act("/discard", {}, "Discarded.")}
                 >
                     Discard
-                </button>`
+                </button>
+            </div>`
         }
     </div>`;
 }

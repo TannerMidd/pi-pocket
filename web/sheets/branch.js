@@ -2,10 +2,8 @@
 // menu down from the branch in the top bar.
 import { useEffect, useRef, useState } from "preact/hooks";
 import { actions, attempt, canSteer, closeSheet, notify, scoped, store } from "../store.js";
-import { useDragToClose } from "../gestures.js";
 import {
     anchorStyle,
-    BOTTOM_SHEETS,
     html,
     Icon,
     popAnchor,
@@ -13,15 +11,16 @@ import {
     shortPath,
     Spinner,
     timeAgo,
+    usePicker,
 } from "../ui.js";
-
-const coarsePointer = matchMedia("(pointer: coarse)").matches;
 
 /** The picker is for people who can steer, in a session whose folder is in a git repository. */
 export const branchAvailable = () => canSteer() && Boolean(store.state.view.branch);
 
-/** Where the picker opens: under the branch in the top bar (`popAnchor`), or above the message box without it. */
-const branchAnchor = () => popAnchor(".topbar button.title-branch") ?? popAnchor(".composer");
+const branchAnchor = () =>
+    (store.state.sheet?.from ? popAnchor(store.state.sheet.from) : null) ??
+    popAnchor(".topbar button.title-branch") ??
+    popAnchor(".composer");
 
 /** What a folder has checked out, in a few characters: its branch, or the commit it is at. */
 export const headLabel = (head) => head?.branch ?? head?.detached ?? "";
@@ -83,19 +82,13 @@ export function BranchPicker() {
     const [error, setError] = useState(null);
     const [switching, setSwitching] = useState(false);
     const [picked, setPicked] = useState(0);
-    const [anchor, setAnchor] = useState(branchAnchor);
     const box = useRef(null);
     const search = useRef(null);
     const list = useRef(null);
     // Arrows scroll the list to the row they reach; the mouse does not, or the list would run away under it.
     const keyed = useRef(false);
 
-    // On a phone, a swipe away from where it opens closes it: up, under the top bar's branch.
-    useDragToClose(box, {
-        dir: anchor?.down ? "up" : "down",
-        onClose: closeSheet,
-        enabled: BOTTOM_SHEETS.matches,
-    });
+    const anchor = usePicker(box, search, list, branchAnchor);
     const blocked = whyNot();
     const needle = query.trim().toLowerCase();
     const matches = (name) => needle === "" || name.toLowerCase().includes(needle);
@@ -121,24 +114,7 @@ export function BranchPicker() {
     // The list can change while the picker is open.
     const active = Math.max(0, Math.min(picked, rows.length - 1));
 
-    useEffect(() => {
-        const place = () => setAnchor(branchAnchor());
-        const onKey = (event) => event.key === "Escape" && closeSheet();
-
-        addEventListener("resize", place);
-        visualViewport?.addEventListener("resize", place);
-        addEventListener("keydown", onKey);
-        // Keys go to the picker, not the message box behind it. Phones keep their keyboard down until the search is tapped.
-        (coarsePointer ? box.current : search.current)?.focus({ preventScroll: true });
-
-        return () => {
-            removeEventListener("resize", place);
-            visualViewport?.removeEventListener("resize", place);
-            removeEventListener("keydown", onKey);
-        };
-    }, []);
-    // Read each time the picker opens (one opened again while it was closing, or by `/branch name` while open, is the same
-    // picker) and when the branch changes while it is open.
+    // Read each time the picker opens and when the branch changes while it is open.
     const opened = store.state.sheet;
     const head = JSON.stringify(view.branch);
 
@@ -208,7 +184,10 @@ export function BranchPicker() {
             const { branch } = await actions.switchBranch(target);
 
             notify("info", `On ${branch} now.`);
-            closeSheet();
+
+            if (store.state.sheet === opened) {
+                closeSheet();
+            }
         }).then(() => setSwitching(false));
     };
 
@@ -241,8 +220,9 @@ export function BranchPicker() {
     const onKeyDown = (event) => {
         if (
             event.isComposing ||
+            event.keyCode === 229 ||
             rows.length === 0 ||
-            (event.target !== search.current && event.target !== box.current)
+            (event.target !== search.current && event.target !== list.current)
         ) {
             return;
         }
@@ -274,6 +254,7 @@ export function BranchPicker() {
             key=${each.key}
             class=${`pop-menu-row ${index === active ? "on" : ""} ${each.branch?.worktree ? "elsewhere" : ""} ${Boolean(blocked) && !isCurrent ? "blocked" : ""}`}
             role="option"
+            id=${`branch-option-${index}`}
             aria-selected=${isCurrent}
             disabled=${rowDisabled}
             onMouseMove=${() => index !== active && setPicked(index)}
@@ -317,14 +298,21 @@ export function BranchPicker() {
                 <input
                     ref=${search}
                     placeholder="Switch to or make a branch"
+                    aria-label="Switch to or make a branch"
+                    role="combobox"
+                    aria-expanded="true"
+                    aria-autocomplete="list"
+                    aria-controls="branch-options"
+                    aria-activedescendant=${rows.length ? `branch-option-${active}` : undefined}
                     value=${query}
-                    disabled=${switching}
+                    readonly=${switching}
                     autocapitalize="off"
                     autocomplete="off"
                     spellcheck="false"
                     onInput=${(event) => {
                         setQuery(event.currentTarget.value);
                         setPicked(0);
+                        list.current?.scrollTo({ top: 0 });
                     }}
                 />
             </label>
@@ -335,11 +323,21 @@ export function BranchPicker() {
             <div
                 class=${`pop-menu-list ${blocked ? "blocked" : ""}`}
                 ref=${list}
+                id="branch-options"
                 role="listbox"
                 aria-label="Branches"
+                tabindex="-1"
+                aria-activedescendant=${rows.length ? `branch-option-${active}` : undefined}
+                aria-busy=${switching || (!branches && !error)}
             >
                 ${error && html`<p class="muted pop-menu-note">${error}</p>`}
-                ${!branches && !error && html`<p class="muted pop-menu-note">Asking git…</p>`}
+                ${
+                    !branches &&
+                    !error &&
+                    html`<p class="muted pop-menu-note" role="status">
+                        <${Spinner} hidden /> Asking git…
+                    </p>`
+                }
                 ${
                     branches &&
                     rows.length === 0 &&

@@ -1,5 +1,5 @@
 // Scheduled messages of this session: what is coming, and an editor to set one up or change it.
-import { useEffect, useMemo, useState } from "preact/hooks";
+import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import {
     actions,
     attempt,
@@ -9,13 +9,25 @@ import {
     serverClockOffset,
     store,
 } from "../store.js";
-import { countdown, formatWhen, html, Icon, Sheet, Switch, useSecond } from "../ui.js";
+import {
+    countdown,
+    focusLost,
+    formatClock,
+    formatWhen,
+    html,
+    Icon,
+    repeatText,
+    Sheet,
+    Switch,
+    useSecond,
+    WEEKDAYS,
+    WEEKENDS,
+} from "../ui.js";
+import { Confirm } from "../model-confirm.js";
 
 const DAY_LETTERS = ["S", "M", "T", "W", "T", "F", "S"];
 const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const EVERY_DAY = [0, 1, 2, 3, 4, 5, 6];
-const WEEKDAYS = [1, 2, 3, 4, 5];
-const WEEKENDS = [0, 6];
 const UNITS = { minutes: 1, hours: 60, days: 1440 };
 const deviceZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const pad = (number) => String(number).padStart(2, "0");
@@ -299,6 +311,8 @@ function problem(draft, next, now) {
 /** One schedule set up, or changed: its message, and when it goes out, once or on repeat. */
 function ScheduleEditor({ schedule, onDone }) {
     const [draft, setDraft] = useState(() => draftOf(schedule));
+    const [start] = useState(draft);
+    const box = useRef(null);
     // The version the draft started from: one edited since (by someone else) is not overwritten. A pause is no edit.
     const [version] = useState(schedule?.version);
     const [saving, setSaving] = useState(false);
@@ -312,6 +326,39 @@ function ScheduleEditor({ schedule, onDone }) {
     // An empty message only keeps Save off: the preview shows a warning for the time alone, not before anything is typed.
     const timeWrong = problem({ ...draft, text: "-" }, next, now);
     const otherZone = schedule !== undefined && schedule.zone !== deviceZone();
+    const one = Number(draft.amount) === 1;
+    const whyId = `sched-why-${schedule?.id ?? "new"}`;
+    const dirty = JSON.stringify(draft) !== JSON.stringify(start);
+
+    // On a touch screen the editor itself takes the focus, so no keyboard pops up over it.
+    useEffect(() => {
+        const editor = box.current;
+        const field = matchMedia("(pointer: coarse)").matches
+            ? editor
+            : editor?.querySelector("textarea");
+
+        field?.focus({ preventScroll: true });
+    }, []);
+
+    const onKeyDown = (event) => {
+        if (
+            event.key !== "Escape" ||
+            event.isComposing ||
+            event.keyCode === 229 ||
+            event.defaultPrevented
+        ) {
+            return;
+        }
+
+        event.preventDefault();
+        event.stopPropagation();
+
+        if (confirmDelete) {
+            setConfirmDelete(false);
+        } else if (!dirty || confirm("Discard the changes to this schedule?")) {
+            onDone();
+        }
+    };
 
     const save = () =>
         attempt(async () => {
@@ -385,17 +432,7 @@ function ScheduleEditor({ schedule, onDone }) {
             )}
         </div>`;
 
-    return html`<div class="sched-editor" data-part="schedule-editor">
-        <label class="field">
-            <span class="label">Message to Pi</span>
-            <textarea
-                rows="6"
-                placeholder="Check the deploy and tell me if anything failed"
-                value=${draft.text}
-                autofocus
-                onInput=${(event) => set({ text: event.currentTarget.value })}
-            ></textarea>
-        </label>
+    const when = html`<div class="sched-when">
         <div class="field">
             <span class="label">When</span>
             <div class="segmented sched-kinds" role="group" aria-label="When">
@@ -407,7 +444,14 @@ function ScheduleEditor({ schedule, onDone }) {
                     ([kind, label]) => html`<button
                         aria-pressed=${draft.kind === kind}
                         class=${draft.kind === kind ? "on" : ""}
-                        onClick=${() => set({ kind })}
+                        onClick=${() =>
+                            set({
+                                kind,
+                                // Days left empty under On days would greet the window with a warning.
+                                ...(kind === "interval" && draft.windowOn && draft.days.length === 0
+                                    ? { days: EVERY_DAY }
+                                    : {}),
+                            })}
                     >
                         ${label}
                     </button>`,
@@ -439,7 +483,7 @@ function ScheduleEditor({ schedule, onDone }) {
                         in 2h
                     </button>
                     <button class="chip" onClick=${() => quick(tomorrowNine())}>
-                        tomorrow 9:00
+                        tomorrow ${formatClock("09:00")}
                     </button>
                 </div>`
         }
@@ -474,9 +518,9 @@ function ScheduleEditor({ schedule, onDone }) {
                         value=${draft.unit}
                         onChange=${(event) => set({ unit: event.currentTarget.value })}
                     >
-                        <option value="minutes">minutes</option>
-                        <option value="hours">hours</option>
-                        <option value="days">days</option>
+                        <option value="minutes">${one ? "minute" : "minutes"}</option>
+                        <option value="hours">${one ? "hour" : "hours"}</option>
+                        <option value="days">${one ? "day" : "days"}</option>
                     </select>
                 </div>
                 <div class="sched-row">
@@ -484,7 +528,13 @@ function ScheduleEditor({ schedule, onDone }) {
                     <${Switch}
                         on=${draft.windowOn}
                         label="Only between"
-                        onChange=${() => set({ windowOn: !draft.windowOn })}
+                        onChange=${() =>
+                            set({
+                                windowOn: !draft.windowOn,
+                                ...(!draft.windowOn && draft.days.length === 0
+                                    ? { days: EVERY_DAY }
+                                    : {}),
+                            })}
                     />
                 </div>
                 ${
@@ -519,15 +569,45 @@ function ScheduleEditor({ schedule, onDone }) {
             </label>
             <p class="muted small">${"Summarizes older messages before each run."}</p>`
         }
+    </div>`;
+
+    return html`<div
+        class="sched-editor"
+        data-part="schedule-editor"
+        ref=${box}
+        tabindex="-1"
+        role="group"
+        aria-label=${schedule === undefined ? "New schedule" : "Edit schedule"}
+        onKeyDown=${onKeyDown}
+    >
+        ${
+            changed &&
+            html`<p class="sched-changed" role="alert">
+                <${Icon} name="reload" size=${13} />
+                <span>Someone else edited this schedule while you did. Cancel and open it again to see it.</span>
+            </p>`
+        }
+        <div class="sched-fields">
+            <label class="field">
+                <span class="label">Message to Pi</span>
+                <textarea
+                    rows="6"
+                    placeholder="What should Pi do then?"
+                    value=${draft.text}
+                    onInput=${(event) => set({ text: event.currentTarget.value })}
+                ></textarea>
+            </label>
+            ${when}
+        </div>
         <div class=${`sched-preview ${timeWrong ? "wrong" : ""}`} data-part="schedule-preview">
             ${
                 timeWrong ??
                 html`<${Icon} name="clock" size=${13} />
                     <span>
-                        ${draft.kind === "days" ? `${daysText(draft.days)} at ${draft.at} · ` : ""}
+                        ${draft.kind === "days" ? `${daysText(draft.days)} at ${formatClock(draft.at)} · ` : ""}
                         ${
                             draft.kind === "interval" && draft.windowOn
-                                ? `${daysText(draft.days)}, ${draft.from} to ${draft.to} · `
+                                ? `${daysText(draft.days)}, ${formatClock(draft.from)} to ${formatClock(draft.to)} · `
                                 : ""
                         }
                         Next ${formatWhen(next)}
@@ -553,21 +633,19 @@ function ScheduleEditor({ schedule, onDone }) {
             </p>`
         }
         ${
-            changed &&
-            html`<p class="sched-changed" role="alert">
-                <${Icon} name="reload" size=${13} />
-                <span>Someone else edited this schedule while you did. Cancel and open it again to see it.</span>
-            </p>`
+            confirmDelete &&
+            html`<${Confirm}
+                title="Delete this schedule?"
+                text="It will not go out again."
+                yes="Delete"
+                onYes=${remove}
+                onNo=${() => setConfirmDelete(false)}
+            />`
         }
-        <div class="sched-actions">
+        <div class="sched-actions" hidden=${confirmDelete}>
             ${
                 schedule !== undefined &&
-                (confirmDelete
-                    ? html`<button class="button danger" onClick=${remove}>Confirm delete</button>
-                          <button class="button ghost" onClick=${() => setConfirmDelete(false)}>
-                              Keep
-                          </button>`
-                    : html`<button
+                html`<button
                               class="button ghost danger"
                               onClick=${() => setConfirmDelete(true)}
                           >
@@ -593,12 +671,15 @@ function ScheduleEditor({ schedule, onDone }) {
                                   })}
                           >
                               ${schedule.paused === undefined ? "Pause" : "Resume"}
-                          </button>`)
+                          </button>`
             }
-            <span class="grow"></span>
+            <span class="grow sched-why" id=${whyId}>
+                ${wrong !== undefined && timeWrong === undefined ? wrong : ""}
+            </span>
             <button class="button ghost" onClick=${onDone}>Cancel</button>
             <button
                 class="button primary"
+                aria-describedby=${wrong !== undefined ? whyId : undefined}
                 disabled=${wrong !== undefined || saving || changed}
                 onClick=${save}
             >
@@ -627,39 +708,38 @@ const togglePause = (schedule) => {
  * One scheduled message in the list: its message, when it goes out, and a countdown; a tap edits it. Beside it, a
  * button pauses it or resumes it, so stopping one takes a tap and asks Pi nothing.
  */
-function ScheduleRow({ schedule, now, setBy, archived, steer, onEdit }) {
+function ScheduleRow({ schedule, now, setBy, steer, onEdit }) {
     const repeat = schedule.repeat !== undefined;
+    const repeatWords = repeat ? repeatText(schedule) : undefined;
     const paused = schedule.paused !== undefined;
     const held = !paused && Boolean(schedule.held);
     const due = schedule.next <= now;
+    const when = repeat ? repeatWords : formatWhen(schedule.next);
+    const next = repeat && !paused ? ` · next ${formatWhen(schedule.next)}` : "";
+    const by = ` · set by ${setBy(schedule.by)}`;
+    const extra = `${repeat && schedule.runs > 0 ? ` · sent ${schedule.runs}×` : ""}${schedule.compactBefore ? " · compacts first" : ""}`;
+    const lead = paused ? `Paused by ${setBy(schedule.pausedBy)} · ${when}` : when;
 
     return html`<div
         class=${`sched-item ${paused ? "paused" : ""} ${held ? "held" : ""}`}
         data-part="schedule"
+        data-schedule=${schedule.id}
     >
         <button
-            class="sched-card"
+            class="sched-card dialog-row"
             disabled=${!steer}
             onClick=${onEdit}
-            aria-label=${`${schedule.text}, ${paused ? "paused" : held ? `held: ${schedule.held}` : repeat ? schedule.repeat : formatWhen(schedule.next)}${steer ? ". Edit" : ""}`}
+            aria-label=${`${schedule.text}, ${paused ? "paused" : held ? `held: ${schedule.held}` : repeat ? repeatWords : formatWhen(schedule.next)}${steer ? ". Edit" : ""}`}
         >
             <span class=${`sched-mark ${repeat ? "repeat" : ""} ${held ? "held" : ""}`} aria-hidden="true">
                 <${Icon} name=${paused ? "pause" : held ? "shield" : repeat ? "reload" : "clock"} size=${14} />
             </span>
             <span class="sched-main">
                 <span class="sched-text">${schedule.text}</span>
-                <span class="sched-meta">
-                    ${
-                        paused
-                            ? `Paused by ${setBy(schedule.pausedBy)} · ${repeat ? schedule.repeat : formatWhen(schedule.next)}`
-                            : repeat
-                              ? `${schedule.repeat} · next ${formatWhen(schedule.next)}`
-                              : formatWhen(schedule.next)
-                    }
-                    ${` · set by ${setBy(schedule.by)}`}
-                    ${repeat && schedule.runs > 0 ? ` · sent ${schedule.runs}×` : ""}
-                    ${schedule.compactBefore ? " · compacts first" : ""}
-                    ${archived ? " · session archived" : ""}
+                <span class="sched-meta" title=${lead + next + by + extra}>
+                    ${lead}<span class="sched-aside">${next}</span
+                    ><span class=${schedule.by === store.state.me?.id ? "sched-aside" : ""}>${by}</span
+                    ><span class="sched-aside">${extra}</span>
                 </span>
                 ${
                     held &&
@@ -729,6 +809,24 @@ export function SchedulesSheet() {
     const pausedCount = schedules.length - active.length;
     const next = active[0];
 
+    const lastEditing = useRef(null);
+
+    useEffect(() => {
+        const was = lastEditing.current;
+
+        lastEditing.current = editing;
+
+        if (editing === null && was !== null && focusLost()) {
+            document
+                .querySelector(
+                    was === "new"
+                        ? '.sched-sheet [data-part="schedule-new"]'
+                        : `.sched-sheet [data-schedule="${CSS.escape(was)}"] .sched-card`,
+                )
+                ?.focus({ preventScroll: true });
+        }
+    }, [editing]);
+
     // One that went away while open (sent, or cancelled elsewhere) closes the editor.
     useEffect(() => {
         if (editing !== null && editing !== "new" && open === undefined) {
@@ -736,19 +834,28 @@ export function SchedulesSheet() {
         }
     }, [editing, open]);
 
-    return html`<${Sheet} title="Schedules" onClose=${closeSheet} className="sched-sheet">
+    return html`<${Sheet}
+        title="Schedules"
+        onClose=${closeSheet}
+        className="sched-sheet"
+        wide=${true}
+        size="list"
+    >
         <div class="sched-summary" data-part="schedules-summary">
             <div>
-                <b>${active.length}</b>
-                ${" scheduled"}
-                ${repeats > 0 ? html`<span class="muted"> · ${repeats} repeating</span>` : ""}
-                ${pausedCount > 0 ? html`<span class="muted"> · ${pausedCount} paused</span>` : ""}
+                <span class="sched-phrase"><b>${active.length}</b>${" scheduled"}</span>
+                ${repeats > 0 ? html`<span class="muted sched-phrase"> · ${repeats} repeating</span>` : ""}
+                ${pausedCount > 0 ? html`<span class="muted sched-phrase"> · ${pausedCount} paused</span>` : ""}
             </div>
             ${
                 next !== undefined &&
                 html`<div class="sched-next">
-                    <span class="muted">Next in</span>
-                    <span class="sched-big">${countdown(next.next, now)}</span>
+                    ${
+                        next.next <= now
+                            ? html`<span class="sched-big">Due now</span>`
+                            : html`<span class="muted">Next in</span>
+                                  <span class="sched-big">${countdown(next.next, now)}</span>`
+                    }
                 </div>`
             }
         </div>
@@ -760,7 +867,11 @@ export function SchedulesSheet() {
             steer &&
             editing !== "new" &&
             html`<div class="sched-add">
-                <button class="button primary" onClick=${() => setEditing("new")}>
+                <button
+                    class="button primary"
+                    data-part="schedule-new"
+                    onClick=${() => setEditing("new")}
+                >
                     <${Icon} name="plus" size=${14} />
                     New schedule
                 </button>
@@ -786,6 +897,13 @@ export function SchedulesSheet() {
             </div>`
         }
         ${
+            archived &&
+            schedules.length > 0 &&
+            html`<p class="sched-archived muted small" data-part="schedules-archived">
+                This session is archived. Its schedules still run.
+            </p>`
+        }
+        ${
             schedules.length === 0 &&
             editing !== "new" &&
             html`<div class="sched-empty">
@@ -809,7 +927,6 @@ export function SchedulesSheet() {
                               schedule=${schedule}
                               now=${now}
                               setBy=${setBy}
-                              archived=${archived}
                               steer=${steer}
                               onEdit=${() => setEditing(schedule.id)}
                           />`,

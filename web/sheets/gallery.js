@@ -7,7 +7,7 @@
 // Everything the index says is untrusted: it shows as text only, and links go only to addresses the server built.
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { closeSheet, openSheet, store } from "../store.js";
-import { html, Icon, Loader, Sheet, SheetBack, timeAgo } from "../ui.js";
+import { focusLost, html, Icon, Loader, Sheet, SheetBack, timeAgo } from "../ui.js";
 import {
     EntryRow,
     foundFor,
@@ -37,6 +37,9 @@ function IndexAddress({ address, onChanged }) {
     const [fallback, setFallback] = useState(null);
     const [busy, setBusy] = useState(false);
     const [problem, setProblem] = useState(null);
+    const input = useRef(null);
+    const change = useRef(null);
+    const closed = useRef(false);
 
     useEffect(() => {
         if (editing && fallback === null) {
@@ -47,7 +50,24 @@ function IndexAddress({ address, onChanged }) {
         }
     }, [editing]);
 
+    useEffect(() => {
+        if (closed.current && focusLost()) {
+            change.current?.focus();
+        }
+
+        closed.current = false;
+    }, [editing]);
+
+    const close = () => {
+        closed.current = true;
+        setEditing(false);
+    };
+
     const save = async (index) => {
+        if (busy) {
+            return;
+        }
+
         setBusy(true);
         setProblem(null);
 
@@ -55,10 +75,11 @@ function IndexAddress({ address, onChanged }) {
             const result = await galleryApi("settings", { index });
 
             setValue(result.index);
-            setEditing(false);
+            close();
             onChanged();
         } catch (error) {
             setProblem(error.message);
+            input.current?.focus();
         } finally {
             setBusy(false);
         }
@@ -71,9 +92,11 @@ function IndexAddress({ address, onChanged }) {
                 <div class="mono gallery-address">${address}</div>
             </div>
             <button
+                ref=${change}
                 class="button small"
                 onClick=${() => {
                     setValue(address);
+                    setProblem(null);
                     setEditing(true);
                 }}
             >
@@ -93,25 +116,41 @@ function IndexAddress({ address, onChanged }) {
             Index (GitHub owner/name or https URL to index.json)
         </label>
         <input
+            ref=${input}
             id="gallery-index"
             class="mono"
             value=${value}
             autofocus
             spellcheck=${false}
             autocapitalize="off"
+            aria-invalid=${problem ? "true" : undefined}
+            aria-describedby=${problem ? "gallery-index-problem" : undefined}
             onInput=${(event) => setValue(event.currentTarget.value)}
         />
-        ${problem && html`<div class="error-box small">${problem}</div>`}
+        ${
+            problem &&
+            html`<div class="error-box small" id="gallery-index-problem" role="alert">${problem}</div>`
+        }
         <div class="sheet-actions gallery-wrap">
             ${
                 fallback !== null &&
                 fallback !== address &&
-                html`<button type="button" class="button small ghost" disabled=${busy} onClick=${() => save("")}>
+                html`<button
+                    type="button"
+                    class="button small ghost"
+                    aria-disabled=${busy ? "true" : undefined}
+                    onClick=${() => save("")}
+                >
                     Use the default (${fallback})
                 </button>`
             }
-            <button type="button" class="button small" onClick=${() => setEditing(false)}>Cancel</button>
-            <button class="button small primary" disabled=${busy}>Save</button>
+            <button type="button" class="button small" onClick=${close}>Cancel</button>
+            <button
+                class="button small primary"
+                aria-disabled=${busy ? "true" : undefined}
+            >
+                ${busy ? "Saving…" : "Save"}
+            </button>
         </div>
     </form>`;
 }
@@ -578,7 +617,15 @@ export function GallerySheet({
                               module=${modules?.find((each) => each.file === `${detailName}.ts`) ?? null}
                               embedded=${true}
                           />`
-                        : html`<div class="extension-hub-empty">Choose one to see what it does.</div>`
+                        : html`<div class="extension-hub-empty">
+                              ${
+                                  (problem || data?.error) && offered.length === 0
+                                      ? "Nothing to show while the index cannot be read. Refresh to try again."
+                                      : tab === "updates" && matches.length === 0 && !needle
+                                        ? "No updates to review."
+                                        : "Choose one to see what it does."
+                              }
+                          </div>`
                 }
             </div>
         </div>

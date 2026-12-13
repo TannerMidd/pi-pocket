@@ -381,7 +381,7 @@
 }
 
 @media (hover: hover) {
-    .new-button:hover {
+    .new-button:hover:where(:not([data-touch-hover])) {
         background: var(--accent-fill-hover);
     }
 }
@@ -796,8 +796,9 @@
 
 .quick-pill.attn[aria-expanded="true"] {
     border-color: transparent;
-    background: var(--accent-fill);
-    color: var(--accent-ink);
+    background: var(--pressed);
+    box-shadow: inset 0 0 0 var(--border) var(--text);
+    color: var(--text);
 }
 
 @media (hover: hover) {
@@ -807,8 +808,8 @@
         color: var(--text);
     }
     .quick-pill.attn[aria-expanded="true"]:hover {
-        background: var(--accent-fill-hover);
-        color: var(--accent-ink);
+        background: var(--hover);
+        color: var(--text);
     }
 }
 
@@ -1018,6 +1019,11 @@ a,
     color: var(--link);
 }
 
+a.list-item {
+    color: inherit;
+    text-decoration: none;
+}
+
 .md a {
     text-decoration: underline;
     text-decoration-color: color-mix(in srgb, var(--link) 50%, transparent);
@@ -1210,11 +1216,11 @@ a,
 }
 
 .step-label {
-    font-weight: 500;
+    font: 600 13px var(--sans);
 }
 
 .step-subject {
-    color: var(--text);
+    color: var(--body);
 }
 
 .step-meta {
@@ -1474,7 +1480,7 @@ a,
 
 .mode-switch button.on {
     background: var(--raised);
-    box-shadow: inset 0 1px 0 var(--lip);
+    box-shadow: var(--press-shadow, inset 0 0 0 var(--border) var(--edge));
 }
 
 .stop-button,

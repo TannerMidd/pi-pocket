@@ -500,7 +500,7 @@ test(
 
         assert.match(invalid, /group is "app" or "session"/);
         await withMeter(
-            `globalThis.appMenu = pocket.menu({ id: "app-row", label: "App row", hint: "default", run: () => { globalThis.menuRan = "app"; } }); globalThis.sessionMenu = pocket.menu({ id: "session-row", label: "Session row", group: "session", run: () => { globalThis.menuRan = "session"; } }); return "null";`,
+            `globalThis.appMenu = pocket.menu({ id: "app-row", label: "App row", hint: "default", icon: "pulse", run: () => { globalThis.menuRan = "app"; } }); globalThis.sessionMenu = pocket.menu({ id: "session-row", label: "Session row", group: "session", run: () => { globalThis.menuRan = "session"; } }); return "null";`,
         );
 
         const openMenu = (section: "ext" | "menu") =>
@@ -518,6 +518,16 @@ test(
         await until(async () => !(await has(".composer")), "the session closes");
         await openMenu("menu");
         await until(() => hasLabel("App row"), "the App row in the menu itself, without a session");
+        const iconOf = (label: string) =>
+            inPage<string>(
+                `return JSON.stringify([...document.querySelectorAll(".sheet .list-item")].find((each) => each.textContent.trim().startsWith(${JSON.stringify(label)}))?.querySelector("svg path")?.getAttribute("d") ?? "")`,
+            );
+        const iconPathOf = (name: string) =>
+            inPage<string>(
+                `return JSON.stringify((await import("/ui.js")).iconPath(${JSON.stringify(name)}))`,
+            );
+
+        assert.equal(await iconOf("App row"), await iconPathOf("pulse"), "its own icon");
         await inPage(`(await import("/store.js")).closeSheet(); return "null";`);
         await until(async () => !(await hasLabel("App row")), "the menu to close");
         await openMenu("ext");
@@ -538,6 +548,7 @@ test(
         await until(() => has(".composer"), "the session opens");
         await openMenu("menu");
         await until(() => hasLabel("Session row"), "the session extension row in the session menu");
+        assert.equal(await iconOf("Session row"), await iconPathOf("grid"), "no icon: the grid");
         assert.equal(await hasLabel("App row"), true, "app rows show in the menu in a session too");
         await inPage(
             `[...document.querySelectorAll(".sheet .list-item")].find((each) => each.textContent.trim().startsWith("Session row")).click(); return "null";`,
@@ -831,7 +842,10 @@ test(
                 "guest signed in",
             );
             await inspect(other);
-            assert.equal(await has('.library-detail button[role="switch"]:disabled', other), true);
+            assert.equal(
+                await has('.library-detail button[role="switch"][aria-disabled="true"]', other),
+                true,
+            );
             const detail = await inPage<string>(
                 `return JSON.stringify(document.querySelector('.library-detail').textContent)`,
                 other,
