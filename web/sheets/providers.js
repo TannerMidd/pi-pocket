@@ -275,7 +275,7 @@ function ClassifierModel({ providers }) {
             )}
         </select>
         ${
-            // A narrow select cuts off the end of its text: say why the choice does not work under it.
+            // A narrow select cuts off the end of its text.
             models !== null &&
             value !== "" &&
             !listed &&
@@ -439,7 +439,7 @@ function RowPanel({ open, children }) {
 /** The endpoint form's value while it adds one: no endpoint id has a colon. */
 const ADDING = ":add";
 
-/** Wide enough for the owner's settings beside the providers: the same query as `.providers-sheet.with-side` in style.css. */
+// The same query as `.providers-sheet.with-side` in `style.css`.
 const SPLIT = matchMedia("(min-width: 1000px)");
 
 export function ProvidersSheet() {
@@ -670,7 +670,6 @@ export function ProvidersSheet() {
     </div>`;
 
     const names = Object.fromEntries((providers ?? []).map((each) => [each.id, each.name]));
-    // On a narrow screen the providers come first, and the owner's settings follow them.
     const settings = owner
         ? [
               Array.isArray(store.state.server?.subagentModels) && [

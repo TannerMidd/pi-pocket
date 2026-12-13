@@ -46,7 +46,6 @@ function fork(id) {
     attempt(async () => {
         let created;
 
-        // The server's words alone do not say what failed: the notice leads with it.
         try {
             created = await actions.forkSession(id);
         } catch (error) {
@@ -79,7 +78,6 @@ function sessionItems(session) {
         store.state.sessions.some((one) => one.id === each && !one.archived),
     );
 
-    // Each group's title names it in the sheet, where the rows run in one list; the menu parts them with lines.
     return [
         [
             "Open and copy",
@@ -149,7 +147,6 @@ function sessionItems(session) {
                   }
                 : { label: "Select", run: () => selectFromList(id) },
         ],
-        // Apart from the rest, untitled: it takes the session out of the list.
         [
             null,
             steer && {
@@ -171,7 +168,6 @@ const runItem = (each) => () => {
     each.run();
 };
 
-/** A row of the sheet: one that takes the session out of the list stands out. */
 const sessionRow = (each) =>
     html`<button class=${`list-item ${each.caution ? "caution" : ""}`} onClick=${runItem(each)}>
         <span>${each.label}</span>
@@ -224,7 +220,6 @@ function SessionMenu({ title, groups, at, preview }) {
             const width = menu.offsetWidth;
             const height = menu.offsetHeight;
             const left = at.x + width + 8 > innerWidth ? Math.max(8, at.x - width) : at.x;
-            // Grown once open, it moves up only as far as it must: what was pressed stays near the pointer.
             const top = placed
                 ? Math.max(8, Math.min(parseFloat(menu.style.top), innerHeight - height - 8))
                 : at.y + height + 8 > innerHeight
@@ -244,7 +239,6 @@ function SessionMenu({ title, groups, at, preview }) {
         place();
         menu.focus({ preventScroll: true });
 
-        // A draft peeked at grows the menu: it moves to fit again.
         const resized = new ResizeObserver(() => requestAnimationFrame(place));
 
         resized.observe(menu.querySelector(".draft-preview") ?? menu);

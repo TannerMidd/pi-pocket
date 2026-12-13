@@ -203,7 +203,7 @@ export function ModelPicker() {
             }),
         );
 
-    // A new model or default goes first in the list: the highlight goes with it, not with the row that was there.
+    // A new model or default goes first in the list: the highlight goes with it.
     const currentSpec = current ? `${current.provider}/${current.modelId}` : "";
 
     useEffect(() => {
@@ -410,7 +410,6 @@ export function ModelPicker() {
                 </label>`
             }
             ${
-                // With no models there is nothing to filter, whatever was starred before.
                 favorites.size > 0 &&
                 models.length > 0 &&
                 html`<div class="segmented model-filters" role="group" aria-label="Filter models">

@@ -17,10 +17,6 @@ import {
 /** The picker is for people who can steer, in a session whose folder is in a git repository. */
 export const branchAvailable = () => canSteer() && Boolean(store.state.view.branch);
 
-/**
- * Where the picker opens: at the control that opened it (`sheet.from`, such as the branch in Changes), else under the
- * branch in the top bar (`popAnchor`), or above the message box without either.
- */
 const branchAnchor = () =>
     (store.state.sheet?.from ? popAnchor(store.state.sheet.from) : null) ??
     popAnchor(".topbar button.title-branch") ??

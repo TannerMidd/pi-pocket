@@ -29,7 +29,6 @@ const LASTS = [
     [7 * 24 * 60, "1 week", "in a week"],
 ];
 
-/** What an owner invite gives, said before its code shows: it is the owner's own sign-in, not a guest's. */
 const OWNER_WARNING =
     "This link signs a device in as you: it can do everything the owner can, in every session and on this " +
     "machine. Open it only on your own device. Single-use, expires in 15 min.";
@@ -140,8 +139,6 @@ export function InviteSheet({ session = null }) {
         made && made.asked === asked && (made.grant?.role === "owner") === asOwner ? made : null;
     const where = only && here ? `only “${here.title}”` : "every session";
 
-    // A made invite is the result: its code and Copy come into view, below the options on a short screen. The focus
-    // stays on the control used (New invite, or an option, which remakes the invite); a status line says it is ready.
     useEffect(() => {
         if (invite?.code) {
             codeBlock.current?.scrollIntoView({
@@ -404,7 +401,6 @@ function PeopleList() {
             Number(Boolean(b.online)) - Number(Boolean(a.online)) ||
             (b.lastSeen ?? 0) - (a.lastSeen ?? 0),
     );
-    // Giving more access asks once, as Remove does: steering lets Pi run commands for them on this machine.
     const change = (person, patch, question) =>
         (!question || confirm(question)) &&
         attempt(async () => store.set({ users: await actions.setAccess(person.id, patch) }));

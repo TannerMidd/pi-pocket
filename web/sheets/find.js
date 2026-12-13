@@ -16,16 +16,11 @@ import {
 } from "../ui.js";
 import { userSearchText } from "../user-search.js";
 
-/** How far a snippet reaches before the match and after it, in characters, at most. */
 const BEFORE = 50;
 const AFTER = 90;
-/** How far back a cut looks for a space, so that a long word or a path is cut rather than lost. */
+// How far a cut looks for a space: a longer word or path is cut, not lost.
 const WORD = 24;
 
-/**
- * The part of `text` (one line) around the match at `at`, `length` long, from `first` on at the earliest:
- * `{ snippet, from }`, where `from` is the match's index in the snippet. A cut falls at a space, and shows as `…`.
- */
 function snippetAround(text, at, length, first = 0) {
     let start = Math.max(first, at - BEFORE);
 

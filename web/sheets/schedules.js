@@ -330,8 +330,7 @@ function ScheduleEditor({ schedule, onDone }) {
     const whyId = `sched-why-${schedule?.id ?? "new"}`;
     const dirty = JSON.stringify(draft) !== JSON.stringify(start);
 
-    // The editor takes focus as it opens, so keys go to it and never to the message box behind the sheet: its message
-    // where a keyboard is at hand, the editor itself on touch screens, so no keyboard pops up over it.
+    // On a touch screen the editor itself takes the focus, so no keyboard pops up over it.
     useEffect(() => {
         const editor = box.current;
         const field = matchMedia("(pointer: coarse)").matches
@@ -341,7 +340,6 @@ function ScheduleEditor({ schedule, onDone }) {
         field?.focus({ preventScroll: true });
     }, []);
 
-    // Esc closes the editor, not the sheet: at once when nothing changed, after asking when something did.
     const onKeyDown = (event) => {
         if (
             event.key !== "Escape" ||
@@ -720,7 +718,6 @@ function ScheduleRow({ schedule, now, setBy, steer, onEdit }) {
     const next = repeat && !paused ? ` · next ${formatWhen(schedule.next)}` : "";
     const by = ` · set by ${setBy(schedule.by)}`;
     const extra = `${repeat && schedule.runs > 0 ? ` · sent ${schedule.runs}×` : ""}${schedule.compactBefore ? " · compacts first" : ""}`;
-    // A desktop row hides the asides: the countdown says what is next, and the title keeps them all.
     const lead = paused ? `Paused by ${setBy(schedule.pausedBy)} · ${when}` : when;
 
     return html`<div
@@ -812,7 +809,6 @@ export function SchedulesSheet() {
     const pausedCount = schedules.length - active.length;
     const next = active[0];
 
-    // The editor closed: what opened it gets the focus back, unless something else took it meanwhile.
     const lastEditing = useRef(null);
 
     useEffect(() => {
