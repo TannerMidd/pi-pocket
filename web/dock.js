@@ -12,7 +12,8 @@
 //   trust bars keep one line each: their words cut short, their buttons whole. Who drives keeps its own, for the people
 //   to hand over to. Bars that still need more than the share show whole: the dock grows past it.
 // - If the bars leave less than a quarter of the room, the dock scrolls. If even one control and a few lines cannot
-//   fit together, the window scrolls instead, with the message box at its lower edge.
+//   fit together, the window scrolls instead, with the message box at its lower edge; then a call that waits for an
+//   answer in the list shows whole, with Deny and Allow, and the list scrolls the window to its request as it opens.
 //
 // CSS cannot measure the bars, so this sets the queue's and the list's heights. It does so as the dock's content changes
 // (not after every draw of the message box, which comes with each word Pi streams), and whenever the conversation's
@@ -207,8 +208,28 @@ export function fitDock(dock) {
         }
 
         const minimum = short ? Math.min(listLeast, 4 * rem) : listLeast;
+        const acts = short && pane ? list.querySelector(".team-row.waiting > .team-acts") : null;
+        const actsMargin = acts ? parseFloat(getComputedStyle(acts).marginBottom) + 1 : 0;
+        const answering = acts
+            ? acts.getBoundingClientRect().bottom -
+              list.getBoundingClientRect().top +
+              list.scrollTop +
+              actsMargin
+            : 0;
 
-        list.style.maxHeight = `${Math.max(minimum, listHeight)}px`;
+        list.style.maxHeight = `${Math.max(minimum, listHeight, answering)}px`;
+
+        if (acts && dock.dataset.listShown !== "on") {
+            const box = pane.getBoundingClientRect();
+
+            pane.scrollTop -= Math.max(
+                0,
+                Math.min(
+                    box.top - bar.getBoundingClientRect().top,
+                    box.bottom - acts.getBoundingClientRect().bottom - actsMargin,
+                ),
+            );
+        }
     } else if (queue) {
         const spare = Math.max(0, together - fixed - conversationHeight(pane, rem) - queueMargin);
         const most = Math.max(
