@@ -70,7 +70,7 @@ export function ArtifactsSheet() {
         (a, b) => (b.versions.at(-1)?.createdAt ?? 0) - (a.versions.at(-1)?.createdAt ?? 0),
     );
 
-    return html`<${Sheet} title="Artifacts" onClose=${closeSheet} wide=${true}>
+    return html`<${Sheet} title="Artifacts" onClose=${closeSheet} wide=${true} size="list">
         ${
             items.length === 0 &&
             html`<p class="muted">
@@ -82,7 +82,7 @@ export function ArtifactsSheet() {
                 [...artifact.versions].reverse().map(
                     (version) => html`<div class="artifact-tile">
                         <button
-                            class="artifact-card"
+                            class="artifact-card dialog-row"
                             onClick=${() => openSheet({ type: "viewer", id: artifact.id, version: version.version })}
                         >
                             <span class="artifact-cover" aria-hidden="true">
@@ -442,6 +442,7 @@ export function ArtifactShareSheet({ id, version }) {
 
     return html`<${Sheet}
         title=${`Share ${artifact?.title ?? id}`}
+        size="form"
         onClose=${() => (fromDesign ? closeSheet() : openSheet({ type: "viewer", id, version }))}
         wide=${true}
     >
@@ -465,7 +466,7 @@ export function ArtifactShareSheet({ id, version }) {
                     Anyone with the link can view this page without signing in. It runs sandboxed with no access to Pi Pocket.
                 </p>
                 <div class="hook-form">
-                    <div class="field">
+                    <div class="field dialog-setting">
                         <div class="label">Shows</div>
                         <div class="segmented">
                             <button
@@ -483,11 +484,11 @@ export function ArtifactShareSheet({ id, version }) {
                                 Newest
                             </button>
                         </div>
-                        <div class="muted small">
+                        <p class="muted small">
                             ${pin ? "Pinned to this version." : "Always shows the latest version."}
-                        </div>
+                        </p>
                     </div>
-                    <div class="field">
+                    <div class="field dialog-setting">
                         <div class="label">Lasts</div>
                         <div class="segmented">
                             ${SHARE_LIFE.map(

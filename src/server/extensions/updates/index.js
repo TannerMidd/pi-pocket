@@ -435,6 +435,6 @@ export default function setup(pocket) {
         </div>`;
     }
 
-    pocket.sheet({ id: "updates", title: "Update Pi Pocket", component: Updates });
+    pocket.sheet({ id: "updates", title: "Update Pi Pocket", component: Updates, size: "form" });
     pocket.style("style.css");
 }

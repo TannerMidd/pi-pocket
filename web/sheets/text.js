@@ -15,7 +15,7 @@ export function TextSheet({
     button = "Save",
     header = null,
     footer = null,
-    size = null,
+    size = "form",
 }) {
     const [value, setValue] = useState(initial);
     const [busy, setBusy] = useState(false);

@@ -10112,6 +10112,46 @@ div.group-head {
     }
     .sheet.dialog .dialog-bar > .button {
         width: auto;
+        flex: none;
+    }
+    .sheet.dialog > .sheet-body > :has(> .dialog-bar:last-child) {
+        background: inherit;
+    }
+    .sheet.dialog > .sheet-body:has(> .dialog-bar:last-child, > * > .dialog-bar:last-child) {
+        scroll-padding-bottom: 72px;
+    }
+    .sheet.dialog .dialog-bar:not(:last-child) {
+        position: static;
+        margin-bottom: 0;
+        padding-bottom: 0;
+    }
+    .sheet.dialog[data-sheet="name"] .signout {
+        margin-top: 0;
+        width: auto;
+        align-self: flex-start;
+    }
+    .sheet.dialog[data-sheet="session"] .list-item {
+        min-height: 36px;
+        padding-block: 8px;
+    }
+    .sheet.dialog[data-sheet="share"] .list-item + .list-item {
+        margin-top: calc(-10px * var(--space-y));
+    }
+    .sheet.dialog[data-sheet="artifact-share"] .hook-form > .button {
+        align-self: flex-end;
+    }
+    .sheet.dialog.notifications-sheet .dialog-setting,
+    .sheet.dialog[data-sheet="artifact-share"] .dialog-setting {
+        grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .sheet.dialog.notifications-sheet .notify-kinds-off {
+        opacity: 1;
+    }
+    .sheet.dialog[data-sheet="artifact-share"] .dialog-setting > :is(.label, p) {
+        justify-self: start;
+    }
+    .sheet.dialog[data-sheet="gallery-share"] .gallery-form {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 }
 
@@ -11865,7 +11905,7 @@ div.group-head {
     }
 }
 
-@media (min-width: 1000px) {
+@media (min-width: 1000px), (min-width: 960px) and (pointer: fine) {
     .sheet.providers-sheet.with-side {
         max-width: 1280px;
         height: min(90dvh, 960px);
@@ -11914,7 +11954,7 @@ div.group-head {
         max-height: none;
         background: var(--bg);
     }
-    .providers-sheet.with-side .providers-main > .search {
+    .providers-main > .search {
         position: sticky;
         top: 0;
         z-index: 2;
@@ -11922,6 +11962,46 @@ div.group-head {
         min-height: 40px;
         /* Opaque, so rows scrolling under it do not show through. */
         background: linear-gradient(var(--card), var(--card)), var(--panel);
+    }
+}
+
+@media (min-width: 960px) and (pointer: fine) {
+    .sheet.dialog.providers-sheet.with-side {
+        max-width: 1280px;
+    }
+    .sheet.dialog.providers-sheet:not(.with-side) > .sheet-body {
+        scroll-padding-top: 50px;
+    }
+    .providers-main .provider {
+        padding: 10px 14px;
+    }
+    .custom-endpoint-form .auth-card {
+        display: grid;
+        grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+        gap: 10px;
+    }
+    .custom-endpoint-form .auth-card > :not(.field:nth-child(-n + 2)) {
+        grid-column: 1 / -1;
+    }
+    .provider-defaults {
+        border: 1px solid var(--hair);
+        border-radius: var(--r-row);
+        background: var(--card);
+    }
+    .provider-defaults summary {
+        padding: 10px 12px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+    }
+    .provider-defaults .limit-wait {
+        margin: 0 12px;
+        border-top: 1px solid var(--line);
+        border-bottom: none;
+    }
+    .provider-defaults .limit-wait select {
+        min-width: 0;
+        max-width: 100%;
     }
 }
 
@@ -12658,6 +12738,37 @@ div.group-head {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+@container dialog (min-width: 720px) {
+    .artifact-grid {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 6px;
+    }
+    .sheet.dialog .artifact-card {
+        padding-right: 48px;
+        background: var(--bg);
+        gap: 0;
+    }
+    .artifact-cover {
+        width: 52px;
+        height: 100%;
+    }
+    .artifact-cover > span {
+        display: none;
+    }
+    .artifact-info {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+    }
+    .artifact-info > :last-child {
+        grid-area: 1 / 2 / span 2;
+    }
+    .artifact-tile > .artifact-delete {
+        top: 50%;
+        transform: translateY(-50%);
+    }
 }
 
 .message-actions > .group-title {
@@ -13939,6 +14050,24 @@ textarea.notes {
     margin-left: auto;
 }
 
+@container dialog (min-width: 720px) {
+    .sheet[data-sheet="people"] .sheet-body > .button {
+        width: auto;
+        align-self: flex-end;
+    }
+    .sheet.dialog .person-row {
+        padding-block: 9px;
+        grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr) 240px;
+        overflow-wrap: anywhere;
+    }
+    .person-row .person-main {
+        display: contents;
+    }
+    .person-row .person-actions {
+        margin-left: 0;
+    }
+}
+
 .invite-as-owner {
     align-items: flex-start;
     font-size: 13px;
@@ -14017,6 +14146,11 @@ textarea.notes {
 /* ─── Parts of sheets: share, schedules, goals, running now, changes, spend ─── */
 
 /* Share to Pi: what another app shared, before it goes into a message box. */
+.sheet[data-sheet="share"] .list-item > span:last-child,
+.sheet:is([data-sheet="trust"], [data-sheet="worktree"]) .mono {
+    overflow-wrap: anywhere;
+}
+
 .share-text {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -14834,6 +14968,41 @@ textarea.notes {
 .lesson-actions .button.danger {
     border-color: var(--err);
     color: var(--err);
+}
+
+@container dialog (min-width: 720px) {
+    .lesson:has(.lesson-foot) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        column-gap: 20px;
+    }
+    .lesson .lesson-foot {
+        display: contents;
+    }
+    .lesson > *,
+    .lesson-source {
+        grid-column: 1;
+    }
+    .lesson-foot .lesson-actions {
+        grid-area: 1 / 2 / span 2;
+        align-self: center;
+        max-width: 272px;
+    }
+    .sheet-body .lesson-add {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 0 16px;
+    }
+    .lesson-add > .row {
+        display: contents;
+    }
+    .lesson-add .button {
+        grid-area: 1 / 2 / span 2;
+        align-self: center;
+    }
+    .lesson-add-for {
+        padding-left: 4px;
+    }
 }
 
 .memory-error {
@@ -16371,6 +16540,21 @@ textarea.notes {
     text-align: right;
 }
 
+@container dialog (min-width: 720px) {
+    .spend-row:not(:has(> .limit-edit)) {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) 22% 96px 120px 56px;
+        min-height: 42px;
+        padding-block: 7px;
+    }
+    .spend-row > :is(.spend-usage, .mono, .muted) {
+        width: auto;
+    }
+    .spend-row > .spend-usage {
+        flex: 0 1 22%;
+    }
+}
+
 .spend-teams > .sheet-list {
     margin-top: 10px;
 }
@@ -17883,6 +18067,37 @@ textarea.notes {
 @media (max-height: 500px) {
     .people-content .people-pin {
         display: none;
+    }
+}
+
+@container dialog (min-width: 760px) {
+    .people-sheet .sheet-body {
+        position: relative;
+        padding-left: 272px;
+    }
+    .people-sheet .people-content {
+        padding: 16px 20px;
+        gap: 12px;
+    }
+    .people-sheet .people-summary {
+        display: none;
+    }
+    .people-sheet .people-fold {
+        display: flex;
+        flex-direction: column;
+        position: absolute;
+        inset: 0 auto 0 0;
+        width: 272px;
+        padding: 12px;
+        border-right: 1px solid var(--hair-2);
+        overflow-y: auto;
+    }
+    .people-sheet .people-fold .people-roster {
+        display: block;
+        max-height: none;
+    }
+    .people-sheet .people-fold .people-turns:not(.on) {
+        display: flex;
     }
 }
 
@@ -21053,6 +21268,113 @@ button.ft-row:active {
     gap: 0.45rem;
 }
 
+@media (min-width: 960px) and (pointer: fine) {
+    .sheet.dialog.folder-sheet {
+        height: min(80dvh, 760px);
+    }
+    .sheet.dialog[data-sheet="file"] .file-tools {
+        position: sticky;
+        top: calc(-16px * var(--space-y));
+        z-index: 1;
+        padding-block: 6px;
+        background: var(--panel);
+    }
+    .sheet.dialog[data-sheet="file"] .sheet-body {
+        scroll-padding-top: 56px;
+    }
+    .sheet.dialog[data-size="wide"]:is([data-sheet="pi-sessions"], [data-sheet="background"]) {
+        height: 80dvh;
+    }
+    .sheet.dialog .sheet-body:has(> .pi-preview) {
+        display: grid;
+        grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+        grid-template-rows: auto auto minmax(160px, 1fr);
+    }
+    .sheet.dialog .sheet-body:has(> .pi-preview) > p {
+        grid-column: 1 / -1;
+    }
+    .sheet.dialog .pi-results {
+        grid-column: 1;
+        min-height: 0;
+        margin: 0;
+        padding-right: 4px;
+        overscroll-behavior: contain;
+    }
+    .sheet.dialog .pi-preview {
+        grid-area: 2 / 2 / 4 / 3;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        min-width: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        padding: 16px;
+        background: var(--bg);
+        border: 1px solid var(--hair);
+        border-radius: var(--r-card);
+    }
+    .pi-preview .pi-continue {
+        bottom: -16px;
+        margin: auto -16px -16px;
+        padding: 12px 16px;
+    }
+    .pi-preview .pi-continue .button {
+        align-self: flex-end;
+        width: auto;
+    }
+    .pi-session[aria-current="true"] {
+        background: var(--accent-soft);
+        box-shadow: inset 3px 0 var(--accent);
+    }
+    .pi-session[aria-current="true"] .pi-session-title {
+        color: var(--accent);
+    }
+    .sheet.dialog .sheet-body:has(> .background-tasks) {
+        display: grid;
+        grid-template-columns: minmax(0, 30%) minmax(0, 1fr);
+        grid-template-rows: auto minmax(200px, 1fr);
+    }
+    .sheet.dialog .job-status {
+        grid-column: 1 / -1;
+        max-height: 28dvh;
+        overflow-y: auto;
+    }
+    .sheet.dialog .background-tasks {
+        flex-direction: column;
+        overflow: auto;
+        scrollbar-width: thin;
+        mask-image: none;
+        padding: 3px;
+        overscroll-behavior: contain;
+    }
+    .sheet.dialog .background-tasks::-webkit-scrollbar {
+        display: block;
+    }
+    .sheet.dialog .background-task {
+        max-width: none;
+        display: grid;
+        grid-template-columns: auto 1fr auto;
+        border-radius: var(--r-row);
+        text-align: left;
+        padding: 10px;
+    }
+    .sheet.dialog .background-task .what {
+        grid-column: 1 / -1;
+        grid-row: 2;
+        max-width: none;
+        font-family: var(--mono);
+    }
+    .sheet.dialog .background-view {
+        grid-area: 2 / 2;
+        flex: 1;
+    }
+    .sheet.dialog .background-log {
+        flex: 1;
+        min-height: 100px;
+        max-height: none;
+    }
+}
+
 /* Find in session. */
 .sheet[data-sheet="find"],
 .sheet[data-sheet="pi-sessions"] {
@@ -21097,6 +21419,24 @@ button.ft-row:active {
     border-radius: var(--r-control);
     border: 0;
     transition: background-color var(--t-hover) var(--ease-out);
+}
+
+@container dialog (min-width: 720px) {
+    .sheet.dialog .find-result {
+        grid-template-columns: 96px minmax(0, 1fr) auto;
+        min-height: 44px;
+    }
+    .find-result .find-meta {
+        display: contents;
+    }
+    .find-time {
+        grid-column: 3;
+        grid-row: 1;
+    }
+    .find-snippet {
+        grid-column: 2;
+        grid-row: 1;
+    }
 }
 
 .find-result:focus-visible {
@@ -24878,6 +25218,43 @@ button.ft-row:active {
     overflow-wrap: anywhere;
 }
 
+@container dialog (min-width: 720px) {
+    .sheet[data-sheet="hooks"] .hook-form {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        column-gap: 20px;
+        align-items: start;
+    }
+    .hook-form .field:has(textarea) {
+        grid-row: 1 / span 2;
+        grid-column: 2;
+    }
+    .hook-form .field:has(textarea) textarea {
+        min-height: 128px;
+    }
+    .hook-form > :is(.check, .muted) {
+        grid-column: 1 / -1;
+    }
+    .hook-form > .check + .muted {
+        margin-top: -8px;
+    }
+    .sheet[data-sheet="hooks"] .hook-form > .button {
+        grid-column: 2;
+        place-self: end;
+        width: auto;
+    }
+    .sheet[data-sheet="hooks"] .hook {
+        margin-top: 0;
+        overflow-wrap: anywhere;
+    }
+    .hook .hook-actions {
+        justify-content: flex-end;
+    }
+    .hook-actions .hook-status {
+        min-width: 180px;
+    }
+}
+
 .hook-address {
     overflow-wrap: anywhere;
     user-select: all;
@@ -25990,7 +26367,7 @@ button.ft-row:active {
     .extension-hub-empty {
         flex: 1;
     }
-    .sheet.gallery:not(.extension-hub) {
+    .sheet.gallery:not(.extension-hub, .dialog) {
         max-width: 1000px;
     }
 }
@@ -27610,6 +27987,19 @@ pre.gallery-code {
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+}
+
+@container dialog (min-width: 720px) {
+    .overview-main {
+        display: contents;
+    }
+    .overview-row .overview-version {
+        min-width: 76px;
+        text-align: center;
+    }
+    .overview-row:focus-visible {
+        outline-offset: -2px;
+    }
 }
 
 .overview-version {

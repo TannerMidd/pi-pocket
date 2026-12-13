@@ -561,6 +561,7 @@ function sheetBody(sheet) {
         case "name":
             body = html`<${TextSheet}
                 title="Your name"
+                size="small"
                 label="Shown on your messages to others"
                 initial=${me?.name ?? ""}
                 header=${html`<${MyPhoto} />`}

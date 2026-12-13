@@ -256,7 +256,7 @@ export function MessageSheet({ entryId }) {
     }, [entryId, clipped]);
 
     if (entry?.kind !== "user" && entry?.kind !== "assistant") {
-        return html`<${Sheet} title="Message" onClose=${closeSheet}>
+        return html`<${Sheet} title="Message" size="form" onClose=${closeSheet}>
             <p class="muted">This message is not here anymore.</p>
         <//>`;
     }
@@ -350,7 +350,7 @@ export function MessageSheet({ entryId }) {
             });
         };
 
-        return html`<${Sheet} title="Edit and send again" onClose=${closeSheet}>
+        return html`<${Sheet} title="Edit and send again" size="form" onClose=${closeSheet}>
             <p class="muted small">
                 Forks into a new session before this message; the original is unchanged.
             </p>
@@ -372,7 +372,7 @@ export function MessageSheet({ entryId }) {
                     }
                 }}
             ></textarea>
-            <div class="row">
+            <div class="row dialog-bar">
                 <button class="button" disabled=${branching} onClick=${() => setDraft(null)}>
                     Back
                 </button>
@@ -396,6 +396,7 @@ export function MessageSheet({ entryId }) {
 
     return html`<${Sheet}
         title=${fromAgent ? "As Pi received it" : toPi ? "Message" : "Reply"}
+        size="form"
         onClose=${closeSheet}
     >
         ${

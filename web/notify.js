@@ -286,13 +286,14 @@ export function NotificationsSheet() {
         title="Notifications"
         onClose=${closeSheet}
         className="notifications-sheet"
+        size="form"
     >
         ${problem && html`<div class="error-box small">${problem}</div>`}
         ${
             !info || subscription === undefined
                 ? html`<${Loader} label="Checking this device" />`
                 : html`<div class="sheet-list">
-                    <div class="extension">
+                    <div class="extension dialog-setting">
                         <div class="extension-main">
                             <div class="extension-title">This device</div>
                             ${
@@ -332,7 +333,7 @@ export function NotificationsSheet() {
                 }
                 <div class=${`sheet-list ${!on && !(info.devices > 0) ? "notify-kinds-off" : ""}`}>
                     ${KINDS.map(
-                        ([key, title, hint]) => html`<div class="extension">
+                        ([key, title, hint]) => html`<div class="extension dialog-setting">
                             <div class="extension-main">
                                 <div>${title}</div>
                                 ${hint && html`<div class="muted small">${hint}</div>`}

@@ -498,7 +498,7 @@ export default function setup(pocket) {
     }
 
     pocket.style("style.css");
-    pocket.sheet({ id: "setup", title: "Hush", component: Setup });
+    pocket.sheet({ id: "setup", title: "Hush", component: Setup, size: "form" });
     pocket.menu({
         id: "hush",
         label: "Hush dictation",

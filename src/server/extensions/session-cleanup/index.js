@@ -244,7 +244,7 @@ export default function setup(pocket) {
                           </p>`
                 }
             </div>
-            <div class="cleanup-buttons">
+            <div class="cleanup-buttons dialog-bar">
                 <button class="button" onClick=${job.phase === "failed" ? onFinish : close}>
                     ${job.phase === "failed" ? "Back" : "Close"}
                 </button>
@@ -349,7 +349,7 @@ export default function setup(pocket) {
             }
             <${Stays} plans=${staying} open=${going.length === 0} />
             ${error && html`<div class="error-box">${error}</div>`}
-            <div class="cleanup-buttons">
+            <div class="cleanup-buttons dialog-bar">
                 <button class="button" ref=${keepRef} onClick=${close}>
                     ${going.length === 0 ? "Close" : "Cancel"}
                 </button>
@@ -677,15 +677,25 @@ export default function setup(pocket) {
                 </section>`
             }
             ${error && html`<div class="error-box">${error}</div>`}
-            <div class="cleanup-buttons">
+            <div class="cleanup-buttons dialog-bar">
                 <button class="button" onClick=${close}>Done</button>
             </div>
         </div>`;
     }
 
     pocket.style("style.css");
-    pocket.sheet({ id: "remove", title: "Remove and clean up", component: RemoveSheet });
-    pocket.sheet({ id: "cleanup", title: "Clean up archived sessions", component: CleanupSheet });
+    pocket.sheet({
+        id: "remove",
+        title: "Remove and clean up",
+        component: RemoveSheet,
+        size: "form",
+    });
+    pocket.sheet({
+        id: "cleanup",
+        title: "Clean up archived sessions",
+        component: CleanupSheet,
+        size: "form",
+    });
     pocket.sessionAction({ id: "remove", label: "Remove and clean up", sheet: "remove" });
     pocket.launcher({
         id: "cleanup",

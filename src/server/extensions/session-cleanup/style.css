@@ -133,3 +133,27 @@
         left: 100%;
     }
 }
+
+@media (min-width: 960px) and (pointer: fine) {
+    .cleanup-age {
+        flex-direction: row;
+        align-items: center;
+        justify-content: space-between;
+    }
+    .cleanup-part {
+        border: 1px solid var(--hair);
+        border-radius: var(--r-card);
+        padding: 12px 14px;
+        background: var(--card);
+    }
+    .cleanup-part > .button,
+    .cleanup-part > .cleanup-buttons {
+        align-self: flex-end;
+    }
+    .cleanup-sheet .button {
+        min-height: 34px;
+    }
+    .cleanup-stays li {
+        flex-direction: row;
+    }
+}

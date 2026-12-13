@@ -801,7 +801,7 @@ export default function setup(pocket) {
     }
 
     pocket.style("style.css");
-    pocket.sheet({ id: "setup", title: "Pippen voice", component: Setup });
+    pocket.sheet({ id: "setup", title: "Pippen voice", component: Setup, size: "form" });
     pocket.menu({
         id: "pippen-voice",
         label: "Pippen voice",

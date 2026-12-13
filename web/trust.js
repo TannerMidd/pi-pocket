@@ -271,7 +271,7 @@ export function TrustSheet() {
     const info = currentTrust();
 
     if (!info) {
-        return html`<${Sheet} title="Project trust" onClose=${closeSheet}>
+        return html`<${Sheet} title="Project trust" onClose=${closeSheet} size="form">
             <${Loader} label="Loading" />
         <//>`;
     }
@@ -283,7 +283,7 @@ export function TrustSheet() {
         });
     const saved = (path, trusted) => info.saved?.path === path && info.saved.trusted === trusted;
 
-    return html`<${Sheet} title="Project trust" onClose=${closeSheet}>
+    return html`<${Sheet} title="Project trust" onClose=${closeSheet} size="form">
         <p class="mono small">${short(info.folder)}</p>
         <p>${status(info, short)}</p>
         ${ownSkillsText(info).map((text) => html`<p>${text}</p>`)}

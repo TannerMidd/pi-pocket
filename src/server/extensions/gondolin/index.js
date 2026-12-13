@@ -307,7 +307,7 @@ export default function setup(pocket) {
                         data.files?.length === 0
                             ? !(data.blocked?.length > 0) &&
                               html`<p class="muted">No changes in /workspace.</p>`
-                            : html`<div>
+                            : html`<div class="gondolin-review">
                                   <p class="muted">
                                       ${data.files.length} file(s) changed (+${data.totalAdded} /
                                       -${data.totalRemoved})
@@ -556,7 +556,7 @@ export default function setup(pocket) {
                 }
             </section>
 
-            <section class="gondolin-section">
+            <section class="gondolin-section gondolin-create">
                 <h4>New sandboxed session</h4>
                 <form class="gondolin-form" onSubmit=${createSandbox}>
                     <label>
@@ -869,11 +869,13 @@ export default function setup(pocket) {
         title: "Sandbox (Gondolin)",
         component: MainSheet,
         wide: true,
+        size: "wide",
     });
     pocket.sheet({
         id: "diff",
         title: "Sandbox diff & export",
         component: DiffSheet,
         wide: true,
+        size: "wide",
     });
 }

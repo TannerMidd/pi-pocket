@@ -36,12 +36,12 @@ export function WorktreeSheet() {
     };
 
     if (!worktree) {
-        return html`<${Sheet} title="Worktree" onClose=${closeSheet}>
+        return html`<${Sheet} title="Worktree" onClose=${closeSheet} size="form">
             <p class="muted">This session works in its folder, not in a worktree.</p>
         <//>`;
     }
 
-    return html`<${Sheet} title="Worktree" onClose=${closeSheet}>
+    return html`<${Sheet} title="Worktree" onClose=${closeSheet} size="form">
         <p>
             Branch <span class="mono">${worktree.branch}</span> in an isolated checkout of <span class="mono">${shortPath(worktree.source, server?.home)}</span>.
         </p>
@@ -53,7 +53,7 @@ export function WorktreeSheet() {
                 ? html`<div class="error-box small">
                     The worktree has uncommitted changes. Removing it anyway loses them.
                 </div>
-                <div class="sheet-actions">
+                <div class="sheet-actions dialog-bar">
                     <button type="button" class="button" disabled=${busy} onClick=${closeSheet}>
                         Cancel
                     </button>
@@ -66,14 +66,16 @@ export function WorktreeSheet() {
                         ${busy ? "Removing…" : "Remove anyway"}
                     </button>
                 </div>`
-                : html`<button
-                    type="button"
-                    class="button wide"
-                    disabled=${busy}
-                    onClick=${() => remove(false)}
-                >
-                    ${busy ? "Removing…" : "Remove the worktree"}
-                </button>`
+                : html`<div class="dialog-bar">
+                    <button
+                        type="button"
+                        class="button wide"
+                        disabled=${busy}
+                        onClick=${() => remove(false)}
+                    >
+                        ${busy ? "Removing…" : "Remove the worktree"}
+                    </button>
+                </div>`
         }
     <//>`;
 }

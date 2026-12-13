@@ -189,7 +189,7 @@ export function SessionSheet({ id, at = null }) {
         />`;
     }
 
-    return html`<${Sheet} title=${session.title ?? "New session"} onClose=${closeSheet}>
+    return html`<${Sheet} title=${session.title ?? "New session"} onClose=${closeSheet} size="small">
         ${preview}
         ${groups.map(
             (group) => html`<div class="session-sheet-group" role="group" aria-label=${group.title}>

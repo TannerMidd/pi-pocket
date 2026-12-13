@@ -148,3 +148,20 @@
         width: 36px;
     }
 }
+
+@media (min-width: 960px) and (pointer: fine) {
+    .tags-choices {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        column-gap: 18px;
+        max-height: clamp(100px, 80dvh - 260px, 420px);
+        overscroll-behavior: contain;
+    }
+    .tags-choice {
+        min-width: 0;
+        min-height: 34px;
+    }
+    .tags-choice:has(:checked) {
+        background: var(--accent-soft);
+    }
+}
