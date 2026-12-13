@@ -527,10 +527,11 @@ export class Room {
 
     setDoc(kind: string, value: Record<string, unknown> | null): void {
         if (kind === ChatDoc.definition.kind) {
-            // Chat goes out on its own: new messages only, without resending the view.
+            // Chat goes out on its own: new messages only, without resending the view. An activity line repeated soon
+            // keeps its place and takes the new time (`addActivity`): it goes again, and tabs replace their copy.
             const messages = [...((value?.messages as ChatMessage[]) ?? [])];
-            const known = new Set(this.chat.map((message) => message.id));
-            const added = messages.filter((message) => !known.has(message.id));
+            const known = new Map(this.chat.map((message) => [message.id, message.at]));
+            const added = messages.filter((message) => known.get(message.id) !== message.at);
 
             this.chat = messages;
 

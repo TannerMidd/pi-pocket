@@ -106,8 +106,16 @@ export function applyChat(data) {
 
     const known = new Set(data.full ? [] : state.chat.map((message) => message.id));
     const added = data.messages.filter((message) => !known.has(message.id));
+    // A repeated activity line comes again with its new time: it replaces the copy here, in its place.
+    const changed = new Map(
+        data.messages.filter((message) => known.has(message.id)).map((m) => [m.id, m]),
+    );
+    const kept =
+        changed.size === 0
+            ? state.chat
+            : state.chat.map((message) => changed.get(message.id) ?? message);
 
-    store.set({ chat: (data.full ? data.messages : [...state.chat, ...added]).slice(-CHAT_LIMIT) });
+    store.set({ chat: (data.full ? data.messages : [...kept, ...added]).slice(-CHAT_LIMIT) });
 
     if (chatLogs > 0 && document.visibilityState !== "hidden") {
         markChatRead();
