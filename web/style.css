@@ -3562,6 +3562,15 @@ button.pop-menu-row.on[data-touch-press] {
 
 /* ─── Tool cards ───────────────────────────────────────────── */
 
+/* A translating card must not extend the scroll range. Wide code can still use the gutters. */
+.transcript[data-shifting] {
+    overflow-y: clip;
+}
+
+.activity.enter:not([data-arrived]) {
+    animation: work-in 260ms cubic-bezier(0.24, 0.66, 0.25, 1);
+}
+
 /* Controls and disclosures keep their hit areas from the first frame. Only short labels move. */
 @keyframes work-in {
     from {
