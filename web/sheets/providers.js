@@ -288,7 +288,7 @@ function ClassifierModel({ providers }) {
         ${
             local &&
             html`<p class="muted small">
-                ${"Set up local Pulse Nano (text only) in "}<button
+                ${"Set up local Pulse Nano (English text only for now) in "}<button
                     type="button"
                     class="link"
                     onClick=${() => openSheet({ type: "models" })}
