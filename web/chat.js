@@ -27,6 +27,7 @@ import {
     revealEntry,
     store,
     typing,
+    uid,
 } from "./store.js";
 import {
     clockTime,
@@ -667,6 +668,9 @@ function mentionQuery(value, caret) {
 
 // Leaving Chat and coming back must not lose a pending send, or an edit that replaced it with the same words.
 const chatSends = new Map();
+// A send that did not go, by its box: sent again with the same words and quote, it keeps its request id, so the server
+// gives back the first one when its answer was lost on the way, instead of storing it twice.
+const chatRequests = new Map();
 
 /** The chat. `focus` puts the caret in its box on desktops: not when a reload brings back the People panel. */
 function ChatTab({ highlight, focus, leaving = false }) {
@@ -869,10 +873,16 @@ function ChatTab({ highlight, focus, leaving = false }) {
             return;
         }
 
+        const quoted = chatQuote?.entryId ?? null;
+        const kept = chatRequests.get(sendKey);
+        const request =
+            kept?.text === text && kept.quoted === quoted ? kept : { text, quoted, id: uid() };
+
+        chatRequests.set(sendKey, request);
         const pending = {
             text,
             edited: false,
-            result: attempt(() => actions.chat(text, chatQuote)),
+            result: attempt(() => actions.chat(text, chatQuote, request.id)),
         };
 
         chatSends.set(sendKey, pending);
@@ -880,6 +890,10 @@ function ChatTab({ highlight, focus, leaving = false }) {
         const ok = await pending.result;
 
         chatSends.delete(sendKey);
+
+        if (ok && chatRequests.get(sendKey) === request) {
+            chatRequests.delete(sendKey);
+        }
 
         if (ok && store.state.me?.id === me?.id) {
             if (!pending.edited && drafts.get(draftKey) === text) {
