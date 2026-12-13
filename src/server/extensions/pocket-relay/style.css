@@ -280,7 +280,6 @@
     }
 }
 
-/* What is wrong in the form, under its field. */
 .relay-invalid {
     color: var(--err);
     font-size: 0.85em;

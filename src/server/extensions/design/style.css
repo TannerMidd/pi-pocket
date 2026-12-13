@@ -101,7 +101,6 @@
     white-space: nowrap;
 }
 
-/* A phone has room for a few words on a line: a long title takes two lines, not one word and an ellipsis. */
 .dsn[data-size="narrow"] .dsn-picker-title {
     display: -webkit-box;
     -webkit-box-orient: vertical;
@@ -347,14 +346,12 @@ button.dsn-chip {
     background: var(--bg);
 }
 
-/* A bottom dock grows to hold the comment being typed: a phone keyboard leaves too little of 40% for it. */
 .dsn-dock:has(.dsn-composer:focus-within) {
     height: auto;
     min-height: min(40%, 340px);
     max-height: max(min(40%, 340px), 270px);
 }
 
-/* Sending comments to Pi waits until this one is added: the bar would cover its buttons. */
 .dsn:not([data-side="true"]) .dsn-dock:has(.dsn-composer:focus-within) .dsn-dock-foot {
     display: none;
 }
@@ -1360,7 +1357,6 @@ button.dsn-chip {
         height: 36px;
     }
 
-    /* Toolbar and token tabs: 44 px for a finger. A narrow bar shows inactive tabs as icons only. */
     .dsn-tab {
         justify-content: center;
         min-width: 44px;
@@ -1371,7 +1367,6 @@ button.dsn-chip {
         gap: 0;
     }
 
-    /* The open dock's head shows the count: the active tab drops it so the row fits. */
     .dsn[data-size="narrow"] .dsn-tab.on .dsn-count {
         display: none;
     }

@@ -794,7 +794,6 @@
     color: var(--text);
 }
 
-/* Open: pressed in, not filled, so the card's one primary button stands out. */
 .quick-pill.attn[aria-expanded="true"] {
     border-color: transparent;
     background: var(--pressed);
@@ -824,7 +823,6 @@
     border-radius: var(--r-row);
 }
 
-/* Desktop navigation: the rail and list share one current-place treatment. A selection keeps its check and outline. */
 @media (min-width: 960px) and (pointer: fine) and (hover: hover) {
     .places-rail.desktop-rail {
         box-shadow: inset -1px 0 var(--hair);
@@ -869,7 +867,6 @@
         outline-offset: -2px;
     }
 
-    /* The existing sliding indicator becomes the underline. Keep the same total height above the list. */
     .sidebar .session-tabs {
         padding: 0;
         background: none;
@@ -894,7 +891,6 @@
         background: var(--hover);
     }
 
-    /* Put the disclosure in the state column and the group name over the titles. */
     .sidebar .group-head {
         gap: 7px;
         font-weight: 600;
@@ -939,7 +935,6 @@
         }
     }
 
-    /* Align Review with its row and keep adjacent hit areas on whole pixels at the tighter densities. */
     .sidebar .session-quick {
         top: 0;
     }
@@ -949,7 +944,6 @@
         height: round(nearest, calc(24px + 12px * var(--space-y)), 1px);
     }
 
-    /* In two-line rows align the state under the title, but leave the project line and extra controls alone. */
     @container sessions (max-width: 224px) {
         .sidebar .group-head {
             gap: 4px;
@@ -968,7 +962,6 @@
         }
     }
 
-    /* Keep space for two lines. If the title and project fit together, center them on one. */
     @container topbar (min-width: 700px) {
         .topbar .navigation-trigger {
             min-height: 36px;
@@ -1534,7 +1527,6 @@ a.list-item {
     }
 }
 
-/* Anchor the readings to the text and the guard to the far end as jobs come and go, with the box or without it. */
 @media (min-width: 700px) {
     .composer-wrap > .status-line {
         padding-inline: clamp(0px, 50% - 300px, 1px + 16px * var(--space-x));

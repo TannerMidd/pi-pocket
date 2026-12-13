@@ -149,7 +149,6 @@
     }
 }
 
-/* A desktop dialog: quiet group titles, each with the same space above, over rows split by hairlines. */
 @container dialog (min-width: 560px) {
     .agy-fields {
         padding: 16px calc(20px * var(--space-x)) 24px;
@@ -387,9 +386,7 @@
     }
 }
 
-/* A dialog wide enough for columns: one line a run, its model, time, and age aligned. */
 @container agy-runs (min-width: 640px) {
-    /* One grid for both sections, so their columns line up. */
     .agy-runs-list {
         display: grid;
         grid-template-columns: auto minmax(0, 1fr) repeat(4, auto);
@@ -441,7 +438,6 @@
         grid-column: 5;
     }
 
-    /* A running run's time sits under the others' durations; Stop takes the age and chevron columns. */
     .agy-run.live .agy-run-when {
         grid-column: 4;
     }
@@ -710,7 +706,6 @@
 .agt-link {
     display: inline-block;
     min-height: 0;
-    /* A taller target that keeps the line where it was. */
     padding-block: 10px;
     margin-block: -10px;
     text-decoration: underline;
@@ -1176,7 +1171,6 @@
     overflow: auto;
 }
 
-/* Leave room for the log above the keyboard and in landscape. */
 @container agt (max-height: 400px) {
     .agt-banner {
         padding-block: 2px;

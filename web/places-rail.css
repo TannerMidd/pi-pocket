@@ -272,7 +272,6 @@
     margin: calc(4px * var(--space-y)) calc(-1 * var(--rail-gutter)) 0;
     padding: calc(8px * var(--space-y)) var(--rail-gutter) 0;
     border-top: 1px solid var(--hair);
-    /* Past the room the folded tiles leave, the pins scroll, and fade at the edge with more. */
     flex: 0 1 auto;
     min-height: 0;
     overflow-x: hidden;
@@ -495,7 +494,6 @@
     margin: 0;
 }
 
-/* The pin column of a row that has no pin: its chevron lines up with the others in the group. */
 .grouped-menu .rail-pin-spacer {
     flex: none;
     width: 32px;
