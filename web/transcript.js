@@ -810,6 +810,8 @@ export function Transcript() {
         }
 
         element.scrollTop = endOf(element, column.current, glide.current, glideBase.current);
+        // A wheel up before this scroll's event comes is measured from here (`readPosition`).
+        lastTop.current = element.scrollTop;
     };
 
     // Save and restore against the rows alone. The scroller's height includes the temporary
