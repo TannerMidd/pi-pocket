@@ -620,7 +620,6 @@ function actionItems() {
     }));
 }
 
-/** The numbered shortcut and the result row must leave the launcher the same way. */
 export function launchSession(id) {
     const { launcher, conversationId } = store.state;
 
@@ -1000,7 +999,6 @@ export function Launcher({ leaving, returnTo }) {
                 ".sheet-host:not(.leaving) :is(.sheet, .pop-menu)",
             );
             const opener = sheet?.contains(returnTo) ? returnTo : (sheet ?? returnTo);
-            // Opened with nothing in focus (its keys on the page itself): the message box, or Home's launcher button.
             const back =
                 opener && opener !== document.body
                     ? opener
@@ -1137,7 +1135,6 @@ export function Launcher({ leaving, returnTo }) {
             !event.metaKey &&
             (altGr || (!event.ctrlKey && !event.altKey) || composing);
 
-        // An input method's keys are neither launcher commands nor global shortcuts.
         if (composing) {
             event.stopPropagation();
         }

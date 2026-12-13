@@ -223,7 +223,6 @@ export function expandFamilyRows(
                 lead: parentNode.session,
                 count: overflow,
                 filter: "all",
-                // The first one left out: its index opens at it.
                 first: direct[shown.length].session.id,
                 depth: Math.min(branches.length, 3),
                 branches,

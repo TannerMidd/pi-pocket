@@ -99,7 +99,6 @@ const look = (state) => (state === "queued" ? "in-queue" : state);
 const RANK = { waiting: 0, working: 1, queued: 2, failed: 3, stopped: 4, done: 5 };
 const MARKS = { waiting: "!", failed: "×", stopped: "■", done: "✓" };
 const COUNTS = {
-    // Only someone who can answer is waited for: a viewer reads that they wait.
     waiting: (n, steer = true) =>
         steer ? (n === 1 ? "1 waits for you" : `${n} wait for you`) : `${n} waiting`,
     working: (n) => (n === 1 ? "1 works" : `${n} work`),
@@ -492,7 +491,6 @@ function ItemRow({ item }) {
             ? [
                   session.queued > 0 && plural(session.queued, "message waits", "messages wait"),
                   activeJobs > 0 && plural(activeJobs, "job runs", "jobs run"),
-                  // A queued worker's own line says it.
                   queuedCount > 0 &&
                       state !== "queued" &&
                       plural(queuedCount, "heavy job queued", "heavy jobs queued"),
@@ -693,7 +691,6 @@ const STOPPED_BY = {
 /** A finished one, in a line: its mark, its name, and when it ended. */
 function FinishedRow({ item }) {
     const stop = item.session?.stopped;
-    // Who or what stopped it, as its row said while it showed (`stopWords`): a person, its lead, or the app's own stops.
     const who =
         stop?.by === "person" && stop.who
             ? ` · stopped by ${stop.who}`
@@ -732,7 +729,6 @@ function Finished({ items, onClear }) {
     const newestFirst = [...items].sort((a, b) => b.changed - a.changed);
     const rest = items.length - FINISHED_SHOWN;
 
-    // Show opens the rows at the foot of the bar's list: it scrolls them into view, not past its edge.
     useEffect(() => {
         if (shown) {
             list.current?.scrollIntoView({ block: "nearest" });

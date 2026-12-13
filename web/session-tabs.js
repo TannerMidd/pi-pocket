@@ -31,7 +31,6 @@ function Tabs() {
         edges();
     }, [conversationId, tabs.length > 0]);
 
-    // The edge where more tabs are fades, so a tab cut there reads as more, not as a cut label.
     const edges = () => {
         const box = strip.current;
 
@@ -68,7 +67,6 @@ function Tabs() {
     >
         ${tabs.map((session) => {
             const open = session.id === conversationId;
-            // Not read as the list's square has it: marked unread, or a run that ended since you last looked.
             const state = tabState(session, open, isUnread(session.id) || finishedUnseen(session));
             const title = session.title ?? "New session";
             const number = order.findIndex((each) => each.id === session.id) + 1;

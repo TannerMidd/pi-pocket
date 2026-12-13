@@ -145,7 +145,7 @@ export async function setArchived(ids, archived, { undo = true } = {}) {
     const titles = new Map(
         store.state.sessions.map((session) => [session.id, session.title ?? "New session"]),
     );
-    // Archiving does not stop a run or a call that waits: the notice says when some still go on.
+    // Archiving does not stop a run or a call that waits.
     const busy = new Set(
         store.state.sessions
             .filter((session) => session.busy || session.waiting)
@@ -165,7 +165,6 @@ export async function setArchived(ids, archived, { undo = true } = {}) {
     );
     const failures = results.filter((result) => result.status === "rejected");
 
-    // The server's words alone do not say what failed: the notice leads with it.
     if (failures.length > 0) {
         const reason = failures[0].reason;
         const verb = `${archived ? "archive" : "unarchive"}${failures.length > 1 ? ` ${failures.length} sessions` : ""}`;
@@ -1332,8 +1331,7 @@ function SessionRow({
     const counts = session.subagents ?? {};
     const live = (counts.working ?? 0) + (counts.waiting ?? 0);
     const failed = failing(counts);
-    // Subagents at work, or failed ones nobody dealt with, but not over a call waiting for you: that says more. Failed
-    // ones alone are not counted again where the row's status already says "Agent failed" (`sessionStatus`).
+    // Failed subagents alone are not said again where the row's status says "Agent failed" (`sessionStatus`).
     const agentsSaid =
         failed > 0 &&
         !(session.failed && (unseen || marked)) &&
@@ -1820,7 +1818,6 @@ function NeedAsk({
     </div>`;
 }
 
-/** Esc in a row whose Review is open folds it, deciding nothing, and gives the focus back to Review. */
 function closeReview(event) {
     if (event.key !== "Escape" || event.defaultPrevented) {
         return;
@@ -1902,7 +1899,6 @@ const tabOf = (group) =>
  * session opens, and back from the session shows it again as it was.
  */
 const listKept = { query: "", scroll: {}, folds: new Set() };
-// The drawer's open families, for when it opens again on the way back from an index; any other opening starts closed.
 const drawerKept = { folds: new Set() };
 
 addEventListener("pocket:signedOut", () => {
@@ -2014,8 +2010,6 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         }
     }, []);
     const [closed, setClosed] = useState(readClosed);
-    // Linked families expanded inline in this list: empty (collapsed) on page load, and as they were when the list comes
-    // back (Back from an index, a drawer that opens again on the way back).
     const folds = explorer ? null : compact ? drawerKept : listKept;
     const fresh = !folds || (compact && !store.state.drawerReturn);
     const [expandedFamilies, setExpandedFamilies] = useState(() =>
@@ -2026,7 +2020,6 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         folds.folds = expandedFamilies;
     }
 
-    // The fold button that opened or closed a family, and where it was, to keep it there (`toggleFamily`).
     const foldAnchor = useRef(null);
     const [asking, setAsking] = useState(null);
     const [answered, setAnswered] = useState(() => new Set());
@@ -2090,7 +2083,6 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         setQueryState(next);
     };
 
-    // Opened from a family's "+N more": the page with the first session that its list left out, which takes the focus.
     useLayoutEffect(() => {
         if (!sessionsLoaded || !explorer?.seek || (!found && !base)) {
             return;
@@ -3048,7 +3040,6 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         });
     };
 
-    // The fold button stays where it was pressed, as the rows above it come and go.
     useLayoutEffect(() => {
         const anchor = foldAnchor.current;
         const box = list.current;
@@ -3092,7 +3083,6 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
     );
     const count = useMemo(() => sessions.filter((session) => !session.archived).length, [sessions]);
     const filters = sessionFilters();
-    // The list says in words when an extension's filter narrows it: the lit button alone is easy to miss.
     const filtersOn = filters.filter((filter) => filter.on);
     const steers = canSteer();
     // Made again only when extensions or this person's steering change.
@@ -3738,7 +3728,7 @@ function AllSessions({ compact = false, explorer = null, canFind = false }) {
         ${
             filtersOn.length > 0 &&
             html`<div class="filter-note" data-part="session-filter-note" role="status">
-                <span class="filter-note-words">Filtered by</span>
+                <span>Filtered by</span>
                 ${filtersOn.map(
                     (filter) => html`<button
                         key=${filter.key}
@@ -3972,11 +3962,6 @@ export function subagentTotals(sessions = store.state.sessions) {
     return totals;
 }
 
-/**
- * Where a session is, as Home's summary and the Priority groups say it (`docs/features.md`): `"waiting"` while a call
- * waits for approval, a card waits on a person, a request waits for a provider's limit, or only queued commands are
- * left; `"working"` while Pi, its subagents, or the workers it leads work, or a command runs; else null.
- */
 export function workState(session) {
     const { shape } = sessionMark(session);
 
@@ -3991,7 +3976,6 @@ export function workState(session) {
     return session.background > 0 ? "waiting" : null;
 }
 
-/** How many sessions (archived ones left out) work and wait, by `workState`: one rule for every count of them. */
 export function workCounts(sessions = store.state.sessions) {
     const counts = { working: 0, waiting: 0 };
 
@@ -4006,7 +3990,6 @@ export function workCounts(sessions = store.state.sessions) {
     return counts;
 }
 
-/** "4 working · 2 waiting": sessions, by `workCounts`, or an empty string when none works or waits. */
 export const workWords = ({ working, waiting }) =>
     [working && `${working} working`, waiting && `${waiting} waiting`].filter(Boolean).join(" · ");
 
@@ -4018,10 +4001,7 @@ export const toggleBoard = (which = "subagents") =>
             : { board: which, boardAgents: null, drawer: false, page: null, sheet: null },
     );
 
-/**
- * A tile past the ninth has no number: two letters of its title, the second in lower case, in the sans face, so that
- * "IO" does not read as 10.
- */
+// The second letter in lower case, in the sans face, so that "IO" does not read as 10.
 function tileMark(title) {
     const [first = "?", second = ""] = initials(title);
 
@@ -4081,7 +4061,6 @@ function RailTiles() {
         [at],
     );
 
-    // A page of tiles at a time, toward the ones a count says are hidden.
     const scroll = (dir) =>
         items.current?.scrollBy({
             top: dir * Math.max(36, items.current.clientHeight - 72),

@@ -423,10 +423,7 @@ function linkCompactionCitations(summary) {
     return { text, sources: [...seen.values()] };
 }
 
-/**
- * A summary without the `<summary>` tags Pi's compaction puts around it for the model. Left in, the opening tag starts an
- * HTML block, and the first heading under it shows as raw `## Goal`.
- */
+// Left in, the opening `<summary>` tag starts an HTML block, and the first heading under it shows raw.
 function unwrapSummary(summary) {
     return typeof summary === "string"
         ? summary.replace(/^[ \t]*<\/?summary>[ \t]*$/gm, "")
@@ -554,7 +551,6 @@ function OutputCard({ entry, command, meta, failed = false, longCommand = false,
     const output = (full ?? entry.output).replace(/\s+$/, "");
     const lines = output.split("\n");
     const long = lines.length > SHELL_LINES;
-    // The server kept only the end: these are its last lines, not all of them.
     const clipped = entry.truncated && full === null;
     const whole = async () =>
         full ?? (entry.truncated ? (await actions.fullEntry(entry.id)).output : entry.output);

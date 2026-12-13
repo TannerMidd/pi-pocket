@@ -47,7 +47,6 @@ const ALLOW_LENGTH = 80;
 /** Waits before sending the list again after a send failed, growing with each failure. */
 const RETRY_MS = [1000, 3000, 10_000];
 
-/** How much of a message a tile shows, as the server cut it before (`PEEK_TEXT` in `projection.ts`). */
 const PEEK_TEXT = 200;
 
 PEEK_WIDE.addEventListener("change", () => store.set({}));
@@ -399,7 +398,6 @@ export function useOnScreen(list) {
     });
 }
 
-/** Tiles waiting for approval that are scrolled out of the column, above and below (or the strip, left and right). */
 function useAwayWaiting(list, key, across = false) {
     const [away, setAway] = useState({ up: [], down: [] });
 
@@ -474,7 +472,6 @@ function Status({ status }) {
 function PeekLine({ line }) {
     switch (line.kind) {
         case "user": {
-            // Who or what sent it and its words, without the app's wrapper, as the running board shows it.
             const { source, text } = messageGist(line.text);
             const from = source ?? line.from;
             const flat = text.replace(/\s+/g, " ");
@@ -495,8 +492,6 @@ function PeekLine({ line }) {
         case "tool": {
             const call = describeCall({ name: line.name, args: line.args });
 
-            // A question has no words on its line (the tile's card below shows it): say what the call does instead of
-            // a lone "…".
             if (line.name === "ask" && !call.subject && line.status === "running") {
                 return html`<div class="peek-line cmd">
                     <span class="peek-mark">?</span>
@@ -957,7 +952,6 @@ export function PeekHost({ shown, tiles, replaced }) {
         : html`<${PeekColumn} tiles=${kept} leaving=${true} />`;
 }
 
-/** The buttons at the edges to the waiting tiles out of view (`useAwayWaiting`): the nearest one scrolls in. */
 function awayJumps(list, away, across) {
     const reveal = (id) =>
         list.current?.querySelector(`[data-peek="${id}"]`)?.scrollIntoView({
@@ -975,7 +969,6 @@ function awayJumps(list, away, across) {
         const words = `${ids.length} ${verb[ids.length === 1 ? 0 : 1]}`;
         const arrow = { up: "▲", down: "▼", start: "◀", end: "▶" }[side];
 
-        // The strip's is a narrow column: the arrow over the count, with the words for a screen reader and a tooltip.
         return across
             ? html`<button
                   class=${`peeks-jump ${side}`}

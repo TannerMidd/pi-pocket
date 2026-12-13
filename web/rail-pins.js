@@ -187,7 +187,6 @@ export function resolvedRailPins() {
 /** Pinned shortcuts rendered inside the desktop rail or as a compact strip in the mobile drawer. */
 export function PinnedRailShortcuts({ compact = false, onPick = null }) {
     const items = resolvedRailPins();
-    // More pins than a short window has room for scroll: the edge with more fades, as the rail's does.
     const more = useScrollMore();
 
     if (items.length === 0) {

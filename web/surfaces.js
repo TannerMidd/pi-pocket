@@ -594,7 +594,6 @@ function ButtonView({ id, component, ctx }) {
         ${label}
     </button>`;
 
-    // The question opens on a line of its own under the button's row (`.surf-confirm`), so no button moves.
     if (showAsk) {
         const close = () => ctx.setAsking(null);
 

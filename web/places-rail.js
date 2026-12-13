@@ -37,7 +37,6 @@ const pinnable = (id, label, row, onPointerDown = undefined) => html`<div
     <${PinButton} id=${id} label=${label} />
 </div>`;
 
-/** Each row of Activity and Tools has a pin column, empty where it has no pin: the chevrons line up. */
 function group(title, rows) {
     return menuGroup(
         title,

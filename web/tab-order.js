@@ -30,7 +30,6 @@ export function tabState(session, open, unread) {
         return "working";
     }
 
-    // A run that failed and nobody read yet: as the session list's cross says.
     if (session.failed && !open && unread) {
         return "failed";
     }

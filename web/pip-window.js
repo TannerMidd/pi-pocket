@@ -13,8 +13,7 @@ export function usePipResize(ref, account) {
 
         const fit = () => {
             const covered = innerHeight - viewport.height;
-            // The bottom bar of a touch screen (a phone on its side, a tablet): the floating panel keeps above it. A
-            // keyboard that covers the bottom covers the bar too.
+            // A keyboard that covers the bottom covers the bar too.
             const bar = document.querySelector(".mobile-rail");
             const barTop = bar?.getClientRects().length
                 ? bar.getBoundingClientRect().top

@@ -205,8 +205,7 @@ function toBottom(element) {
     );
 }
 
-// The approval shortcut has a row of its own under the conversation: floating, it would cover
-// a field, Allow or Send.
+// A row of its own: floating, the approval shortcut would cover a field, Allow or Send.
 function ApprovalJump({ scroller, column, touching, onJump, label }) {
     const ref = useRef(null);
 
@@ -237,8 +236,7 @@ function ApprovalJump({ scroller, column, touching, onJump, label }) {
             // must not reverse the decision that made it resize.
             const edge = row.getBoundingClientRect().bottom;
             const end = last.querySelector(".approval-actions") ?? last;
-            // In view already, the card needs no way to it: on a short screen, its row would take
-            // the room its question needs.
+            // On a short screen, the row would take the room the question needs.
             const shown =
                 end.getBoundingClientRect().bottom <= edge ||
                 last.getBoundingClientRect().top <= edge - 88;
@@ -652,8 +650,7 @@ const DESKTOP = matchMedia("(min-width: 960px) and (pointer: fine) and (hover: h
 const STEP_ROOM = 144;
 
 // The question can start above the viewport even when both answers fit. Measure its
-// layout position, not the transform of a card that is still appearing. A guard's card
-// opens at its top too, so what it asks and why show with Allow and Deny on a short screen.
+// layout position, not the transform of a card that is still appearing.
 function openingQuestion(element, column) {
     const question = column?.querySelector(":scope > .ask .ask-question");
     const target = question ?? column?.querySelector(":scope > .approval:not(.ask)");
@@ -739,9 +736,8 @@ export function Transcript() {
     const glide = useRef(null);
     const glideBase = useRef(null);
 
-    // Balance a short exchange above the desktop draft. On open or resize, leave room
-    // below for a step. Then use up that room before moving any words. Never bring them
-    // back down as a draft shrinks or a tool folds. Padding counts in the saved position.
+    // On open or resize, leave room below for a step. Use it up before moving words, and never
+    // move them back down as a draft shrinks or a tool folds. Padding counts in the saved position.
     const desk = useRef(null);
 
     function fitExchange(element) {
@@ -1537,7 +1533,6 @@ export function Transcript() {
         busy || said
             ? undefined
             : sessions.find((each) => each.id === conversation.id && each.failed === true)?.failure;
-    // Stopped before Pi wrote a word: no answer is there to say so, so the end of the run does, as after a stopped call.
     const newest = entries.at(-1);
     const stoppedAt = sessions.find((each) => each.id === conversation.id)?.stopped?.at;
     const stoppedEarly =
