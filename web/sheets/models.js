@@ -28,7 +28,7 @@ import {
 import { speechAvailable, unlockSpeech } from "../speech.js";
 import { closeSheet, openSheet, store } from "../store.js";
 import { prefs, setPrefs } from "../theme.js";
-import { html, Icon, Loader, Sheet, Switch } from "../ui.js";
+import { DESKTOP, html, Icon, Loader, Sheet, Switch } from "../ui.js";
 import { moduleDictationAvailable } from "../voice.js";
 
 /** Paths the app's icon set has not got, on its 24-unit grid. */
@@ -1086,6 +1086,7 @@ function AssistantHero({ owner, focus }) {
 export function ModelsSheet({ focus = null }) {
     const [, setRevision] = useState(0);
     const [confirm, setConfirm] = useState(null);
+    const [shown, setShown] = useState("assistant");
     const owner = store.state.me?.role === "owner";
     const { statuses } = modelsState();
 
@@ -1102,32 +1103,63 @@ export function ModelsSheet({ focus = null }) {
     const pulse = owner ? store.state.server?.localClassifier : undefined;
     const guardModel =
         store.state.guard?.model?.state ?? (store.state.guard?.available ? "ready" : null);
-    const count = [
-        statuses.hush?.state === "ready",
-        statuses.pippen?.state === "ready",
-        pulse?.state === "ready",
-        guardModel === "ready",
-    ].filter(Boolean).length;
+    const ready = {
+        hush: statuses.hush?.state === "ready",
+        pippen: statuses.pippen?.state === "ready",
+        pulse: pulse?.state === "ready",
+        lancet: guardModel === "ready",
+    };
+    const count = Object.values(ready).filter(Boolean).length;
     const cards = { owner, confirm, setConfirm };
+    const shownCard = {
+        assistant: html`<${AssistantHero} owner=${owner} focus=${focus} />`,
+        hush: html`<${ExtensionCard} id="hush" ...${cards} />`,
+        pippen: html`<${ExtensionCard} id="pippen" ...${cards} />`,
+        pulse: html`<${PulseCard} ...${cards} />`,
+        lancet: html`<${LancetCard} ...${cards} />`,
+    };
+    const head = html`<div class="models-head">
+        <h3>Models</h3>
+        <span class="small muted">
+            ${owner ? `${count} of 4 set up · on this server` : "The owner sets these up"}
+        </span>
+    </div>`;
+    const item = (id, name, icon, on) => html`<button
+        class=${`list-item ${shown === id ? "active" : ""}`}
+        aria-current=${shown === id || undefined}
+        onClick=${() => setShown(id)}
+    >
+        <${ModelIcon} name=${icon} size=${16} />
+        <span class="grow">${name}</span>
+        <span class="small muted">${on ? "Ready" : "Not set up"}</span>
+    </button>`;
 
     return html`<${Sheet}
         title="Pocket Models"
         eyebrow="App settings"
         onClose=${closeSheet}
         className="models-sheet"
+        size="wide"
     >
-        <${AssistantHero} owner=${owner} focus=${focus} />
-        <div class="models-head">
-            <h3>Models</h3>
-            <span class="small muted">
-                ${owner ? `${count} of 4 set up · on this server` : "The owner sets these up"}
-            </span>
-        </div>
-        <section class="models-cards" aria-label="Models">
-            <${ExtensionCard} id="hush" ...${cards} />
-            <${ExtensionCard} id="pippen" ...${cards} />
-            <${PulseCard} ...${cards} />
-            <${LancetCard} ...${cards} />
-        </section>
+        ${
+            DESKTOP.matches
+                ? html`<nav class="models-nav" aria-label="Pocket Models">
+                          ${item("assistant", "Assistant", "mic", ready.hush && ready.pippen)}
+                          ${head}
+                          ${item("hush", "Hush", "mic", ready.hush)}
+                          ${item("pippen", "Pippen voice", "speaker", ready.pippen)}
+                          ${item("pulse", "Pulse Nano", "pulse", ready.pulse)}
+                          ${item("lancet", "Lancet Guard", "shield", ready.lancet)}
+                      </nav>
+                      <div class="models-detail">${shownCard[shown]}</div>`
+                : html`${shownCard.assistant}
+                      ${head}
+                      <section class="models-cards" aria-label="Models">
+                          ${shownCard.hush}
+                          ${shownCard.pippen}
+                          ${shownCard.pulse}
+                          ${shownCard.lancet}
+                      </section>`
+        }
     <//>`;
 }
