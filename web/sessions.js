@@ -4054,7 +4054,7 @@ function RailTiles() {
         };
     }, []);
 
-    useEffect(count);
+    useEffect(count, [order.length]);
 
     useEffect(
         () => items.current?.querySelector(".ws.active")?.scrollIntoView({ block: "nearest" }),
