@@ -651,6 +651,16 @@ const FOLLOW_DISTANCE = 60;
 const DESKTOP = matchMedia("(min-width: 960px) and (pointer: fine) and (hover: hover)");
 const STEP_ROOM = 144;
 
+function layoutTop(target, element) {
+    let top = 0;
+
+    for (let node = target; node && node !== element; node = node.offsetParent) {
+        top += node.offsetTop;
+    }
+
+    return top;
+}
+
 // The question can start above the viewport even when both answers fit. Measure its
 // layout position, not the transform of a card that is still appearing. A guard's card
 // opens at its top too, so what it asks and why show with Allow and Deny on a short screen.
@@ -662,12 +672,7 @@ function openingQuestion(element, column) {
         return false;
     }
 
-    let top = 0;
-
-    for (let node = target; node && node !== element; node = node.offsetParent) {
-        top += node.offsetTop;
-    }
-
+    const top = layoutTop(target, element);
     const end = column.offsetHeight - element.clientHeight;
 
     if (top >= end) {
@@ -832,7 +837,9 @@ export function Transcript() {
 
         if ((store.state.transcriptPlace?.keep ?? null) !== keepNow) {
             const top = keepNow === null ? null : anchorOf(element, column.current, false);
-            const row = top?.row.id ? { id: top.row.id, at: top.at } : null;
+            const row = top?.row.id
+                ? { id: top.row.id, at: layoutTop(top.row, element) - element.scrollTop }
+                : null;
 
             store.note({ transcriptPlace: keepNow === null ? null : { keep: keepNow, row } });
         }
@@ -903,7 +910,7 @@ export function Transcript() {
         const row = keepRow.current && document.getElementById(keepRow.current.id);
         const top =
             row && column.current?.contains(row)
-                ? element.scrollTop + placeOf(element, column.current, { row }) - keepRow.current.at
+                ? layoutTop(row, element) - keepRow.current.at
                 : rowsHeight(element) - keep.current;
 
         element.scrollTop = top;
