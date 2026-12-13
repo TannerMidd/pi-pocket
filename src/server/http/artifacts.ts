@@ -15,6 +15,7 @@ import { HttpError } from "../errors.ts";
 import { ARTIFACT_INSPECT, withDeck } from "./artifact-inspect.ts";
 import { conversationId, escapeHtml, send } from "./io.ts";
 import { ARTIFACT_CSP, assetName, assetRoot, assetType, assetUser } from "./artifact-assets.ts";
+import { plainPage } from "./link-routes.ts";
 
 /**
  * A Markdown artifact's look, from a few colors: the browser's light or dark by default, the app's theme when the
@@ -26,7 +27,8 @@ const MARKDOWN_STYLE =
     "@media (prefers-color-scheme:light){:root{color-scheme:light;--bg:#fafafa;--fg:#383a42;--text:#1f2329;--accent:#2e6fd8;--code:#f0f0f1}}" +
     "body{--line:color-mix(in srgb,var(--fg) 15%,var(--bg));font:16px/1.6 system-ui,sans-serif;max-width:46rem;margin:0 auto;padding:1.2rem;color:var(--fg);background:var(--bg)}" +
     "h1,h2,h3,strong{color:var(--text)}a{color:var(--accent)}pre{background:var(--code);border:1px solid var(--line);padding:.8rem;overflow:auto}code{font-family:ui-monospace,monospace;color:var(--text)}" +
-    "table{border-collapse:collapse}td,th{border:1px solid var(--line);padding:.3rem .5rem}" +
+    "table{border-collapse:collapse;display:block;max-width:100%;overflow-x:auto}td,th{border:1px solid var(--line);padding:.3rem .5rem}" +
+    "p,li,blockquote,h1,h2,h3,h4{overflow-wrap:anywhere}" +
     "blockquote{border-left:2px solid color-mix(in srgb,var(--fg) 30%,var(--bg));margin-left:0;padding-left:.8rem;color:color-mix(in oklab,var(--fg) 70%,var(--bg))}img{max-width:100%}";
 
 const HEX = /^(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
@@ -177,6 +179,32 @@ export function withBridge(html: string): string {
     return start + BRIDGE_TAG + html.slice(start.length);
 }
 
+// A child's bottom margin can collapse through the body, out of the body's own measure.
+// "fills": the page is as tall as its frame, as a 100vh page is.
+const RUN_SIZE = `<script>(() => {
+    const post = () => {
+        const body = document.body;
+        const root = document.documentElement;
+        let height = root.scrollHeight;
+
+        if (body) {
+            const margin = (each) => (each ? Math.max(parseFloat(getComputedStyle(each).marginBottom) || 0, margin(each.lastElementChild)) : 0);
+            const style = getComputedStyle(body);
+
+            height = Math.max(
+                body.scrollHeight + parseFloat(style.marginTop) + parseFloat(style.marginBottom),
+                ...[...body.children].map((each) => each.getBoundingClientRect().bottom + scrollY + Math.max(margin(each), margin(body))),
+            );
+        }
+
+        parent.postMessage({ type: "pocket-run-size", height: Math.ceil(height), fills: root.scrollHeight <= innerHeight + 1 && height >= innerHeight - 1 }, "*");
+    };
+
+    new ResizeObserver(post).observe(document.documentElement);
+    addEventListener("load", post);
+    post();
+})();</script>`;
+
 /**
  * The page a reply's HTML runs in once someone taps Run (`web/run-frame.js`). It runs only what its parent sends it, and
  * only as the app's own sandboxed frame: with an opaque origin, from a parent at the app's address. The HTML then
@@ -191,9 +219,7 @@ export const RUN_FRAME = `<!doctype html><html><head><meta charset="utf-8"><meta
         return;
     }
 
-    // The page's height is its body's with its margins: the document's own is never less than the frame. "fills" says
-    // the page is as tall as its frame, as a page sized by it (100vh) is.
-    const size = '<script>(() => { const post = () => { const body = document.body; const style = body && getComputedStyle(body); const height = body ? body.scrollHeight + parseFloat(style.marginTop) + parseFloat(style.marginBottom) : document.documentElement.scrollHeight; parent.postMessage({ type: "pocket-run-size", height: Math.ceil(height), fills: document.documentElement.scrollHeight <= innerHeight + 1 && height >= innerHeight - 1 }, "*"); }; new ResizeObserver(post).observe(document.documentElement); addEventListener("load", post); post(); })();<' + '/script>';
+    const size = ${JSON.stringify(RUN_SIZE).replace(/<\//g, "<\\/")};
 
     // Only the app's own page may send it HTML. location.origin is this page's address, not its opaque origin.
     addEventListener("message", (event) => {
@@ -275,6 +301,32 @@ export async function artifactResponse(
               : withBridge(found.content);
 
     return send(response, 200, content, "text/html; charset=utf-8", headers);
+}
+
+// The app's artifact frame can show this page, so it does not refuse framing.
+export function artifactErrorPage(
+    request: IncomingMessage,
+    response: ServerResponse,
+    status: number,
+    message: string,
+): boolean {
+    if (status >= 500 || !/\btext\/html\b/.test(request.headers.accept ?? "")) {
+        return false;
+    }
+
+    send(
+        response,
+        status,
+        plainPage("This page is not available", message),
+        "text/html; charset=utf-8",
+        {
+            "content-security-policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+            "referrer-policy": "no-referrer",
+            "cache-control": "no-store",
+        },
+    );
+
+    return true;
 }
 
 export async function artifact(
