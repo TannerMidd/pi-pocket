@@ -96,12 +96,20 @@ App menu rows show in the menu without a session. Session menu rows show only in
 - On a narrow touch screen ([limits](reference/limits.md#browser-modules)), a swipe to the right on the page goes back. A swipe in a field or in a sideways scroller does not. In an app on an iPhone's or iPad's home screen, a swipe in from the left edge also goes back.
 - `swipe: false` starts no back swipe on the page, at the edge too. A `data-no-swipe` attribute on an element starts no swipe on it or in it: use it on a slider, or a canvas that people draw on.
 
-**`sheet({ id, title, component, wide })`** adds a sheet like the app's own.
+**`sheet({ id, title, component, wide, size })`** adds a sheet like the app's own.
 
 The components of pages and sheets get `pocket` and `close`. A sheet's component also gets the `props` that it was opened with (`pocket.openSheet(id, props)`).
 
 - `close` closes only that page or sheet, of that version, while it shows. When you keep it for later, it closes nothing else. `pocket.closePage()` closes the module's page that shows.
 - A page or sheet with an `id` that the module never added says that the module no longer has it.
+
+### Desktop dialogs
+
+On a desktop (960 px and wider, with a mouse or trackpad), a sheet with a `size` is a dialog of that width: `small`, `form`, `list`, or `wide` ([`SheetSpec`](reference/pocket.md#sheetspec)). Its head stays at the top, and its body scrolls. Phones and tablets show the same sheet as before. These classes give a desktop layout and change nothing on a phone:
+
+- `dialog-bar`: the action bar. Put it last in the sheet. It stays at the foot of the dialog, with its buttons at the right in their natural widths. Put the primary button last.
+- `dialog-setting`: a setting on one line. Its first child (the label, with a hint in it) is at the left. The control after it is at the right, 280 px wide. A `p` after the control is a hint under the label. A `Switch`, and an `input` with `inputmode="numeric"`, keep their own width.
+- `dialog-row`: a row of a list on one line. Its children are columns: the second one takes the free room. A `row-reveal` control in it shows on hover or focus.
 
 ## Panels and the status line
 
@@ -217,7 +225,7 @@ Nothing outside a module can stop a loop that never yields and calls nothing of 
 - The pieces take what the app's own pieces take: `Icon({ name or path, size })`, `Loader({ label })`, `Spinner({ label })`, `Markdown({ text })`, and `Switch({ on, label, onChange, disabled })`.
 - Say times as the app does: `formatAgo(at)` ("5 minutes ago") and `formatDuration(ms)` ("2m 04s").
 - Use the app's colors, which follow the theme: `var(--text)`, `var(--muted)`, `var(--accent)`, `var(--bg)`, `var(--card)`, `var(--line)`, `var(--err)`, `var(--warn)`, and `var(--ok)`.
-- Use these classes: `button` (with `primary`), `error-box`, `muted`, `small`, `mono`, and `setting` (a row with a label and a control).
+- Use these classes: `button` (with `primary`), `error-box`, `muted`, `small`, `mono`, `setting` (a row with a label and a control), and in a sheet the [desktop dialog](#desktop-dialogs) classes.
 
 Pi Pocket keeps these names. They are part of [the theme surface](reference/theme-surface.md#extensions-css-names), and a module can use its other tokens too. The rest of its CSS can change.
 

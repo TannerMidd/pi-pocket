@@ -15,6 +15,7 @@ export function TextSheet({
     button = "Save",
     header = null,
     footer = null,
+    size = null,
 }) {
     const [value, setValue] = useState(initial);
     const [busy, setBusy] = useState(false);
@@ -57,7 +58,7 @@ export function TextSheet({
         });
     };
 
-    return html`<${Sheet} title=${title} onClose=${closeSheet}>
+    return html`<${Sheet} title=${title} onClose=${closeSheet} size=${size}>
         ${header}
         ${hint && html`<p class="muted small">${hint}</p>`}
         <div class="field">
@@ -92,7 +93,7 @@ export function TextSheet({
                     />`
             }
         </div>
-        <div class="sheet-actions">
+        <div class="sheet-actions dialog-bar">
             <button type="button" class="button" disabled=${busy} onClick=${closeSheet}>
                 Cancel
             </button>

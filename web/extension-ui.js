@@ -3254,7 +3254,12 @@ export function ExtensionSheet({ sheet }) {
     const title = spec?.title ?? record?.title ?? "Extension";
     const close = useMemo(() => sheetCloser(record, sheet.sheetId), [record, sheet.sheetId]);
 
-    return html`<${Sheet} title=${title} onClose=${closeSheet} wide=${spec?.wide === true}>
+    return html`<${Sheet}
+        title=${title}
+        onClose=${closeSheet}
+        wide=${spec?.wide === true}
+        size=${spec?.size}
+    >
         <${Body}
             record=${record}
             spec=${spec}

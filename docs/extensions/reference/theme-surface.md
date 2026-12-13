@@ -6,7 +6,7 @@ This page is the one full list of the CSS names Pi Pocket keeps. Every name on i
 
 ## Extensions' CSS names
 
-The CSS names extensions may use are a subset of this page: the tokens `--text`, `--muted`, `--accent`, `--bg`, `--card`, `--line`, `--err`, `--warn`, and `--ok`, and the classes `button` (with `primary`), `error-box`, `muted`, `small`, `mono`, and `setting`. A theme that changes those tokens changes extensions' pages with the app.
+The CSS names extensions may use are a subset of this page: the tokens `--text`, `--muted`, `--accent`, `--bg`, `--card`, `--line`, `--err`, `--warn`, and `--ok`, and the classes `button` (with `primary`), `error-box`, `muted`, `small`, `mono`, and `setting`, and since 0.34.0 the desktop dialog classes `dialog-bar`, `dialog-setting`, `dialog-row`, and `row-reveal` ([Desktop dialogs](../browser-modules.md#desktop-dialogs)). A theme that changes those tokens changes extensions' pages with the app.
 
 ## Tokens
 
@@ -247,7 +247,7 @@ Each is a `data-part` attribute. Some elements have two (`data-part="composer-bu
 | `tool-call`                                        | `data-state`                                     | `running`, `ok`, `failed`, `waiting` (for approval), `denied`, `stopped`                                                                       |
 | `prompt`                                           | `data-from`                                      | `me`, `person` (someone else), `linked` (a linked session), `other` (Pi's schedule, the main agent, a watch or a webhook)                      |
 | `send-button`                                      | `data-state`                                     | `ready` when there is something to send                                                                                                        |
-| `sheet`                                            | `data-sheet`, `data-size`                        | The sheet's type; `wide` for a wide one                                                                                                        |
+| `sheet`                                            | `data-sheet`, `data-size`                        | The sheet's type; its size (`small`, `form`, `list`, or `wide`), or `wide` for a wide one                                                      |
 | `sheet`, `launcher`, `drawer`                      | `data-state`                                     | `closing` while it goes                                                                                                                        |
 | `scrim`                                            | `data-for`                                       | `sheet`, `launcher`, `drawer`                                                                                                                  |
 | `launcher-row`                                     | `aria-selected`                                  | `true` on the one Enter opens                                                                                                                  |
