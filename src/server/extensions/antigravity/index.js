@@ -1583,7 +1583,6 @@ export default function setup(pocket) {
                         </label>
                         <input
                             id="agy-limit-input"
-                            class="agy-number"
                             aria-invalid=${invalid?.field === "limit" || undefined}
                             aria-describedby=${invalid?.field === "limit" ? "agy-field-error" : undefined}
                             type="text"
