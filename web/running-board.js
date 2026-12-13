@@ -1,13 +1,27 @@
 // The Running now board: everything Pi is doing, and everything it will do, in the conversation's place, as the
-// subagents board shows. A timeline at the top puts each session's scheduled messages on one lane, with how long it has
-// been at work; under it, one row per session with what runs there now beside what is scheduled; and at the side, what
-// needs you, what goes out next, and the schedule selected. Phones get one column, a timeline that pans, and a bar at
-// the bottom for the schedule selected.
+// subagents board does. A timeline with one lane per session, the requests that need attention, and a row per
+// session with its work and schedules. Phones get one column and a bar for the selected schedule.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { folderColor } from "./avatar.js";
+import { stepText } from "./agent-now.js";
 import { useBack } from "./back.js";
-import { api, attempt, canSteer, navigate, notify, store } from "./store.js";
-import { html, Icon, Spinner } from "./ui.js";
+import { Confirm } from "./model-confirm.js";
+import { askBoard, keepBoard, lastRunningBoard, lastRunningBoardAt } from "./running-fetch.js";
+import { workCounts, workState, workWords } from "./sessions.js";
+import { api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
+import { motionLevel } from "./theme.js";
+import { openApproval } from "./transcript-approvals.js";
+import {
+    formatClock,
+    formatWhen,
+    html,
+    Icon,
+    plainText,
+    repeatText,
+    Spinner,
+    splitAttachments,
+} from "./ui.js";
+import { linkedAddress, takeOutcome } from "./agent-messages.js";
 
 /** How often the board asks again while it shows. */
 const EVERY_MS = 2000;
@@ -34,8 +48,6 @@ const REACH = 24;
 const PAST = 0.14;
 
 const PHONE = matchMedia("(max-width: 699px)");
-/** Below this width the schedule picked shows under the matrix, not beside it (`style.css`). */
-const SIDE_BELOW = matchMedia("(max-width: 1439px)");
 
 /** A schedule's id is unique only in its own session: the board, which lists every session's, names one by both. */
 const scheduleKey = (schedule) => `${schedule.session}:${schedule.id}`;
@@ -73,6 +85,73 @@ function visibleTask(task) {
         task.status === "failed" ||
         task.label.startsWith("holding subagents' reports:")
     );
+}
+
+/** A running task in the graph can be waiting at the guard. Only the oldest request identifies its conversation. */
+function boardTask(run, task, listed) {
+    if (task.kind === "pocket.background") {
+        // The server supplies a command only when it found the task in this conversation.
+        const command = /^running in the background: (.+)$/.exec(task.label)?.[1];
+
+        if (command && task.status === "queued") {
+            return { ...task, label: `Background: ${command}` };
+        }
+
+        return listed && task.conversationId === run.id && task.status === "running" && command
+            ? { ...task, log: command }
+            : task;
+    }
+
+    const answer = task.kind === "pi.generation";
+
+    if (!answer && task.kind !== "pi.tool") {
+        return task;
+    }
+
+    const approval = task.conversationId === run.approval?.approvalConversationId;
+    const card = !approval && task.conversationId === run.card?.conversationId;
+    const unknown = run.approvals > (run.approval ? 1 : 0);
+    const tool = answer ? undefined : task.label.replace(/^running /, "");
+
+    if (approval || card) {
+        const what = card ? `Waiting on “${run.card.title}”` : "Needs approval";
+
+        return { ...task, label: tool && !card ? `${what}: ${tool}` : what, status: "" };
+    }
+
+    if (task.status === "running" && !unknown && !task.stalled) {
+        return { ...task, label: answer ? capital(task.label) : `Running ${tool}` };
+    }
+
+    return {
+        ...task,
+        label: answer ? "Waiting to answer" : `Running ${tool}`,
+        status: task.status === "running" ? "" : task.status,
+    };
+}
+
+// A model call and the tool call it made are one piece of work: a subagent shows once, timed from the model call.
+function oneLineEach(tasks) {
+    const of = (kind) =>
+        new Map(
+            tasks.filter((task) => task.kind === kind).map((task) => [task.conversationId, task]),
+        );
+    const tools = of("pi.tool");
+    const asked = of("pi.generation");
+
+    return tasks.flatMap((task) => {
+        if (task.kind === "pi.generation" && tools.has(task.conversationId)) {
+            return [];
+        }
+
+        const since = asked.get(task.conversationId)?.since;
+
+        return [
+            task.kind === "pi.tool" && since !== undefined
+                ? { ...task, since: Math.min(since, task.since ?? since) }
+                : task,
+        ];
+    });
 }
 
 const pad = (n) => String(n).padStart(2, "0");
@@ -136,23 +215,29 @@ function span(ms) {
 
 const relative = (at, now) => (at >= now ? `in ${span(at - now)}` : `${span(now - at)} ago`);
 
-/** A moment in a schedule's own zone: "14:50", or with its day ("Mon 08:00", "12 Nov 09:00") when not today. */
 function clock(at, zone, now, { day = "auto" } = {}) {
-    const options = { timeZone: zone, hourCycle: "h23", hour: "2-digit", minute: "2-digit" };
+    const time = formatClock(
+        formatter("en-GB", {
+            timeZone: zone,
+            hourCycle: "h23",
+            hour: "2-digit",
+            minute: "2-digit",
+        }).format(at),
+    );
     const sameDay =
         formatter("en-CA", { timeZone: zone, dateStyle: "short" }).format(at) ===
         formatter("en-CA", { timeZone: zone, dateStyle: "short" }).format(now);
 
     if (day === "never" || (day === "auto" && sameDay)) {
-        return formatter("en-GB", options).format(at);
+        return time;
     }
 
-    return formatter("en-GB", {
-        ...options,
+    const date = formatter(undefined, {
+        timeZone: zone,
         ...(at - now < 6 * DAY ? { weekday: "short" } : { day: "numeric", month: "short" }),
-    })
-        .format(at)
-        .replace(",", "");
+    }).format(at);
+
+    return `${date} ${time}`;
 }
 
 /** The time zone's short name, when it is not this browser's: "UTC", "CET". */
@@ -185,6 +270,18 @@ function setBy(schedule) {
     return schedule.requestedBy === undefined ? "Pi" : `Pi, for ${name(schedule.requestedBy)}`;
 }
 
+function heldWhy(schedule) {
+    const { held } = schedule;
+
+    if (held?.startsWith("they ") && schedule.by !== undefined) {
+        const who = store.state.users.find((user) => user.id === schedule.by)?.name;
+
+        return `${who ?? "The person who set it up"} ${held.slice("they ".length)}`;
+    }
+
+    return held;
+}
+
 function useMatches(query) {
     const [matches, setMatches] = useState(query.matches);
 
@@ -199,68 +296,75 @@ function useMatches(query) {
     return matches;
 }
 
-/**
- * The last board this page got, and one asked for ahead: the board shows the last one at once while it asks again,
- * and a press on its button asks before the click lands.
- */
-let lastBoard = null;
-let ahead = null;
-/**
- * Every ask for the board is numbered, and `lastBoard` keeps the answer to the newest one: a late answer to an older
- * one, from a board closed since or from the ask ahead, is dropped.
- */
-let asks = 0;
-let kept = 0;
+const FENCE_TAGS = /<\/?(?:subagent-report|linked-session-message|background-output)>\n?/g;
+const VIA_HEAD = /^\[via ([^\]\n]{1,300})\] /;
+const REPORT_HEAD = /(?:^|\n\n)\[subagent (\S+) (answered|failed|stopped|stalled)[^\]\n]*\]\s?/g;
+const LINKED_OPEN = "<linked-session-message>\n";
 
-function keep(ask, data) {
-    if (ask > kept) {
-        kept = ask;
-        lastBoard = data;
+// The board cuts the message at 2000 characters, so a closing tag may be gone.
+export function messageGist(message) {
+    let rest = splitAttachments(message).at(0).trim();
+    let source;
+
+    if (rest.startsWith("[scheduled] ")) {
+        source = "Scheduled";
+        rest = rest.slice("[scheduled] ".length);
     }
+
+    const via = VIA_HEAD.exec(rest);
+
+    if (via) {
+        const linked = linkedAddress(via[1]) !== undefined;
+        const open = rest.indexOf(LINKED_OPEN);
+
+        source = linked ? "From a linked session" : `Via ${via[1]}`;
+        rest =
+            linked && open !== -1
+                ? rest.slice(open + LINKED_OPEN.length)
+                : rest.slice(via[0].length);
+    }
+
+    const heads = [...rest.matchAll(REPORT_HEAD)];
+
+    if (heads.length > 0 && heads[0].index === 0) {
+        const reports = heads.map((head, i) => {
+            const body = rest.slice(
+                head.index + head[0].length,
+                heads[i + 1]?.index ?? rest.length,
+            );
+            const words = plainText(takeOutcome(body.replace(FENCE_TAGS, "")).text).trim();
+
+            return { name: head[1], verb: head[2], words };
+        });
+
+        if (reports.length === 1) {
+            const [{ name, verb, words }] = reports;
+
+            return {
+                source: `${verb === "answered" ? "Report" : capital(verb)} from subagent ${name}`,
+                text: words || "No words",
+            };
+        }
+
+        return {
+            source: `Reports from ${reports.length} subagents`,
+            text: reports
+                .map(({ name, verb, words }) => `${name} (${verb}): ${words.split("\n")[0]}`)
+                .join("\n"),
+        };
+    }
+
+    return { source, text: plainText(rest.replace(FENCE_TAGS, "")).trim() || "No words" };
 }
+
+const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 
 /** The timeline's width when it last showed: 0 until it has been measured once. */
 let lastWidth = 0;
 
-/** Ask for the board now, ahead of opening it (a pointer down on its button); the board takes this answer. */
-export function prefetchRunning() {
-    if (ahead === null) {
-        const ask = ++asks;
-
-        ahead = api("running/board")
-            .then((data) => {
-                keep(ask, data);
-
-                return data;
-            })
-            .finally(() => setTimeout(() => (ahead = null), 1000));
-    }
-
-    return ahead;
-}
-
-// Asked once the page is idle after it loads and someone is signed in, so the first press shows a board at once, not
-// "Looking". Until then it waits, and tries again.
-const idle = globalThis.requestIdleCallback ?? ((run) => setTimeout(run, 1000));
-
-function warm(tries = 0) {
-    idle(
-        () => {
-            if (store.state.me) {
-                prefetchRunning().catch(() => undefined);
-            } else if (tries < 30) {
-                setTimeout(() => warm(tries + 1), 1000);
-            }
-        },
-        { timeout: 5000 },
-    );
-}
-
-warm();
-
-/** The board's data, asked for again every `EVERY_MS` while it shows; `reload` asks now, after an action. */
 function useBoard() {
-    const [board, setBoard] = useState(lastBoard);
+    const [board, setBoard] = useState(lastRunningBoard);
+    const [at, setAt] = useState(lastRunningBoardAt);
     const [error, setError] = useState(null);
     const asked = useRef(0);
     // When the answer on its way was asked for: one that never comes stops holding the next after `STALE_MS`.
@@ -269,24 +373,24 @@ function useBoard() {
 
     const load = (first = false) => {
         const n = ++asked.current;
-        // The answer ahead keeps itself; an ask of its own is numbered here.
-        const ask = first && ahead !== null ? undefined : ++asks;
+        const { ask, answer } = askBoard(first);
 
         busy.current = Date.now();
 
-        return (ask === undefined ? ahead : api("running/board"))
+        return answer
             .finally(() => {
                 busy.current = 0;
             })
             .then(
                 (data) => {
                     if (ask !== undefined) {
-                        keep(ask, data);
+                        keepBoard(ask, data);
                     }
 
                     // A late answer to an ask that a newer one of this board passed is not shown.
                     if (n === asked.current) {
                         setBoard(data);
+                        setAt(Date.now());
                         setError(null);
                     }
                 },
@@ -312,15 +416,17 @@ function useBoard() {
         };
     }, []);
 
-    return { board, error, reload: load };
+    return { board, at, error, reload: load };
 }
 
-/** The filters, most general first: what each keeps of a session row. */
+const waiting = (row) => row.run?.approvals > 0 || Boolean(row.run?.card);
+
+/** The filters count sessions. A session can be active and waiting, or have several schedules. */
 const FILTERS = [
     { key: "all", label: "All", keep: () => true },
-    { key: "running", label: "Running", keep: (row) => row.run !== undefined },
+    { key: "running", label: "Running", keep: (row) => row.work === "working" },
     { key: "scheduled", label: "Scheduled", keep: (row) => row.schedules.length > 0 },
-    { key: "approval", label: "Needs approval", keep: (row) => (row.run?.approvals ?? 0) > 0 },
+    { key: "approval", label: "Needs approval", keep: waiting },
     { key: "held", label: "Held", keep: (row) => row.schedules.some((each) => each.held) },
     {
         key: "paused",
@@ -329,8 +435,34 @@ const FILTERS = [
     },
 ];
 
+/** Both Activity boards take the keys from their opener and return them on close, not on navigation. */
+export function useBoardFocus(box) {
+    useLayoutEffect(() => {
+        const board = box.current;
+        const opener = document.activeElement;
+        const from = store.state.conversationId;
+
+        if (store.state.sheet || store.state.launcher) {
+            return;
+        }
+
+        board.focus({ preventScroll: true });
+
+        return () => {
+            if (
+                store.state.conversationId === from &&
+                board.contains(document.activeElement) &&
+                opener instanceof HTMLButtonElement &&
+                opener.isConnected
+            ) {
+                opener.focus({ preventScroll: true });
+            }
+        };
+    }, []);
+}
+
 export function RunningBoard() {
-    const { board, error, reload } = useBoard();
+    const { board, at: boardAt, error, reload } = useBoard();
     const phone = useMatches(PHONE);
     const [filter, setFilter] = useState("all");
     const [query, setQuery] = useState("");
@@ -343,6 +475,18 @@ export function RunningBoard() {
     const { sessions: listed } = store.state;
 
     useBack(true, closeRunning);
+    useBoardFocus(box);
+
+    // A job that ends while its log is open leaves no button for the sheet to return focus to.
+    useEffect(() => {
+        if (
+            !store.state.sheet &&
+            !store.state.launcher &&
+            document.activeElement === document.body
+        ) {
+            box.current?.focus({ preventScroll: true });
+        }
+    }, [store.state.sheet?.job]);
 
     // Elapsed times and countdowns tick between the board's own updates.
     useEffect(() => {
@@ -383,8 +527,15 @@ export function RunningBoard() {
         offset.current = board.now - Date.now();
     }
 
-    const now = Date.now() + offset.current;
-    const cwds = useMemo(() => new Map(listed.map((each) => [each.id, each.cwd])), [listed]);
+    const stale = board !== null && (error !== null || Date.now() - boardAt > STALE_MS);
+    const now = (stale ? boardAt : Date.now()) + offset.current;
+    const staleWords =
+        board === null
+            ? error && `Running now did not load: ${error.replace(/\.$/, "")}.`
+            : stale &&
+              `Not updated since ${clock(boardAt, HERE, boardAt, { day: "never" })}` +
+                  `${error ? `: ${error.replace(/\.$/, "")}` : ""}. Its times stop there.`;
+    const sessions = useMemo(() => new Map(listed.map((each) => [each.id, each])), [listed]);
 
     const rows = useMemo(() => {
         if (!board) {
@@ -405,8 +556,11 @@ export function RunningBoard() {
         };
 
         for (const run of board.sessions) {
-            // Scheduled messages live in the Schedule column, and healthy internal watchers stay out of the way.
-            const tasks = run.tasks.filter(visibleTask);
+            // The board draws schedules separately. Healthy internal watchers stay out of the way.
+            const listed = sessions.has(run.id);
+            const tasks = oneLineEach(
+                run.tasks.filter(visibleTask).map((task) => boardTask(run, task, listed)),
+            );
 
             if (tasks.length > 0 || run.busy || run.approvals > 0 || run.card !== undefined) {
                 entry(run.id, run.title).run = { ...run, tasks };
@@ -420,10 +574,7 @@ export function RunningBoard() {
         // An idle lead has nothing on the board, but its workers show under it: a row for it, from the session list.
         for (const each of [...byId.values()]) {
             const lead = each.run?.lead;
-            const known =
-                lead === undefined || byId.has(lead)
-                    ? undefined
-                    : listed.find((session) => session.id === lead);
+            const known = lead === undefined || byId.has(lead) ? undefined : sessions.get(lead);
 
             if (known !== undefined) {
                 entry(known.id, known.title ?? "New session");
@@ -431,7 +582,48 @@ export function RunningBoard() {
         }
 
         for (const each of byId.values()) {
-            each.cwd = cwds.get(each.id);
+            const session = sessions.get(each.id);
+            const step = session?.step;
+            const call = each.run?.approval;
+            const ask = session?.approval;
+
+            each.cwd = session?.cwd;
+            each.work = session
+                ? workState(session)
+                : each.run && (waiting(each) ? "waiting" : "working");
+
+            // The board has only the form title. Use the question if the streamed request still matches.
+            each.request = call && call.tool !== "ask" ? "Needs approval" : "Waiting";
+
+            if (
+                call?.tool === "ask" &&
+                ask?.form &&
+                ask.at === call.since &&
+                ask.conversationId === call.approvalConversationId
+            ) {
+                each.request = "Question";
+                each.question = ask.reason;
+
+                // The poll has no request ID. Only hand off a single, unambiguous match.
+                if (
+                    each.run.approvals === 1 &&
+                    ask.count === 1 &&
+                    ask.tool === call.tool &&
+                    ask.subject === call.subject
+                ) {
+                    each.ask = ask;
+                }
+            }
+
+            // The list streams; the board polls. Never attach a previous or later run's step.
+            if (
+                step &&
+                session.busy &&
+                session.runAt === each.run?.runAt &&
+                step.at >= session.runAt
+            ) {
+                each.step = stepText(step.text);
+            }
         }
 
         return [...byId.values()].sort(
@@ -442,12 +634,21 @@ export function RunningBoard() {
                 (a.schedules.find((each) => each.paused === undefined)?.next ?? Infinity) -
                     (b.schedules.find((each) => each.paused === undefined)?.next ?? Infinity),
         );
-    }, [board, cwds, listed]);
+    }, [board, sessions]);
 
     const needle = query.trim().toLowerCase();
     const matches = (each) =>
         needle === "" ||
-        `${each.title} ${each.schedules.map((s) => s.text).join(" ")} ${(each.run?.tasks ?? []).map((t) => `${t.label} ${t.subagent ?? ""}`).join(" ")}`
+        [
+            each.title,
+            each.step,
+            each.question,
+            each.run?.approval?.subject,
+            each.run?.card?.title,
+            ...each.schedules.map((s) => s.text),
+            ...(each.run?.tasks ?? []).map((t) => `${t.label} ${t.subagent ?? ""}`),
+        ]
+            .join(" ")
             .toLowerCase()
             .includes(needle);
     const shown = team(
@@ -455,11 +656,13 @@ export function RunningBoard() {
     );
     const schedules = board?.schedules ?? [];
     const chosen = schedules.find((each) => scheduleKey(each) === selected) ?? null;
+
+    useBack(chosen !== null, () => setSelected(null));
     const colorOf = (id) =>
         folderColor(
             board?.sessions.find((s) => s.id === id)?.cwd ??
                 schedules.find((s) => s.session === id && s.sessionCwd)?.sessionCwd ??
-                cwds.get(id),
+                sessions.get(id)?.cwd,
         );
 
     const open = (id) => {
@@ -474,15 +677,18 @@ export function RunningBoard() {
         setRow(next === null ? null : schedule.session);
 
         if (next !== null && !phone) {
-            // Beside the matrix, the panel is in view and its row comes to it; under it, the panel comes into view.
+            // A narrow board stacks the details over the rows, even beside a wide sidebar.
             requestAnimationFrame(() =>
                 box.current
                     ?.querySelector(
-                        SIDE_BELOW.matches
+                        box.current.clientWidth < 1024
                             ? '[data-part="running-schedule"]'
                             : `[data-row="${schedule.session}"]`,
                     )
-                    ?.scrollIntoView({ block: "nearest", behavior: "smooth" }),
+                    ?.scrollIntoView({
+                        block: "nearest",
+                        behavior: motionLevel() === "reduced" ? "instant" : "smooth",
+                    }),
             );
         }
     };
@@ -517,55 +723,68 @@ export function RunningBoard() {
                 await api(`c/${task.conversationId}/abort`, {});
             }
 
+            notify("info", `Stopped ${task.subagent ?? `“${task.label}”`}.`);
             await reload();
+
+            return true;
         });
 
-    const stopRun = (id) =>
+    const stopRun = (id, title) =>
         attempt(async () => {
             await api(`c/${id}/abort`, {});
+            notify("info", `Stopped the run in “${title}”.`);
             await reload();
+
+            return true;
         });
 
-    const active = (board?.sessions ?? []).reduce(
-        (sum, each) =>
-            sum +
-            each.tasks.filter((task) => visibleTask(task) && task.status === "running").length,
-        0,
-    );
-    const next = schedules.find((each) => !each.held && each.paused === undefined);
+    const work = workWords(workCounts(listed));
+    const tasks = rows.reduce((sum, row) => sum + (row.run?.tasks.length ?? 0), 0);
+    const visible = new Map(shown.map((each) => [each.id, each]));
+    const upcoming = schedules.filter((each) => visible.has(each.session));
+    const next = upcoming.find((each) => !each.held && each.paused === undefined);
     const needs = [
         ...(board?.sessions ?? [])
-            .filter((each) => each.approvals > 0)
-            .map((each) => ({
-                key: `a${each.id}`,
-                session: each.id,
-                approvalConversationId: each.approval?.approvalConversationId,
-                title: each.approval?.subagent
-                    ? `${each.title} · ${each.approval.subagent}`
-                    : each.title,
-                what: each.approval
-                    ? `${each.approval.tool}: ${each.approval.subject}`
-                    : `${each.approvals} waiting for approval`,
-                count: each.approvals,
-            })),
+            .filter((each) => visible.has(each.id) && each.approvals > 0)
+            .map((each) => {
+                const call = each.approval;
+                const { request, question, ask } = visible.get(each.id);
+
+                return {
+                    key: ask ? `q${each.id}:${ask.at}:${ask.id}` : `a${each.id}`,
+                    ask,
+                    session: each.id,
+                    approvalConversationId: call?.approvalConversationId,
+                    title: call?.subagent ? `${call.subagent} · ${each.title}` : each.title,
+                    status: request,
+                    what: !call
+                        ? `${each.approvals} waiting`
+                        : call.tool === "ask"
+                          ? question || call.subject
+                          : `${call.tool}: ${call.subject}`,
+                    more: each.approvals - 1,
+                };
+            }),
         // A card Pi waits on needs a person too: it opens where the card is.
         ...(board?.sessions ?? [])
-            .filter((each) => each.card !== undefined)
+            .filter((each) => visible.has(each.id) && each.card !== undefined)
             .map((each) => ({
                 key: `c${each.id}`,
                 session: each.id,
                 approvalConversationId: each.card.conversationId,
                 title: each.title,
-                what: `Card: ${each.card.title}`,
+                status: "Waiting",
+                what: each.card.title,
             })),
-        ...schedules
+        ...upcoming
             .filter((each) => each.held)
             .map((each) => ({
                 key: `h${scheduleKey(each)}`,
                 schedule: each,
                 session: each.session,
                 title: each.sessionTitle,
-                what: `Held: ${each.held}`,
+                status: "Held",
+                what: heldWhy(each),
             })),
     ];
 
@@ -573,6 +792,7 @@ export function RunningBoard() {
         class=${`board running-board ${phone ? "phone" : ""}`}
         data-part="running-board"
         ref=${box}
+        tabindex="-1"
         aria-label="Running now in every session"
     >
         <header class="board-head">
@@ -582,15 +802,20 @@ export function RunningBoard() {
                     ${
                         board
                             ? html`
-                                  <b>${rows.filter((row) => row.run !== undefined).length}</b>
-                                  ${" at work · "}
-                                  <b>${active}</b>
-                                  ${" running · "}
-                                  <b>${schedules.filter((each) => each.paused === undefined).length}</b>
-                                  ${" scheduled"}
-                                  ${next && html`${" · next "}<b>${span(next.next - now)}</b>`}
+                                  ${work || "Nothing at work"}
+                                  ${
+                                      tasks > 0 &&
+                                      html`${" · "}<b>${tasks}</b>${tasks === 1 ? " task" : " tasks"}`
+                                  }
+                                  ${
+                                      schedules.length > 0 &&
+                                      html`${" · "}<b>${schedules.length}</b>
+                                          ${schedules.length === 1 ? " schedule" : " schedules"}`
+                                  }
                               `
-                            : "Looking"
+                            : error
+                              ? "Not loaded"
+                              : "Looking"
                     }
                 </div>
             </div>
@@ -605,6 +830,14 @@ export function RunningBoard() {
             </button>
         </header>
         ${
+            staleWords &&
+            html`<div class="rb-stale" role="status">
+                <${Icon} name="clock" size=${15} />
+                <span>${staleWords}</span>
+                <button class="button" onClick=${() => reload()}>Retry</button>
+            </div>`
+        }
+        ${
             phone &&
             html`<div class="board-search-row">
                 <${Search} query=${query} setQuery=${setQuery} />
@@ -613,14 +846,30 @@ export function RunningBoard() {
         <div class=${`rb-scroll ${chosen && phone ? "with-bar" : ""}`}>
             ${
                 board === null
-                    ? html`<div class="board-empty">
-                          ${
-                              error
-                                  ? html`<span class="err">${error}</span>`
-                                  : html`<${Spinner} /> Looking…`
-                          }
-                      </div>`
+                    ? !error && html`<div class="board-empty"><${Spinner} /> Looking…</div>`
                     : html`
+                      ${
+                          rows.length > 0 &&
+                          html`<div
+                              class="board-legend rb-filters"
+                              role="group"
+                              aria-label="Filter sessions"
+                          >
+                              ${FILTERS.map(
+                                  (each) => html`<button
+                                      class=${`board-filter ${filter === each.key ? "on" : ""}`}
+                                      aria-pressed=${filter === each.key}
+                                      onClick=${() =>
+                                          setFilter(filter === each.key ? "all" : each.key)}
+                                  >
+                                      ${each.label}
+                                      <span class="board-filter-count">
+                                          ${rows.filter(each.keep).length}
+                                      </span>
+                                  </button>`,
+                              )}
+                          </div>`
+                      }
                       <${Timeline}
                           rows=${shown}
                           range=${range}
@@ -637,30 +886,45 @@ export function RunningBoard() {
                               setSelected(null);
                           }}
                       />
-                      <div class="board-legend rb-filters" role="group" aria-label="Show only">
-                          ${FILTERS.map(
-                              (each) => html`<button
-                                  class=${`board-filter ${filter === each.key ? "on" : ""}`}
-                                  aria-pressed=${filter === each.key}
-                                  onClick=${() => setFilter(filter === each.key ? "all" : each.key)}
-                              >
-                                  ${
-                                      each.key !== "all" &&
-                                      html`<span class=${`rb-mark rb-mark-${each.key}`}></span>`
-                                  }
-                                  ${each.label}
-                                  <span class="board-filter-count">
-                                      ${rows.filter(each.keep).length}
-                                  </span>
-                              </button>`,
-                          )}
-                      </div>
                       <div class="rb-body">
+                          <aside class="rb-side">
+                              ${
+                                  !phone &&
+                                  chosen &&
+                                  html`<div class="rb-panel" data-part="running-schedule">
+                                      <${Detail}
+                                          schedule=${chosen}
+                                          now=${now}
+                                          steer=${steer}
+                                          color=${colorOf(chosen.session)}
+                                          onClose=${() => setSelected(null)}
+                                          onOpen=${open}
+                                          onCancel=${cancel}
+                                          onPause=${pause}
+                                      />
+                                  </div>`
+                              }
+                              <${Needs}
+                                  needs=${needs}
+                                  colorOf=${colorOf}
+                                  onOpen=${open}
+                                  onPick=${pick}
+                              />
+                              ${
+                                  !phone &&
+                                  html`<${NextUp}
+                                      schedules=${upcoming}
+                                      now=${now}
+                                      colorOf=${colorOf}
+                                      onPick=${pick}
+                                  />`
+                              }
+                          </aside>
                           <div class="rb-matrix" role="table" aria-label="Sessions">
                               <div class="rb-thead" role="row">
                                   <div role="columnheader">Session</div>
-                                  <div role="columnheader">Now</div>
-                                  <div role="columnheader">Schedule</div>
+                                  <div role="columnheader">Status</div>
+                                  <div role="columnheader">Now & schedule</div>
                               </div>
                               ${
                                   shown.length === 0
@@ -691,50 +955,7 @@ export function RunningBoard() {
                                         )
                               }
                           </div>
-                          ${
-                              !phone &&
-                              html`<aside class="rb-side">
-                                  ${
-                                      chosen &&
-                                      html`<div class="rb-panel" data-part="running-schedule">
-                                          <${Detail}
-                                              schedule=${chosen}
-                                              now=${now}
-                                              steer=${steer}
-                                              color=${colorOf(chosen.session)}
-                                              onClose=${() => setSelected(null)}
-                                              onOpen=${open}
-                                              onCancel=${cancel}
-                                              onPause=${pause}
-                                          />
-                                      </div>`
-                                  }
-                                  <${Needs}
-                                      needs=${needs}
-                                      colorOf=${colorOf}
-                                      onOpen=${open}
-                                      onPick=${pick}
-                                  />
-                                  <${NextUp}
-                                      schedules=${schedules}
-                                      now=${now}
-                                      colorOf=${colorOf}
-                                      onPick=${pick}
-                                  />
-                              </aside>`
-                          }
                       </div>
-                      ${
-                          phone &&
-                          html`<div class="rb-phone-side">
-                              <${Needs}
-                                  needs=${needs}
-                                  colorOf=${colorOf}
-                                  onOpen=${open}
-                                  onPick=${pick}
-                              />
-                          </div>`
-                      }
                   `
             }
         </div>
@@ -796,6 +1017,7 @@ function Timeline({
     // the whole board out at once, then draw it again. The observer says when it differs, after the browser's layout.
     const [width, setWidth] = useState(lastWidth);
     const [tip, setTip] = useState(null);
+    const [expanded, setExpanded] = useState(() => rows.length <= 4 && !!next);
     const r = RANGES[range];
 
     useEffect(() => {
@@ -848,14 +1070,11 @@ function Timeline({
                           weekday: "short",
                           ...(range === "week" ? { day: "numeric" } : {}),
                       }).format(local)
-                    : formatter("en-GB", {
-                          hour: "2-digit",
-                          minute: "2-digit",
-                      }).format(local),
+                    : clock(t, HERE, t, { day: "never" }),
         });
     }
 
-    const lanes = rows.map((each) => {
+    const lanes = (expanded ? rows : []).map((each) => {
         const marks = [];
         const run = each.run;
 
@@ -871,11 +1090,13 @@ function Timeline({
 
             const show = (event) => {
                 const box = event.currentTarget.getBoundingClientRect();
-                const who = prompt?.from ? `${prompt.from} · ` : "";
+                const gist = prompt ? messageGist(prompt.text) : undefined;
+                const by = prompt?.from ?? gist?.source;
+                const who = by ? `${by} · ` : "";
                 const sent = prompt?.at ? `sent ${relative(prompt.at, now)} · ` : "";
 
                 setTip({
-                    text: prompt?.text ?? "No message found",
+                    text: gist?.text ?? "No message found",
                     when: `${who}${sent}at work for ${elapsed(now - start)}`,
                     x: Math.min(
                         box.right - 20,
@@ -891,13 +1112,13 @@ function Timeline({
                 key="run"
                 class="rb-runhit"
                 style=${`left:${Math.max(0, from - REACH)}px;width:${x(now) - Math.max(0, from - REACH)}px;--bar-from:${from - Math.max(0, from - REACH)}px`}
-                aria-label=${`At work for ${elapsed(now - start)}${prompt ? `. Last message: ${prompt.text}` : ""}`}
+                aria-label=${`At work for ${elapsed(now - start)}${prompt ? `. Last message: ${messageGist(prompt.text).text}` : ""}`}
                 onPointerEnter=${(event) => event.pointerType === "mouse" && show(event)}
                 onPointerLeave=${(event) => event.pointerType === "mouse" && setTip(null)}
                 onClick=${(event) => (tip?.long ? setTip(null) : show(event))}
             >
                 <span
-                    class=${`rb-runbar ${run.tasks.some((task) => task.status === "running") ? "busy" : ""} ${run.approvals > 0 ? "waiting" : ""}`}
+                    class=${`rb-runbar ${run.tasks.some((task) => task.status === "running") ? "busy" : ""} ${run.approvals > 0 || run.card ? "waiting" : ""}`}
                 ></span>
             </button>`);
         }
@@ -906,7 +1127,14 @@ function Timeline({
         const all = each.schedules
             .flatMap((schedule) => schedule.upcoming.filter((t) => t <= t1).map(x))
             .sort((a, b) => a - b);
-        const room = (at) => all.every((other) => other <= at || other - at > 48);
+
+        // A label starts 12px after its pin, at about 6.5px a character, padded.
+        const room = (at, text) => {
+            const end = 12 + text.length * 6.5 + 6 + 10;
+
+            return all.every((other) => other <= at || other - at > end);
+        };
+
         let labelled = phone;
 
         for (const schedule of each.schedules) {
@@ -918,7 +1146,7 @@ function Timeline({
                     key=${`${schedule.id}-tail`}
                     class=${`rb-pin-tail ${schedule.held ? "held" : ""}`}
                     style=${`left:${x(last)}px;width:${Math.max(0, full - x(last))}px`}
-                    title=${`Goes on ${schedule.repeat ?? ""}`}
+                    title=${`Goes on ${repeatText(schedule) ?? ""}`}
                 ></span>`);
             }
 
@@ -948,18 +1176,20 @@ function Timeline({
                         onPointerLeave=${() => setTip(null)}
                     ></button>`);
 
+                    const text = clock(t, HERE, now);
+
                     if (
                         !labelled &&
                         left < full - 60 &&
                         Math.abs(left - x(now)) > 24 &&
-                        room(left)
+                        room(left, text)
                     ) {
                         marks.push(html`<span
                             key=${`${schedule.id}-label`}
                             class="rb-pin-label"
                             style=${`left:${left}px`}
                         >
-                            ${clock(t, HERE, now)}
+                            ${text}
                         </span>`);
                         labelled = true;
                     }
@@ -969,25 +1199,36 @@ function Timeline({
         return { id: each.id, title: each.title, marks };
     });
 
+    const legend = html`<span class="rb-legend" aria-hidden="true">
+        <span><i class="rb-pin once"></i>once</span>
+        <span><i class="rb-pin repeat"></i>repeats</span>
+        <span><i class="rb-pin held"></i>held</span>
+        <span><i class="rb-runbar busy"></i>at work</span>
+        <span><i class="rb-runbar waiting"></i>waits for you</span>
+    </span>`;
+
     return html`<section
-        class="rb-timeline"
+        class=${`rb-timeline ${expanded ? "" : "folded"}`}
+        hidden=${rows.length === 0}
         data-part="running-timeline"
         aria-label="Schedule timeline"
     >
         <div class="rb-tl-head">
-            <h3>Coming up</h3>
-            <span class="rb-tl-next" title=${next ? `Next: ${next.text}` : ""}>
-                ${next ? next.text : "Nothing scheduled"}
-            </span>
-            ${
-                !phone &&
-                html`<span class="rb-legend" aria-hidden="true">
-                    <span><i class="rb-pin once"></i>once</span>
-                    <span><i class="rb-pin repeat"></i>repeats</span>
-                    <span><i class="rb-pin held"></i>held</span>
-                    <span><i class="rb-runbar busy"></i>at work</span>
-                </span>`
-            }
+            <button
+                class="rb-disclosure"
+                aria-expanded=${expanded}
+                onClick=${() => {
+                    setExpanded(!expanded);
+                    setTip(null);
+                }}
+            >
+                <${Icon} name="chevron" size=${14} />
+                <span>${next ? "Coming up" : "Timeline"}</span>
+                <span class="rb-tl-next" title=${next?.text}>
+                    ${next ? `${relative(next.next, now)} · ${next.text}` : "No upcoming runs"}
+                </span>
+            </button>
+            ${!phone && legend}
             <div class="segmented rb-range" role="group" aria-label="Range">
                 ${Object.entries(RANGES).map(
                     ([key, each]) => html`<button
@@ -1047,7 +1288,7 @@ function Timeline({
                     )}
                     <div class="rb-now" style=${`left:${x(now)}px`}>
                         <span>
-                            ${formatter("en-GB", { hour: "2-digit", minute: "2-digit" }).format(now)}
+                            ${clock(now, HERE, now, { day: "never" })}
                         </span>
                     </div>
                     ${
@@ -1057,6 +1298,7 @@ function Timeline({
                 </div>
             </div>
         </div>
+        ${phone && legend}
         ${
             tip &&
             html`<div
@@ -1148,15 +1390,17 @@ function Row({
 }) {
     const run = row.run;
     const [unfolded, setUnfolded] = useState(false);
+    const [confirm, setConfirm] = useState(null);
     const tasks = run?.tasks ?? [];
     const shownTasks =
         phone && !unfolded && tasks.length > FOLDED + 1 ? tasks.slice(0, FOLDED) : tasks;
     const held = row.schedules.some((each) => each.held);
-    // On a phone an empty side gives its room to the other: a card says only what is there.
-    const working = (run?.tasks.length ?? 0) > 0;
     // Its folder from its run, or, idle, from its schedules or the session list.
     const cwd = run?.cwd ?? row.schedules.find((each) => each.sessionCwd)?.sessionCwd ?? row.cwd;
-    const scheduled = row.schedules.length > 0;
+    const requests = (run?.approvals ?? 0) + (run?.card ? 1 : 0);
+    const stalled = tasks.some((task) => task.stalled);
+    const working = tasks.some((task) => task.status === "running");
+    const scheduled = row.schedules.some((each) => each.paused === undefined);
 
     return html`<div
         class=${`rb-row ${lit ? "on" : ""} ${depth > 0 ? "rb-kid" : ""}`}
@@ -1165,81 +1409,126 @@ function Row({
         style=${depth > 0 ? `--rb-depth:${Math.min(depth, 3)}` : undefined}
     >
         <div class="rb-who" role="cell">
-            <button class="rb-who-title" onClick=${() => onOpen(row.id)} title="Open the session">
+            <button class="rb-who-title" onClick=${() => onOpen(row.id)} title=${row.title}>
                 <span class="folder-mark" style=${`--folder:${color}`}></span>
                 <span class="rb-ellipsis">${row.title}</span>
+                ${cwd && html`<span class="rb-who-path" title=${cwd}>${shortPath(cwd)}</span>`}
             </button>
-            <span class="rb-who-meta">
-            ${cwd && html`<span class="rb-who-path" title=${cwd}>${shortPath(cwd)}</span>`}
-            <span class="rb-badges">
-                ${
-                    run?.busy &&
-                    html`<span class="rb-badge ok">
-                        <i></i>Busy${run.runAt === undefined ? "" : ` ${elapsed(now - run.runAt)}`}
-                    </span>`
-                }
-                ${
-                    run?.approvals > 0 &&
-                    html`<span class="rb-badge warn"><i></i>${run.approvals} to approve</span>`
-                }
-                ${run?.card && html`<span class="rb-badge warn"><i></i>Card waits</span>`}
-                ${
-                    team > 0 &&
-                    html`<span class="rb-badge" title="Linked sessions started by this session">
-                        <${Icon} name="fork" size=${10} />leads ${team}
-                    </span>`
-                }
-                ${held && html`<span class="rb-badge warn">Held</span>`}
-                ${!run && html`<span class="rb-badge">Idle</span>`}
-                ${
-                    steer &&
-                    run?.busy &&
-                    html`<button
-                        class="rb-stop"
-                        title="Stop the run"
-                        aria-label=${`Stop the run in ${row.title}`}
-                        onClick=${() => onStopRun(row.id)}
-                    >
-                        <${Icon} name="stop" size=${10} />
-                        <span>Stop</span>
-                    </button>`
-                }
-            </span>
-            </span>
+            ${
+                team > 0 &&
+                html`<span class="rb-lead" title="Linked sessions started by this session">
+                    leads ${team}
+                </span>`
+            }
         </div>
-        <div class=${`rb-cell ${!working && scheduled ? "empty" : ""}`} role="cell">
-            <span class="rb-cell-label">Now</span>
+        <div class="rb-who-meta" role="cell">
+            ${
+                requests > 0 &&
+                html`<span class="rb-wait">
+                    ${requests > 1 ? `${requests} waiting` : row.request}
+                </span>`
+            }
+            ${held && html`<span class="rb-wait">Held</span>`}
+            ${stalled && html`<span class="rb-wait">Stalled</span>`}
+            ${
+                run &&
+                requests === 0 &&
+                !stalled &&
+                html`<span>${working ? "Working" : "Pending"}</span>`
+            }
+            ${
+                run?.busy &&
+                run.runAt !== undefined &&
+                html`<span class="rb-duration">Run ${elapsed(now - run.runAt)}</span>`
+            }
+            ${
+                !run &&
+                !held &&
+                html`<span>
+                    ${
+                        row.work === "working" && team > 0
+                            ? "Workers working"
+                            : row.work === "waiting"
+                              ? "Waiting"
+                              : scheduled
+                                ? "Scheduled"
+                                : row.schedules.length
+                                  ? "Paused"
+                                  : "Idle"
+                    }
+                </span>`
+            }
+            ${
+                steer &&
+                run?.busy &&
+                html`<button
+                    class="rb-stop"
+                    title="Stop the run"
+                    aria-label=${`Stop the run in ${row.title}`}
+                    aria-expanded=${confirm?.key === "run"}
+                    onClick=${() =>
+                        setConfirm(
+                            confirm?.key === "run"
+                                ? null
+                                : {
+                                      key: "run",
+                                      title: `Stop “${row.title}”?`,
+                                      text: "Pi will be notified and won’t retry it.",
+                                      stop: () => onStopRun(row.id, row.title),
+                                  },
+                        )}
+                >
+                    <${Icon} name="stop" size=${14} />
+                    <span>Stop</span>
+                </button>`
+            }
+        </div>
+        <div class="rb-cell" role="cell">
+            ${row.step && html`<div class="rb-step" title=${row.step}>${row.step}</div>`}
             ${
                 run && run.tasks.length > 0
                     ? html`${shownTasks.map((task) => {
-                          const waiting =
-                              task.status === "waiting" &&
-                              run.approvals > 0 &&
-                              task.kind === "pi.tool";
+                          const label = task.label;
                           const stoppable =
                               steer &&
                               (STOPPABLE[task.kind] !== undefined ||
                                   (task.subagent !== undefined &&
                                       (task.kind === "pi.generation" || task.kind === "pi.tool")));
 
-                          return html`<div class="rb-task" key=${task.id} title=${task.label}>
+                          return html`<div class="rb-task" key=${task.id} title=${label}>
                               ${
                                   task.status === "running"
                                       ? html`<${Spinner} hidden=${true} />`
                                       : html`<span class="rb-dot" aria-hidden="true">·</span>`
                               }
-                              <span class="rb-task-label">
-                                  ${
-                                      task.subagent &&
-                                      html`<span class="rb-agent">${task.subagent}</span> `
-                                  }${task.label}
-                              </span>
+                              ${
+                                  task.log
+                                      ? html`<button
+                                            class="rb-task-label rb-log"
+                                            onClick=${() =>
+                                                openSheet({ type: "background", job: task })}
+                                        >
+                                            View log: ${task.log}
+                                        </button>`
+                                      : html`<span class="rb-task-label">
+                                            ${
+                                                task.subagent &&
+                                                html`<button
+                                                    class="rb-agent"
+                                                    title=${`Open ${task.subagent}`}
+                                                    onClick=${() => onOpen(task.conversationId)}
+                                                >
+                                                    ${task.subagent}
+                                                </button>${" "}`
+                                            }${label}
+                                        </span>`
+                              }
                               ${task.heavy && html`<span class="rb-heavy">heavy</span>`}
                               <span
-                                  class=${`rb-status ${task.stalled ? "warn" : task.status === "running" ? "ok" : waiting ? "warn" : ""} ${task.status === "queued" ? "in-queue" : task.status}`}
+                                  class=${`rb-status ${task.stalled ? "warn" : ""} ${task.status === "queued" ? "in-queue" : task.status}`}
                                   title=${
                                       task.stalled
-                                          ? `No progress since ${new Date(task.stalled).toLocaleTimeString()}`
+                                          ? `No progress since ${formatWhen(task.stalled)}`
                                           : undefined
                                   }
                               >
@@ -1253,10 +1542,23 @@ function Row({
                                       ? html`<button
                                             class="rb-x"
                                             title="Stop"
-                                            aria-label=${`Stop ${task.label}`}
-                                            onClick=${() => onStopTask(task)}
+                                            aria-label=${`Stop ${task.subagent ?? task.label}`}
+                                            aria-expanded=${confirm?.key === task.id}
+                                            onClick=${() =>
+                                                setConfirm(
+                                                    confirm?.key === task.id
+                                                        ? null
+                                                        : {
+                                                              key: task.id,
+                                                              title: task.subagent
+                                                                  ? `Stop ${task.subagent}?`
+                                                                  : `Stop “${task.label}”?`,
+                                                              text: "Pi hears that you stopped it.",
+                                                              stop: () => onStopTask(task),
+                                                          },
+                                                )}
                                         >
-                                            <${Icon} name="stop" size=${12} />
+                                            <${Icon} name="stop" size=${16} />
                                         </button>`
                                       : html`<span class="rb-x-space"></span>`
                               }
@@ -1285,11 +1587,8 @@ function Row({
                               ${run.spent > 0 && html`<span>${dollars(run.spent)} spent</span>`}
                           </div>`
                       }`
-                    : html`<div class="rb-idle">Nothing running</div>`
+                    : null
             }
-        </div>
-        <div class=${`rb-cell ${!scheduled && working ? "empty" : ""}`} role="cell">
-            <span class="rb-cell-label">Schedule</span>
             ${
                 row.schedules.length > 0
                     ? row.schedules.map(
@@ -1309,7 +1608,7 @@ function Row({
                                   }
                               </span>
                               <span class="rb-sched-rule rb-ellipsis">
-                                  ${schedule.repeat ? `↻ ${schedule.repeat}` : "once"}
+                                  ${schedule.repeat ? `↻ ${repeatText(schedule)}` : "once"}
                               </span>
                               <span class="rb-sched-rel">
                                   ${
@@ -1320,9 +1619,22 @@ function Row({
                               </span>
                           </button>`,
                       )
-                    : html`<div class="rb-idle">No schedule</div>`
+                    : null
             }
         </div>
+        ${
+            confirm &&
+            (confirm.key === "run" ? run?.busy : tasks.some((task) => task.id === confirm.key)) &&
+            html`<div class="rb-confirm" key=${confirm.key}>
+                <${Confirm}
+                    title=${confirm.title}
+                    text=${confirm.text}
+                    yes="Stop"
+                    onYes=${async () => (await confirm.stop()) && setConfirm(null)}
+                    onNo=${() => setConfirm(null)}
+                />
+            </div>`
+        }
     </div>`;
 }
 
@@ -1351,14 +1663,14 @@ function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPaus
         ${
             schedule.held &&
             html`<div class="rb-held">
-                Held: ${schedule.held}. Cancels at run time unless resolved.
+                Held: ${heldWhy(schedule)}. Cancels at run time unless resolved.
             </div>`
         }
         <div class="rb-detail-body">
             <pre class="rb-message">${schedule.text}</pre>
             <dl class="rb-facts">
-                <dt>Repeats</dt>
-                <dd>${schedule.repeat ?? "no, once"}</dd>
+                <dt>${schedule.repeat ? "Repeats" : "Goes out"}</dt>
+                <dd>${schedule.repeat ? repeatText(schedule) : "once"}</dd>
                 <dt>Next</dt>
                 <dd>
                     ${
@@ -1398,57 +1710,104 @@ function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPaus
                     </div>`
             }
         </div>
-        <div class="rb-actions">
-            <button class="button" onClick=${() => onOpen(schedule.session)}>Open session</button>
-            ${
-                steer &&
-                (confirming
-                    ? html`<button
-                              class="button danger"
-                              onClick=${() => {
-                                  setConfirming(false);
-                                  onCancel(schedule);
-                              }}
-                          >
-                              Confirm delete
-                          </button>
-                          <button class="button" onClick=${() => setConfirming(false)}>
-                              Keep
-                          </button>`
-                    : html`<button class="button" onClick=${() => onPause(schedule)}>
-                              ${schedule.paused === undefined ? "Pause" : "Resume"}
-                          </button>
-                          <button class="button danger" onClick=${() => setConfirming(true)}>
-                              Delete
-                          </button>`)
-            }
-        </div>
+        ${
+            steer && confirming
+                ? html`<div class="rb-actions">
+                      <${Confirm}
+                          title="Delete this schedule?"
+                          text="It will not go out again."
+                          yes="Delete"
+                          onYes=${() => {
+                              setConfirming(false);
+                              onCancel(schedule);
+                          }}
+                          onNo=${() => setConfirming(false)}
+                      />
+                  </div>`
+                : html`<div class="rb-actions">
+                      <button class="button" onClick=${() => onOpen(schedule.session)}>
+                          Open session
+                      </button>
+                      ${
+                          steer &&
+                          html`<button class="button" onClick=${() => onPause(schedule)}>
+                                  ${schedule.paused === undefined ? "Pause" : "Resume"}
+                              </button>
+                              <button class="button danger" onClick=${() => setConfirming(true)}>
+                                  Delete
+                              </button>`
+                      }
+                  </div>`
+        }
     </div>`;
 }
 
+const NEEDS_SHOWN = 6;
+
 function Needs({ needs, colorOf, onOpen, onPick }) {
+    const [all, setAll] = useState(false);
+
     if (needs.length === 0) {
         return null;
     }
 
+    // One more row costs the room of the button.
+    const shown = all || needs.length <= NEEDS_SHOWN + 1 ? needs : needs.slice(0, NEEDS_SHOWN);
+
+    const count = needs.reduce((sum, each) => sum + 1 + (each.more ?? 0), 0);
+
+    const open = (each, event) => {
+        if (each.schedule) {
+            onPick(each.schedule);
+
+            return;
+        }
+
+        const { me, sessions } = store.state;
+        const { ask } = each;
+
+        if (
+            ask &&
+            me &&
+            canSteer() &&
+            ask.requestedBy === me.id &&
+            sessions.find((session) => session.id === each.session)?.approval === ask
+        ) {
+            closeRunning();
+            openApproval(ask, event);
+        } else {
+            onOpen(each.approvalConversationId ?? each.session);
+        }
+    };
+
     return html`<div class="rb-panel board-needs" data-part="running-needs">
-        <div class="label">Needs you <span class="board-needs-count">${needs.length}</span></div>
-        ${needs.map(
+        <div class="label">
+            Needs attention <span class="board-needs-count">${count}</span>
+        </div>
+        ${shown.map(
             (each) => html`<button
                 key=${each.key}
                 class="board-need waiting"
-                onClick=${() =>
-                    each.schedule
-                        ? onPick(each.schedule)
-                        : onOpen(each.approvalConversationId ?? each.session)}
+                onClick=${(event) => open(each, event)}
             >
                 <span class="folder-mark" style=${`--folder:${colorOf(each.session)}`}></span>
                 <span class="board-need-main">
-                    <span class="board-need-head"><b>${each.title}</b></span>
-                    <span class="board-need-session board-need-what">${each.what}</span>
+                    <span class="board-need-head">
+                        <b>${each.title}</b>
+                        <span class="board-need-what">
+                            ${each.status}${each.more > 0 ? ` +${each.more} more` : ""}
+                        </span>
+                    </span>
+                    <span class="board-need-session">${each.what}</span>
                 </span>
             </button>`,
         )}
+        ${
+            needs.length > NEEDS_SHOWN + 1 &&
+            html`<button class="board-live-more rb-needs-more" onClick=${() => setAll(!all)}>
+                ${all ? "Show fewer" : `Show ${needs.length - shown.length} more`}
+            </button>`
+        }
     </div>`;
 }
 
@@ -1458,21 +1817,28 @@ function NextUp({ schedules, now, colorOf, onPick }) {
         .filter((each) => !each.held)
         .flatMap((each) => each.upcoming.slice(0, 4).map((at) => ({ at, schedule: each })))
         .sort((a, b) => a.at - b.at)
-        .slice(0, 6);
+        .slice(0, 6)
+        .map((each) => ({ ...each, label: clock(each.at, HERE, now) }));
 
     if (times.length === 0) {
         return null;
     }
 
-    return html`<div class="rb-panel" data-part="running-next">
+    const longest = Math.max(...times.map(({ label }) => label.length));
+
+    return html`<div
+        class="rb-panel"
+        data-part="running-next"
+        style=${`--next-time: ${longest}ch`}
+    >
         <div class="label">Next up</div>
         ${times.map(
-            ({ at, schedule }) => html`<button
+            ({ at, schedule, label }) => html`<button
                 key=${`${scheduleKey(schedule)}-${at}`}
                 class="rb-next"
                 onClick=${() => onPick(schedule)}
             >
-                <span class="rb-next-time">${clock(at, HERE, now)}</span>
+                <span class="rb-next-time">${label}</span>
                 <span class="folder-mark" style=${`--folder:${colorOf(schedule.session)}`}></span>
                 <span class="rb-ellipsis grow">${schedule.text}</span>
                 <span class="rb-next-rel">${relative(at, now)}</span>

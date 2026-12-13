@@ -11,40 +11,59 @@ const countdowns = new Map();
 
 /**
  * Show a short notice, and return its id. With `action`, tapping it runs the action as well as dismissing it. It stays longer when it
- * offers something (an Undo) or says what went wrong, and its countdown holds while a pointer or the focus is on it.
+ * offers something or says what went wrong. A labeled action (Undo) keeps its place even when more notices arrive.
  */
-export function notify(level, message, action) {
+export function notify(level, message, action, label) {
     const id = nextNotice++;
     const life = level === "error" ? 9000 : action ? 7000 : 4500;
 
-    store.set((state) => ({
-        notices: [...state.notices, { id, level, message, action, life }].slice(-4),
-    }));
-    countdowns.set(id, {
-        left: life,
-        since: Date.now(),
-        timer: setTimeout(() => dismiss(id), life),
-    });
+    const before = store.state.notices;
+    const notices = kept([...before, { id, level, message, action, label, life }]);
+
+    for (const gone of before.filter((notice) => !notices.includes(notice))) {
+        clearTimeout(countdowns.get(gone.id)?.timer);
+        countdowns.delete(gone.id);
+        chatNotices.delete(gone.id);
+    }
+
+    // Only a notice on screen starts its clock. A sheet or another notice can keep it waiting.
+    countdowns.set(id, { left: life, timer: null });
+    store.set({ notices });
 
     return id;
 }
 
-/** Hold a notice's countdown (`held`), or let it go on with what was left. */
+function kept(notices) {
+    const errors = notices.filter((notice) => notice.level === "error").slice(-2);
+    const others = notices
+        .filter((notice) => !notice.label && notice.level !== "error")
+        .slice(-(3 - errors.length));
+
+    // An Undo belongs to a local action. A burst of messages must not discard it.
+    return notices.filter(
+        (notice) => notice.label || errors.includes(notice) || others.includes(notice),
+    );
+}
+
+/** Pause or resume a notice and return the time left for its countdown line. */
 export function holdNotice(id, held) {
     const countdown = countdowns.get(id);
 
     if (!countdown || held === (countdown.timer === null)) {
-        return;
+        return countdown?.left;
     }
 
     if (held) {
         clearTimeout(countdown.timer);
         countdown.timer = null;
-        countdown.left -= Date.now() - countdown.since;
+        countdown.left -= performance.now() - countdown.since;
     } else {
-        countdown.since = Date.now();
-        countdown.timer = setTimeout(() => dismiss(id), Math.max(countdown.left, 1000));
+        countdown.since = performance.now();
+        countdown.left = Math.max(countdown.left, 1000);
+        countdown.timer = setTimeout(() => dismiss(id), countdown.left);
     }
+
+    return countdown.left;
 }
 
 export function dismiss(id) {

@@ -6,12 +6,13 @@
 // work (done, stopped, a failure dealt with) is one line at the end, with Show and Clear. Nothing runs and nothing
 // needs a person: no bar.
 import { useEffect, useRef, useState } from "preact/hooks";
-import { nowDoing } from "./agent-now.js";
+import { nowDoing, stepText } from "./agent-now.js";
 import { useOnScreen, wholeOnTile } from "./peeks.js";
 import { fromServer } from "./seen.js";
 import { dismissFailures, needOf } from "./sessions.js";
 import { dismiss, newest, openSubagent, stateOf, SubagentModel, unresolved } from "./subagents.js";
 import { actions, api, attempt, canSteer, navigate, notify, openSheet, store } from "./store.js";
+import { openApproval } from "./transcript-approvals.js";
 import { clockTime, formatDuration, html, Icon, Spinner, timeAgo } from "./ui.js";
 
 /** When each session's finished work was cleared in this browser, by the server's clock: newer work shows again. */
@@ -98,7 +99,8 @@ const look = (state) => (state === "queued" ? "in-queue" : state);
 const RANK = { waiting: 0, working: 1, queued: 2, failed: 3, stopped: 4, done: 5 };
 const MARKS = { waiting: "!", failed: "×", stopped: "■", done: "✓" };
 const COUNTS = {
-    waiting: (n) => (n === 1 ? "1 waits for you" : `${n} wait for you`),
+    waiting: (n, steer = true) =>
+        steer ? (n === 1 ? "1 waits for you" : `${n} wait for you`) : `${n} waiting`,
     working: (n) => (n === 1 ? "1 works" : `${n} work`),
     queued: (n) => `${n} queued`,
     jobs: (n) => (n === 1 ? "1 runs a job" : `${n} run jobs`),
@@ -120,9 +122,9 @@ function stepOf(session, state) {
         return undefined;
     }
 
-    return step.eta === undefined
-        ? { text: step.text, at: step.at }
-        : { text: step.text, at: step.at, eta: step.eta };
+    const text = stepText(step.text);
+
+    return step.eta === undefined ? { text, at: step.at } : { text, at: step.at, eta: step.eta };
 }
 
 /** The minutes left of a step, as the row draws it: overdue steps show "+Xm over" once past 2 minutes. */
@@ -409,7 +411,7 @@ function Approval({ approval }) {
     const open = html`<button
         class="button small primary"
         title="See it where it waits"
-        onClick=${() => navigate(approval.conversationId)}
+        onClick=${(event) => openApproval(approval, event)}
     >
         Open
     </button>`;
@@ -489,7 +491,9 @@ function ItemRow({ item }) {
             ? [
                   session.queued > 0 && plural(session.queued, "message waits", "messages wait"),
                   activeJobs > 0 && plural(activeJobs, "job runs", "jobs run"),
-                  queuedCount > 0 && plural(queuedCount, "heavy job queued", "heavy jobs queued"),
+                  queuedCount > 0 &&
+                      state !== "queued" &&
+                      plural(queuedCount, "heavy job queued", "heavy jobs queued"),
                   session.spend >= 0.01 && formatSpend(session.spend),
               ].filter(Boolean)
             : [];
@@ -626,13 +630,13 @@ function ItemRow({ item }) {
             ${
                 stoppable &&
                 html`<button
-                    class="icon-button agent-stop"
+                    class="agent-stop"
                     aria-label=${stopLabel}
                     aria-expanded=${confirming}
-                    title="Stop"
                     onClick=${() => setConfirming(!confirming)}
                 >
                     <${Icon} name="stop" size=${13} />
+                    <span>Stop</span>
                 </button>`
             }
         </div>
@@ -677,15 +681,20 @@ function ItemRow({ item }) {
     </div>`;
 }
 
+const STOPPED_BY = {
+    lead: " · stopped by its lead",
+    deadline: " · no progress",
+    spend: " · spend limit",
+    access: " · lost access",
+};
+
 /** A finished one, in a line: its mark, its name, and when it ended. */
 function FinishedRow({ item }) {
     const stop = item.session?.stopped;
     const who =
         stop?.by === "person" && stop.who
             ? ` · stopped by ${stop.who}`
-            : stop?.by === "lead"
-              ? " · stopped by its lead"
-              : "";
+            : (STOPPED_BY[stop?.by] ?? "");
 
     return html`<button
         class=${`team-fin-row ${item.state}`}
@@ -711,6 +720,7 @@ const openBoard = () => store.set({ board: "subagents", boardAgents: null });
 /** The line for finished work: how much, Show for the newest, and Clear for this browser. */
 function Finished({ items, onClear }) {
     const [shown, setShown] = useState(false);
+    const list = useRef(null);
     const count = (state) => items.filter((item) => item.state === state).length;
     const words = ["done", "stopped", "failed"]
         .filter((state) => count(state) > 0)
@@ -718,6 +728,12 @@ function Finished({ items, onClear }) {
         .join(" · ");
     const newestFirst = [...items].sort((a, b) => b.changed - a.changed);
     const rest = items.length - FINISHED_SHOWN;
+
+    useEffect(() => {
+        if (shown) {
+            list.current?.scrollIntoView({ block: "nearest" });
+        }
+    }, [shown]);
 
     return html`<div class="team-finished" data-part="work-finished">
         <div class="team-finished-line">
@@ -739,7 +755,7 @@ function Finished({ items, onClear }) {
         </div>
         ${
             shown &&
-            html`<div class="team-fin-list">
+            html`<div class="team-fin-list" ref=${list}>
                 ${newestFirst
                     .slice(0, FINISHED_SHOWN)
                     .map((item) => html`<${FinishedRow} key=${item.key} item=${item} />`)}
@@ -855,7 +871,7 @@ function Bar({ rows, finished, open, held, teamSpend, onClear }) {
     const count = (kind) => rows.filter((row) => kindOf(row) === kind).length;
     const summary = ["waiting", "working", "queued", "jobs", "failed"]
         .filter((kind) => count(kind) > 0)
-        .map((kind) => COUNTS[kind](count(kind)))
+        .map((kind) => COUNTS[kind](count(kind), canSteer()))
         .join(" · ");
     const waiting = count("waiting") > 0;
     const working = rows.filter((row) => row.state === "working");

@@ -3,11 +3,18 @@
 // open one fills, one that works pulses, one that waits for you shows in the warning color.
 import { useEffect, useRef } from "preact/hooks";
 import { folderColor } from "./avatar.js";
+import { finishedUnseen } from "./seen.js";
 import { isUnread, navigate, openId, store, workspaceOrder } from "./store.js";
 import { TAB_MAX, tabSessions, tabState } from "./tab-order.js";
 import { drawnFor, html } from "./ui.js";
 
-const STATE_WORDS = { waiting: ", needs you", working: ", working", unread: ", unread", idle: "" };
+const STATE_WORDS = {
+    waiting: ", needs you",
+    working: ", working",
+    failed: ", failed",
+    unread: ", unread",
+    idle: "",
+};
 
 function Tabs() {
     // Under a route opened over a session (PiP's board), that session's tab stays the open one.
@@ -21,17 +28,46 @@ function Tabs() {
         strip.current
             ?.querySelector('[aria-current="page"]')
             ?.scrollIntoView({ inline: "center", block: "nearest" });
-    }, [conversationId]);
+        edges();
+    }, [conversationId, tabs.length > 0]);
+
+    const edges = () => {
+        const box = strip.current;
+
+        if (!box) {
+            return;
+        }
+
+        const more = [
+            box.scrollLeft > 1 && "start",
+            box.scrollLeft + box.clientWidth < box.scrollWidth - 1 && "end",
+        ].filter(Boolean);
+
+        if (more.length > 0) {
+            box.dataset.more = more.join(" ");
+        } else {
+            delete box.dataset.more;
+        }
+    };
+
+    useEffect(() => {
+        const resized = new ResizeObserver(edges);
+
+        resized.observe(strip.current);
+
+        return () => resized.disconnect();
+    }, []);
 
     return html`<nav
         class="tabstrip"
         data-part="tabstrip"
         aria-label="Sessions"
         ref=${strip}
+        onScroll=${edges}
     >
         ${tabs.map((session) => {
             const open = session.id === conversationId;
-            const state = tabState(session, open, isUnread(session.id));
+            const state = tabState(session, open, isUnread(session.id) || finishedUnseen(session));
             const title = session.title ?? "New session";
             const number = order.findIndex((each) => each.id === session.id) + 1;
 

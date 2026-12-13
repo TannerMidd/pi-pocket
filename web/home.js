@@ -2,18 +2,26 @@
 
 import { folderColor } from "./avatar.js";
 import { useEffect, useRef } from "preact/hooks";
-import { sessionMark } from "./sessions.js";
+import { finishedUnseen } from "./seen.js";
+import { DraftLabel } from "./session-draft.js";
+import { atWork } from "./session-tree.js";
+import { needOf, sessionAge, sessionMark, sessionStatus } from "./sessions.js";
+import { nameOf } from "./sheets/paths.js";
 import {
     canSteer,
+    collab,
+    isUnread,
     navigate,
+    openFamily,
     openSheet,
     scoped,
+    sessionUnread,
     store,
     toggleNavigation,
     workspaceOrder,
 } from "./store.js";
 import { lookLabel, prefs } from "./theme.js";
-import { html, Icon, Keys, shortPath, timeAgo } from "./ui.js";
+import { html, Icon, Keys, shortPath, useMinute } from "./ui.js";
 
 const LOGO = [
     "▗▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▖",
@@ -26,13 +34,111 @@ const LOGO = [
     "  ▝▀▀          ▀▀▀▘",
 ].join("\n");
 
-/** The home screen on wide screens: what fastfetch shows for a machine, for this Pi Pocket. */
+// The first five also open without Alt. The rest use the same Alt shortcuts as the rail.
+const BARE_DIGITS = 5;
+
+function ResumeRow({ session, digit }) {
+    const { server, me } = store.state;
+    const mark = sessionMark(session);
+    const unseen = finishedUnseen(session);
+    const status = sessionStatus(session, {
+        mark,
+        unseen,
+        marked: isUnread(session.id),
+        unread: collab() && sessionUnread(session),
+    });
+    const title = session.title ?? "New session";
+    const path = shortPath(session.cwd, server?.home);
+    const folder = path.startsWith("sandbox:") ? path : nameOf(session.cwd, server?.home);
+    const source = me?.role === "owner" && session.worktree?.source;
+    const draftId = `home-draft-${session.id}`;
+    const alt = `Alt+${digit}`;
+    const bare = digit <= BARE_DIGITS;
+    const shortcut = bare ? `${digit} or ${alt}` : alt;
+
+    return html`<button
+        class="splash-row"
+        data-part="home-recent-row"
+        aria-keyshortcuts=${bare ? `${digit} ${alt}` : alt}
+        aria-describedby=${draftId}
+        title=${`${title} · ${shortcut}${me?.role === "owner" ? `\n${path}` : ""}`}
+        onClick=${() => navigate(session.id)}
+    >
+        <span class="splash-key" data-part="home-recent-key">${bare ? digit : alt}</span>
+        <span
+            class=${`state-mark ${mark.shape}`}
+            data-part="session-mark"
+            style=${`--folder:${folderColor(session.cwd)}`}
+            aria-hidden="true"
+        ></span>
+        <span class="splash-folder">
+            ${source ? `${nameOf(source, server?.home)} ⎇ ${folder}` : folder}
+        </span>
+        <span class="splash-name">
+            <span class="splash-title">${title}</span>
+            <${DraftLabel} session=${session} labelId=${draftId} />
+        </span>
+        <span class="splash-meta">
+            ${
+                status &&
+                html`<span class=${`splash-status ${status.alert ? "failed" : ""}`}>
+                    ${status.text}
+                </span>`
+            }
+            <span class="splash-time">${sessionAge(session, unseen)}</span>
+        </span>
+    </button>`;
+}
+
 export function Splash() {
-    const { me, sessions, models, server, guard } = store.state;
+    const { me, sessions, sessionsLoaded, models, server, guard } = store.state;
     const p = prefs();
-    const busy = sessions.filter((session) => session.busy && !session.archived).length;
-    const recent = workspaceOrder().slice(0, 5);
+    const current = sessions.filter((session) => !session.archived);
+    const pinned = new Set(store.state.pinned);
+    let working = 0;
+    let waiting = 0;
+    let pinnedOrWorking = 0;
+    let requests = 0;
+    let failures = 0;
+
+    for (const session of current) {
+        const { shape } = sessionMark(session);
+        const need = needOf(session);
+
+        if (pinned.has(session.id) || atWork(session)) {
+            pinnedOrWorking++;
+        }
+
+        if (need === "ask") {
+            requests++;
+        } else if (need) {
+            failures++;
+        }
+
+        if (shape === "waiting" || shape === "limited") {
+            waiting++;
+        } else if (shape === "working" || session.background > (session.backgroundQueued ?? 0)) {
+            working++;
+        } else if (session.background > 0) {
+            // Only queued commands remain.
+            waiting++;
+        }
+    }
+
+    const summary = [
+        String(current.length),
+        working && `${working} working`,
+        waiting && `${waiting} waiting`,
+    ]
+        .filter(Boolean)
+        .join(" · ");
+    const start = shortPath(server?.defaultCwd, server?.home) || "~";
+    const project = start.length > 10 ? nameOf(start) : start;
+    const recent = workspaceOrder().slice(0, 9);
     const splash = useRef(null);
+    const canStart = canSteer() && !scoped();
+
+    useMinute();
 
     // The keys beside Jump back in: a digit opens its session, as Alt and the digit does anywhere. Only where they
     // show: on a narrow screen the home screen is hidden, and a digit there must do nothing.
@@ -46,7 +152,7 @@ export function Splash() {
                 event.altKey ||
                 event.ctrlKey ||
                 event.metaKey ||
-                !(index >= 0 && index < 5) ||
+                !(index >= 0 && index < BARE_DIGITS) ||
                 target?.closest?.("input, textarea, select, [contenteditable]") ||
                 store.state.sheet ||
                 store.state.launcher ||
@@ -71,17 +177,7 @@ export function Splash() {
         return () => removeEventListener("keydown", onKey);
     }, []);
     const rows = [
-        ["theme", lookLabel()],
-        [
-            "layout",
-            `${p.tiling ? "tiled windows" : "flat"}, sidebar ${p.sidebar === "rail" ? "folded" : "open"}`,
-        ],
-        [
-            "sessions",
-            `${sessions.filter((session) => !session.archived).length}${busy > 0 ? `, ${busy} running` : ""}`,
-        ],
-        ["models", String(models.length)],
-        ["folder", shortPath(server?.defaultCwd, server?.home) || "~"],
+        ["you", `${me?.name ?? "?"} (${me?.role ?? "?"})`],
         [
             "guard",
             guard?.enabled
@@ -90,7 +186,13 @@ export function Splash() {
                     : "Lancet Guard on"
                 : "off",
         ],
-        ["you", `${me?.name ?? "?"} (${me?.role ?? "?"})`],
+        ["sessions", sessionsLoaded ? summary : "Loading…"],
+        ["models", String(models.length)],
+        ["theme", lookLabel()],
+        [
+            "layout",
+            `${p.tiling ? "tiled windows" : "flat"}, sidebar ${p.sidebar === "rail" ? "folded" : "open"}`,
+        ],
     ];
     const colors = [
         "--o-red",
@@ -102,9 +204,15 @@ export function Splash() {
         "--o-accent",
         "--o-fg",
     ];
-    const canStart = canSteer() && !scoped();
     const needsProvider = models.length === 0 && me?.role === "owner";
-    let line = 0;
+    const attention = [requests && `${requests} waiting`, failures && `${failures} failed`]
+        .filter(Boolean)
+        .join(" · ");
+    const links = [
+        ["attention", "Needs attention", requests + failures],
+        ["work", "Pinned & working", pinnedOrWorking],
+        ["all", "All sessions", current.length],
+    ];
 
     return html`<div class="splash" data-part="home" ref=${splash}>
         <button
@@ -117,30 +225,6 @@ export function Splash() {
         >
             <${Icon} name="sidebar" size=${16} /><span>Menu</span>
         </button>
-        <div class="fetch" data-part="home-facts">
-            <pre class="fetch-logo" data-part="home-logo" aria-hidden="true">${LOGO}</pre>
-            <div class="fetch-info">
-                <div class="fetch-title" data-part="home-title" style=${`--i:${line++}`}>
-                    <b>${(me?.name ?? "you").toLowerCase().replace(/\s+/g, "-")}</b>@<b>pi-pocket</b>
-                </div>
-                ${rows.map(
-                    ([key, value]) => html`<dl
-                        class="fetch-row"
-                        data-part="home-fact"
-                        style=${`--i:${line++}`}
-                    >
-                        <dt>${key}</dt>
-                        <dd>${value}</dd>
-                    </dl>`,
-                )}
-                <div class="fetch-colors" data-part="home-colors" style=${`--i:${line++}`}>
-                    ${colors.map(
-                        (name) =>
-                            html`<span data-part="home-color" style=${`background:var(${name})`}></span>`,
-                    )}
-                </div>
-            </div>
-        </div>
         <div class="splash-actions" data-part="home-actions">
             ${
                 needsProvider &&
@@ -155,13 +239,25 @@ export function Splash() {
                 canStart &&
                 html`<button
                     class=${`button ${needsProvider ? "" : "primary"}`}
+                    title=${`Choose a folder · Default: ${start}`}
                     onClick=${() => openSheet({ type: "cwd", mode: "new" })}
                 >
-                    <${Icon} name="plus" size=${16} /> New session <${Keys} keys="Alt N" />
+                    <${Icon} name="plus" size=${16} /> New session
+                    <span class="splash-start">${project}</span>
+                    <${Keys} keys="Alt N" />
                 </button>`
             }
-            <button class="button" onClick=${() => store.set({ launcher: true })}>
-                <${Icon} name="command" size=${16} /> Launcher <${Keys} keys="Mod K" />
+            <button
+                class="button splash-launcher"
+                title="Launcher: find a session or command"
+                onClick=${() => store.set({ launcher: true })}
+            >
+                <${Icon} name="command" size=${16} />
+                <span class="launcher-label">Launcher</span>
+                <span class="launcher-purpose">
+                    ${needsProvider ? "Launcher" : "Find a session or command"}
+                </span>
+                <${Keys} keys="Mod K" />
             </button>
             <button class="button" onClick=${() => openSheet({ type: "appearance" })}>
                 <${Icon} name="palette" size=${16} /> Appearance
@@ -170,28 +266,54 @@ export function Splash() {
         ${
             recent.length > 0 &&
             html`<div class="splash-recent" data-part="home-recent">
-                <div class="splash-heading" data-part="home-heading">Jump back in</div>
+                <div class="splash-heading">
+                    <h2 data-part="home-heading">Jump back in</h2>
+                    <div class="splash-links">
+                        ${links.map(
+                            ([scope, label, count]) =>
+                                count > 0 &&
+                                html`<button
+                                    key=${scope}
+                                    class="splash-link"
+                                    data-family-open=${"home-" + scope}
+                                    onClick=${(event) => openFamily(scope, "", event.currentTarget)}
+                                >
+                                    ${label}
+                                    <span>${count}</span>
+                                    ${scope === "attention" && html`<small>${attention}</small>`}
+                                    <${Icon} name="chevron" size=${14} />
+                                </button>`,
+                        )}
+                    </div>
+                </div>
                 ${recent.map(
-                    (session, index) => html`<button
-                        class="splash-row"
-                        data-part="home-recent-row"
-                        onClick=${() => navigate(session.id)}
-                    >
-                        <span class="splash-key" data-part="home-recent-key">${index + 1}</span>
-                        <span
-                            class=${`state-mark ${sessionMark(session).shape}`}
-                            data-part="session-mark"
-                            style=${`--folder:${folderColor(session.cwd)}`}
-                            aria-hidden="true"
-                        ></span>
-                        <span class="splash-title">${session.title ?? "New session"}</span>
-                        <span class="splash-meta">
-                            ${session.waiting ? html`<span class="session-needs">${canSteer() ? "needs you" : "waiting"}</span>` : session.busy ? "working · " : ""}
-                            ${!session.waiting && timeAgo(session.updatedAt)}
-                        </span>
-                    </button>`,
+                    (session, index) => html`<${ResumeRow}
+                        key=${session.id}
+                        session=${session}
+                        digit=${index + 1}
+                    />`,
                 )}
             </div>`
         }
+        <div class="fetch" data-part="home-facts">
+            <pre class="fetch-logo" data-part="home-logo" aria-hidden="true">${LOGO}</pre>
+            <div class="fetch-info">
+                <div class="fetch-title" data-part="home-title">
+                    <b>${(me?.name ?? "you").toLowerCase().replace(/\s+/g, "-")}</b>@<b>pi-pocket</b>
+                </div>
+                ${rows.map(
+                    ([key, value]) => html`<dl class="fetch-row" data-part="home-fact">
+                        <dt>${key}</dt>
+                        <dd title=${value}>${value}</dd>
+                    </dl>`,
+                )}
+                <div class="fetch-colors" data-part="home-colors" aria-hidden="true">
+                    ${colors.map(
+                        (name) =>
+                            html`<span data-part="home-color" style=${`background:var(${name})`}></span>`,
+                    )}
+                </div>
+            </div>
+        </div>
     </div>`;
 }

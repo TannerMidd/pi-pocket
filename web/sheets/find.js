@@ -1,8 +1,8 @@
 // Find in session: messages, commands, and files, through the whole history.
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { jumpToEntry } from "../chat.js";
 import { fromServer } from "../seen.js";
-import { actions, closeSheet, isRow, loadEarlier, store } from "../store.js";
+import { actions, closeSheet, collab, isRow, loadEarlier, openSheet, store } from "../store.js";
 import {
     clockTime,
     formatWhen,
@@ -15,6 +15,37 @@ import {
     writtenText,
 } from "../ui.js";
 import { userSearchText } from "../user-search.js";
+
+const BEFORE = 50;
+const AFTER = 90;
+// How far a cut looks for a space: a longer word or path is cut, not lost.
+const WORD = 24;
+
+function snippetAround(text, at, length, first = 0) {
+    let start = Math.max(first, at - BEFORE);
+
+    if (start > first && text[start - 1] !== " ") {
+        const space = text.indexOf(" ", start);
+
+        start = space !== -1 && space < at && space - start <= WORD ? space + 1 : start;
+    }
+
+    let end = Math.min(text.length, at + length + AFTER);
+
+    if (end < text.length) {
+        const space = text.lastIndexOf(" ", end);
+
+        end = space >= at + length && end - space <= WORD ? space : end;
+    }
+
+    const head = start > first ? "…" : "";
+    const tail = end < text.length ? "…" : "";
+
+    return {
+        snippet: `${head}${text.slice(start, end).trimEnd()}${tail}`,
+        from: at - start + head.length,
+    };
+}
 
 /** Last search query per session so reopening Find lets the reader jump again or type to replace. */
 const lastQueries = new Map();
@@ -110,6 +141,7 @@ export function FindSheet({ initial }) {
     // The whole text of presented inputs the view clipped, by entry id: the view has only their start and end.
     const [wholes, setWholes] = useState(() => new Map());
     const box = useRef(null);
+    const list = useRef(null);
 
     useEffect(() => {
         const element = box.current;
@@ -118,7 +150,7 @@ export function FindSheet({ initial }) {
             return;
         }
 
-        element.focus();
+        element.focus({ preventScroll: true });
 
         if (element.value !== "") {
             element.select();
@@ -264,9 +296,7 @@ export function FindSheet({ initial }) {
                     ? ""
                     : userSearchText(presentation, "").replace(/\s+/g, " ");
             const first = head !== "" && at > head.length ? head.length + 1 : 0;
-            const start = Math.max(first, at - 50);
-            const snippet = `${start > first ? "…" : ""}${text.slice(start, at + needle.length + 90)}`;
-            const from = at - start + (start > first ? 1 : 0);
+            const { snippet, from } = snippetAround(text, at, needle.length, first);
 
             results.push({
                 entry: entries[index],
@@ -276,21 +306,52 @@ export function FindSheet({ initial }) {
         }
     }
 
-    const chosen = results[Math.min(pick, results.length - 1)];
+    const active = Math.min(pick, results.length - 1);
+    const chosen = results[active];
+
+    useLayoutEffect(() => {
+        list.current?.querySelector(".on")?.scrollIntoView({ block: "nearest" });
+    }, [active, query]);
 
     const onKey = (event) => {
+        if (event.isComposing || event.keyCode === 229) {
+            return;
+        }
+
         const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
 
         if (move !== undefined && results.length > 0) {
             event.preventDefault();
-            setPick((Math.min(pick, results.length - 1) + move + results.length) % results.length);
+            setPick((active + move + results.length) % results.length);
         } else if (event.key === "Enter" && chosen) {
             event.preventDefault();
             jump(chosen.entry);
         }
     };
 
-    return html`<${Sheet} title="Find in session" onClose=${closeSheet}>
+    const showPins = () => {
+        // Replace the starting query on the same sheet, so Back from Pinned keeps any edits.
+        if (initial && initial !== query) {
+            openSheet({ type: "find", query });
+        }
+
+        openSheet({ type: "chat", tab: "pins" });
+    };
+
+    const pinned =
+        collab() &&
+        view.pins?.length > 0 &&
+        html`<button class="button small" aria-label="Pinned messages" onClick=${showPins}>
+            Pinned
+        </button>`;
+
+    return html`<${Sheet}
+        title="Find in session"
+        onClose=${closeSheet}
+        wide=${true}
+        size="list"
+        actions=${pinned}
+    >
         <label class="search find-search">
             <${Icon} name="search" size=${16} />
             <input
@@ -298,7 +359,12 @@ export function FindSheet({ initial }) {
                 ref=${box}
                 type="search"
                 aria-label="Find in session"
-                placeholder="Words in a message, a command, a file…"
+                role="combobox"
+                aria-expanded="true"
+                aria-autocomplete="list"
+                aria-controls="find-results"
+                aria-activedescendant=${chosen ? `find-match-${chosen.entry.id}` : undefined}
+                placeholder="Messages, commands, file paths…"
                 value=${query}
                 onInput=${(event) => {
                     setQuery(event.currentTarget.value);
@@ -309,7 +375,7 @@ export function FindSheet({ initial }) {
             ${
                 needle &&
                 html`<span class="find-count mono" role="status">
-                    ${results.length}
+                    ${chosen ? `${active + 1} of ${results.length}` : "0"}
                 </span>`
             }
         </label>
@@ -317,7 +383,7 @@ export function FindSheet({ initial }) {
             needle !== "" &&
             results.length === 0 &&
             earlier.done &&
-            html`<p class="muted">Nothing here says “${query.trim()}”.</p>`
+            html`<p class="muted">No matches in this session. Try part of a word.</p>`
         }
         ${
             !earlier.done &&
@@ -337,11 +403,20 @@ export function FindSheet({ initial }) {
             </p>`
         }
         ${results.length === 100 && html`<p class="muted small">The newest 100 are listed.</p>`}
-        <div class="find-results">
+        <div
+            class="find-results"
+            id="find-results"
+            ref=${list}
+            role="listbox"
+            aria-label="Matches in this session"
+        >
             ${results.map(
                 (result) => html`<button
                     key=${result.entry.id}
-                    class=${`find-result ${result === chosen ? "on" : ""}`}
+                    role="option"
+                    id=${`find-match-${result.entry.id}`}
+                    aria-selected=${result === chosen}
+                    class=${`find-result dialog-row ${result === chosen ? "on" : ""}`}
                     onClick=${() => jump(result.entry)}
                 >
                     <span class="find-meta">

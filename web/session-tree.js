@@ -143,63 +143,33 @@ export function atWork(session) {
 /** Empty branches array shared by top-level rows so memoized rows keep reference equality. */
 export const NO_BRANCHES = Object.freeze([]);
 
-/** Maximum direct children expanded inline under one parent before offering a "+N more" row. */
-export const INLINE_FAMILY_LIMIT = 12;
-
-/** Direct active children of `parentNode` eligible to expand inline under it, newest first. */
-export function inlineDirectChildren(
-    parentNode,
-    { shownIds = null, sameFolder = false, exclude = null } = {},
-) {
-    if (!parentNode) {
-        return [];
-    }
-
-    return parentNode.children
-        .filter(
-            (child) =>
-                !child.session.archived &&
-                (exclude === null || !exclude.has(child.session.id)) &&
-                (shownIds === null || shownIds.has(child.session.id)) &&
-                (!sameFolder || child.session.cwd === parentNode.session.cwd),
-        )
-        .sort((a, b) => b.session.updatedAt - a.session.updatedAt || b.session.id - a.session.id);
+function inlineChild({ session, parent }, { shownIds, sameFolder, exclude }) {
+    return (
+        !session.archived &&
+        !exclude?.has(session.id) &&
+        (!shownIds || shownIds.has(session.id)) &&
+        (!sameFolder || session.cwd === parent.session.cwd)
+    );
 }
 
-/**
- * Expand rows whose ids are in `expanded` by inserting their direct active children (up to `limit` per parent)
- * with tree connector descriptors (`branches`: array of booleans indicating whether each ancestor level continues).
- * Families start collapsed when `expanded` is empty.
- */
-export function expandFamilyRows(
-    rows,
-    index,
-    expanded,
-    { shownIds = null, sameFolder = false, limit = INLINE_FAMILY_LIMIT, exclude = null } = {},
-) {
+export function hasInlineChildren(node, options) {
+    return node.children.some((child) => inlineChild(child, options));
+}
+
+/** Insert each expanded parent's direct children newest first. Each branch says whether its level continues. */
+export function expandFamilyRows(rows, index, expanded, options = {}) {
     const out = [];
     const seen = new Set(rows.map((row) => row.session.id));
 
-    if (exclude) {
-        for (const id of exclude) {
-            seen.add(id);
-        }
-    }
-
     const appendChildren = (parentNode, parentBranches) => {
-        const direct = inlineDirectChildren(parentNode, { shownIds, sameFolder, exclude: seen });
+        const direct = parentNode.children
+            .filter((child) => !seen.has(child.session.id) && inlineChild(child, options))
+            .sort(
+                (a, b) => b.session.updatedAt - a.session.updatedAt || b.session.id - a.session.id,
+            );
 
-        if (direct.length === 0) {
-            return;
-        }
-
-        const shown = direct.slice(0, limit);
-        const overflow = direct.length - shown.length;
-
-        for (let i = 0; i < shown.length; i++) {
-            const child = shown[i];
-            const hasMore = i < shown.length - 1 || overflow > 0;
-            const branches = [...parentBranches, hasMore];
+        for (const [i, child] of direct.entries()) {
+            const branches = [...parentBranches, i < direct.length - 1];
 
             seen.add(child.session.id);
             out.push({
@@ -213,19 +183,6 @@ export function expandFamilyRows(
             if (expanded.has(child.session.id)) {
                 appendChildren(child, branches);
             }
-        }
-
-        if (overflow > 0) {
-            const branches = [...parentBranches, false];
-
-            out.push({
-                kind: "more",
-                lead: parentNode.session,
-                count: overflow,
-                filter: "all",
-                depth: Math.min(branches.length, 3),
-                branches,
-            });
         }
     };
 
@@ -244,12 +201,8 @@ export function expandFamilyRows(
     return out;
 }
 
-/** Whether `node` is currently rendered inline inside an expanded ancestor (within each level's `limit`). */
-export function isExpandedInTree(
-    node,
-    expanded,
-    { shownIds = null, sameFolder = false, limit = INLINE_FAMILY_LIMIT } = {},
-) {
+/** Check only the ancestor chain, not every sibling of each pinned or working session. */
+export function isExpandedInTree(node, expanded, options = {}) {
     if (!node?.parent || expanded.size === 0) {
         return false;
     }
@@ -257,17 +210,7 @@ export function isExpandedInTree(
     let current = node;
 
     while (current.parent) {
-        if (sameFolder && current.parent.session.cwd !== current.session.cwd) {
-            return false;
-        }
-
-        if (!expanded.has(current.parent.session.id)) {
-            return false;
-        }
-
-        const direct = inlineDirectChildren(current.parent, { shownIds, sameFolder });
-
-        if (!direct.slice(0, limit).some((child) => child.session.id === current.session.id)) {
+        if (!expanded.has(current.parent.session.id) || !inlineChild(current, options)) {
             return false;
         }
 

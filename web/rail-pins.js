@@ -3,10 +3,10 @@ import { startTouchHold } from "./assistant-hold.js";
 import { extensionRailItems } from "./extension-ui.js";
 import { peeksOn, togglePeeks } from "./peeks.js";
 import { pipAvailable, pipShown, pipUnread, togglePip } from "./pip.js";
-import { prefetchRunning } from "./running-board.js";
+import { prefetchRunning } from "./running-fetch.js";
 import { closeSheet, openSheet, store } from "./store.js";
 import { isRailPinned, railPins, toggleRailPin } from "./theme.js";
-import { html, Icon, railState } from "./ui.js";
+import { html, Icon, railState, useScrollMore } from "./ui.js";
 
 function countSubagents(sessions) {
     const totals = { working: 0, waiting: 0, failed: 0, dealt: 0 };
@@ -187,6 +187,7 @@ export function resolvedRailPins() {
 /** Pinned shortcuts rendered inside the desktop rail or as a compact strip in the mobile drawer. */
 export function PinnedRailShortcuts({ compact = false, onPick = null }) {
     const items = resolvedRailPins();
+    const more = useScrollMore();
 
     if (items.length === 0) {
         return null;
@@ -249,6 +250,7 @@ export function PinnedRailShortcuts({ compact = false, onPick = null }) {
 
     return html`<div
         class=${compact ? "drawer-pins" : "rail-pins"}
+        ref=${compact ? null : more}
         role="group"
         aria-label="Pinned shortcuts"
     >

@@ -139,6 +139,7 @@
     border: 0;
 }
 
+/* Key hints only where a keyboard is likely: a fine pointer, not the width (a phone on its side is wide). */
 .assistant-desk {
     display: none;
 }
@@ -147,7 +148,7 @@
     display: inline;
 }
 
-@media (min-width: 700px) {
+@media (any-pointer: fine) {
     .assistant-desk {
         display: inline;
     }
@@ -426,6 +427,23 @@ canvas.assistant-line {
     padding: 12px 0 24px;
 }
 
+.assistant-reading.has-above {
+    -webkit-mask-image: linear-gradient(
+        to bottom,
+        transparent,
+        black 56px,
+        black calc(100% - 24px),
+        transparent
+    );
+    mask-image: linear-gradient(
+        to bottom,
+        transparent,
+        black 56px,
+        black calc(100% - 24px),
+        transparent
+    );
+}
+
 .assistant-reading::-webkit-scrollbar {
     display: none;
 }
@@ -633,6 +651,59 @@ canvas.assistant-line {
     }
 }
 
+@media (max-height: 540px) {
+    canvas.assistant-line {
+        height: clamp(24px, 12dvh, 56px);
+    }
+
+    .assistant-question {
+        font-size: clamp(20px, 9dvh, var(--text-display));
+    }
+
+    .assistant-overlay.is-reading .assistant-question {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+        font-size: 16px;
+    }
+
+    .assistant-reading {
+        padding-top: 4px;
+    }
+
+    .assistant-overlay .assistant-foot {
+        padding-top: 4px;
+        padding-bottom: calc(8px + env(safe-area-inset-bottom));
+    }
+
+    .assistant-overlay .assistant-hold {
+        width: 48px;
+        height: 48px;
+    }
+
+    /* Reverse flow keeps the setup action in view when the notice overflows. */
+    .assistant-overlay[data-state="no-hush"] .assistant-question {
+        font-size: clamp(20px, 10dvh, var(--text-display));
+    }
+
+    .assistant-overlay[data-state="no-hush"] canvas.assistant-line {
+        height: clamp(16px, 40dvh - 72px, 112px);
+    }
+
+    .assistant-overlay[data-state="no-hush"] .assistant-reading {
+        flex-basis: auto;
+        display: flex;
+        flex-direction: column-reverse;
+        padding-bottom: max(16px, env(safe-area-inset-bottom));
+        mask-image: none;
+    }
+
+    .assistant-overlay[data-state="no-hush"] .assistant-reading > .assistant-col {
+        margin-bottom: auto;
+    }
+}
+
 .assistant-notice {
     max-width: 56ch;
     display: flex;
@@ -680,9 +751,14 @@ canvas.assistant-line {
     border: var(--border) solid var(--warn-line);
     color: var(--text);
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--gap-out);
     font-size: 13px;
+}
+
+.assistant-approval .button {
+    min-height: var(--assistant-tap);
 }
 
 /* ─── Bottom hold-to-talk mic button & hint ──────────────────────── */

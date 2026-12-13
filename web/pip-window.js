@@ -1,8 +1,51 @@
-// PiP's remembered floating size. CSS alone clamps it when the viewport shrinks, without losing the preference.
-import { useEffect } from "preact/hooks";
+// PiP's remembered floating size. A smaller viewport never writes over the preference.
+import { useLayoutEffect } from "preact/hooks";
 
 export function usePipResize(ref, account) {
-    useEffect(() => {
+    // Some phone keyboards shrink only the visual viewport. Follow it without chasing a pinch zoom.
+    useLayoutEffect(() => {
+        const panel = ref.current;
+        const viewport = window.visualViewport;
+
+        if (!panel || !viewport) {
+            return;
+        }
+
+        const fit = () => {
+            const covered = innerHeight - viewport.height;
+            // A keyboard that covers the bottom covers the bar too.
+            const bar = document.querySelector(".mobile-rail");
+            const barTop = bar?.getClientRects().length
+                ? bar.getBoundingClientRect().top
+                : innerHeight;
+            const barHeight = covered > 1 ? 0 : Math.max(0, Math.round(innerHeight - barTop));
+
+            panel.style.setProperty("--pip-bar", `${barHeight}px`);
+
+            if (viewport.scale === 1 && covered > 1) {
+                panel.style.setProperty("--pip-visible", `${viewport.height}px`);
+                panel.style.setProperty(
+                    "--pip-covered",
+                    `${Math.max(0, covered - viewport.offsetTop)}px`,
+                );
+            } else {
+                panel.style.removeProperty("--pip-visible");
+                panel.style.removeProperty("--pip-covered");
+            }
+        };
+
+        fit();
+        viewport.addEventListener("resize", fit);
+        viewport.addEventListener("scroll", fit);
+        window.addEventListener("resize", fit);
+
+        return () => {
+            viewport.removeEventListener("resize", fit);
+            viewport.removeEventListener("scroll", fit);
+            window.removeEventListener("resize", fit);
+        };
+    }, []);
+    useLayoutEffect(() => {
         const panel = ref.current;
 
         if (!panel || !account) {
@@ -44,6 +87,7 @@ export function usePipResize(ref, account) {
                 const { id, selection } = drag;
 
                 drag = null;
+                delete panel.dataset.resizing;
                 document.documentElement.style.userSelect = selection;
 
                 if (panel.hasPointerCapture(id)) {
@@ -52,10 +96,18 @@ export function usePipResize(ref, account) {
             }
         };
 
+        const cancel = (event) => {
+            if (drag && (event.pointerId === undefined || event.pointerId === drag.id)) {
+                panel.style.setProperty("--pip-width", drag.beforeWidth);
+                panel.style.setProperty("--pip-height", drag.beforeHeight);
+                stop();
+            }
+        };
+
         const down = (event) => {
             const edge = event.target.closest("[data-pip-resize]")?.dataset.pipResize;
 
-            if (!edge || event.button !== 0 || innerWidth < 700 || drag) {
+            if (!edge || !event.isPrimary || event.button !== 0 || innerWidth < 700 || drag) {
                 return;
             }
 
@@ -65,6 +117,8 @@ export function usePipResize(ref, account) {
 
             drag = {
                 id: event.pointerId,
+                beforeWidth: panel.style.getPropertyValue("--pip-width"),
+                beforeHeight: panel.style.getPropertyValue("--pip-height"),
                 x: event.clientX,
                 y: event.clientY,
                 width: rect.width,
@@ -74,6 +128,7 @@ export function usePipResize(ref, account) {
                 edge,
                 selection: document.documentElement.style.userSelect,
             };
+            panel.dataset.resizing = edge;
             document.documentElement.style.userSelect = "none";
             panel.setPointerCapture(event.pointerId);
         };
@@ -83,15 +138,18 @@ export function usePipResize(ref, account) {
                 return;
             }
 
-            drag.moved = true;
+            const dx = drag.edge === "top" ? 0 : drag.x - event.clientX;
+            const dy = drag.edge === "left" ? 0 : drag.y - event.clientY;
 
+            if (!drag.moved && Math.max(Math.abs(dx), Math.abs(dy)) < 3) {
+                return;
+            }
+
+            drag.moved = true;
             size({
-                ...(drag.edge === "top"
-                    ? {}
-                    : { width: Math.min(drag.maxWidth, drag.width + drag.x - event.clientX) }),
-                ...(drag.edge === "left"
-                    ? {}
-                    : { height: Math.min(drag.maxHeight, drag.height + drag.y - event.clientY) }),
+                width: drag.edge === "top" ? undefined : Math.min(drag.maxWidth, drag.width + dx),
+                height:
+                    drag.edge === "left" ? undefined : Math.min(drag.maxHeight, drag.height + dy),
             });
         };
 
@@ -121,21 +179,21 @@ export function usePipResize(ref, account) {
             stop();
         };
 
-        addEventListener("resize", stop);
+        addEventListener("resize", cancel);
         panel.addEventListener("pointerdown", down);
         panel.addEventListener("pointermove", move);
         panel.addEventListener("pointerup", up);
-        panel.addEventListener("lostpointercapture", stop);
-        panel.addEventListener("pointercancel", stop);
+        panel.addEventListener("lostpointercapture", cancel);
+        panel.addEventListener("pointercancel", cancel);
 
         return () => {
             stop();
-            removeEventListener("resize", stop);
+            removeEventListener("resize", cancel);
             panel.removeEventListener("pointerdown", down);
             panel.removeEventListener("pointermove", move);
             panel.removeEventListener("pointerup", up);
-            panel.removeEventListener("lostpointercapture", stop);
-            panel.removeEventListener("pointercancel", stop);
+            panel.removeEventListener("lostpointercapture", cancel);
+            panel.removeEventListener("pointercancel", cancel);
         };
     }, [account]);
 }
