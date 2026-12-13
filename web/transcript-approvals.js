@@ -2,6 +2,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { personStorage } from "./person-storage.js";
 import { actions, attempt, canSteer, navigate, store, viewSynced } from "./store.js";
+import { settledFor } from "./transcript-shared.js";
 import { html, Icon } from "./ui.js";
 
 export function openApproval(approval, event) {
@@ -229,7 +230,7 @@ function initialAnswers(approval) {
 }
 
 /** Sent only by that person, and declined by anyone who can steer. Only the `ask` tool passes what is typed on to Pi. */
-function AskCard({ approval }) {
+function AskCard({ approval, fresh }) {
     const { me, users } = store.state;
     const form = approval.form;
     const owner = users?.find?.((each) => each.role === "owner")?.id;
@@ -331,7 +332,7 @@ function AskCard({ approval }) {
     };
 
     return html`<form
-        class="approval ask"
+        class=${`approval ask ${fresh ? "arriving" : ""}`}
         data-part="approval"
         onSubmit=${(event) => {
             event.preventDefault();
@@ -430,11 +431,13 @@ export function decided(decision) {
 }
 
 export function ApprovalCard({ approval }) {
+    const [fresh] = useState(() => settledFor === approval.conversationId);
+
     if (approval.form) {
         // One card for each ask: a later one with the same id starts anew.
         const key = `${approval.conversationId}:${askEntry(approval)}`;
 
-        return html`<${AskCard} key=${key} approval=${approval} />`;
+        return html`<${AskCard} key=${key} approval=${approval} fresh=${fresh} />`;
     }
 
     const { me, server } = store.state;
@@ -451,7 +454,7 @@ export function ApprovalCard({ approval }) {
         me?.role !== "owner" &&
         approval.requestedBy === me?.id;
 
-    return html`<div class="approval" data-part="approval">
+    return html`<div class=${`approval ${fresh ? "arriving" : ""}`} data-part="approval">
         <div class="approval-head">
             <span class="approval-shield" aria-hidden="true"><${Icon} name="shield" size=${16} /></span>
             <div class="approval-title">

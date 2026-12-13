@@ -37,7 +37,7 @@ import { AskAnswers, decided, pendingLabel } from "./transcript-approvals.js";
 /** The tools that publish artifacts: `artifact_inline` (from before 0.28) is `artifact` with `inline: true`. */
 const isArtifactCall = (name) => name === "artifact" || name === "artifact_inline";
 
-/** What a step's mark says, by how the call went; a call still running shows a spinner instead. */
+/** What a step's mark says, by how the call went. */
 const MARKS = { done: "✓", error: "×", denied: "×", stopped: "–", approval: "!", running: "●" };
 
 /**
@@ -390,7 +390,8 @@ function callStatus({ result, slot, approval, decision, streaming, canRun, busy 
 }
 
 /** A thought, on the timeline: open it to read it. */
-function ThoughtStep({ block, streaming, words }) {
+function ThoughtStep({ block, streaming, words, arriving }) {
+    const [fresh] = useState(arriving);
     // With Show thinking on Open, a thought once written shows its words (the live line shows the one being written).
     const [chosen, setChosen] = useState(null);
     const unrolled = useRef(-Infinity);
@@ -398,7 +399,7 @@ function ThoughtStep({ block, streaming, words }) {
     const open = !block.partial && (chosen ?? (words && !streaming && Boolean(block.text?.trim())));
 
     return html`<div
-        class=${`step ${open ? "open" : ""}`}
+        class=${`step ${open ? "open" : ""} ${fresh ? "arriving" : ""}`}
         data-part="thinking"
         data-status=${streaming ? "running" : "done"}
     >
@@ -431,6 +432,7 @@ function ThoughtStep({ block, streaming, words }) {
 
 /** One tool call on the timeline: what it did and how it went, and tapped, its input and output. */
 function ToolStep({
+    arriving,
     call,
     result,
     slot,
@@ -456,9 +458,17 @@ function ToolStep({
     const view = store.state.view;
     const decision = decisionOf(view.decisions, call, result);
     const status = callStatus({ result, slot, approval, decision, streaming, canRun, busy });
-    // A call that finishes while on screen flashes once.
-    const [settled, setSettled] = useState(false);
+    // Hold the cue through output updates. A result changes only the mark and outcome, never the whole row.
+    const motion = useRef(arriving ? "arriving" : "");
     const was = useRef(status);
+
+    if (was.current !== status) {
+        const active = was.current === "running" || was.current === "approval";
+        const confirmed = status !== "done" || result !== undefined;
+
+        motion.current = active && confirmed && settledFor === conversationId ? "changed" : "";
+        was.current = status;
+    }
 
     useEffect(() => {
         const revealCall = (event) => {
@@ -481,20 +491,6 @@ function ToolStep({
         return () => document.removeEventListener("pocket:reveal-call", revealCall);
     }, [call.id, entryId]);
 
-    useEffect(() => {
-        const before = was.current;
-
-        was.current = status;
-
-        if (status !== "done" || before !== "running") {
-            return;
-        }
-
-        setSettled(true);
-        const timer = setTimeout(() => setSettled(false), 900);
-
-        return () => clearTimeout(timer);
-    }, [status]);
     const details = full?.result?.details ?? result?.details ?? slot?.details;
     const args = (full?.call ?? call).args ?? {};
     const resultText = full?.result?.text ?? result?.text;
@@ -869,7 +865,7 @@ function ToolStep({
     const extras = imagesUnder || artifact || watch || lesson || answers || agyRun;
 
     return html`<div
-        class=${`step ${open ? "open" : ""} ${settled ? "settled" : ""}`}
+        class=${`step ${open ? "open" : ""} ${motion.current}`}
         data-part="tool-call"
         data-state=${CALL_STATES[status]}
         data-status=${status}
@@ -1112,7 +1108,7 @@ export function ActivityGroup({
     const id = `${conversationId}:${item.key}`;
     const [, redraw] = useState(0);
     const [fresh] = useState(() => settledFor !== null && settledFor === conversationId);
-    // When a click opened it: it unrolls, and with Fluid motion its first steps drop in one after another (style.css).
+    // Only a group opened by hand gets the disclosure transition.
     const unrolled = useRef(-Infinity);
 
     if (
@@ -1135,9 +1131,19 @@ export function ActivityGroup({
     // Fold only on arrival. A later change must not close a step someone is reading.
     const initialWait = useRef(duplicate ? approvals[0].id : null);
 
-    if (!duplicate || approvals[0].id !== initialWait.current) {
+    const released =
+        initialWait.current !== null && (!duplicate || approvals[0].id !== initialWait.current);
+
+    if (released) {
         initialWait.current = null;
     }
+
+    // Count even the steps before the window: showing older ones never looks like new work.
+    // The group has its own entrance. Only later steps and a command just uncovered by a decision arrive here.
+    const previous = useRef(all.length);
+    const added = released ? 1 : all.length - previous.current;
+
+    previous.current = all.length;
 
     // A thought alone is the group's own line, not a step under a line that says the same: it opens to its words,
     // which stay folded until asked for, as a thought on the timeline does.
@@ -1336,6 +1342,9 @@ export function ActivityGroup({
                     </button>`
                 }
                 ${item.steps.map(({ block, entry, streaming, canRun }, index) => {
+                    const arriving =
+                        settledFor === conversationId && index >= item.steps.length - added;
+
                     // A call is named by its id, the same streamed and stored; a thought by the call before it. Not by
                     // place: earlier steps join the front when earlier messages show.
                     if (block.type === "thinking") {
@@ -1344,7 +1353,12 @@ export function ActivityGroup({
                         return (
                             index >= hidden &&
                             html`<${Memo} key=${key} deps=${[block, streaming, words]}>
-                                <${ThoughtStep} block=${block} streaming=${streaming} words=${words} />
+                                <${ThoughtStep}
+                                    block=${block}
+                                    streaming=${streaming}
+                                    words=${words}
+                                    arriving=${arriving}
+                                />
                             <//>`
                         );
                     }
@@ -1378,6 +1392,7 @@ export function ActivityGroup({
                         ]}
                     >
                         <${ToolStep}
+                            arriving=${arriving}
                             call=${block}
                             result=${results.get(block.id)}
                             slot=${slot}
@@ -1416,6 +1431,7 @@ export function InlineRow({ item, results, slots, approvals, busy, conversationI
     const step = html`<div class="activity open">
         <div class="timeline">
             <${ToolStep}
+                arriving=${settledFor === conversationId}
                 call=${block}
                 result=${result}
                 slot=${slot}
