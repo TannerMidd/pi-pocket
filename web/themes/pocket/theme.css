@@ -835,15 +835,69 @@ a,
     color: var(--text);
 }
 
-/* Messages from people: one plane up from the conversation. */
 .user-row > .prompt {
-    border-radius: var(--r-card);
-    border-color: var(--hair);
-    background: var(--card);
+    padding-block: calc(8px * var(--space-y));
+    border-radius: var(--r-window);
+    border-color: transparent;
+    background: var(--card-2);
 }
 
-.prompt-time {
-    color: var(--muted);
+.prompt-avatar {
+    color: color-mix(in oklab, var(--who) 80%, var(--text));
+}
+
+/* Keep the avatar beside a name that needs more than one line. */
+.prompt-author {
+    max-width: calc(100% - 30px);
+}
+
+.prompt-body .user-text > code {
+    background: var(--code-bg);
+}
+
+.reply > .md blockquote,
+.prompt-body .reply-quote {
+    border-left-color: color-mix(in oklab, var(--muted) 65%, transparent);
+    color: color-mix(in oklab, var(--muted), var(--body));
+}
+
+@container (width < 360px) {
+    .prompt-body {
+        padding-left: 0;
+    }
+}
+
+@media (any-pointer: coarse) {
+    .user-row > .prompt {
+        min-height: 44px;
+    }
+}
+
+@container (min-width: 600px) {
+    .user-row > .prompt.single-line {
+        flex-flow: row wrap;
+        align-items: center;
+        column-gap: 16px;
+        padding-block: calc(10px * var(--space-y));
+        /* Let the avatar hang to the left so a wrapped question starts under the name. */
+        padding-inline-start: calc(30px + 16px * var(--space-x));
+    }
+
+    .prompt.single-line > .prompt-head {
+        margin-inline-start: -30px;
+    }
+
+    .prompt.single-line > .prompt-body {
+        flex: 1 1 max-content;
+        padding-left: 0;
+        font-weight: 500;
+    }
+}
+
+.user-row + .reply,
+.user-row + .activity,
+.activity + .reply {
+    margin-block-start: calc(-4px * var(--space-y));
 }
 
 /* An agent's or the app's message: a card edged in its tone (the second accent for an agent), no tinted fills. */
@@ -904,21 +958,18 @@ a,
     color: var(--tone);
 }
 
-/* What Pi did: one sunken well. Its steps are rows of it; output is the crisp mono layer. */
-.activity {
-    border-color: var(--hair);
-    border-radius: var(--r-card);
+.activity:not(.open) {
+    border-color: transparent;
+}
+
+.activity.open {
     background: var(--code-bg);
 }
 
-.activity-head {
-    color: var(--muted);
-}
-
 .activity-summary {
-    color: var(--text);
+    color: var(--body);
     font-size: 13.5px;
-    font-weight: 600;
+    font-weight: 500;
 }
 
 .activity-failed {
@@ -929,20 +980,8 @@ a,
     font-weight: 600;
 }
 
-.activity-time {
-    color: var(--muted);
-}
-
-.activity.open > .activity-head {
-    border-bottom-color: var(--hair);
-}
-
-.timeline::before {
-    background: var(--hair-2);
-}
-
 .step + .step {
-    border-top: var(--border) solid var(--hair);
+    border-top: var(--border) solid transparent;
 }
 
 .step-mark {
@@ -1106,9 +1145,20 @@ a,
     border-radius: var(--r-control);
 }
 
+.approval-actions .button.primary:disabled {
+    border-color: var(--line-strong);
+    background: var(--bg);
+    color: var(--muted);
+    opacity: 1;
+}
+
 /* Code blocks in answers sit one plane down, as the tool well does. */
 .code-head {
     background: var(--card);
+}
+
+.reply .code-head {
+    background: var(--code-bg);
 }
 
 .md pre,
@@ -1132,38 +1182,68 @@ a,
 
 /* ───────────────────────────── The message box and the status line ───────────────────────────── */
 
-.composer {
+.composer-edit > .composer {
     background: var(--card);
-    border-color: var(--hair-2);
-    box-shadow: var(--shadow);
+    border-radius: calc(var(--r-sheet) + 2px);
+    border-color: var(--glyph);
+    box-shadow: none;
 }
 
-.composer:focus-within {
+.composer-edit textarea::placeholder {
+    color: color-mix(in oklab, var(--muted) 76%, var(--body));
+}
+
+.composer-edit > .composer:has(textarea:focus) {
     border-color: var(--focus-ring);
-    box-shadow:
-        var(--shadow),
-        0 0 0 2px var(--focus-soft);
+    box-shadow: inset 0 0 0 var(--border) var(--focus-ring);
 }
 
-.model-chip:not(.pip-model),
-.composer-row .plan-chip {
+.composer .files {
+    padding-inline: calc(16px * var(--space-x));
+}
+
+.composer.sending :is(textarea, .files) {
+    opacity: 0.8;
+}
+
+.composer.sending .send-button {
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+.composer-row :is(.model-chip, .mode-pick-button, .plan-chip) {
     height: 32px;
     border-radius: var(--r-control);
     font-weight: 500;
 }
 
-.model-chip:not(.pip-model) {
-    background: var(--card-2);
+.composer-row .model-chip {
+    background: var(--hover);
 }
 
-@media (hover: hover) {
-    .model-chip:not(.pip-model):hover {
-        background: var(--raised);
+/* Give the thinking level the sparkle's room. In smaller boxes the level already folds;
+ * removing both would unfold Attach at the expense of the model name. */
+@container composer (min-width: 341px) {
+    .composer-row .model-spark {
+        display: none;
     }
 }
 
-.model-chip .model-spark {
-    color: var(--accent);
+.composer-row .model-level {
+    color: color-mix(in oklab, var(--muted) 76%, var(--body));
+    font-weight: 400;
+}
+
+@container composer (min-width: 481px) {
+    .composer-row .model-name {
+        font-weight: 600;
+    }
+}
+
+@media (hover: hover) {
+    .composer-row :is(.model-chip, .mode-pick-button):hover:where(:not([data-touch-hover])) {
+        background: var(--raised);
+    }
 }
 
 .composer-row .plan-chip.on {
@@ -1193,23 +1273,54 @@ a,
     border-radius: var(--r-control);
 }
 
+.composer-row .send-button {
+    border-radius: var(--r-pill);
+}
+
+.composer-row .send-button .icon {
+    width: 20px;
+    height: 20px;
+}
+
+@container composer (min-width: 640px) {
+    .composer-row .send-button {
+        width: 52px;
+        border-radius: var(--r-sheet);
+    }
+
+    .composer-row .stop-button {
+        margin-left: 4px;
+    }
+}
+
 .stop-button {
     background: var(--err-soft);
-    box-shadow: inset 0 0 0 var(--border) var(--err-line);
+    box-shadow: var(--press-shadow, inset 0 0 0 var(--border) var(--err-line));
 }
 
 @media (hover: hover) {
-    .stop-button:hover {
+    .stop-button:hover:where(:not([data-touch-hover])) {
         background: var(--err-line);
     }
-    .send-button.ready:hover {
+    .send-button.ready:not(.interrupt):hover:where(:not([data-touch-hover])) {
         background: var(--accent-fill-hover);
     }
 }
 
-.status-line {
-    font-family: var(--mono);
-    font-size: 0.68rem;
+@media (min-width: 700px) {
+    .composer-wrap > .status-line {
+        padding-inline: clamp(0px, 50% - 300px, 1px + 16px * var(--space-x));
+        justify-content: flex-start;
+        font-size: 12px;
+    }
+
+    .composer-wrap > .status-line .num {
+        font-size: inherit;
+    }
+
+    .composer-wrap > .status-line .guard {
+        margin-inline-start: auto;
+    }
 }
 
 .status-line .guard,
