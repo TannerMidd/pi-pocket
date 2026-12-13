@@ -1027,6 +1027,11 @@ a,
     color: var(--link);
 }
 
+a.list-item {
+    color: inherit;
+    text-decoration: none;
+}
+
 .md a {
     text-decoration: underline;
     text-decoration-color: color-mix(in srgb, var(--link) 50%, transparent);

@@ -15459,8 +15459,6 @@ textarea.notes {
 .rb-row > .rb-confirm {
     grid-column: 1 / -1;
     margin: 0 14px 12px;
-    padding: 10px 12px;
-    border: 1px solid var(--err-line);
 }
 
 .rb-who {
