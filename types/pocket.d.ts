@@ -2311,6 +2311,14 @@ export interface SheetSpec<P extends object = object> {
      */
     wide?: boolean;
     /**
+     * Its width on a desktop, for what it holds: `small` (a confirm, 1 or 2 fields), `form` (settings and forms), `list`
+     * (a list or a manager of items), or `wide` (a list at the left and a detail at the right). Another value is `form`.
+     * It takes the place of `wide` there. Phones and tablets show the sheet as before.
+     * @since 0.35.0
+     * @experimental
+     */
+    size?: "small" | "form" | "list" | "wide";
+    /**
      * With `true`, this sheet is the module's own settings view, so the Extensions inspector links to it instead of
      * rendering a duplicate generic settings form. Safe mode and unloaded modules still fall back to the generic form.
      * @since 0.34.0

@@ -8186,7 +8186,8 @@ div.group-head {
     .overlay {
         align-items: flex-start;
         /* A sheet keeps 16px from the sides, and clear of a notch. */
-        padding: 7vh max(16px, var(--inset-r)) 16px max(16px, var(--inset-l));
+        padding: max(7vh, env(safe-area-inset-top)) max(16px, var(--inset-r)) 16px
+            max(16px, var(--inset-l));
     }
     /* The drawer keeps its place, and its rail clears the notch itself (below). It fills the room inside the margins,
        not the whole screen's height, which would put its foot below the screen (a phone on its side). */
@@ -8208,12 +8209,139 @@ div.group-head {
     }
     /* Pending memories (PiP's strip): as tall as a full Memory sheet (its 86dvh, inside the overlay's 7vh and 16px), not
        a short card high on the screen. */
-    .sheet.pending-memories {
-        min-height: min(86dvh, calc(93dvh - 16px));
+    .sheet.pending-memories:not(.none-waiting) {
+        min-height: min(86dvh, 100%);
     }
     .leaving .sheet {
         animation: pop-out var(--t-out) linear forwards;
     }
+}
+
+@media (min-width: 960px) and (pointer: fine) {
+    .sheet.dialog {
+        max-width: 680px;
+        max-height: min(80dvh, 100%);
+        container: dialog / inline-size;
+    }
+    .sheet.dialog[data-size="small"] {
+        max-width: 520px;
+    }
+    .sheet.dialog[data-size="list"] {
+        max-width: 880px;
+        min-height: min(480px, 80dvh);
+    }
+    .sheet.dialog[data-size="wide"] {
+        max-width: 1080px;
+        min-height: min(600px, 80dvh);
+    }
+    .sheet.dialog > .sheet-body {
+        background: inherit;
+    }
+    .sheet.dialog .dialog-bar {
+        position: sticky;
+        bottom: calc(-20px * var(--space-y));
+        z-index: 1;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 8px;
+        margin: auto calc(-20px * var(--space-x)) calc(-20px * var(--space-y));
+        padding: 12px calc(20px * var(--space-x));
+        border-top: 1px solid var(--edge);
+        background: inherit;
+    }
+    .sheet.dialog .dialog-bar > .button {
+        width: auto;
+        flex: none;
+    }
+    .sheet.dialog > .sheet-body > :has(> .dialog-bar:last-child) {
+        background: inherit;
+    }
+    .sheet.dialog > .sheet-body:has(> .dialog-bar:last-child, > * > .dialog-bar:last-child) {
+        scroll-padding-bottom: 72px;
+    }
+    .sheet.dialog .dialog-bar:not(:last-child) {
+        position: static;
+        margin-bottom: 0;
+        padding-bottom: 0;
+    }
+    .sheet.dialog[data-sheet="name"] .signout {
+        margin-top: 0;
+        width: auto;
+        align-self: flex-start;
+    }
+    .sheet.dialog[data-sheet="session"] .list-item {
+        min-height: 36px;
+        padding-block: 8px;
+    }
+    .sheet.dialog[data-sheet="share"] .list-item + .list-item {
+        margin-top: calc(-10px * var(--space-y));
+    }
+    .sheet.dialog[data-sheet="artifact-share"] .hook-form > .button {
+        align-self: flex-end;
+    }
+    .sheet.dialog.notifications-sheet .dialog-setting,
+    .sheet.dialog[data-sheet="artifact-share"] .dialog-setting {
+        grid-template-columns: minmax(0, 1fr) auto;
+    }
+    .sheet.dialog.notifications-sheet .notify-kinds-off {
+        opacity: 1;
+    }
+    .sheet.dialog[data-sheet="artifact-share"] .dialog-setting > :is(.label, p) {
+        justify-self: start;
+    }
+    .sheet.dialog[data-sheet="gallery-share"] .gallery-form {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@container dialog (min-width: 560px) {
+    .sheet.dialog .dialog-setting {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 280px);
+        align-items: center;
+        gap: 2px 32px;
+    }
+    .sheet.dialog .dialog-setting > :not(:first-child, p) {
+        grid-area: 1 / 2;
+    }
+    .sheet.dialog .dialog-setting:has(> p) > :not(:first-child, p) {
+        grid-row: 1 / span 2;
+    }
+    .sheet.dialog .dialog-setting:has(> p) > :first-child {
+        align-self: end;
+    }
+    .sheet.dialog .dialog-setting > :is(.switch, input[inputmode="numeric"]) {
+        justify-self: end;
+    }
+    .sheet.dialog .dialog-setting > input[inputmode="numeric"] {
+        width: 96px;
+    }
+    .sheet.dialog .dialog-setting > p {
+        grid-column: 1;
+        align-self: start;
+    }
+}
+
+@container dialog (min-width: 720px) {
+    .sheet.dialog .dialog-row {
+        display: grid;
+        grid-auto-flow: column;
+        grid-template-columns: auto minmax(0, 1fr);
+        align-items: center;
+        gap: 16px;
+    }
+    .sheet.dialog .dialog-row .row-reveal {
+        opacity: 0;
+    }
+    .sheet.dialog .dialog-row:is(:hover, :focus-within) .row-reveal {
+        opacity: 1;
+    }
+}
+
+.sheet-host[data-swapped]:not(.leaving) .overlay[data-for="sheet"],
+.sheet-host[data-swapped]:not(.leaving) .overlay[data-for="sheet"] > .sheet {
+    animation: none;
 }
 
 /* The drawer: the session list sliding in from the left on narrow screens. Over `.overlay`'s place for sheets. */
