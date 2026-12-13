@@ -24789,6 +24789,48 @@ button.ft-row:active {
     padding: 0 0 4px;
 }
 
+.pip-board-tools {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 2px 2px 4px;
+}
+
+.pip-board-model {
+    max-width: 100%;
+}
+
+.pip-board-model:not(:disabled):active {
+    background: var(--pressed);
+}
+
+.pip-board-model:disabled {
+    color: var(--muted);
+    opacity: 0.65;
+    cursor: default;
+}
+
+.pip-board-model:disabled:hover {
+    background: var(--hover);
+}
+
+.pip-board-model:disabled .model-caret {
+    display: none;
+}
+
+@media (pointer: coarse) {
+    .pip-board-model {
+        position: relative;
+    }
+
+    .pip-board-model::before {
+        content: "";
+        position: absolute;
+        inset: -5px -2px;
+    }
+}
+
 /* Over it there, your messages that wait while PiP works, as in its panel. */
 .pip-waiting {
     display: flex;

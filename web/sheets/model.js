@@ -22,7 +22,7 @@ const widthOf = (anchor) =>
     matchMedia("(min-width: 700px)").matches ? Math.min(anchor.width, 330) : anchor.width;
 
 /** Where the picker opens: above the message box's model chip (`popAnchor`). */
-const modelAnchor = () => popAnchor(".model-chip");
+const modelAnchor = (selector = ".model-chip") => popAnchor(selector);
 
 const optionId = (model) => `model-option-${encodeURIComponent(`${model.provider}/${model.id}`)}`;
 
@@ -115,7 +115,9 @@ function UsageRow() {
 export function ModelPicker() {
     const { models, server, me, sheet } = store.state;
     const [pipId] = useState(() => store.state.sheet?.pipId);
-    const view = pipId === undefined ? store.state.view : store.state.pipView;
+    const [fromBoard] = useState(() => store.state.sheet?.pipBoard === true);
+    const view =
+        pipId === undefined ? store.state.view : fromBoard ? store.state.view : store.state.pipView;
     const locked =
         pipId !== undefined &&
         (view.conversation?.id !== pipId ||
@@ -152,7 +154,9 @@ export function ModelPicker() {
         box,
         search,
         list,
-        forDefault || pipId !== undefined ? null : modelAnchor,
+        forDefault || (pipId !== undefined && !fromBoard)
+            ? null
+            : () => modelAnchor(fromBoard ? ".pip-board-model" : ".model-chip"),
     );
     const owner = me?.role === "owner";
     const chosen = server?.defaultModel ?? null;

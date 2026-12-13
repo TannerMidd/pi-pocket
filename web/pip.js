@@ -47,6 +47,7 @@ import {
     modelLabel,
     railState,
     readable,
+    shortModelName,
     Spinner,
     splitAttachments,
     Thumb,
@@ -1318,15 +1319,50 @@ function Waiting({ id, view, busy }) {
 
 /**
  * PiP's conversation as a board: in the session composer's place, PiP's own box (the panel's, with the same draft),
- * the messages that wait over it, and `children` (the status line) under it.
+ * its model chip, the messages that wait over it, and `children` (the status line) under it.
  */
 export function PipBoardBox({ children }) {
-    const { view, pip } = store.state;
-    const busy = view.live.busy === true;
+    const { view, pip, me } = store.state;
+    const id = pip?.id ?? (view.conversation?.pip === true ? view.conversation.id : undefined);
+    const ready = id !== undefined && view.conversation?.id === id;
+    const live = ready ? view.live : { busy: false };
+    const busy = live.busy === true;
+    const compacting = ready && (live.compactions?.length ?? 0) > 0;
+    const agent = ready ? view.agent : null;
+    const model = modelLabel(agent);
+    const thinking =
+        agent?.reasoning && agent.thinkingLevel && agent.thinkingLevel !== "off"
+            ? agent.thinkingLevel
+            : "";
+    const canChangeModel = ready && me?.role !== "viewer" && !busy && !compacting;
 
     return html`<footer class="composer-wrap pip-board-box" data-part="composer">
-        <div class="pip-waiting"><${Waiting} id=${pip?.id} view=${view} busy=${busy} /></div>
-        <${Composer} id=${pip?.id} busy=${busy} board=${true} />
+        <div class="pip-waiting"><${Waiting} id=${id} view=${view} busy=${busy} /></div>
+        <${Composer} id=${id} busy=${busy} board=${true} />
+        <div class="pip-board-tools">
+            <button
+                type="button"
+                class=${`model-chip pip-board-model ${agent?.available === false ? "warn" : ""}`}
+                data-part="model-chip"
+                disabled=${!canChangeModel}
+                aria-label=${`PiP model: ${model}${thinking ? `, thinking ${thinking}` : ""}${agent?.available === false ? ", unavailable" : ""}`}
+                title=${
+                    busy || compacting
+                        ? "Wait for PiP to finish before changing model or thinking."
+                        : "Change PiP's model and thinking level"
+                }
+                onClick=${() => openSheet({ type: "model", pipId: id, pipBoard: true })}
+            >
+                <${Icon} name="sparkle" size=${12} class="model-spark" />
+                <span class="model-name">${shortModelName(model)}</span>
+                ${
+                    agent?.available === false
+                        ? html`<span class="model-off">unavailable</span>`
+                        : thinking && html`<span class="model-level">${thinking}</span>`
+                }
+                <${Icon} name="chevron" size=${12} stroke=${2.2} class="model-caret" />
+            </button>
+        </div>
         ${children}
     </footer>`;
 }
