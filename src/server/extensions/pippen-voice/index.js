@@ -511,7 +511,7 @@ async function playSpokenReply(text, options, runtime) {
 // the space at a line break.
 /** What the setup sheet says Pippen voice does. */
 const SETUP_ABOUT =
-    "Synthesizes PiP's spoken replies locally on this server; audio stays in memory with no network use after setup.";
+    "Synthesizes PiP's spoken replies locally on this server. English only for now. Audio stays in memory with no network use after setup.";
 
 /** The setup sheet's credits and licences. */
 const SETUP_CREDITS =

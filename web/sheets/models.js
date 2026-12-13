@@ -46,7 +46,8 @@ const ModelIcon = ({ name, size = 20 }) =>
         : html`<${Icon} name=${name} size=${size} stroke=${1.7} />`;
 
 // Long text lives in strings: htm drops the space at a line break inside a template.
-const ABOUT = "Hush (dictation) and Pippen voice run locally — no audio leaves this machine.";
+const ABOUT =
+    "Hush (dictation) and Pippen voice run locally — no audio leaves this machine. Both support English only for now.";
 const ASK_DICTATION = "Ask the owner to set up dictation in Pocket Models.";
 const ASK_VOICE = "Spoken replies need Pippen voice. Ask the owner to set this up.";
 const NEEDS_VOICE = "Requires Pippen voice · this browser";
@@ -56,7 +57,7 @@ const NOT_HERE_INSECURE = "Microphone access requires HTTPS or localhost.";
 const HIDDEN_WORDS =
     "Hush is for the owner and the people who can send messages here; you can view only.";
 const PULSE_DOES =
-    "Local classifier: run outcomes, stall checks, memory, PiP search, relay screening. Images and custom schemas still need a cloud classifier.";
+    "Local classifier: run outcomes, stall checks, memory, PiP search, relay screening. English only for now. Images and custom schemas still need a cloud classifier.";
 const PI_OFF =
     "Off in Pi's own settings (~/.pi/lancet-guard.json), so it does not run here either.";
 
@@ -386,8 +387,8 @@ function ExtensionCard({ id, owner, confirm, setConfirm }) {
         icon=${id === "hush" ? "mic" : "speaker"}
         does=${
             id === "hush"
-                ? "Local dictation: speech to text on this server."
-                : "Spoken replies: PiP reads its answers aloud."
+                ? "Local dictation: speech to text on this server. English only for now."
+                : "Spoken replies: PiP reads its answers aloud. English only for now."
         }
         kind=${kind}
         facts=${facts}

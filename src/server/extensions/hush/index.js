@@ -334,7 +334,7 @@ class HushRecognition {
 // the space at a line break.
 /** What the setup sheet says Hush does. */
 const SETUP_ABOUT =
-    "Runs dictation locally on this server; audio stays in memory with no network use after setup.";
+    "Runs dictation locally on this server. English only for now. Audio stays in memory with no network use after setup.";
 
 /** The setup sheet's credits and licences. */
 const SETUP_CREDITS =
