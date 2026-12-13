@@ -1,6 +1,5 @@
 // The cards that wait on a person: Pi asks (its picks and typed answers kept until sent) and a tool's approval.
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { filesShown, panelsBeside } from "./panel-state.js";
 import { personStorage } from "./person-storage.js";
 import { actions, attempt, canSteer, navigate, store, viewSynced } from "./store.js";
 import { html, Icon } from "./ui.js";
@@ -13,10 +12,24 @@ export function openApproval(approval, event) {
     }
 }
 
+// Its card ends the opening (`AskCard`). With no card to come (answered already, or the session left), it ends here:
+// the session's message box takes the focus again on its next open.
 export function useOpeningAsk() {
-    const { openingAsk, conversationId } = store.state;
+    const { openingAsk, conversationId, view } = store.state;
+    const here = openingAsk?.approval.conversationId === conversationId;
+    const gone =
+        openingAsk != null &&
+        (!here ||
+            (viewSynced(conversationId) &&
+                !view.approvals?.some((each) => each.id === openingAsk.approval.id)));
 
-    return openingAsk?.approval.conversationId === conversationId;
+    useEffect(() => {
+        if (gone) {
+            store.set({ openingAsk: null });
+        }
+    }, [gone]);
+
+    return here;
 }
 
 // A narrow card breaks a command between words, not after the dashes of a flag.
@@ -263,7 +276,19 @@ function AskCard({ approval }) {
         if (opening && synced) {
             store.set({ openingAsk: null });
 
-            if (mine && !busy && canSteer() && (panelsBeside() || !filesShown())) {
+            const { board, page, sheet, launcher } = store.state;
+
+            // Not from what opened over the session meanwhile.
+            if (
+                mine &&
+                !busy &&
+                canSteer() &&
+                !board &&
+                !page &&
+                !sheet &&
+                !launcher &&
+                !document.querySelector('.layout > [aria-modal="true"]:not(.leaving)')
+            ) {
                 target.current?.focus();
             }
         }
