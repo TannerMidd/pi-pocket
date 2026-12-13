@@ -1124,7 +1124,7 @@ a,
 }
 
 @media (hover: hover) {
-    .button.primary:hover,
+    .button.primary:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])),
     .need-button.primary:not(:disabled):hover {
         background: var(--accent-fill-hover);
     }

@@ -1770,9 +1770,65 @@ kbd {
     }
 }
 
-.icon-button:active {
-    background: var(--pressed);
-    transform: scale(0.94);
+@media (pointer: coarse) {
+    .changes-button {
+        min-width: 44px;
+    }
+    .changes-button::before {
+        content: "";
+        position: absolute;
+        inset: min(0px, 50% - 22px) 0;
+    }
+}
+
+.icon-button {
+    width: 40px;
+    height: 40px;
+    display: inline-grid;
+    place-items: center;
+    border-radius: var(--r-control);
+    color: var(--muted);
+    position: relative;
+    flex: none;
+    transition:
+        background-color var(--t-hover) var(--ease-out),
+        color var(--t-hover) var(--ease-out),
+        box-shadow var(--t-hover) var(--ease-out);
+}
+
+/* Not on touch screens, where a tapped button would keep the fill. */
+@media (hover: hover) {
+    .icon-button:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])) {
+        background: var(--hover);
+        color: var(--text);
+    }
+}
+
+/* An inset tint keeps the selected fill and the entire hit area, even at the very edge.
+ * A large spread keeps the tint even as the shadow fades to none. Touch can precede :active. */
+:where(button, a[href]):is(
+        .icon-button,
+        .button,
+        .list-item,
+        .segmented button,
+        .send-button,
+        .stop-button
+    ):active:not(:disabled, [aria-disabled="true"]),
+:where(button, a[href])[data-touch-press]:not(.switch, .notice, :disabled, [aria-disabled="true"]) {
+    --press-shadow: inset 0 0 0 100vmax var(--press-tint, var(--pressed));
+    box-shadow: var(--press-shadow);
+    transition: none;
+}
+
+/* Keep small muted labels clear on the tint, and the selected menu row's inset marker intact. */
+.answer-actions button:is(.answer-tool, .reaction)[data-touch-press],
+.status-line button.context[data-touch-press] {
+    color: var(--text);
+    transition: none;
+}
+
+button.pop-menu-row.on[data-touch-press] {
+    background-color: var(--pressed);
 }
 
 .icon-button.small {
@@ -8631,11 +8687,43 @@ div.group-head {
     }
 }
 
+/* A landscape phone can fit two rows and Make default above the chip without shrinking the controls. */
+@media (pointer: coarse) and (min-width: 700px) and (max-height: 480px) {
+    .model-menu:not(.free) .pop-menu-head,
+    .model-menu:not(.free) .pop-menu-default {
+        padding-block: 0;
+    }
+    .model-menu:not(.free) .pop-menu-row {
+        padding-block: 5px;
+    }
+    .model-menu:not(.free, :has(.pop-menu-search)) > .pop-menu-list:has(> :nth-child(3)) {
+        min-height: 92px;
+    }
+}
+
+@media (max-height: 480px) {
+    :is(.model-menu, .branch-picker):has(.pop-menu-search) {
+        scroll-padding-top: 56px;
+    }
+    :is(.model-menu, .branch-picker) > .pop-menu-list,
+    :is(.model-menu, .branch-picker) > .pop-menu-list:has(> :nth-child(3)) {
+        flex: none;
+        min-height: 0;
+        overflow: visible;
+    }
+    :is(.model-menu, .branch-picker) > .pop-menu-search {
+        position: sticky;
+        top: 6px;
+        z-index: 1;
+        outline: 7px solid var(--sheet, var(--panel));
+    }
+}
+
 /* Thinking: the levels in one track, the chosen one raised. Past the general segmented rules, which come later. */
 .segmented.model-levels {
     display: grid;
     grid-auto-flow: column;
-    grid-auto-columns: 1fr;
+    grid-auto-columns: minmax(max-content, 1fr);
     gap: 0;
     padding: 3px;
     border: 0;
@@ -8951,11 +9039,11 @@ div.group-head {
         background-color var(--t-hover) var(--ease-out),
         border-color var(--t-hover) var(--ease-out),
         color var(--t-hover) var(--ease-out),
-        transform 90ms var(--ease-out);
+        box-shadow var(--t-hover) var(--ease-out);
 }
 
 @media (hover: hover) {
-    .button:hover {
+    .button:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])) {
         background: var(--raised);
     }
 }
@@ -8972,7 +9060,7 @@ div.group-head {
 }
 
 @media (hover: hover) {
-    .button.primary:hover {
+    .button.primary:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])) {
         background: color-mix(in oklab, var(--accent-fill) 85%, var(--text));
     }
 }
@@ -8991,13 +9079,14 @@ div.group-head {
 }
 
 @media (hover: hover) {
-    .button.ghost:hover {
+    .button.ghost:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])) {
         background: var(--hover);
         color: var(--text);
     }
 
-    .button.ghost.danger:hover,
-    .button.ghost.signout:hover {
+    .button.ghost:is(.danger, .signout):hover:where(
+            :not(:disabled, [aria-disabled="true"], [data-touch-hover])
+        ) {
         color: var(--err);
     }
 }
@@ -9009,7 +9098,7 @@ div.group-head {
 }
 
 @media (hover: hover) {
-    .button.danger:not(:disabled):hover {
+    .button.danger:hover:not(:disabled, [aria-disabled="true"], [data-touch-hover]) {
         background: color-mix(in srgb, var(--err) 18%, var(--err-soft));
     }
 }
@@ -9036,7 +9125,7 @@ div.group-head {
     width: 100%;
 }
 
-.button:disabled {
+:is(.button, .icon-button, .list-item, .segmented button):is(:disabled, [aria-disabled="true"]) {
     opacity: 0.5;
 }
 
@@ -9066,11 +9155,12 @@ div.group-head {
     background: none;
     transition:
         background-color var(--t-hover) var(--ease-out),
-        color var(--t-hover) var(--ease-out);
+        color var(--t-hover) var(--ease-out),
+        box-shadow var(--t-hover) var(--ease-out);
 }
 
 @media (hover: hover) {
-    .segmented button:hover {
+    .segmented button:hover:where(:not(:disabled, [aria-disabled="true"], [data-touch-hover])) {
         background: var(--hover);
         color: var(--text);
     }
@@ -9079,6 +9169,19 @@ div.group-head {
 .segmented button.on {
     background: var(--raised);
     color: var(--text);
+}
+
+/* A light theme's raised gray is too close to its track: the chosen one is the page's own color, ringed at 3:1. */
+:root[data-mode="light"] .segmented button.on {
+    background: var(--bg);
+    box-shadow:
+        inset 0 0 0 1px var(--faint),
+        var(--press-shadow, 0 0 transparent);
+}
+
+/* Neighboring segments meet with no gap. The ring belongs to just one of them. */
+.segmented button:focus-visible {
+    outline-offset: -2px;
 }
 
 /*
@@ -14304,11 +14407,11 @@ textarea.notes {
 }
 
 @media (max-width: 480px) {
-    .setting-row:has(.segmented) {
+    .setting-row:has(.segmented, .text-size) {
         flex-wrap: wrap;
         gap: 8px;
     }
-    .setting-row:has(.segmented) .setting-text {
+    .setting-row:has(.segmented, .text-size) .setting-text {
         flex-basis: 100%;
     }
 }
@@ -18184,27 +18287,75 @@ textarea.notes {
     .launcher-input input {
         font-size: 16px;
     }
-    /* Rows a thumb can take, and that answer the press: 40px, 37px, and 34px. */
-    .session {
-        height: calc(30px + 10px * var(--space-y));
+    /* Keep a full tap even at Tight density. Review and the family count share the title's center. */
+    .session-items .session-row {
+        --row-line: max(40px, calc(36px + 8px * var(--space-y)));
     }
     .session-row {
-        --row-line: calc(30px + 10px * var(--space-y));
-        contain-intrinsic-size: auto calc(30px + 10px * var(--space-y));
+        contain-intrinsic-size: auto var(--row-line);
     }
-    .session:active {
+    .session,
+    .session-quick {
+        height: var(--row-line);
+    }
+    .session-quick,
+    .session-fold {
+        top: 0;
+        min-height: 0;
+        align-items: center;
+    }
+    .family-browse-label {
+        margin-top: 0;
+    }
+    .quick-pill {
+        position: static;
+    }
+    .quick-pill::before {
+        inset: 0 -6px;
+    }
+    @container sessions (max-width: 279px) {
+        .quick-pill.dismiss::before {
+            left: -10px;
+        }
+    }
+    :root[data-density="comfortable"]
+        .session-row:not(.with-chips)
+        .session-title:not(.with-hit, .with-crumb) {
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        line-height: 1.3;
+    }
+    @container sessions (min-width: 336px) {
+        .session-side {
+            --session-side-width: 92px;
+        }
+    }
+    :root[data-density="comfortable"]
+        .session-row:not(.with-chips, .with-fold, .needs-you)
+        .session-side:not(:has(.session-limit)) {
+        width: var(--session-side-width, 70px);
+        gap: 2px 4px;
+        flex-wrap: wrap;
+    }
+    .session:active,
+    .session-tabs button:active,
+    .sessions button.group-head:active,
+    .sessions .search button:active,
+    .select-clear:active {
         background: var(--pressed);
+        transition: none;
     }
-    /* The session list keeps its look; its tabs, folds, and clear button take a taller tap. */
-    .session-tabs button::after,
-    .search-clear::before {
+    /* Extend only vertically. Extending sideways lets the next tab steal this one's right edge. */
+    .session-tabs button {
+        height: 34px;
+    }
+    .session-tabs button::after {
         content: "";
         position: absolute;
-        inset: -10px -8px -4px;
-    }
-    /* 40px square, as 0.11 made the search's buttons. */
-    .search-clear::before {
-        inset: -9px;
+        inset: -5px 0;
     }
     /* New and the board's filters keep their look and take a thumb-tall tap. */
     .new-button,
@@ -18229,15 +18380,16 @@ textarea.notes {
         row-gap: 16px;
     }
     .board-filter::before {
-        inset: -8px -4px;
+        inset: -8px 0;
     }
-    .group-head {
-        position: relative;
+    .agents-top .agents-summary {
+        min-height: 40px;
+        gap: 6px;
+        padding-inline: 8px;
     }
-    .group-head::after {
-        content: "";
-        position: absolute;
-        inset: -4px 0 -2px;
+    button.group-head {
+        min-height: 40px;
+        border-radius: var(--r-row);
     }
     .search .icon-button.small {
         width: 40px;
@@ -18255,11 +18407,11 @@ textarea.notes {
         width: 32px;
         height: 36px;
     }
-    /* ⋯: 36px, and its tap layer reaches 44px each way. */
+    /* Split the gap evenly with the model and the send mode. */
     .composer-row .more-button::before {
         content: "";
         position: absolute;
-        inset: -4px;
+        inset: -4px -2px;
     }
     .composer-row .stop-button,
     .composer-row .send-button {
@@ -18349,7 +18501,6 @@ textarea.notes {
     }
     .dv-viewed {
         min-height: 36px;
-        /* Its label hides on a phone: the checkbox alone, centered in a thumb's width. */
         min-width: 42px;
         justify-content: center;
         padding-inline: 10px;
@@ -18357,12 +18508,11 @@ textarea.notes {
     .check {
         min-height: 40px;
     }
-    /* Boxed ones (Copy, tabs, Run, a reaction, the top bar's changes) keep their box; an invisible layer past it
+    /* Boxed ones (Copy, tabs, Run, the top bar's changes) keep their box; an invisible layer past it
      * takes the tap. */
     .code-head .copy,
     .rich-tabs button,
     .rich-run,
-    .answer-actions .reaction,
     .changes-button {
         position: relative;
         /* Above what follows (a preview's frame), so the layer past the box takes the tap there too. */
@@ -18380,8 +18530,7 @@ textarea.notes {
     }
     .code-head .copy::after,
     .rich-tabs button::after,
-    .rich-run::after,
-    .answer-actions .reaction::after {
+    .rich-run::after {
         content: "";
         position: absolute;
         inset: -12px -2px;
@@ -18393,19 +18542,9 @@ textarea.notes {
         z-index: 1;
         padding-bottom: 0.6rem;
     }
-    .answer-actions > button.answer-tool {
-        height: auto;
-    }
-    .answer-actions > button:not(.reaction),
     .link.small {
         padding-block: 11px;
         margin-block: -11px;
-    }
-    .answer-actions > button:not(.reaction) {
-        min-width: 40px;
-        justify-content: center;
-        padding-inline: 6px;
-        margin-inline: -6px;
     }
     /* The guard and the review's branch keep their small pills; an invisible layer past each takes a thumb's tap. */
     .status-line .guard,
@@ -18420,14 +18559,7 @@ textarea.notes {
     .dr-branch::after {
         content: "";
         position: absolute;
-        inset: -9px -6px;
-    }
-    .answer-actions .reaction.add {
-        min-width: 40px;
-        justify-content: center;
-    }
-    .answer-actions {
-        gap: 0.6rem 1rem;
+        inset: max(-10px, var(--status-inset, -10px)) -6px;
     }
     /* A switch and a small icon button (a chip's ×, Stop quoting) keep their size; their hit area reaches past it. */
     .switch::before,
@@ -18457,6 +18589,27 @@ textarea.notes {
     .pop-menu-link {
         padding-block: 11px;
         margin-block: -11px;
+    }
+    .viewer select,
+    .agent-tiles .agent-tile,
+    .agent-more,
+    .dr-actions .dr-layout button,
+    .filter-note-item,
+    .peeks-jump,
+    .quote-strips-clear {
+        min-height: 40px;
+    }
+    .dv-gap-tools,
+    .dv-gap button,
+    .invite-code-copy,
+    .rb-stale .button {
+        min-height: 44px;
+    }
+    .invite-code-copy {
+        min-width: 44px;
+    }
+    .browser-bar .icon-button.badge-host:has(.badge) {
+        min-width: 40px;
     }
 }
 
@@ -22203,10 +22356,38 @@ textarea.notes {
     color: var(--body);
     line-height: 1.55;
 }
-.ext-inspector-pills {
-    display: flex;
-    gap: 6px;
-    margin-bottom: 8px;
+.ext-inspector :is(.button, .link, .segmented button) {
+    min-height: 40px;
+    max-width: 100%;
+    white-space: normal;
+}
+.ext-inspector .link {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding-inline: 8px;
+}
+.ext-inspector .switch::before {
+    content: "";
+    position: absolute;
+    inset: -10px -3px;
+}
+.ext-inspector .setting {
+    min-height: 44px;
+}
+.ext-inspector > .setting:not(.ext-inspector-toggle) {
+    margin-bottom: 14px;
+}
+.ext-inspector :is(.small, .ext-confirm, .guard-confirm) {
+    font-size: 13px;
+}
+.ext-inspector .setting .grow {
+    color: var(--text);
+    font-weight: 500;
+}
+.ext-inspector .setting .grow .small {
+    margin-top: 2px;
+    font-weight: 400;
 }
 .ext-inspector .ext-inspector-toggle {
     margin: 0;
