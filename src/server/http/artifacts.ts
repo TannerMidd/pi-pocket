@@ -181,37 +181,22 @@ export function withBridge(html: string): string {
 
 /**
  * What the run frame (`RUN_FRAME`) writes after a reply's HTML: it tells the app the page's height, now and as it
- * changes. The body's content with its margins counts what overflows a body sized by the frame too. With a doctype, the
- * root's box can be taller: it also holds a child's margin that collapses through the body, which the body's measure
- * leaves out, so the page would scroll by that margin. A root sized by the frame (`min-height: 100vh`) stays the same
- * amount taller than the frame however tall the frame gets: then it is not counted, or the frame would grow in a loop.
- * Without a doctype (quirks mode), the root and body stretch to the frame, so only the body's measure is used. "fills"
- * says the page is as tall as its frame, as a page sized by it (100vh) is.
+ * changes. A child's bottom margin can collapse through the body, which the body's own measure leaves out. "fills" says
+ * the page is as tall as its frame, as a page sized by it (100vh) is.
  */
-export const RUN_SIZE = `<script>(() => {
-    let last = null;
-
+const RUN_SIZE = `<script>(() => {
     const post = () => {
         const body = document.body;
         const root = document.documentElement;
         let height = root.scrollHeight;
 
         if (body) {
-            const style = getComputedStyle(body);
+            const margin = (each) => (each ? Math.max(parseFloat(getComputedStyle(each).marginBottom) || 0, margin(each.lastElementChild)) : 0);
 
-            height = body.scrollHeight + parseFloat(style.marginTop) + parseFloat(style.marginBottom);
-
-            if (document.compatMode === "CSS1Compat") {
-                const box = root.getBoundingClientRect().height;
-                const extra = Math.round(box - innerHeight);
-                const sized = last !== null && last.inner !== innerHeight && last.extra === extra;
-
-                last = { inner: innerHeight, extra };
-
-                if (!sized) {
-                    height = Math.max(height, box);
-                }
-            }
+            height = Math.max(
+                body.scrollHeight + parseFloat(getComputedStyle(body).marginTop) + margin(body),
+                ...[...body.children].map((each) => each.getBoundingClientRect().bottom + scrollY + Math.max(margin(each), margin(body))),
+            );
         }
 
         parent.postMessage({ type: "pocket-run-size", height: Math.ceil(height), fills: root.scrollHeight <= innerHeight + 1 && height >= innerHeight - 1 }, "*");

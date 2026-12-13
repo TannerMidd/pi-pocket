@@ -50,6 +50,12 @@ export default function setup(pocket) {
     let failure = null;
     const listeners = new Set();
 
+    const tell = () => {
+        for (const listener of listeners) {
+            listener();
+        }
+    };
+
     const menu = pocket.menu({ id: "updates", label: "Update Pi Pocket", sheet: "updates" });
     const launcher = pocket.launcher({
         id: "updates",
@@ -79,9 +85,7 @@ export default function setup(pocket) {
                     ) {
                         slow = true;
 
-                        for (const listener of listeners) {
-                            listener();
-                        }
+                        tell();
                     }
 
                     later();
@@ -140,9 +144,7 @@ export default function setup(pocket) {
             pocket.notify(last.ok ? "info" : "warning", last.message);
         }
 
-        for (const listener of listeners) {
-            listener();
-        }
+        tell();
     };
 
     const fail = (error) => {
@@ -151,10 +153,7 @@ export default function setup(pocket) {
         }
 
         failure = error.message;
-
-        for (const listener of listeners) {
-            listener();
-        }
+        tell();
     };
 
     const refresh = () => pocket.api("status").then(publish, fail);
@@ -162,11 +161,7 @@ export default function setup(pocket) {
     // A first read that failed: show the read again while it runs.
     const again = () => {
         failure = null;
-
-        for (const listener of listeners) {
-            listener();
-        }
-
+        tell();
         refresh();
     };
 

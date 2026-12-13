@@ -4,8 +4,6 @@ import {
     cssOf,
     groupsOf,
     matches,
-    SECTIONS,
-    sectionOf,
     millisecondsOf,
     pixelsOf,
     safeCss,
@@ -171,50 +169,13 @@ export function createSystemSections(env, widgets) {
             .filter((group) => group.tokens.length > 0);
     }
 
-    /** What a search found in the other tabs, so that an empty tab can point to them. */
-    const elsewhere = (ctx, section) =>
-        SECTIONS.map((each) => ({
-            ...each,
-            count: ctx.model.tokens.filter(
-                (token) => sectionOf(token) === each.id && matches(token, ctx.query),
-            ).length,
-        })).filter((each) => each.id !== section && each.count > 0);
-
-    function Empty({ ctx, section }) {
-        if (!ctx.query) {
-            return html`<p class="dsy-empty muted">${EMPTY[section][1]}</p>`;
-        }
-
-        const found = elsewhere(ctx, section);
-
-        return html`<div class="dsy-empty muted">
-            <p>${EMPTY[section][0]}</p>
-            ${
-                found.length > 0 &&
-                html`<p class="dsy-empty-elsewhere">
-                    Other tabs have matches:
-                    ${found.map(
-                        (each) =>
-                            html`<button
-                                type="button"
-                                class="dsn-link"
-                                onClick=${() => env.setSection(each.id)}
-                            >
-                                ${each.label} ${each.count}
-                            </button>`,
-                    )}
-                </p>`
-            }
-        </div>`;
-    }
-
     const listed =
         (section, render) =>
         ({ ctx }) => {
             const groups = groupsFor(ctx, section);
 
             return groups.length === 0
-                ? html`<${Empty} ctx=${ctx} section=${section} />`
+                ? html`<p class="dsy-empty muted">${EMPTY[section][ctx.query ? 0 : 1]}</p>`
                 : render(ctx, groups);
         };
 

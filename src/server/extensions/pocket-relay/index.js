@@ -1,4 +1,6 @@
 // Secrets never come to the browser: the form says only whether each one is set.
+import { Confirm } from "/model-confirm.js";
+
 export const pocketApi = 1;
 
 const ICON =
@@ -69,7 +71,7 @@ const agoOf = (pocket, at) =>
     typeof pocket.formatAgo === "function" ? pocket.formatAgo(at) : new Date(at).toLocaleString();
 
 export default function setup(pocket) {
-    const { html, useEffect, useRef, useState } = pocket;
+    const { html, useEffect, useState } = pocket;
 
     let data = null;
     let failure = null;
@@ -677,7 +679,6 @@ export default function setup(pocket) {
         };
     }
 
-    /** Takes the connector away, then shows the list. */
     async function removeConnector(connector) {
         await pocket.api(`connectors/${encodeURIComponent(connector.id)}`, undefined, {
             method: "DELETE",
@@ -686,74 +687,23 @@ export default function setup(pocket) {
         pocket.openSheet("relay");
     }
 
-    /** Asks before a connector goes: Keep it has the focus, and Escape keeps it. */
-    function Confirm({ connector, busy, onKeep, onRemove }) {
-        const keepRef = useRef(null);
-
-        useEffect(() => {
-            keepRef.current?.focus();
-        }, []);
-
-        return html`<div
-            class="relay-confirm"
-            role="alertdialog"
-            aria-label=${`Remove ${connector.name}?`}
-            onKeyDown=${(event) => {
-                if (event.key === "Escape" && !event.isComposing && event.keyCode !== 229) {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    onKeep();
-                }
-            }}
-        >
-            <p>${`Remove ${connector.name}? Its messages stop.`}</p>
-            <p class="muted small">This cannot be undone.</p>
-            <div class="relay-buttons">
-                <button
-                    class="button"
-                    type="button"
-                    ref=${keepRef}
-                    disabled=${busy}
-                    onClick=${onKeep}
-                >
-                    Keep it
-                </button>
-                <button
-                    class="button relay-danger"
-                    type="button"
-                    disabled=${busy}
-                    onClick=${onRemove}
-                >
-                    ${busy ? "Removing…" : "Remove"}
-                </button>
-            </div>
-        </div>`;
-    }
-
-    /** Gives the focus back to Remove once its question closes with Keep it. */
-    function useReturnFocus(asking) {
-        const ref = useRef(null);
-        const was = useRef(asking);
-
-        useEffect(() => {
-            if (was.current && !asking) {
-                ref.current?.focus();
-            }
-
-            was.current = asking;
-        }, [asking]);
-
-        return ref;
-    }
+    const askRemove = (connector, onNo, onYes) =>
+        html`<${Confirm}
+            title=${`Remove ${connector.name}?`}
+            text="Its messages stop. This cannot be undone."
+            yes="Remove"
+            onNo=${onNo}
+            onYes=${onYes}
+        />`;
 
     /** A connector whose kind is not loaded: no form can show it, but it can go, or the person can go back. */
     function NotLoaded({ connector, name }) {
         const [removing, setRemoving] = useState(false);
         const [busy, setBusy] = useState(false);
         const [error, setError] = useState(null);
-        const removeRef = useReturnFocus(removing);
 
         const remove = async () => {
+            setRemoving(false);
             setBusy(true);
             setError(null);
 
@@ -762,7 +712,6 @@ export default function setup(pocket) {
             } catch (failed) {
                 setError(failed.message);
                 setBusy(false);
-                setRemoving(false);
             }
         };
 
@@ -770,35 +719,24 @@ export default function setup(pocket) {
             <p class="muted">${`${name} is not loaded.`}</p>
             ${connector && html`<${Status} connector=${connector} />`}
             ${error && html`<div class="error-box">${error}</div>`}
-            ${
-                removing
-                    ? html`<${Confirm}
-                          connector=${connector}
-                          busy=${busy}
-                          onKeep=${() => setRemoving(false)}
-                          onRemove=${remove}
-                      />`
-                    : html`<div class="relay-buttons">
-                          ${
-                              connector &&
-                              html`<button
-                                  class="button ghost relay-remove"
-                                  ref=${removeRef}
-                                  type="button"
-                                  onClick=${() => setRemoving(true)}
-                              >
-                                  Remove
-                              </button>`
-                          }
-                          <button
-                              class="button"
-                              type="button"
-                              onClick=${() => pocket.openSheet("relay")}
-                          >
-                              Back to the list
-                          </button>
-                      </div>`
-            }
+            <div class="relay-buttons">
+                ${
+                    connector &&
+                    html`<button
+                        class="button ghost relay-remove"
+                        type="button"
+                        disabled=${busy}
+                        aria-expanded=${removing}
+                        onClick=${() => setRemoving(!removing)}
+                    >
+                        Remove
+                    </button>`
+                }
+                <button class="button" type="button" onClick=${() => pocket.openSheet("relay")}>
+                    Back to the list
+                </button>
+            </div>
+            ${removing && askRemove(connector, () => setRemoving(false), remove)}
         </div>`;
     }
 
@@ -809,7 +747,6 @@ export default function setup(pocket) {
         const [invalid, setInvalid] = useState(null);
         const [saving, setSaving] = useState(false);
         const [removing, setRemoving] = useState(false);
-        const removeRef = useReturnFocus(removing);
 
         // A change takes back what was wrong: the next Save checks again.
         const set = (key, value) => {
@@ -864,6 +801,7 @@ export default function setup(pocket) {
         };
 
         const remove = async () => {
+            setRemoving(false);
             setSaving(true);
             setError(null);
 
@@ -872,7 +810,6 @@ export default function setup(pocket) {
             } catch (failed) {
                 setError(failed.message);
                 setSaving(false);
-                setRemoving(false);
             }
         };
 
@@ -1016,39 +953,27 @@ export default function setup(pocket) {
                 />
             </div>
             ${error && html`<div class="error-box">${error}</div>`}
-            ${
-                removing
-                    ? html`<${Confirm}
-                          connector=${connector}
-                          busy=${saving}
-                          onKeep=${() => setRemoving(false)}
-                          onRemove=${remove}
-                      />`
-                    : html`<div class="relay-buttons">
-                          ${
-                              connector &&
-                              html`<button
-                                  class="button ghost relay-remove"
-                                  ref=${removeRef}
-                                  type="button"
-                                  disabled=${saving}
-                                  onClick=${() => setRemoving(true)}
-                              >
-                                  Remove
-                              </button>`
-                          }
-                          <button
-                              class="button"
-                              type="button"
-                              onClick=${() => pocket.openSheet("relay")}
-                          >
-                              Cancel
-                          </button>
-                          <button class="button primary" type="submit" disabled=${saving}>
-                              ${saving ? "Saving…" : "Save"}
-                          </button>
-                      </div>`
-            }
+            <div class="relay-buttons">
+                ${
+                    connector &&
+                    html`<button
+                        class="button ghost relay-remove"
+                        type="button"
+                        disabled=${saving}
+                        aria-expanded=${removing}
+                        onClick=${() => setRemoving(!removing)}
+                    >
+                        Remove
+                    </button>`
+                }
+                <button class="button" type="button" onClick=${() => pocket.openSheet("relay")}>
+                    Cancel
+                </button>
+                <button class="button primary" type="submit" disabled=${saving}>
+                    ${saving ? "Saving…" : "Save"}
+                </button>
+            </div>
+            ${removing && askRemove(connector, () => setRemoving(false), remove)}
         </form>`;
     }
 

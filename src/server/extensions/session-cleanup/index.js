@@ -253,22 +253,6 @@ export default function setup(pocket) {
         </div>`;
     }
 
-    /** Gives the focus back to the button that asked, once its question closes. */
-    function useReturnFocus(asking) {
-        const ref = useRef(null);
-        const was = useRef(asking);
-
-        useEffect(() => {
-            if (was.current && !asking) {
-                ref.current?.focus();
-            }
-
-            was.current = asking;
-        }, [asking]);
-
-        return ref;
-    }
-
     function RemoveConfirm({ plans, close, onDone }) {
         const going = plans.filter((plan) => plan.blocked === undefined);
         const staying = plans.filter((plan) => plan.blocked !== undefined);
@@ -417,15 +401,9 @@ export default function setup(pocket) {
         const [confirmCompact, setConfirmCompact] = useState(false);
         const [activeJob, setActiveJob] = useState(null);
         const [error, setError] = useState(null);
-        const removeRef = useReturnFocus(confirming);
-        const compactRef = useReturnFocus(confirmCompact);
         const keepCompactRef = useRef(null);
 
-        useEffect(() => {
-            if (confirmCompact) {
-                keepCompactRef.current?.focus();
-            }
-        }, [confirmCompact]);
+        useEffect(() => keepCompactRef.current?.focus(), [confirmCompact]);
 
         const runningJob = activeJob ?? (isRunningJob(state.job) ? state.job : null);
 
@@ -587,15 +565,10 @@ export default function setup(pocket) {
                         <${Stays} plans=${plans.filter((plan) => plan.blocked !== undefined)} />
                         <button
                             class="button danger"
-                            ref=${removeRef}
                             disabled=${going.length === 0 || working}
                             onClick=${() => setConfirming(true)}
                         >
-                            ${
-                                going.length === 0
-                                    ? "Remove sessions…"
-                                    : `Remove ${plural(going.length, "session")}…`
-                            }
+                            ${`Remove ${going.length ? plural(going.length, "session") : "sessions"}…`}
                         </button>
                     </section>`
             }
@@ -687,7 +660,6 @@ export default function setup(pocket) {
                                             }
                                             <button
                                                 class="button"
-                                                ref=${compactRef}
                                                 disabled=${working || lowSpace}
                                                 onClick=${() =>
                                                     storage.largeDatabase

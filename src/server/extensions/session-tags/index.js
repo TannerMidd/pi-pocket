@@ -113,18 +113,11 @@ export default function setup(pocket) {
 
     // The list's "Filtered by" note says which tags: the first 3, and how many more.
     const titleOf = () => {
-        if (chosen.size === 0) {
-            return "Filter by tag";
-        }
-
         const names = [...chosen];
-        const shown = names.slice(0, 3).join(", ");
 
-        if (names.length === 1) {
-            return `Tag: ${shown}`;
-        }
-
-        return names.length > 3 ? `Tags: ${shown} and ${names.length - 3} more` : `Tags: ${shown}`;
+        return names.length === 0
+            ? "Filter by tag"
+            : `${names.length === 1 ? "Tag" : "Tags"}: ${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}`;
     };
 
     const chips = pocket.sessionChips({ id: "tags", chips: chipsOf() });
@@ -331,21 +324,6 @@ export default function setup(pocket) {
             }
         }, []);
 
-        // A phone's keyboard makes the window shorter: the field that has the focus stays in sight.
-        useEffect(() => {
-            const viewport = window.visualViewport ?? window;
-
-            const keep = () => {
-                if (input.current !== null && document.activeElement === input.current) {
-                    input.current.scrollIntoView({ block: "nearest" });
-                }
-            };
-
-            viewport.addEventListener("resize", keep);
-
-            return () => viewport.removeEventListener("resize", keep);
-        }, []);
-
         // The tags on any of these sessions, and on how many of them.
         const present = new Map();
 
@@ -542,20 +520,16 @@ export default function setup(pocket) {
         };
 
         // The launcher offers it only while a session is open: Home has no session to tag.
-        if (typeof pocket.onConversation === "function") {
-            let editItem = null;
+        let editItem = null;
 
-            pocket.onConversation((id) => {
-                if (id === null) {
-                    editItem?.remove();
-                    editItem = null;
-                } else {
-                    editItem ??= pocket.launcher(editSpec);
-                }
-            });
-        } else {
-            pocket.launcher(editSpec);
-        }
+        pocket.onConversation((id) => {
+            if (id === null) {
+                editItem?.remove();
+                editItem = null;
+            } else {
+                editItem ??= pocket.launcher(editSpec);
+            }
+        });
 
         // The open session's top bar has it too. An app older than 0.19.0 has no top bar for modules.
         if (typeof pocket.topbar === "function") {
