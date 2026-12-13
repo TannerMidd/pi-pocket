@@ -5,6 +5,7 @@ import { focusLost, html } from "./ui.js";
 export function Confirm({ text, title, yes, onYes, onNo }) {
     const ref = useRef(null);
     const description = useId();
+    const pending = useRef(false);
 
     useBack(true, onNo);
 
@@ -45,7 +46,25 @@ export function Confirm({ text, title, yes, onYes, onNo }) {
             <button type="button" class="button small" ref=${ref} onClick=${onNo}>
                 Keep it
             </button>
-            <button type="button" class="button small danger" onClick=${onYes}>${yes}</button>
+            <button
+                type="button"
+                class="button small danger"
+                onClick=${async () => {
+                    if (pending.current) {
+                        return;
+                    }
+
+                    pending.current = true;
+
+                    try {
+                        await onYes();
+                    } finally {
+                        pending.current = false;
+                    }
+                }}
+            >
+                ${yes}
+            </button>
         </div>
     </div>`;
 }
