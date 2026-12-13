@@ -28,6 +28,11 @@
     border-color: var(--warn);
 }
 
+.updates-again {
+    display: flex;
+    justify-content: flex-end;
+}
+
 .updates-row {
     display: flex;
     align-items: center;
@@ -128,4 +133,18 @@
     font-size: 0.75em;
     font-weight: 600;
     vertical-align: middle;
+}
+
+@media (min-width: 960px) and (pointer: fine) {
+    .updates-go {
+        align-self: flex-end;
+        min-height: 38px;
+        padding-inline: 16px;
+    }
+    .updates-notes-body {
+        padding: 4px 14px;
+        background: var(--bg);
+        border-radius: var(--r-row);
+        overscroll-behavior: contain;
+    }
 }

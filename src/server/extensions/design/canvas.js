@@ -413,7 +413,10 @@ export function createCanvas(env) {
                     ${supported ? "Tap text to change it" : "Editing needs the frame's inspector"}
                 </div>`
             }
-            <${ZoomBar} s=${s} size=${size} scale=${scale} />
+            ${
+                (roomSize.h === 0 || roomSize.h >= (s.dock === null ? 200 : 360)) &&
+                html`<${ZoomBar} s=${s} size=${size} scale=${scale} />`
+            }
         </div>`;
     }
 

@@ -101,6 +101,16 @@
     white-space: nowrap;
 }
 
+.dsn[data-size="narrow"] .dsn-picker-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font-size: 12.5px;
+    line-height: 1.2;
+    white-space: normal;
+    overflow-wrap: break-word;
+}
+
 .dsn-version-tag {
     flex: none;
     padding: 1px 6px;
@@ -334,6 +344,16 @@ button.dsn-chip {
     min-height: 0;
     border-top: 1px solid var(--dsn-hair);
     background: var(--bg);
+}
+
+.dsn-dock:has(.dsn-composer:focus-within) {
+    height: auto;
+    min-height: min(40%, 340px);
+    max-height: max(min(40%, 340px), 270px);
+}
+
+.dsn:not([data-side="true"]) .dsn-dock:has(.dsn-composer:focus-within) .dsn-dock-foot {
+    display: none;
 }
 
 .dsn[data-side="true"] .dsn-dock {
@@ -603,7 +623,7 @@ button.dsn-chip {
     margin-top: 14px;
 }
 
-.dsn-idea {
+.dsn-empty-state .dsn-idea {
     padding: 10px 12px;
     border: 1px solid var(--dsn-hair);
     border-radius: 10px;
@@ -877,8 +897,10 @@ button.dsn-chip {
     border-radius: 8px;
 }
 
-.dsn-comment.done {
-    opacity: 0.6;
+/* Done reads quieter with the muted text color, not opacity: faded small text fell under 3:1. */
+.dsn-comment.done .dsn-comment-head,
+.dsn-comment.done .dsn-comment-body p {
+    color: var(--muted);
 }
 
 .dsn-pin {
@@ -1333,6 +1355,20 @@ button.dsn-chip {
 
     .dsn-slide {
         height: 36px;
+    }
+
+    .dsn-tab {
+        justify-content: center;
+        min-width: 44px;
+        height: 44px;
+    }
+
+    .dsn[data-size="narrow"] .dsn-tabs {
+        gap: 0;
+    }
+
+    .dsn[data-size="narrow"] .dsn-tab.on .dsn-count {
+        display: none;
     }
 }
 

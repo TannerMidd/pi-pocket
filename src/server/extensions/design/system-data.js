@@ -197,9 +197,10 @@ export function createSystemData(pocket, store, data) {
             }
         },
 
-        async check({ artifact, version, mode, scheme, size }) {
+        // `as` is the mode the dock reads the result under: with no system, the request names no mode.
+        async check({ artifact, version, mode, scheme, size, as = mode }) {
             const conversation = conversationOf();
-            const key = checkKey(artifact, version, mode, size);
+            const key = checkKey(artifact, version, as, size);
             const put = (value) => store.set((s) => ({ checks: { ...s.checks, [key]: value } }));
 
             put({ status: "running" });

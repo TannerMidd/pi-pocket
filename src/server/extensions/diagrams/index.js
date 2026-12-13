@@ -120,6 +120,13 @@ function sourceBlock(h, source, label, error = false) {
     );
 }
 
+// 80%: the words stay readable on a phone, and the diagram scrolls sideways.
+function narrowest(svg) {
+    const width = Number(/viewBox="[\d.-]+ [\d.-]+ ([\d.]+) /.exec(svg)?.[1]);
+
+    return Number.isFinite(width) && width > 0 ? `--diagram-min: ${Math.round(width * 0.8)}px` : "";
+}
+
 function renderMath(katex, source, display) {
     const html = katex.renderToString(source, {
         displayMode: display,
@@ -196,7 +203,7 @@ export default function (pocket) {
                                 const html = sanitizeSvg(svg);
 
                                 if (current && runtime.active) {
-                                    setResult({ source: text, html });
+                                    setResult({ source: text, html, style: narrowest(svg) });
                                 }
                             } catch {
                                 fail();
@@ -219,6 +226,7 @@ export default function (pocket) {
         if (result?.html) {
             return h("div", {
                 className: "pocket-diagrams-output",
+                style: result.style,
                 role: "img",
                 "aria-label": `${label} diagram`,
                 dangerouslySetInnerHTML: { __html: result.html },
@@ -229,7 +237,18 @@ export default function (pocket) {
             text.length > MAX_DIAGRAM_SOURCE_LENGTH ||
             (!streaming && result?.source === text && result.error);
 
-        return sourceBlock(h, text, label, error);
+        return error
+            ? h(
+                  "div",
+                  null,
+                  h(
+                      "p",
+                      { className: "muted small rich-note" },
+                      "This diagram could not be drawn.",
+                  ),
+                  sourceBlock(h, text, label, true),
+              )
+            : sourceBlock(h, text, label);
     }
 
     function MathFence({ source, lang, streaming }) {

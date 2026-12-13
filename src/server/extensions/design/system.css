@@ -883,7 +883,7 @@
 .dsy-ramp-editor .dsy-editor {
     margin: 0;
     box-shadow: none;
-    padding-top: 0;
+    padding-top: 10px;
 }
 
 .dsy-ramp-editor-head {
@@ -1413,9 +1413,23 @@
     margin: 0 2px 12px;
 }
 
+/* The bar has its own Clear button: the browser's would make two. */
+.dsy-search input::-webkit-search-cancel-button {
+    display: none;
+    appearance: none;
+}
+
 .dsy-empty {
     margin: 28px 8px;
     text-align: center;
+}
+
+.dsy-empty-elsewhere {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
 }
 
 .dsy-problems {
@@ -1824,7 +1838,7 @@
 
 .dsy-part {
     display: grid;
-    grid-template-columns: 74px minmax(0, 1fr);
+    grid-template-columns: 74px minmax(0, 1fr) auto;
     align-items: center;
     gap: 2px 8px;
     min-width: 0;
@@ -1839,6 +1853,25 @@
 .dsy-part > :not(.dsy-part-name) {
     grid-column: 2;
     min-width: 0;
+}
+
+.dsy-part > .dsy-part-pick {
+    grid-row: 1;
+    grid-column: 3;
+    color: var(--muted);
+}
+
+.dsn[data-size="narrow"] .dsy-part {
+    grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.dsn[data-size="narrow"] .dsy-part > :not(.dsy-part-name) {
+    grid-column: 1 / -1;
+}
+
+.dsn[data-size="narrow"] .dsy-part > .dsy-part-pick {
+    grid-row: 1;
+    grid-column: 2;
 }
 
 .dsy-part-link {
@@ -2051,5 +2084,18 @@
     .dsy-name:hover .dsy-name-icon,
     .dsy-name:focus-visible .dsy-name-icon {
         opacity: 1;
+    }
+}
+
+@media (pointer: coarse) {
+    .dsn[data-size] .dsy-modes button {
+        position: relative;
+        min-width: 44px;
+    }
+
+    .dsn[data-size] .dsy-modes button::before {
+        position: absolute;
+        inset: -4px 0;
+        content: "";
     }
 }

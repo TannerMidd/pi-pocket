@@ -101,10 +101,13 @@ export function createApp(pocket, store, shell) {
         compare(a, b) {
             const design = env.current();
             const latest = design?.versions.at(-1)?.version ?? 1;
+            const shown = store.get().version;
+            const known = design?.versions.some((each) => each.version === shown) ?? false;
+            const older = known && shown < latest ? shown : Math.max(1, latest - 1);
 
             store.set({
                 view: "compare",
-                compare: { a: a ?? Math.max(1, latest - 1), b: b ?? latest },
+                compare: { a: a ?? older, b: b ?? latest },
                 mode: "view",
                 ...modeless(),
                 draft: null,

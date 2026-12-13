@@ -71,7 +71,7 @@ const WORKTREE_STAYS = {
 };
 
 export default function setup(pocket) {
-    const { html, useEffect, useState } = pocket;
+    const { html, useEffect, useRef, useState } = pocket;
 
     // An app older than 0.20.0 has no session actions.
     if (typeof pocket.sessionAction !== "function") {
@@ -108,12 +108,12 @@ export default function setup(pocket) {
         return state;
     }
 
-    function Stays({ plans }) {
+    function Stays({ plans, open = false }) {
         if (plans.length === 0) {
             return null;
         }
 
-        return html`<details class="cleanup-stays">
+        return html`<details class="cleanup-stays" open=${open}>
             <summary>
                 ${plural(plans.length, "session")} ${plans.length === 1 ? "stays" : "stay"}
             </summary>
@@ -127,6 +127,16 @@ export default function setup(pocket) {
                 )}
             </ul>
         </details>`;
+    }
+
+    function nothingGoes(staying) {
+        const active = staying.filter((plan) => !plan.archived).length;
+
+        if (active > 0 && active === staying.length) {
+            return `Only archived sessions can be removed. Archive ${active === 1 ? "this session" : "these sessions"} first, then remove ${active === 1 ? "it" : "them"} from the Archived tab.`;
+        }
+
+        return "Nothing can be removed now. Each session below says why.";
     }
 
     const isRunningJob = (job) => Boolean(job && job.phase !== "done" && job.phase !== "failed");
@@ -234,7 +244,7 @@ export default function setup(pocket) {
                           </p>`
                 }
             </div>
-            <div class="cleanup-buttons">
+            <div class="cleanup-buttons dialog-bar">
                 <button class="button" onClick=${job.phase === "failed" ? onFinish : close}>
                     ${job.phase === "failed" ? "Back" : "Close"}
                 </button>
@@ -251,6 +261,10 @@ export default function setup(pocket) {
         const size = going.reduce((total, plan) => total + freed(plan), 0);
         const ends = endsLine(going);
         const kept = going.filter((plan) => plan.uploads.kept).length;
+        // Cancel comes first and has the focus, so Enter keeps the sessions.
+        const keepRef = useRef(null);
+
+        useEffect(() => keepRef.current?.focus(), []);
 
         if (job !== null) {
             return html`<${JobProgress}
@@ -302,7 +316,7 @@ export default function setup(pocket) {
         return html`<div class="cleanup-sheet">
             ${
                 going.length === 0
-                    ? html`<p>Nothing can be removed now.</p>`
+                    ? html`<p>${nothingGoes(staying)}</p>`
                     : html`<p>
                               <strong>
                                   ${going.length === 1 ? "1 session leaves" : `${going.length} sessions leave`}
@@ -333,10 +347,12 @@ export default function setup(pocket) {
                     )}
                 </ul>`
             }
-            <${Stays} plans=${staying} />
+            <${Stays} plans=${staying} open=${going.length === 0} />
             ${error && html`<div class="error-box">${error}</div>`}
-            <div class="cleanup-buttons">
-                <button class="button" onClick=${close}>Cancel</button>
+            <div class="cleanup-buttons dialog-bar">
+                <button class="button" ref=${keepRef} onClick=${close}>
+                    ${going.length === 0 ? "Close" : "Cancel"}
+                </button>
                 ${
                     going.length > 0 &&
                     html`<button class="button danger" disabled=${working} onClick=${remove}>
@@ -384,6 +400,9 @@ export default function setup(pocket) {
         const [confirmCompact, setConfirmCompact] = useState(false);
         const [activeJob, setActiveJob] = useState(null);
         const [error, setError] = useState(null);
+        const keepCompactRef = useRef(null);
+
+        useEffect(() => keepCompactRef.current?.focus(), [confirmCompact]);
 
         const runningJob = activeJob ?? (isRunningJob(state.job) ? state.job : null);
 
@@ -548,7 +567,7 @@ export default function setup(pocket) {
                             disabled=${going.length === 0 || working}
                             onClick=${() => setConfirming(true)}
                         >
-                            ${`Remove ${plural(going.length, "session")}…`}
+                            ${`Remove ${going.length ? plural(going.length, "session") : "sessions"}…`}
                         </button>
                     </section>`
             }
@@ -613,6 +632,7 @@ export default function setup(pocket) {
                                       ? html`<div class="cleanup-buttons">
                                             <button
                                                 class="button"
+                                                ref=${keepCompactRef}
                                                 disabled=${working}
                                                 onClick=${() => setConfirmCompact(false)}
                                             >
@@ -657,15 +677,25 @@ export default function setup(pocket) {
                 </section>`
             }
             ${error && html`<div class="error-box">${error}</div>`}
-            <div class="cleanup-buttons">
+            <div class="cleanup-buttons dialog-bar">
                 <button class="button" onClick=${close}>Done</button>
             </div>
         </div>`;
     }
 
     pocket.style("style.css");
-    pocket.sheet({ id: "remove", title: "Remove and clean up", component: RemoveSheet });
-    pocket.sheet({ id: "cleanup", title: "Clean up archived sessions", component: CleanupSheet });
+    pocket.sheet({
+        id: "remove",
+        title: "Remove and clean up",
+        component: RemoveSheet,
+        size: "form",
+    });
+    pocket.sheet({
+        id: "cleanup",
+        title: "Clean up archived sessions",
+        component: CleanupSheet,
+        size: "form",
+    });
     pocket.sessionAction({ id: "remove", label: "Remove and clean up", sheet: "remove" });
     pocket.launcher({
         id: "cleanup",
