@@ -26,6 +26,7 @@ import { agentsKey, COARSE, Memo, settle } from "./transcript-shared.js";
 import { ApprovalCard, pendingLabel } from "./transcript-approvals.js";
 import {
     ActivityGroup,
+    activityShift,
     callDeps,
     InlineRow,
     setNewestLessonCall,
@@ -723,6 +724,8 @@ export function Transcript() {
     const counted = useRef(0);
     // The last synced row and connection, updated after positioning (see replyStatus).
     const observed = useRef(null);
+    const shifting = useRef(null);
+    const stopShift = () => shifting.current?.cancel();
     const [showJump, setShowJump] = useState(() => store.state.transcriptPlace !== null);
     const [newWhileAway, setNewWhileAway] = useState(false);
     // A session read from the device after the loading screen drew: where the reader was comes with its first view.
@@ -887,6 +890,11 @@ export function Transcript() {
                 FOLLOW_DISTANCE;
 
         stick.current = atBottom && !jumping.current;
+
+        if (!stick.current) {
+            stopShift();
+        }
+
         place(element);
 
         if (atBottom) {
@@ -1266,11 +1274,14 @@ export function Transcript() {
         let pressed = -Infinity;
 
         const press = () => {
+            stopShift();
             pressed = performance.now();
         };
 
         // A wheel up ends the follow before its smooth scroll moves: what grows in between must not take the reader down.
         const wheel = (event) => {
+            stopShift();
+
             if (event.deltaY < 0 && !event.ctrlKey && element.scrollTop > 0) {
                 stick.current = false;
             }
@@ -1284,6 +1295,10 @@ export function Transcript() {
 
             if (pane) {
                 hiddenPane.current = pane.contentRect.height === 0;
+
+                if (hiddenPane.current) {
+                    stopShift();
+                }
             }
 
             if (keep.current !== null) {
@@ -1296,6 +1311,7 @@ export function Transcript() {
             }
         });
 
+        document.addEventListener("visibilitychange", stopShift);
         element.addEventListener("click", disclose, true);
         element.addEventListener("touchstart", down, { passive: true });
         element.addEventListener("touchend", up, { passive: true });
@@ -1311,6 +1327,8 @@ export function Transcript() {
         }
 
         return () => {
+            stopShift();
+            document.removeEventListener("visibilitychange", stopShift);
             observer.disconnect();
             cancelAnimationFrame(frame);
             touching.current = false;
@@ -1391,6 +1409,23 @@ export function Transcript() {
 
     settle(arriving ? conversationId : null);
 
+    // Only measure on a change of group or step, not on each chunk of text or output.
+    const tail = items.at(-1);
+    const steps = tail?.type === "activity" ? tail.steps.length : 0;
+    const handoff =
+        previous?.live.busy !== view.live.busy &&
+        (items.at(-2)?.type === "activity" ||
+            (view.live.busy && items.at(-3)?.type === "activity"));
+    const shift =
+        arriving &&
+        stick.current &&
+        !touching.current &&
+        !catching() &&
+        !view.approvals?.length &&
+        (steps !== previous.steps || (steps && previous.approval) || handoff) &&
+        getSelection()?.isCollapsed &&
+        activityShift(column.current, shifting.current);
+
     // Only a new final reply, never streamed words or history.
     const replyStatus = useRef(null);
 
@@ -1400,9 +1435,25 @@ export function Transcript() {
         const stream = store.state.streamId;
 
         settle(null);
+
+        if (shift || view.approvals?.length || motionLevel() === "reduced" || !stick.current) {
+            stopShift();
+        }
+
+        if (shift && stick.current) {
+            shifting.current = shift();
+        }
+
         observed.current =
             open && viewSynced(conversationId)
-                ? { stream, id: newest?.id ?? 0, first: rows[start]?.id, live: view.live }
+                ? {
+                      stream,
+                      id: newest?.id ?? 0,
+                      first: rows[start]?.id,
+                      live: view.live,
+                      steps,
+                      approval: Boolean(view.approvals?.length),
+                  }
                 : null;
 
         if (!last || !observed.current || !replyStatus.current || !newest || newest.id <= last.id) {

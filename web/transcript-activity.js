@@ -37,6 +37,106 @@ import { AskAnswers, decided, pendingLabel } from "./transcript-approvals.js";
 /** The tools that publish artifacts: `artifact_inline` (from before 0.28) is `artifact` with `inline: true`. */
 const isArtifactCall = (name) => name === "artifact" || name === "artifact_inline";
 
+/** Measure the visible end before Preact draws. After follow places it, uncover the new work
+ * and move its neighbors from their old screen positions, without changing layout or scroll. */
+export function activityShift(column, previous) {
+    if (!column) {
+        return null;
+    }
+
+    const edge = column.parentElement.getBoundingClientRect().top;
+    const before = new Map();
+    let start;
+
+    for (let row = column.lastElementChild; row; row = row.previousElementSibling) {
+        const { top, bottom, height } = row.getBoundingClientRect();
+
+        if (bottom < edge) {
+            break;
+        }
+
+        if (row.matches(".live-line, .live-thought, .approval")) {
+            start = top;
+        }
+
+        before.set(row, { top, height: height - (previous?.hidden(row) ?? 0) });
+    }
+
+    return () => {
+        const moving = new Map();
+        let first;
+        let above;
+
+        const cancel = () => {
+            for (const { animation } of moving.values()) {
+                animation.onfinish = null;
+                animation.cancel();
+            }
+
+            moving.clear();
+            column.removeAttribute("data-shifting");
+        };
+
+        for (let row = column.lastElementChild; row; row = row.previousElementSibling) {
+            const old = before.get(row);
+            const card = row.matches(".activity");
+            const { top, bottom, height } = row.getBoundingClientRect();
+
+            if (bottom < edge && !old) {
+                break;
+            }
+
+            const fresh = card && !old && row.matches(".enter:not([data-arrived])");
+            const from = old?.top ?? (fresh ? start : undefined);
+            const distance = from === undefined ? (above ?? 0) : from - top;
+            const cut = card && (old || fresh) ? Math.max(0, height - (old?.height ?? 0)) : 0;
+
+            above = old ? distance : above;
+
+            if (Math.abs(distance) < 1 && cut < 1) {
+                continue;
+            }
+
+            const frames = { transform: [`translateY(${distance}px)`, "translateY(0)"] };
+
+            if (cut > 0) {
+                frames.clipPath = [
+                    `inset(0 0 ${cut}px 0 round var(--r-card))`,
+                    "inset(0 round var(--r-card))",
+                ];
+            }
+
+            const animation = row.animate(frames, {
+                duration: 290,
+                easing: "cubic-bezier(0.24, 0.66, 0.25, 1)",
+            });
+
+            first ??= animation;
+            moving.set(row, { animation, cut });
+        }
+
+        if (!first) {
+            return null;
+        }
+
+        column.dataset.shifting = "";
+        first.onfinish = cancel;
+
+        return {
+            cancel,
+            // A second call can arrive before the first one has finished opening.
+            hidden(row) {
+                const step = moving.get(row);
+
+                return (
+                    step &&
+                    step.cut * (1 - (step.animation.effect.getComputedTiming().progress ?? 1))
+                );
+            },
+        };
+    };
+}
+
 /** What a step's mark says, by how the call went. */
 const MARKS = { done: "✓", error: "×", denied: "×", stopped: "–", approval: "!", running: "●" };
 
