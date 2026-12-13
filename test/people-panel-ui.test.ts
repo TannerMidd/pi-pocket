@@ -66,18 +66,32 @@ test("People panel: a hidden page leaves chat unread, and access asks first", as
     await ready(`document.querySelectorAll(".chat-text").length === 2`);
 
     const unread = `(() => { const { state } = window.pocketStore; return state.chat.filter((m) => m.kind !== "event" && m.userId !== state.me.id && m.at > state.chatRead).length; })()`;
-    const shown = (hidden: boolean) =>
-        page.evaluate(
-            `Object.defineProperty(document, "visibilityState", { value: "${hidden ? "hidden" : "visible"}", configurable: true }); document.dispatchEvent(new Event("visibilitychange"))`,
+
+    const reconnectAndShow = async (visible: boolean) => {
+        const before = await value(`window.pocketStore.state.streamId`);
+
+        // Change visibility in the same task, before the new stream opens.
+        await page.evaluate(`
+            window.pocketStore.reconnectNow();
+            Object.defineProperty(document, "visibilityState", { value: "${visible ? "visible" : "hidden"}", configurable: true });
+            document.dispatchEvent(new Event("visibilitychange"));
+        `);
+        await ready(`window.pocketStore.state.streamId !== ${JSON.stringify(before)}`);
+        const stream = await value(`window.pocketStore.state.streamId`);
+
+        await until(
+            () => [...app.clients].some((c) => c.connection === stream && c.visible === visible),
+            `new stream reports visible=${String(visible)}`,
         );
+    };
 
     await page.evaluate(`window.pocketStore = (await import("/store.js")).store`);
     await ready(`${unread} === 0`);
-    await shown(true);
+    await reconnectAndShow(false);
     await app.collab.postChat(id, mara, { text: "While away.", requestId: "m3" });
     await ready(`window.pocketStore.state.chat.at(-1).text === "While away."`);
     assert.equal(await value(unread), "1");
-    await shown(false);
+    await reconnectAndShow(true);
     await ready(`${unread} === 0`);
 
     await page.evaluate(`(await import("/store.js")).openSheet({ type: "people" })`);

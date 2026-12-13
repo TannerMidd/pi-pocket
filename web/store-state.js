@@ -22,7 +22,6 @@ export function uid() {
 /** How many transcript rows a session shows when opened; "Show earlier messages" adds this many more. */
 export const TRANSCRIPT_ROWS = 60;
 
-const TAB_KEY = "pocket.tab";
 const UNREAD_KEY = "pocket.unread";
 
 /** Sessions this browser has marked unread, like the pinned list beside it (`pocket.unread`). */
@@ -60,9 +59,8 @@ export function readChatReads() {
 
 const firstReads = readChatReads();
 
-export const TAB = sessionStorage.getItem(TAB_KEY) ?? uid();
-
-sessionStorage.setItem(TAB_KEY, TAB);
+// A duplicated tab inherits sessionStorage, but its visibility must not change the original's.
+export const TAB = uid();
 
 export const emptyView = () => ({
     conversation: null,
