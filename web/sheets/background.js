@@ -318,7 +318,7 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
         }
     }, [selected, tasks?.length]);
 
-    const chips = !job && (tasks?.length ?? 0) > 0;
+    const chips = !job && (tasks?.length ?? 0) > (DESKTOP.matches ? 1 : 0);
 
     useEffect(() => {
         const strip = row.current;
@@ -383,8 +383,7 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
         ${!error && tasks === null && html`<${Loader} label="Looking" />`}
         ${tasks?.length === 0 && html`<p class="muted">No background commands in this session.</p>`}
         ${
-            !job &&
-            (tasks?.length ?? 0) > 0 &&
+            chips &&
             html`<div
                 class="background-tasks"
                 role="tablist"
@@ -406,6 +405,7 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
                         key=${each.id}
                         class=${`background-task ${each.id === selected ? "on" : ""} ${tone}`}
                         aria-selected=${each.id === selected}
+                        tabindex=${DESKTOP.matches && each.id !== selected ? -1 : 0}
                         title=${`${each.command} — ${each.outcome}`}
                         onClick=${() => setSelected(each.id)}
                         onKeyDown=${(event) => {
@@ -439,6 +439,7 @@ export function BackgroundSheet({ conversationId, task: opened, job }) {
             html`<div class="background-view">
                 <div class="background-head">
                     <${Icon} name="terminal" size=${14} />
+                    ${!job && !chips && html`<span class="mono">${task.id}</span>`}
                     <span class="mono grow">${task.command}</span>
                 </div>
                 ${
