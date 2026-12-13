@@ -11712,6 +11712,14 @@ div.group-head {
     min-width: 0;
 }
 
+/* Narrow: the owner's settings come after the providers, and a row at the top leads to each. */
+.providers-jumps {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
 .providers-settings {
     display: flex;
     flex-direction: column;
