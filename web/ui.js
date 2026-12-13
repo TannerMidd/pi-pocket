@@ -2286,19 +2286,6 @@ addEventListener("keydown", (event) => {
     }
 
     const active = document.activeElement;
-    // The notices stand outside every dialog: Tab takes them in, after the dialog's last control, so an Undo or
-    // "+N more" over a modal sheet stays in reach.
-    const stack = document.querySelector(".notices");
-    const notices = stack && !box.contains(stack) ? tabStops(stack) : [];
-
-    if (active !== null && notices.includes(active)) {
-        const next = notices[notices.indexOf(active) + (event.shiftKey ? -1 : 1)];
-
-        event.preventDefault();
-        (next ?? (event.shiftKey ? tabStops(box).at(-1) : tabStops(box)[0]))?.focus();
-
-        return;
-    }
 
     // Focus in a layer that comes after the dialog and is not one itself (PiP's window, or the drawer, over a covering
     // Files tile or Browser panel) is above it: Tab moves there, as before.
@@ -2320,12 +2307,7 @@ addEventListener("keydown", (event) => {
 
     if (!more) {
         event.preventDefault();
-
-        if (box.contains(active) && notices.length > 0) {
-            (event.shiftKey ? notices.at(-1) : notices[0]).focus();
-        } else {
-            (event.shiftKey ? stops.at(-1) : stops[0])?.focus();
-        }
+        (event.shiftKey ? stops.at(-1) : stops[0])?.focus();
     }
 });
 
@@ -2456,24 +2438,14 @@ export function focusLost() {
 }
 
 export function Switch({ on, disabled, label, onChange }) {
-    const ref = useRef(null);
-    // Turned off while it has focus (busy after a tap): it stays focusable, so focus does not fall to the page.
-    const held =
-        Boolean(disabled) && ref.current !== null && document.activeElement === ref.current;
-    // Focus that leaves it while it is off draws it again: then it is off for good, out of the Tab order.
-    const [, setLeft] = useState(0);
-
     return html`<button
-        ref=${ref}
         type="button"
         role="switch"
         aria-checked=${on ? "true" : "false"}
         aria-label=${label}
-        aria-disabled=${held ? "true" : undefined}
+        aria-disabled=${disabled ? "true" : undefined}
         class=${`switch ${on ? "on" : ""}`}
-        disabled=${disabled && !held}
         onClick=${disabled ? undefined : onChange}
-        onBlur=${disabled ? () => setLeft((count) => count + 1) : undefined}
     >
         <span></span>
     </button>`;

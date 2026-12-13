@@ -11,10 +11,8 @@
 // - When the bars would leave the conversation too little (a short screen with several of them), the plan, goal, and
 //   trust bars keep one line each: their words cut short, their buttons whole. Who drives keeps its own, for the people
 //   to hand over to. Bars that still need more than the share show whole: the dock grows past it.
-// - If they still leave too little, the plan, goal, and watch bars fold into one line, with Show to open them.
 // - If the bars leave less than a quarter of the room, the dock scrolls. If even one control and a few lines cannot
-//   fit together, the window scrolls instead, with the message box at its lower edge; then a call that waits for an
-//   answer in the list shows whole, with Deny and Allow, as far as the window goes.
+//   fit together, the window scrolls instead, with the message box at its lower edge.
 //
 // CSS cannot measure the bars, so this sets the queue's and the list's heights. It does so as the dock's content changes
 // (not after every draw of the message box, which comes with each word Pi streams), and whenever the conversation's
@@ -159,7 +157,6 @@ export function fitDock(dock) {
 
     delete dock.dataset.compact;
     delete dock.dataset.capped;
-    delete dock.dataset.bars;
     dock.style.maxHeight = "";
     let fixed = fixedNow();
     const pane = dock.closest(".pane");
@@ -173,21 +170,9 @@ export function fitDock(dock) {
         fixed = fixedNow();
     }
 
-    // Still too little: the plan, goal, and watch bars fold into their one-line summary, unless the person opened them.
-    // Folded, a few lines of the conversation are enough: the window keeps its top bar instead of scrolling.
-    let leastRoom = minimumRoom;
-
-    if (together < minimumRoom + fixed && dock.querySelector(":scope > .bars-summary") !== null) {
-        const open = dock.classList.contains("bars-open");
-
-        dock.dataset.bars = open ? "open" : "folded";
-        fixed = fixedNow();
-        leastRoom = open || answer ? minimumRoom : 3 * rem + Math.min(least, 4 * rem);
-    }
-
     // Keep a few lines of the conversation and at least one control of a scrolling list. If even that
     // cannot fit with the fixed bars, let the window scroll instead of cutting the controls off.
-    const short = together < leastRoom + fixed;
+    const short = together < minimumRoom + fixed;
 
     pane?.toggleAttribute("data-short-dock", short);
 
@@ -224,25 +209,8 @@ export function fitDock(dock) {
         }
 
         const minimum = short ? Math.min(listLeast, 4 * rem) : listLeast;
-        // On a short screen (a phone on its side) a call that waits for an answer shows whole, Deny and Allow too: the
-        // window scrolls from the message box (`data-short-dock`), so the conversation gives way while it waits, up to
-        // what the window shows above the message box.
-        const acts = short ? list.querySelector(".team-row.waiting .team-acts") : null;
-        const wrap = dock.closest(".composer-wrap");
-        const answering =
-            acts && pane && wrap
-                ? Math.min(
-                      outer(acts) -
-                          height(acts) +
-                          acts.getBoundingClientRect().bottom -
-                          list.getBoundingClientRect().top +
-                          list.scrollTop +
-                          1,
-                      pane.clientHeight - (outer(wrap) - height(dock)) - fixed + rem / 2,
-                  )
-                : 0;
 
-        list.style.maxHeight = `${Math.max(minimum, listHeight, answering)}px`;
+        list.style.maxHeight = `${Math.max(minimum, listHeight)}px`;
     } else if (queue) {
         // The queue takes what the bars leave: one row at least, a few rows' height at most. A short conversation leaves
         // it more: the room the conversation does not use, so no row is cut under empty space.
@@ -278,18 +246,10 @@ export function fitDock(dock) {
         queue.style.maxHeight = all ? "none" : `${folded ? 0 : Math.ceil(queueHeight)}px`;
         queue.style.overflowY = all ? "visible" : "auto";
 
-        // The row tapped open in sight in the queue, as much of it as fits, its start first.
-        const opened = rows.find((each) => each.querySelector(":scope > .queued-text.open"));
-
-        if (opened && !all && !folded) {
-            const box = queue.getBoundingClientRect();
-            const it = opened.getBoundingClientRect();
-
-            if (it.bottom > box.bottom) {
-                queue.scrollTop += Math.min(it.bottom - box.bottom, it.top - box.top);
-            } else if (it.top < box.top) {
-                queue.scrollTop -= box.top - it.top;
-            }
+        if (!all && !folded) {
+            rows.find((each) => each.querySelector(":scope > .queued-text.open"))?.scrollIntoView({
+                block: "nearest",
+            });
         }
     }
 
