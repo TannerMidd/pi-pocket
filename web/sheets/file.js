@@ -12,6 +12,7 @@ import {
     copyText,
     downloadUrl,
     fileUrl,
+    focusLost,
     formatBytes,
     html,
     Icon,
@@ -52,7 +53,16 @@ function useLines(file, path) {
  * folder to browse, under a bar with its path and the viewer's buttons (copy, mention, preview). `line` scrolls to and
  * marks that line. `onOpen` opens an entry of a folder. `refresh` changes when the same file is asked for again.
  */
-export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
+export function FileView({
+    path,
+    line,
+    refresh,
+    onOpen = openFile,
+    onLoad,
+    afterMention,
+    header,
+    inlineTools,
+}) {
     const [file, setFile] = useState(null);
     const [error, setError] = useState(null);
     const markdown = isMarkdown(path);
@@ -61,6 +71,8 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
     const [running, setRunning] = useState(false);
     const [all, setAll] = useState(line !== undefined && line > FILE_LINES);
     const body = useRef(null);
+    // The first line Show all adds takes the focus its button had.
+    const grown = useRef(false);
     const shownPath = useRef(path);
     const { lines, colored } = useLines(file, file?.path ?? path);
     // The same element while the file and the marked line stay the same: Preact then skips its rows on every update of
@@ -110,26 +122,64 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
                 ?.scrollIntoView({ block: "center" });
         }
     }, [file, preview, line]);
+    useEffect(() => {
+        if (!all || !grown.current) {
+            return;
+        }
+
+        grown.current = false;
+
+        const next = body.current?.querySelector(`[data-line="${FILE_LINES + 1}"]`);
+
+        if (next && focusLost()) {
+            next.tabIndex = -1;
+            next.focus();
+        }
+    }, [all]);
     const shown = file?.display ?? path;
     const name = shown.replace(/\/$/, "").split("/").pop() || shown;
+    const { conversationId } = store.state;
 
-    return html`<div class="file-viewer">
-        <div class="file-tools">
-            <span class="muted small mono file-path" title=${file?.path ?? path}>
-                ${shown}
-                ${file?.size !== undefined ? ` · ${formatBytes(file.size)}` : ""}
-                ${file?.kind === "text" ? ` · ${lines.length} ${lines.length === 1 ? "line" : "lines"}` : ""}
-            </span>
-            <${FileActions}
-                file=${file}
-                shown=${shown}
-                previewable=${markdown || page}
-                preview=${preview}
-                onPreview=${setPreview}
-                running=${page && preview ? running : null}
-                onRun=${setRunning}
-            />
-        </div>
+    const mention = () => {
+        if (
+            conversationId === null ||
+            conversationId !== store.state.conversationId ||
+            !canSteer()
+        ) {
+            return;
+        }
+
+        insertIntoComposer(`${mentionText(shown)} `, [], { inline: true, fileMention: true });
+        afterMention?.();
+    };
+
+    const details = [
+        file?.size !== undefined && formatBytes(file.size),
+        file?.kind === "text" && `${lines.length} ${lines.length === 1 ? "line" : "lines"}`,
+    ]
+        .filter(Boolean)
+        .join(" · ");
+    const controls = html`<${FileActions}
+        file=${file}
+        onMention=${mention}
+        previewable=${markdown || page}
+        preview=${preview}
+        onPreview=${setPreview}
+        running=${page && preview ? running : null}
+        onRun=${setRunning}
+    />`;
+
+    return html`${header?.(shown, details, inlineTools ? controls : null)}
+    <div class="file-viewer">
+        ${
+            !inlineTools &&
+            html`<header class="file-tools">
+                <span class="muted small mono file-path" title=${file?.path ?? path}>
+                    ${shown}${details ? ` · ${details}` : ""}
+                </span>
+                ${controls}
+            </header>`
+        }
         ${error && html`<p class="muted">${error}</p>`}
         ${!file && !error && html`<${Loader} label="Opening" />`}
         ${
@@ -200,7 +250,13 @@ export function FileView({ path, line, refresh, onOpen = openFile, onLoad }) {
             ${
                 !all &&
                 lines.length > FILE_LINES &&
-                html`<button class="link" onClick=${() => setAll(true)}>
+                html`<button
+                    class="link"
+                    onClick=${() => {
+                        grown.current = true;
+                        setAll(true);
+                    }}
+                >
                     Show all ${lines.length} lines
                 </button>`
             }`
@@ -240,7 +296,7 @@ function FileLines({ lines, colored, all, line }) {
  * The viewer's buttons: Preview or Source for Markdown and pages, Run for a previewed page (`running` is null where it
  * does not apply), Download for regular files, Copy, and @ Mention.
  */
-function FileActions({ file, shown, previewable, preview, onPreview, running, onRun }) {
+function FileActions({ file, onMention, previewable, preview, onPreview, running, onRun }) {
     return html`${
         file?.kind === "text" &&
         running !== null &&
@@ -288,7 +344,7 @@ function FileActions({ file, shown, previewable, preview, onPreview, running, on
         html`<button
             class="button small"
             title="Mention it in the message box"
-            onClick=${() => insertIntoComposer(`${mentionText(shown)} `, [], { inline: true })}
+            onClick=${onMention}
         >
             @ Mention
         </button>`
@@ -314,7 +370,7 @@ function FileActions({ file, shown, previewable, preview, onPreview, running, on
 export function FileSheet({ path, line, refresh }) {
     const [name, setName] = useState(path.replace(/\/$/, "").split("/").pop() || path);
 
-    return html`<${Sheet} title=${name} onClose=${closeSheet} wide=${true}>
+    return html`<${Sheet} title=${name} onClose=${closeSheet} wide=${true} size="wide">
         <${FileView}
             path=${path}
             line=${line}

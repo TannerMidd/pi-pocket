@@ -1,6 +1,7 @@
 // The message box's drafts kept in the person's storage: long pastes as placeholders, Reply's quotes and quote strips,
 // and uploaded files; and the sends on their way, each with its request id, and the queued messages taken back. The
 // message box (composer.js) reads and writes them.
+import { draftChanged } from "./composer-state.js";
 import { personStorage } from "./person-storage.js";
 import { drafts, notify, store, uid } from "./store.js";
 import { fingerprint } from "./text-hash.js";
@@ -9,7 +10,32 @@ import { fileUrl } from "./ui.js";
 /** Pasted text this long goes into the box as a placeholder; the message goes out with the text in its place. */
 export const PASTE_LINES = 20;
 export const PASTE_CHARS = 2000;
-export const PASTED = /\[Pasted text #(\d+)[^\]\n]*\]/g;
+/** Exactly as `pasteLabel` writes it: a looser match takes in the person's own words. */
+export const PASTED = /\[Pasted text #(\d+) · \d+ (?:lines|characters)\]/g;
+
+export function pasteLabel(n, value) {
+    const lines = value.replace(/\n$/, "").split("\n").length;
+
+    return `[Pasted text #${n} · ${lines > 1 ? `${lines} lines` : `${value.length} characters`}]`;
+}
+
+export function pasteTokens(text, pastes) {
+    return [...text.matchAll(PASTED)]
+        .filter((match) => pastes[match[1]] !== undefined)
+        .map((match) => ({ start: match.index, end: match.index + match[0].length, n: match[1] }));
+}
+
+export function brokenPastes(text, pastes) {
+    const whole = pasteTokens(text, pastes);
+
+    return [...text.matchAll(/Pasted text #(\d+)/g)]
+        .filter(
+            (match) =>
+                pastes[match[1]] !== undefined &&
+                !whole.some((token) => match.index > token.start && match.index < token.end),
+        )
+        .map((match) => match[1]);
+}
 
 const pasteKey = (id) => `pastes.${id ?? "home"}`;
 
@@ -68,13 +94,39 @@ export const savePieces = (id, pieces) =>
  * Separate), in order: kept with its draft, so that a reload keeps them. They go first in the next message.
  */
 export const loadStrips = (id) => loadList(`quoteStrips.${id ?? "home"}`);
-export const saveStrips = (id, strips) => saveList(`quoteStrips.${id ?? "home"}`, strips);
+
+export function saveStrips(id, strips) {
+    saveList(`quoteStrips.${id ?? "home"}`, strips);
+    draftChanged(id);
+}
 
 const attachedKey = (id) => `attached.${id ?? "home"}`;
 let attachmentsStopped = false;
 
+// The message box decoded these photos before it sent them. Keep just their dimensions
+// for the transcript's first draw, not the photos or their object URLs.
+const previewSizes = new Map();
+
+export const previewSize = (path) => previewSizes.get(path);
+
+export function rememberPreview({ dataset, naturalWidth, naturalHeight }) {
+    if (!naturalWidth || !naturalHeight) {
+        return;
+    }
+
+    previewSizes.set(dataset.upload, {
+        "--photo-width": `${naturalWidth}px`,
+        "--photo-ratio": naturalWidth / naturalHeight,
+    });
+
+    if (previewSizes.size > 24) {
+        previewSizes.delete(previewSizes.keys().next().value);
+    }
+}
+
 addEventListener("pocket:signedOut", () => {
     attachmentsStopped = true;
+    previewSizes.clear();
 });
 
 /**
@@ -113,6 +165,7 @@ export function saveAttached(id, files) {
     const list = files.filter((file) => file.state === "done").map((file) => file.attachment);
 
     personStorage.set(attachedKey(id), list.length === 0 ? null : JSON.stringify(list));
+    draftChanged(id);
 }
 
 export function savePastes(id, pastes) {

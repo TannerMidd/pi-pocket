@@ -9,6 +9,7 @@ import {
     parseTemplate,
     planAvailable,
     suggestCommands,
+    templatesKnown,
 } from "./commands.js";
 import { QuoteLayer, quoteStyleOf } from "./quote-box.js";
 import {
@@ -49,6 +50,7 @@ import { defineItem } from "./slots.js";
 import { TeamBar } from "./team-bar.js";
 import { TrustBar } from "./trust.js";
 import { StatusLine } from "./status-line.js";
+import { fingerprint } from "./text-hash.js";
 import { prefs } from "./theme.js";
 import { MicButton, useDictation } from "./voice.js";
 import {
@@ -66,6 +68,7 @@ import {
 import {
     backKey,
     beginSend,
+    brokenPastes,
     chipOf,
     endSend,
     ended,
@@ -81,6 +84,9 @@ import {
     PASTE_CHARS,
     PASTE_LINES,
     PASTED,
+    pasteLabel,
+    pasteTokens,
+    rememberPreview,
     requestKey,
     saveAttached,
     savePastes,
@@ -108,6 +114,21 @@ const coarse = matchMedia("(pointer: coarse)").matches;
 let openedByAlt = null;
 
 export const openingByAlt = (id) => (openedByAlt = APPLE ? id : null);
+
+function wordHits(line, query) {
+    const lower = line.toLowerCase();
+    const hits = [];
+
+    for (const word of query.toLowerCase().split(/\s+/).filter(Boolean)) {
+        for (let at = lower.indexOf(word); at !== -1; at = lower.indexOf(word, at + word.length)) {
+            for (let index = at; index < at + word.length; index++) {
+                hits.push(index);
+            }
+        }
+    }
+
+    return hits;
+}
 
 /** Sent messages longer than this are not kept for ↑: a long paste would crowd out the rest. */
 const REMEMBER_CHARS = 20_000;
@@ -161,7 +182,96 @@ function queuedText(item) {
     return `from ${names.join(", ")}, on ${names.length === 1 ? "its" : "their"} way to Pi`;
 }
 
-export function Composer() {
+// A session switch replaces the textarea. Keep the last 32 positions in this tab, not copies of the drafts.
+let draftPositions = new Map();
+
+addEventListener("pocket:signedOut", () => {
+    draftPositions = null;
+});
+
+// Even if another tab sends and then types the same words, that is a new draft.
+addEventListener("storage", ({ key }) => {
+    const draft = key?.match(/:draft\.(\d+)$/);
+
+    if (key === null) {
+        draftPositions?.clear();
+    } else if (draft) {
+        draftPositions?.delete(Number(draft[1]));
+    }
+});
+
+function savePosition(id, element, top) {
+    const { me } = store.state;
+
+    if (!draftPositions || !me || !canSteer() || onTheWay.has(id)) {
+        return;
+    }
+
+    const { value, selectionStart, selectionEnd, selectionDirection } = element;
+
+    if (!value || (selectionStart === value.length && !top)) {
+        return;
+    }
+
+    const range = [selectionStart, selectionEnd, selectionDirection];
+
+    draftPositions.set(id, { me, what: fingerprint(value), range, top });
+
+    if (draftPositions.size > 32) {
+        draftPositions.delete(draftPositions.keys().next().value);
+    }
+}
+
+function restorePosition(id, element) {
+    const saved = draftPositions?.get(id);
+
+    draftPositions?.delete(id);
+
+    // A change of account or role replaces `me`. An edit in another tab can replace the draft.
+    if (
+        saved &&
+        saved.me === store.state.me &&
+        !onTheWay.has(id) &&
+        saved.what === fingerprint(element.value)
+    ) {
+        element.setSelectionRange(...saved.range);
+
+        if (saved.top) {
+            element.scrollTop = saved.top;
+        }
+    }
+}
+
+// File mentions on a quoted line do not count, even when the person typed the quote (`outsideQuotes`).
+const onQuoteLine = (text, at) =>
+    /^ {0,3}>/.test(text.slice(text.slice(0, at).lastIndexOf("\n") + 1));
+
+/** The file viewer's Mention adds a path after a selection, never in place of it. At an unsafe boundary, append. */
+function placeMention(draft, at, mention, blocks) {
+    if (at === draft.length || /^[!/]/.test(draft)) {
+        return null;
+    }
+
+    const left = draft.slice(0, at);
+    const right = draft.slice(at);
+
+    if (
+        (/\S$/.test(left) && /^\S/.test(right)) ||
+        onQuoteLine(draft, at) ||
+        blocks.some((block) => at >= block.start && at <= block.end) ||
+        mentionAt(draft, at)?.end > at ||
+        [...draft.matchAll(PASTED)].some((m) => at > m.index && at < m.index + m[0].length)
+    ) {
+        return null;
+    }
+
+    // Mention already ends in a space. Reuse the one after the caret if there is one.
+    const inserted = `${left}${/\S$/.test(left) ? " " : ""}${mention}`;
+
+    return { text: inserted + right.replace(/^ /, ""), at: inserted.length };
+}
+
+export function Composer({ focusOnOpen = true }) {
     const { view, conversationId } = store.state;
     const personId = store.state.me?.id ?? null;
     const historyScope = { person: store.state.me?.id, conversation: conversationId };
@@ -192,33 +302,189 @@ export function Composer() {
     // ↑ through what was sent before: where in that list, and the draft ↓ comes back to, with its pieces. Ctrl+R
     // searches it.
     const [browsing, setBrowsing] = useState(null);
-    const [searching, setSearching] = useState(false);
+    const [searching, setSearching] = useState(null);
+    const searchKept = useRef(null);
+
+    searchKept.current = searching;
+
+    // Leaving in the middle of a search keeps the draft, not the search words.
+    useEffect(() => {
+        const id = conversationId;
+
+        const keep = () => {
+            const kept = searchKept.current;
+
+            if (kept) {
+                drafts.set(id, kept.draft);
+                savePieces(id, kept.pieces);
+            }
+        };
+
+        addEventListener("pagehide", keep);
+
+        return () => {
+            removeEventListener("pagehide", keep);
+            keep();
+        };
+    }, [conversationId]);
     const [inlineFiles, setInlineFiles] = useState(() => localStorage.getItem(INLINE_KEY) === "1");
     const box = useRef(null);
+    const list = useRef(null);
+
+    // Scroll only the list. During rotation, scrollIntoView can also move the short pane and
+    // leave Send behind the rail after the keyboard settles.
+    const showPick = () => {
+        const menu = list.current;
+        const option = menu?.querySelector(".command.on");
+
+        if (!option) {
+            return;
+        }
+
+        const row = option.getBoundingClientRect();
+        const top = menu.getBoundingClientRect().top + menu.clientTop;
+        const bottom = top + menu.clientHeight;
+
+        if (row.top < top) {
+            menu.scrollTop += row.top - top;
+        } else if (row.bottom > bottom) {
+            menu.scrollTop += row.bottom - bottom;
+        }
+    };
+
     // While the box makes an edit of its own (`rewrite`), its `beforeinput` is not checked again.
     const rewriting = useRef(false);
     // The box as it comes and goes (taking the wheel shows it, with the draft in it): fitted to its text at once, and
     // again when its width changes, which can come after the window's resize (the Peek column becoming a strip).
     const [setBox] = useState(() => {
         let width = -1;
-        // A new width only (fitting changes the box's height, which this hears too), fitted a frame later.
-        const observer = new ResizeObserver(([entry]) => {
-            if (entry.contentRect.width !== width) {
-                width = entry.contentRect.width;
-                requestAnimationFrame(() => fitBox(box.current));
+        let height = 0;
+        let following = true;
+        let top = 0;
+        let composing = false;
+        let pending = false;
+        const atEnd = (element) =>
+            element.scrollHeight - element.scrollTop <= element.clientHeight + 8;
+
+        // A paste and the keyboard can resize the box in one frame. A scroll event may already
+        // see the new size before the observer does. Do not mistake it for scrolling up to read.
+        const scroll = ({ currentTarget: element }) => {
+            top = element.scrollTop;
+
+            if (element.clientHeight === height && element.clientWidth === width) {
+                following = atEnd(element);
+            }
+        };
+
+        const follow = (element) => {
+            if (
+                height &&
+                following &&
+                document.activeElement === element &&
+                element.selectionStart === element.value.length &&
+                !atEnd(element)
+            ) {
+                element.scrollTop = element.scrollHeight;
+            }
+
+            following = atEnd(element);
+        };
+
+        // Let the input method finish with the selection before following a resize.
+        const composition = ({ type, currentTarget }) => {
+            composing = type === "compositionstart";
+
+            if (!composing && pending) {
+                pending = false;
+                follow(currentTarget);
+            }
+        };
+
+        const observer = new ResizeObserver(([{ target: element }]) => {
+            if (composing) {
+                pending = true;
+            } else {
+                follow(element);
+            }
+
+            height = element.clientHeight;
+
+            if (element.clientWidth !== width) {
+                width = element.clientWidth;
+                requestAnimationFrame(() => {
+                    fitBox(box.current);
+
+                    if (coarse && document.activeElement === box.current) {
+                        showPick();
+                    }
+                });
+            }
+        });
+
+        // A landscape keyboard can leave room for only the box and status (about 100px),
+        // not another 46px row. Measure the pane after the rail, not the layout viewport.
+        // The editor's width already excludes the safe insets. Leave at least 286px for
+        // the field, the 6px grid gap and 112px for the list.
+        let paneHeight = 0;
+        let editorWidth = 0;
+        const room = new ResizeObserver((entries) => {
+            const previous = paneHeight;
+
+            for (const { target, contentRect } of entries) {
+                if (target.matches(".pane")) {
+                    paneHeight = contentRect.height;
+                } else {
+                    editorWidth = contentRect.width;
+                }
+            }
+
+            box.current
+                ?.closest(".composer-edit")
+                ?.toggleAttribute("data-side-options", paneHeight < 146 && editorWidth >= 404);
+
+            // A shorter list can lose the active option even if the text field stays as wide.
+            if (paneHeight < previous && list.current && document.activeElement === box.current) {
+                requestAnimationFrame(showPick);
             }
         });
 
         return (element) => {
+            if (box.current && !composing) {
+                savePosition(conversationId, box.current, top);
+            }
+
+            box.current?.removeEventListener("scroll", scroll);
+            box.current?.removeEventListener("compositionstart", composition);
+            box.current?.removeEventListener("compositionend", composition);
             box.current = element;
+            following = true;
+            top = 0;
+            composing = false;
+            pending = false;
             // A frame later, not now: measuring in the middle of a render lays the whole page out early, and again for
             // the frame, which on a phone made opening a session freeze longer. Still before the frame is painted.
             requestAnimationFrame(() => fitBox(element));
             observer.disconnect();
+            room.disconnect();
             width = -1;
+            height = 0;
 
             if (element) {
-                observer.observe(element);
+                // Before focus or any edit, never in a later frame that could override them.
+                restorePosition(conversationId, element);
+                element.addEventListener("scroll", scroll);
+                element.addEventListener("compositionstart", composition);
+                element.addEventListener("compositionend", composition);
+                // The keyboard can change only the padding of a one-line field.
+                observer.observe(element, { box: "border-box" });
+
+                const pane = coarse && element.closest(".pane");
+                const editor = pane && element.closest(".composer-edit");
+
+                if (editor) {
+                    room.observe(pane);
+                    room.observe(editor);
+                }
             }
         };
     });
@@ -237,12 +503,24 @@ export function Composer() {
     // What is above the message box, and how it shares the room with the conversation (`dock.js`).
     const dock = useRef(null);
     const picker = useRef(null);
-    const list = useRef(null);
     const busy = view.live.busy;
     const agent = view.agent;
     // The message on its way from here (`onTheWay`): the box holds it, read only, until it went.
     const going = onTheWay.get(conversationId);
     const sending = going !== undefined;
+    // The receipt usually beats the room update. Keep the space a long draft or files gave up
+    // until the row takes it, so the conversation does not jump down and straight back up.
+    const [release, setRelease] = useState(null);
+
+    useEffect(() => {
+        if (!release) {
+            return;
+        }
+
+        const timer = setTimeout(() => setRelease(null), 300);
+
+        return () => clearTimeout(timer);
+    }, [release]);
     // How Reply's quotes show (Appearance): in the box's text, drawn as Fade, Tint, or Ghost; or in strips over it.
     const quoteStyle = quoteStyleOf(prefs());
 
@@ -263,7 +541,13 @@ export function Composer() {
 
         return () => clearTimeout(timer);
     }, [interrupting]);
-    useEffect(() => saveAttached(conversationId, files), [files]);
+    // A cached box can render before /api/me and run its effects after it. Its empty
+    // file list is not a removal. Only save files drawn for the current person.
+    useEffect(() => {
+        if (personId !== null && personId === store.state.me?.id) {
+            saveAttached(conversationId, files);
+        }
+    }, [files]);
     useEffect(() => {
         const clear = () => setFiles([]);
 
@@ -313,16 +597,18 @@ export function Composer() {
     // text, quotes) is read first, in this one pass, unless something was typed or attached meanwhile, and the taken-back
     // messages go on top of it.
     useEffect(() => {
-        const late = personId !== null && drawnUnknown.current;
-        const fresh =
-            late && sinceDrawn.current.text === "" && sinceDrawn.current.files.length === 0;
-
-        if (personId !== null) {
-            drawnUnknown.current = false;
+        if (personId === null) {
+            return;
         }
 
+        const fresh =
+            drawnUnknown.current &&
+            sinceDrawn.current.text === "" &&
+            sinceDrawn.current.files.length === 0;
         let words = sinceDrawn.current.text;
         let chips = [];
+
+        drawnUnknown.current = false;
 
         if (fresh) {
             words = drafts.get(conversationId);
@@ -372,18 +658,24 @@ export function Composer() {
         });
     }, [conversationId, sending, takenBack, request, personId]);
     useEffect(() => {
+        // The pass above restores the whole draft once known. Reading just its text
+        // here would look like an edit and prevent the files from coming back.
+        if (personId === null) {
+            return;
+        }
+
         const draft = drafts.get(conversationId);
 
         dictation.stop(true);
         setText(draft);
-        setCaret(draft.length);
+        setCaret(box.current?.value === draft ? box.current.selectionStart : draft.length);
         setPastes(loadPastes(conversationId));
         keepPieces(loadPieces(conversationId), conversationId, draft);
         removed.current = [];
         setMarked(null);
         setStrips(loadStrips(conversationId));
         setBrowsing(null);
-        setSearching(false);
+        setSearching(null);
     }, [conversationId]);
     // A session opens with the caret in its message box, ready to type: not on a touch screen, where the keyboard would
     // come up over the conversation, nor after Alt+Up/Down on an Apple keyboard (`openingByAlt`), nor while another text
@@ -398,7 +690,7 @@ export function Composer() {
 
         openedByAlt = null;
 
-        if (!coarse && !byAlt && !typingElsewhere) {
+        if (focusOnOpen && !coarse && !byAlt && !typingElsewhere) {
             box.current?.focus({ preventScroll: true });
         }
     }, []);
@@ -406,14 +698,25 @@ export function Composer() {
     // once: the message box is made again for every session, and must not add the same text there. Shared files are
     // attached the same way.
     const insert = store.state.composerInsert;
+    const lastInsert = useRef(insert);
 
     useEffect(() => {
-        // It waits while a send is on its way: the box then holds only what goes.
+        // A new box or a send that just ended must not lend a waiting mention its caret.
+        const immediate = insert?.fileMention && insert !== lastInsert.current;
+
+        lastInsert.current = insert;
+
+        if (!insert || sending) {
+            return;
+        }
+
         const draft = drafts.get(conversationId);
-        const underQuote = piecesIn(draft, piecesNow.current).some(
-            (piece) => draft.slice(piece.end).trim() === "",
-        );
-        const taken = insert && !sending ? takeInsert(draft, conversationId, underQuote) : null;
+        const stale = immediate && box.current?.value !== draft;
+        const blocks = piecesIn(draft, stale ? loadPieces(conversationId) : piecesNow.current);
+        const underQuote =
+            blocks.some((piece) => draft.slice(piece.end).trim() === "") ||
+            (immediate && onQuoteLine(draft, draft.trimEnd().length));
+        const taken = takeInsert(draft, conversationId, underQuote);
 
         if (taken?.files.length > 0) {
             addFiles(taken.files);
@@ -423,16 +726,34 @@ export function Composer() {
             return;
         }
 
-        update(taken.text);
+        // Another tab changed the draft. Its quotes and pastes belong with its text, not with the old caret.
+        if (stale) {
+            keepPieces(blocks, conversationId, draft);
+            setPastes(loadPastes(conversationId));
+            setStrips(loadStrips(conversationId));
+        }
+
+        const placed =
+            immediate && !stale && taken.mention
+                ? placeMention(draft, box.current.selectionEnd, taken.mention, blocks)
+                : null;
+
+        update(placed?.text ?? taken.text, placed?.at);
         requestAnimationFrame(() => {
             const element = box.current;
 
-            if (!element) {
+            if (!element || (placed && element.value !== placed.text)) {
                 return;
             }
 
-            element.focus();
-            element.setSelectionRange(element.value.length, element.value.length);
+            if (placed) {
+                // Focus scrolls the textarea to its caret. The new value initially puts it at the end.
+                element.setSelectionRange(placed.at, placed.at);
+                element.focus();
+            } else {
+                element.focus();
+                element.setSelectionRange(element.value.length, element.value.length);
+            }
         });
     }, [insert?.n, sending, conversationId]);
     // A passage Reply quoted goes into the box after what is there, as a piece, with the caret on the line under it; or,
@@ -561,6 +882,10 @@ export function Composer() {
     const chosen = suggestions[Math.min(pick, suggestions.length - 1)];
     const parsed = parseCommand(text);
     const template = parsed ? null : parseTemplate(text);
+    const unknownCommand =
+        !parsed && !template && !searching && !hideCommands && templatesKnown()
+            ? /^\/([\w:-]+)(?:\s|$)/.exec(text)?.[1]
+            : undefined;
     // `!command` runs in the session's folder and Pi sees it; `!!command`, only the people here.
     const shell = text.startsWith("!")
         ? { context: !text.startsWith("!!"), command: text.replace(/^!!?/, "").trim() }
@@ -582,6 +907,7 @@ export function Composer() {
     const found = mention ? suggestFiles(mention.query) : null;
     const matches = found?.items ?? [];
     const chosenFile = matches[Math.min(pick, matches.length - 1)];
+    const optionCount = recalled.length || suggestions.length || matches.length;
 
     // A new mention checks the folder's list again, in the background; a hidden one shows again once it is gone.
     useEffect(() => {
@@ -595,10 +921,7 @@ export function Composer() {
         }
     }, [typed === null]);
     // Arrowing through a long list keeps the highlighted one in view.
-    useEffect(
-        () => list.current?.querySelector(".command.on")?.scrollIntoView({ block: "nearest" }),
-        [pick],
-    );
+    useEffect(showPick, [pick]);
 
     const focusEnd = () =>
         requestAnimationFrame(() => {
@@ -749,6 +1072,23 @@ export function Composer() {
             return;
         }
 
+        const failed = files.find((file) => file.state === "failed");
+
+        if (failed) {
+            notify("error", `${failed.name} did not upload. Retry it or remove it first.`);
+
+            return;
+        }
+
+        // While searching, the box holds the search words, not a message.
+        if (searching) {
+            if (chosenRecall !== undefined) {
+                useRecall(chosenRecall);
+            }
+
+            return;
+        }
+
         // A command runs or expands only as it is: a quote with it, in strips that go first or in its own text, would
         // stop it or become part of it (a "> …" line is a redirection to a shell). A piece an edit made plain text, its
         // words still where they were (`removed`), counts too: what put them back or joined its line may have lost it.
@@ -761,6 +1101,16 @@ export function Composer() {
             (parsed || shell || template || text.trimStart().startsWith("/skill:"))
         ) {
             return notify("info", "A quote cannot go with a command. Remove the quotes to run it.");
+        }
+
+        // An input method's edit can cut a placeholder that `pasteEdit` could not hold back.
+        const broken = brokenPastes(text, pastes);
+
+        if (broken.length > 0) {
+            return notify(
+                "error",
+                `Pasted text #${broken[0]} lost part of its placeholder, so it would not go. Undo or remove it first.`,
+            );
         }
 
         // What shows is what goes: words still coming would land in the emptied box.
@@ -803,6 +1153,13 @@ export function Composer() {
             return;
         }
 
+        if (attachments.length) {
+            box.current
+                ?.closest(".composer")
+                ?.querySelectorAll(".chip-thumb[data-upload]")
+                .forEach(rememberPreview);
+        }
+
         const ok = await attempt(() =>
             actions.submit(
                 message,
@@ -818,6 +1175,17 @@ export function Composer() {
                 record.requestId,
             ),
         );
+
+        const editor = box.current?.closest(".composer-edit");
+
+        if (ok && editor && !document.hidden) {
+            setRelease({
+                id: ok.submissionId,
+                order: view.order,
+                inbox: view.inbox,
+                height: editor.getBoundingClientRect().height,
+            });
+        }
 
         // Files pasted while it went stay for the next message.
         endSend(conversationId, record, Boolean(ok));
@@ -890,6 +1258,37 @@ export function Composer() {
         requestAnimationFrame(() => box.current?.setSelectionRange(at, at));
     };
 
+    const openSearch = () => {
+        const kept = browsing ?? { draft: text, pieces: piecesNow.current };
+
+        setBrowsing(null);
+        setSearching({ draft: kept.draft, pieces: kept.pieces });
+        recall("");
+    };
+
+    const closeSearch = () => {
+        const kept = searching;
+
+        setSearching(null);
+
+        if (kept) {
+            recall(kept.draft);
+            keepPieces(kept.pieces);
+        }
+    };
+
+    const useRecall = (value) => {
+        const kept = searching;
+        const index = sentHistory(historyScope).lastIndexOf(value);
+
+        setSearching(null);
+        recall(value);
+
+        if (kept) {
+            setBrowsing({ index, draft: kept.draft, pieces: kept.pieces });
+        }
+    };
+
     /**
      * ↑ in an empty box, or a deliberate (non-repeat) press at caret 0, goes back through what was sent; once going
      * back, ↑ on the first line goes further and ↓ on the last line comes forward, then to the draft. Holding ↑ to
@@ -950,6 +1349,11 @@ export function Composer() {
     };
 
     const onKey = (event) => {
+        // Some IMEs clear isComposing before the Enter that accepts the candidate.
+        if (event.isComposing || event.keyCode === 229) {
+            return;
+        }
+
         // A quote marked by a first Backspace waits only for the second.
         if (event.key !== "Backspace" && !/^(Shift|Control|Alt|Meta)$/.test(event.key)) {
             setMarked(null);
@@ -975,14 +1379,19 @@ export function Composer() {
             event.key.toLowerCase() === "r"
         ) {
             event.preventDefault();
-            setSearching(!searching);
             setPick(0);
+
+            if (searching) {
+                closeSearch();
+            } else {
+                openSearch();
+            }
 
             return;
         }
 
         // While searching, these keys are the search's: with nothing found, Enter must not send the search words.
-        if (searching && !event.isComposing) {
+        if (searching) {
             const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
 
             if (move !== undefined) {
@@ -1000,7 +1409,7 @@ export function Composer() {
 
             if (event.key === "Escape") {
                 event.preventDefault();
-                setSearching(false);
+                closeSearch();
 
                 return;
             }
@@ -1008,18 +1417,15 @@ export function Composer() {
             if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
                 event.preventDefault();
 
-                if (chosenRecall === undefined) {
-                    return;
+                if (chosenRecall !== undefined) {
+                    useRecall(chosenRecall);
                 }
-
-                setSearching(false);
-                recall(chosenRecall);
 
                 return;
             }
         }
 
-        if (matches.length > 0 && !event.isComposing) {
+        if (matches.length > 0) {
             const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
 
             if (move !== undefined) {
@@ -1052,7 +1458,7 @@ export function Composer() {
             }
         }
 
-        if (suggestions.length > 0 && !event.isComposing) {
+        if (suggestions.length > 0) {
             const move = { ArrowDown: 1, ArrowUp: -1 }[event.key];
 
             if (move !== undefined) {
@@ -1092,7 +1498,6 @@ export function Composer() {
 
         if (
             (event.key === "ArrowUp" || event.key === "ArrowDown") &&
-            !event.isComposing &&
             !event.shiftKey &&
             !event.altKey &&
             !event.ctrlKey &&
@@ -1107,14 +1512,48 @@ export function Composer() {
 
         const chord = (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey;
 
-        if (
-            event.key === "Enter" &&
-            !event.isComposing &&
-            (chord || (!event.shiftKey && !coarse))
-        ) {
+        if (event.key === "Enter" && (chord || (!event.shiftKey && !coarse))) {
             event.preventDefault();
             send(chord);
         }
+    };
+
+    const upload = (key, file) => {
+        actions.upload(file).then(
+            (attachment) =>
+                setFiles((current) =>
+                    current.map((each) =>
+                        each.key === key
+                            ? {
+                                  ...each,
+                                  state: "done",
+                                  attachment,
+                                  file: undefined,
+                                  error: undefined,
+                              }
+                            : each,
+                    ),
+                ),
+            (error) => {
+                notify("error", `Could not upload ${file.name}: ${error.message}`);
+                setFiles((current) =>
+                    current.map((each) =>
+                        each.key === key
+                            ? { ...each, state: "failed", error: error.message }
+                            : each,
+                    ),
+                );
+            },
+        );
+    };
+
+    const retry = (chip) => {
+        setFiles((current) =>
+            current.map((each) =>
+                each.key === chip.key ? { ...each, state: "uploading", error: undefined } : each,
+            ),
+        );
+        upload(chip.key, chip.file);
     };
 
     const addFiles = (list) => {
@@ -1124,25 +1563,9 @@ export function Composer() {
 
             setFiles((current) => [
                 ...current,
-                { key, name: file.name, size: file.size, state: "uploading", preview },
+                { key, name: file.name, size: file.size, state: "uploading", preview, file },
             ]);
-            actions.upload(file).then(
-                (attachment) =>
-                    setFiles((current) =>
-                        current.map((each) =>
-                            each.key === key ? { ...each, state: "done", attachment } : each,
-                        ),
-                    ),
-                (error) => {
-                    notify("error", `Upload failed: ${error.message}`);
-
-                    if (preview) {
-                        URL.revokeObjectURL(preview);
-                    }
-
-                    setFiles((current) => current.filter((each) => each.key !== key));
-                },
-            );
+            upload(key, file);
         }
     };
 
@@ -1166,12 +1589,13 @@ export function Composer() {
 
         event.preventDefault();
         const n = Math.max(0, ...Object.keys(pastes).map(Number)) + 1;
-        const label = `[Pasted text #${n} · ${lines > 1 ? `${lines} lines` : `${value.length} characters`}]`;
+        const label = pasteLabel(n, value);
         const next = { ...pastes, [n]: value };
 
         const element = event.currentTarget;
+        const outside = outsidePastes(text, element.selectionStart, element.selectionEnd);
         // Like any edit, it does not write inside a quote: it goes on the line under it.
-        const place = writeAt(text, element.selectionStart, element.selectionEnd, label);
+        const place = writeAt(text, outside.start, outside.end, label);
 
         if (!place) {
             return;
@@ -1183,6 +1607,81 @@ export function Composer() {
             `${place.text.slice(0, place.start)}${label}${place.text.slice(place.end)}`,
             place.start + label.length,
         );
+        tellRemoved(outside.removed);
+    };
+
+    const tellRemoved = (tokens) => {
+        if (tokens.length > 0) {
+            notify(
+                "info",
+                `Pasted text #${tokens[0].n} taken out of the message. Undo (${APPLE ? "⌘" : "Ctrl+"}Z) puts it back.`,
+            );
+        }
+    };
+
+    const outsidePastes = (value, start, end) => {
+        const tokens = pasteTokens(value, pastes);
+
+        if (start === end) {
+            const inside = tokens.find((token) => start > token.start && start < token.end);
+
+            return inside
+                ? { start: inside.end, end: inside.end, removed: [] }
+                : { start, end, removed: [] };
+        }
+
+        const touched = tokens.filter((token) => token.start < end && token.end > start);
+
+        return {
+            start: Math.min(start, ...touched.map((token) => token.start)),
+            end: Math.max(end, ...touched.map((token) => token.end)),
+            removed: touched,
+        };
+    };
+
+    const pasteEdit = (event) => {
+        const element = event.currentTarget;
+        const type = event.inputType ?? "";
+        const deleting = type.startsWith("delete");
+        let start = element.selectionStart;
+        let end = element.selectionEnd;
+
+        if (!event.cancelable || !(deleting || type.startsWith("insert"))) {
+            return false;
+        }
+
+        // A word delete takes the spaces at the caret and at least one character past them.
+        if (deleting && start === end) {
+            const word = type.startsWith("deleteWord");
+
+            if (type.endsWith("Backward")) {
+                start -= word ? /\s*$/.exec(element.value.slice(0, start))[0].length : 0;
+                start = Math.max(0, start - 1);
+            } else {
+                end += (word ? /^\s*/.exec(element.value.slice(end))[0].length : 0) + 1;
+            }
+        }
+
+        const outside = outsidePastes(element.value, start, end);
+
+        if (outside.start === start && outside.end === end && outside.removed.length === 0) {
+            return false;
+        }
+
+        event.preventDefault();
+        const put = deleting
+            ? ""
+            : /^insert(LineBreak|Paragraph)$/.test(type)
+              ? "\n"
+              : (event.data ?? event.dataTransfer?.getData("text/plain") ?? "");
+
+        rewrite(
+            `${element.value.slice(0, outside.start)}${put}${element.value.slice(outside.end)}`,
+            outside.start + put.length,
+        );
+        tellRemoved(outside.removed);
+
+        return true;
     };
 
     /**
@@ -1292,7 +1791,7 @@ export function Composer() {
 
     /** An edit about to change the box (`beforeinput`): what it does to a quote, as `quoteStep` says. */
     const onBeforeInput = (event) => {
-        if (rewriting.current) {
+        if (rewriting.current || pasteEdit(event)) {
             return;
         }
 
@@ -1347,6 +1846,8 @@ export function Composer() {
                 : "Queue a message for after this run…"
           : "Ask Pi anything…";
     const inbox = view.inbox ?? [];
+    const released = release && !filled;
+    const reserve = released && release.order === view.order && release.inbox === view.inbox;
     const { me, users } = store.state;
     const queuedBy = (item) =>
         item.by === undefined
@@ -1403,6 +1904,15 @@ export function Composer() {
         return html`<footer class="composer-wrap" data-part="composer">
             <div class="dock" data-part="dock" ref=${dock}>
                 <${TypingLine} where="pi" />
+                ${
+                    inbox.length > 0 &&
+                    html`<div class="queue-count">
+                        ${inbox.length} ${inbox.length === 1 ? "message" : "messages"} waiting for Pi
+                    </div>`
+                }
+                <${PlanBar} blocked=${true} />
+                <${GoalBar} />
+                <${WatchBar} />
                 <${TeamBar} />
             </div>
             <${ParentSessionButton} />
@@ -1425,22 +1935,27 @@ export function Composer() {
             ? agent.thinkingLevel
             : null;
     const mod = APPLE ? "⌘" : "Ctrl+";
-    const sendLabel = busy && sendMode === "interrupt" ? "Interrupt and send" : "Send";
-    const sendTitle = !busy
-        ? coarse
+    const sendLabel = sending
+        ? "Sending"
+        : shell
+          ? shell.context
+              ? "Run in the folder"
+              : "Run in the folder, hidden from Pi"
+          : !busy
             ? "Send"
-            : "Send (Enter)"
-        : sendMode === "interrupt"
-          ? coarse
-              ? "Interrupt & send"
-              : "Interrupt & send (Enter)"
-          : sendMode === "followUp"
-            ? coarse
-                ? "Queue"
-                : `Queue (Enter · ${mod}Enter to steer)`
-            : coarse
-              ? "Steer"
-              : `Steer (Enter · ${mod}Enter to queue)`;
+            : sendMode === "interrupt"
+              ? "Interrupt and send"
+              : sendMode === "followUp"
+                ? "Send to queue"
+                : "Send to steer";
+    const sendTitle =
+        coarse || sending
+            ? sendLabel
+            : !busy || shell || sendMode === "interrupt"
+              ? `${sendLabel} (Enter)`
+              : sendMode === "followUp"
+                ? `Queue (Enter · ${mod}Enter to steer)`
+                : `Steer (Enter · ${mod}Enter to queue)`;
 
     return html`<footer class="composer-wrap" data-part="composer">
         <div class="dock" data-part="dock" ref=${dock}>
@@ -1464,7 +1979,10 @@ export function Composer() {
                             !blocked &&
                             (item.mode === "steer" || item.mode === "followUp");
 
-                        return html`<div class="queued" key=${item.id}>
+                        return html`<div
+                            class=${`queued ${release?.id === item.id ? "received" : ""}`}
+                            key=${item.id}
+                        >
                             <span class="queued-mode">
                                 ${queuedMode(item)}
                                 <span class="muted">${queuedBy(item)}</span>
@@ -1474,7 +1992,7 @@ export function Composer() {
                                 aria-expanded=${reading === item.id}
                                 onClick=${() => setReading(reading === item.id ? null : item.id)}
                             >
-                                ${queuedText(item)}
+                                <span class="queued-words">${queuedText(item)}</span>
                                 ${
                                     mine &&
                                     html`<${Icon}
@@ -1576,30 +2094,40 @@ export function Composer() {
                           <${StopButton} />
                       </div>`
                   }`
-                : html`${
-                      searching &&
-                      html`<div
+                : html`<div
+                    class=${`composer-edit ${released ? "released" : ""}`}
+                    style=${reserve ? { height: `${release.height}px` } : undefined}
+                >
+                ${
+                    searching &&
+                    html`<div
+                          id="composer-options"
                           class="commands history-options"
                           role="listbox"
                           aria-label="Sent before"
                           ref=${list}
                       >
                           <div class="file-note">
-                              History${text.trim() ? ` · “${text.trim()}”` : ""} · Enter to use · Esc to close
+                              ${
+                                  text.trim()
+                                      ? `History · “${text.trim()}” · Enter to use · Esc for your draft`
+                                      : "History · type to search · Esc for your draft"
+                              }
                           </div>
                           ${recalled.map(
-                              (each) => html`<button
+                              (each, index) => html`<button
+                                  id=${`composer-option-${index}`}
                                   class=${`command ${each === chosenRecall ? "on" : ""}`}
                                   role="option"
                                   aria-selected=${each === chosenRecall}
                                   onMouseDown=${(event) => event.preventDefault()}
-                                  onClick=${() => {
-                                      setSearching(false);
-                                      recall(each);
-                                  }}
+                                  onClick=${() => useRecall(each)}
                               >
                                   <span class="command-description history-text">
-                                      ${each.replace(/\s+/g, " ")}
+                                      <${Marked}
+                                          text=${each.replace(/\s+/g, " ")}
+                                          hits=${wordHits(each.replace(/\s+/g, " "), text)}
+                                      />
                                   </span>
                               </button>`,
                           )}
@@ -1610,7 +2138,7 @@ export function Composer() {
                               </div>`
                           }
                       </div>`
-                  }
+                }
                 ${
                     browsing !== null &&
                     !searching &&
@@ -1637,6 +2165,13 @@ export function Composer() {
                     shell &&
                     html`<div class="command-hint">
                         <span class="command-name">${shell.context ? "!" : "!!"}</span> <span class="muted">· runs in folder · ${shell.context ? "Pi sees output (!! hides from Pi)" : "hidden from Pi"}</span>
+                    </div>`
+                }
+                ${
+                    dictation.listening &&
+                    html`<div class="command-hint wraps muted dictation-hint" role="status">
+                        <span class="listening-dot" aria-hidden="true"></span>
+                        Listening. The last words can still change. The mic stops it.
                     </div>`
                 }
                 ${
@@ -1669,16 +2204,30 @@ export function Composer() {
                 }
                 ${
                     mention &&
+                    matches.length === 0 &&
+                    !found.loading &&
+                    html`<div class="command-hint wraps muted" role="status">
+                        ${
+                            mention.query
+                                ? `No file matches “${mention.query}”: the @ goes as typed.`
+                                : "No files here: the @ goes as typed."
+                        }
+                    </div>`
+                }
+                ${
+                    mention &&
                     (matches.length > 0 || found.loading) &&
                     html`<div
+                        id="composer-options"
                         class="commands file-options"
                         role="listbox"
                         aria-label="Files"
                         ref=${list}
                     >
                         ${matches.map(
-                            (item) => html`<button
+                            (item, index) => html`<button
                                 key=${item.path}
+                                id=${`composer-option-${index}`}
                                 class=${`command file-option ${item === chosenFile ? "on" : ""}`}
                                 role="option"
                                 aria-selected=${item === chosenFile}
@@ -1710,9 +2259,16 @@ export function Composer() {
                 }
                 ${
                     suggestions.length > 0 &&
-                    html`<div class="commands" role="listbox" ref=${list}>
+                    html`<div
+                        id="composer-options"
+                        class="commands slash-options"
+                        role="listbox"
+                        aria-label="Slash commands"
+                        ref=${list}
+                    >
                         ${suggestions.map(
-                            (command) => html`<button
+                            (command, index) => html`<button
+                                id=${`composer-option-${index}`}
                                 class=${`command ${command === chosen ? "on" : ""}`}
                                 role="option"
                                 aria-selected=${command === chosen}
@@ -1738,6 +2294,13 @@ export function Composer() {
                             parsed.command.args &&
                             html` <span class="command-args">${parsed.command.args}</span>`
                         } <span class="muted">· ${parsed.command.description} · not sent to Pi</span>
+                    </div>`
+                }
+                ${
+                    suggestions.length === 0 &&
+                    unknownCommand &&
+                    html`<div class="command-hint wraps muted" role="status">
+                        No command /${unknownCommand}: it goes to Pi as words.
                     </div>`
                 }
                 ${
@@ -1775,15 +2338,18 @@ export function Composer() {
                 >
                     ${
                         files.length > 0 &&
-                        html`<div class="files">
+                        html`<div class="files" data-no-swipe aria-busy=${uploading}>
                             ${files.map(
-                                (
-                                    file,
-                                ) => html`<span class=${`chip ${file.preview ? "with-thumb" : ""}`}>
+                                (file) => html`<span
+                                    key=${file.key}
+                                    class=${`chip ${file.preview ? "with-thumb" : ""} ${file.state === "failed" ? "failed" : ""}`}
+                                    title=${file.state === "failed" ? `${file.name} did not upload: ${file.error}` : undefined}
+                                >
                                     ${
                                         file.preview &&
                                         html`<img
                                             class="chip-thumb"
+                                            data-upload=${file.attachment?.path}
                                             src=${file.preview}
                                             alt=""
                                             onError=${() => {
@@ -1802,7 +2368,21 @@ export function Composer() {
                                     }
                                     ${file.state === "uploading" ? html`<${Spinner} />` : file.preview ? "" : html`<${Icon} name="clip" size=${13} />`}
                                     <span class="chip-name" title=${file.name}>${file.name}</span>
-                                    <span class="muted">${formatBytes(file.size)}</span>
+                                    ${
+                                        file.state === "failed"
+                                            ? html`<span class="chip-failed">Failed</span>
+                                                  <button
+                                                      type="button"
+                                                      class="link small chip-retry"
+                                                      aria-label=${`Retry ${file.name}`}
+                                                      onClick=${() => retry(file)}
+                                                  >
+                                                      Retry
+                                                  </button>`
+                                            : file.state === "uploading"
+                                              ? html`<span class="muted">Uploading…</span>`
+                                              : html`<span class="muted">${formatBytes(file.size)}</span>`
+                                    }
                                     <button
                                         class="icon-button small"
                                         aria-label=${`Remove ${file.name}`}
@@ -1822,7 +2402,7 @@ export function Composer() {
                     }
                     ${
                         strips.length > 0 &&
-                        html`<div class="quote-strips">
+                        html`<div class="quote-strips" data-no-swipe>
                             ${strips.map(
                                 (strip, index) =>
                                     html`<div class="quote-strip" data-part="quote-strip">
@@ -1888,6 +2468,14 @@ export function Composer() {
                         rows="1"
                         value=${text}
                         readonly=${sending}
+                        aria-label="Message to Pi"
+                        aria-autocomplete="list"
+                        aria-controls=${optionCount ? "composer-options" : undefined}
+                        aria-activedescendant=${
+                            optionCount
+                                ? `composer-option-${Math.min(pick, optionCount - 1)}`
+                                : undefined
+                        }
                         placeholder=${placeholder}
                         onInput=${(event) => {
                             setBrowsing(null);
@@ -1973,7 +2561,7 @@ export function Composer() {
                             disabled=${sending}
                         />
                         <button
-                            class=${`send-button ${canSend ? "ready" : ""} ${busy && sendMode === "interrupt" ? "interrupt" : ""}`}
+                            class=${`send-button ${canSend ? "ready" : ""} ${busy && sendMode === "interrupt" ? "interrupt" : ""} ${shell ? "run" : ""}`}
                             data-part="send-button"
                             data-state=${canSend ? "ready" : undefined}
                             aria-label=${sendLabel}
@@ -1984,12 +2572,15 @@ export function Composer() {
                             ${
                                 sending
                                     ? html`<${Spinner} />`
-                                    : html`<${Icon} name="send" size=${16} stroke=${2.4} />`
+                                    : shell
+                                      ? html`<${Icon} name="terminal" size=${16} stroke=${2.2} />`
+                                      : html`<${Icon} name="send" size=${16} stroke=${2.4} />`
                             }
                         </button>
                         ${busy && html`<${StopButton} />`}
                     <//>
-                </div>`
+                </div>
+            </div>`
         }
         <${StatusLine} />
     </footer>`;
@@ -2035,13 +2626,17 @@ defineItem("composer", {
         html`<button
             class=${`model-chip ${agent?.available === false ? "warn" : ""}`}
             data-part="model-chip"
-            aria-label=${`Model: ${modelLabel(agent)}${level ? `, thinking ${level}` : ""}`}
-            title=${`Model and thinking: ${modelLabel(agent)}${level ? `, ${level}` : ""}`}
+            aria-label=${`Model: ${modelLabel(agent)}${level ? `, thinking ${level}` : ""}${agent?.available === false ? ", unavailable" : ""}`}
+            title=${`Model and thinking: ${modelLabel(agent)}${level ? `, ${level}` : ""}${agent?.available === false ? " (unavailable)" : ""}`}
             onClick=${() => openSheet({ type: "model" })}
         >
             <${Icon} name="sparkle" size=${12} class="model-spark" />
             <span class="model-name">${shortModel(agent)}</span>
-            ${level && html`<span class="model-level">${level}</span>`}
+            ${
+                agent?.available === false
+                    ? html`<span class="model-off">unavailable</span>`
+                    : level && html`<span class="model-level">${level}</span>`
+            }
             <${Icon} name="chevron" size=${12} stroke=${2.2} class="model-caret" />
         </button>`,
 });
@@ -2080,8 +2675,7 @@ const planShown = (view) => planAvailable() && view.conversation?.kind !== "suba
 const SIZES_ITSELF = globalThis.CSS?.supports?.("field-sizing", "content") ?? false;
 
 /**
- * The message box grows with what is written, to 40% of the screen; its least height (two lines, or one on a short
- * screen) is the stylesheet's, and changes with the screen. Browsers without `field-sizing` measure it here.
+ * Browsers without `field-sizing` measure the text here. CSS limits the height to the room above the keyboard.
  */
 function fitBox(element) {
     if (!element || SIZES_ITSELF || !element.isConnected) {
@@ -2089,7 +2683,7 @@ function fitBox(element) {
     }
 
     element.style.height = "auto";
-    element.style.height = `${Math.min(element.scrollHeight, innerHeight * 0.4)}px`;
+    element.style.height = `${element.scrollHeight}px`;
 }
 
 /** A model's short name for the message box: "opus 4.5" for "Claude Opus 4.5". */

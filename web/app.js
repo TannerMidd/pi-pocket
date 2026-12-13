@@ -687,6 +687,56 @@ function App() {
 
 // ─── Windows and keys ───────────────────────────────────────────────────────────
 
+/** Some touch browsers ignore interactive-widget=resizes-content and shrink only the visual viewport. */
+function startKeyboardViewport(root) {
+    const viewport = window.visualViewport;
+
+    if (!viewport || window !== window.top || !matchMedia("(any-pointer: coarse)").matches) {
+        return;
+    }
+
+    let frame = 0;
+
+    function fit() {
+        frame = 0;
+
+        const { height, offsetTop, scale } = viewport;
+        const typing = document.activeElement?.matches(".pane > .composer-wrap .composer textarea");
+
+        if (typing && scale === 1 && height > 0) {
+            // #app stays at 100dvh. A normal resize leaves no gap; ignore small gaps from the browser bars.
+            const app = root.getBoundingClientRect();
+            const gap = app.height - height;
+
+            if (gap >= 100) {
+                // Follow the browser's pan without scrolling the page or following elastic overscroll.
+                const top = Math.min(gap, Math.max(0, offsetTop - app.top));
+
+                root.style.setProperty("--keyboard-viewport", `${height}px`);
+                root.style.paddingTop = top ? `${top}px` : "";
+
+                return;
+            }
+        }
+
+        root.style.removeProperty("--keyboard-viewport");
+        root.style.paddingTop = "";
+    }
+
+    const schedule = () => {
+        frame ||= requestAnimationFrame(fit);
+    };
+
+    viewport.addEventListener("resize", schedule);
+    viewport.addEventListener("scroll", schedule);
+    // The border box changes when 100dvh catches up after a resize, not when we change the padding.
+    new ResizeObserver(schedule).observe(root, { box: "border-box" });
+    addEventListener("scroll", schedule);
+    addEventListener("pageshow", schedule);
+    root.addEventListener("focusin", schedule);
+    root.addEventListener("focusout", schedule);
+}
+
 /** Which window has focus, as Hyprland shows it: the one under the mouse (Omarchy's follow_mouse), or that took a tap or a key. */
 function focusWindow(event) {
     if (event.type === "pointerover" && event.pointerType !== "mouse") {
@@ -1108,6 +1158,8 @@ startSwipes((where) => {
 });
 const root = document.getElementById("app");
 let queued = false;
+
+startKeyboardViewport(root);
 
 store.subscribe(() => {
     if (queued) {

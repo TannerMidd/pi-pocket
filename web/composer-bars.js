@@ -201,26 +201,45 @@ export function DriverBar() {
         const others = presence.filter(
             (person) => person.id !== me?.id && person.role !== "viewer",
         );
+        const first = turns.asks[0];
+        const unasked = others.filter((person) => person.id !== first);
 
         return html`<div class="driver-bar mine">
             <span class="driver-label"><${Icon} name="wheel" size=${14} /> You're driving</span>
-            ${turns.asks.map(
-                (id) => html`<span class="driver-ask">
-                    ${name(id)} asks to drive <button class="link small" onClick=${() => run("handover", id)}>Hand over</button>
-                </span>`,
-            )}
+            ${
+                first !== undefined &&
+                html`<span class="driver-ask" role="status">
+                    ${turns.asks.map(name).join(", ")} ${turns.asks.length === 1 ? "asks" : "ask"} to drive
+                </span>`
+            }
             <span class="grow"></span>
             ${
-                others.length > 0 &&
-                html`<button class="link small" onClick=${() => setHanding(!handing)}>
-                    Hand over…
+                first !== undefined &&
+                html`<button
+                    class="button small primary"
+                    aria-label=${`Hand over to ${name(first)}`}
+                    onClick=${() => run("handover", first)}
+                >
+                    Hand over
+                </button>`
+            }
+            ${
+                unasked.length > 0 &&
+                html`<button
+                    class="link small"
+                    aria-expanded=${handing}
+                    onClick=${() => setHanding(!handing)}
+                >
+                    ${first !== undefined ? "Someone else…" : "Hand over…"}
                 </button>`
             }
             <button class="link small" onClick=${() => run("release")}>Let go</button>
             ${
                 handing &&
-                html`<div class="driver-pick">
-                    ${others.map(
+                unasked.length > 0 &&
+                html`<div class="driver-pick" role="group" aria-label="Hand over to">
+                    <span class="muted small">Hand over to</span>
+                    ${unasked.map(
                         (person) => html`<button
                             class="chip"
                             onClick=${() => run("handover", person.id)}
@@ -258,7 +277,6 @@ export function DriverBar() {
     </div>`;
 }
 
-/** Plan mode: Pi proposes and changes nothing until someone here approves its plan. */
 /**
  * What a Stop held out of the queue: it waits until someone sends it. Send sends them all, in their order; Show lists
  * them, each with Edit (its sender's) and a × to withdraw it.
@@ -340,6 +358,7 @@ export function HeldBar({ blocked, onEdit }) {
     </div>`;
 }
 
+/** Plan mode: Pi proposes and changes nothing until someone here approves its plan. */
 export function PlanBar({ blocked }) {
     const { view } = store.state;
 
@@ -362,7 +381,15 @@ export function PlanBar({ blocked }) {
 
     return html`<div class="plan-bar">
         <span class="grow">
-            <strong>Plan mode.</strong> ${subagent ? "Read-only — follows parent session." : "Read-only until you approve a plan."}
+            <strong>Plan mode.</strong> ${
+                subagent
+                    ? "Read-only — follows parent session."
+                    : blocked
+                      ? "Read-only until a plan is approved."
+                      : proposed
+                        ? "Read-only until you approve a plan."
+                        : "Read-only. Ask Pi for a plan: you approve it here."
+            }
         </span>
         ${
             !blocked &&
