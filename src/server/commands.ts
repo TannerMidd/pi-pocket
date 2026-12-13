@@ -24,6 +24,7 @@ import {
     type InputSubmissionDraft,
     LiveDoc,
     type ModelRef,
+    ResetEntry,
     type SubmissionId,
     type Task,
     type TaskId,
@@ -862,7 +863,20 @@ export class Commands {
             throw new HttpError(413, `Handoff notes are limited to ${MAX_HANDOFF} characters`);
         }
 
-        await (await app.conversation(id)).reset(handoff, context);
+        const conversation = await app.conversation(id);
+        // `Conversation.reset`'s write, with the wheel checked again in the same commit: it may have moved meanwhile.
+        const entry = {
+            kind: ResetEntry.kind,
+            head: "self" as const,
+            ...(handoff === undefined
+                ? {}
+                : { model: [{ role: "user" as const, content: handoff, timestamp: app.now() }] }),
+        };
+
+        await app.harness.commit(async (tx) => {
+            await app.requireDriver(id, user, tx);
+            await conversation.admit(tx, { type: "write", entry });
+        }, context);
         await app.collab.activity(
             id,
             user,
