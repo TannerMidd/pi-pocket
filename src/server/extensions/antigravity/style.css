@@ -149,10 +149,10 @@
     }
 }
 
-/* A desktop dialog: quiet group titles over rows split by hairlines. */
+/* A desktop dialog: quiet group titles, each with the same space above, over rows split by hairlines. */
 @container dialog (min-width: 560px) {
     .agy-fields {
-        padding: 20px 24px 24px;
+        padding: 16px calc(20px * var(--space-x)) 24px;
     }
 
     .agy-section {
@@ -166,16 +166,16 @@
         border-top: 0;
     }
 
-    .agy-section h3,
-    .agy-advanced summary {
-        font-size: 13px;
-        color: var(--muted);
+    .agy-advanced > .agy-section {
+        margin-top: 0;
     }
 
-    .agy-section-head,
-    .agy-section > h3 {
-        min-height: 32px;
-        padding-bottom: 4px;
+    .agy-section h3,
+    .agy-advanced summary {
+        padding: 0 0 4px;
+        font-size: 13px;
+        line-height: 28px;
+        color: var(--muted);
     }
 
     .agy-section-head .button {
@@ -190,7 +190,8 @@
     }
 
     .agy-actions {
-        padding: 12px 24px;
+        padding: 12px calc(20px * var(--space-x));
+        border-top-color: var(--edge);
     }
 }
 

@@ -10112,10 +10112,14 @@ div.group-head {
         max-width: 1080px;
         min-height: min(600px, 80dvh);
     }
-    /* The action bar: last in the body, held at the dialog's foot while the body scrolls. */
+    .sheet.dialog > .sheet-body {
+        background: inherit;
+    }
+    /* The action bar: last in the body, held at the dialog's foot while the body scrolls. Sticky offsets count from
+       inside the body's padding. */
     .sheet.dialog .dialog-bar {
         position: sticky;
-        bottom: 0;
+        bottom: calc(-20px * var(--space-y));
         z-index: 1;
         display: flex;
         align-items: center;
@@ -10123,8 +10127,8 @@ div.group-head {
         gap: 8px;
         margin: auto calc(-20px * var(--space-x)) calc(-20px * var(--space-y));
         padding: 12px calc(20px * var(--space-x));
-        border-top: 1px solid var(--hair);
-        background: var(--panel);
+        border-top: 1px solid var(--edge);
+        background: inherit;
     }
     .sheet.dialog .dialog-bar > .button {
         width: auto;
