@@ -67,6 +67,15 @@
         border-left: 0;
         border-right: 1px solid var(--line);
     }
+    /* Only floating navigation reaches the cutout. The rail owns the left inset from 960px. */
+    .sheet-host[data-navigation="over"][data-navigation-side="left"] .sheet {
+        width: calc(var(--navigation-width) + var(--inset-l));
+        padding-left: var(--inset-l);
+    }
+    .sheet-host[data-navigation="over"][data-navigation-side="right"] .sheet {
+        width: calc(var(--navigation-width) + env(safe-area-inset-right));
+        padding-right: env(safe-area-inset-right);
+    }
     .sheet-host[data-navigation] .sheet-body {
         flex: 1;
     }
@@ -83,15 +92,14 @@
 /* Keep the desktop rail uncovered when a left-side navigation drawer floats over the workspace. */
 @media (min-width: 960px) {
     .sheet-host[data-navigation="over"][data-navigation-side="left"] .overlay {
-        left: calc(var(--place-rail-width, 64px) + env(safe-area-inset-left));
+        left: calc(var(--place-rail-width) + env(safe-area-inset-left));
     }
 
     :root[data-tiling="on"]
         .sheet-host[data-navigation="over"][data-navigation-side="left"]
         .overlay {
         left: calc(
-            var(--place-rail-width, 64px) + var(--gap-out) + env(safe-area-inset-left) + 2 *
-                var(--border)
+            var(--place-rail-width) + var(--gap-out) + env(safe-area-inset-left) + 2 * var(--border)
         );
     }
 }

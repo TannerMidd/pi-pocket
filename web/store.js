@@ -594,17 +594,36 @@ function coverAccount() {
         return;
     }
 
-    accountCover = document.createElement("dialog");
-    accountCover.className = "account-cover";
-    accountCover.setAttribute("aria-labelledby", "account-check-status");
-    accountCover.innerHTML = `<div class="plain">
+    const cover = document.createElement("dialog");
+
+    accountCover = cover;
+    cover.className = "account-cover";
+    cover.setAttribute("aria-labelledby", "account-check-status");
+    cover.innerHTML = `<div class="plain">
         <p id="account-check-status" role="status">Checking who is signed in…</p>
         <button type="button">Retry</button>
     </div>`;
-    accountCover.addEventListener("cancel", (event) => event.preventDefault());
-    accountCover.querySelector("button").addEventListener("click", () => void restoreAccount());
-    document.body.append(accountCover);
-    accountCover.showModal();
+    cover.addEventListener("cancel", (event) => event.preventDefault());
+    // Escape or Back closes a modal dialog in spite of `cancel` when the page had no user activation since the last
+    // time: it opens again while the check goes on.
+    cover.addEventListener("close", () => {
+        if (accountCover === cover && cover.isConnected) {
+            cover.showModal();
+        }
+    });
+    cover.querySelector("button").addEventListener("click", () => void restoreAccount());
+    document.documentElement.toggleAttribute("data-account-check", true);
+    document.body.append(cover);
+    cover.showModal();
+}
+
+function uncoverAccount() {
+    const cover = accountCover;
+
+    accountCover = null;
+    cover?.close();
+    cover?.remove();
+    document.documentElement.removeAttribute("data-account-check");
 }
 
 async function restoreAccount() {
@@ -639,9 +658,7 @@ async function restoreAccount() {
         }
 
         accountFailures = 0;
-        accountCover.close();
-        accountCover.remove();
-        accountCover = null;
+        uncoverAccount();
         connect();
     } catch (error) {
         if (accountRequest !== request) {
@@ -1016,6 +1033,8 @@ function pollEvents() {
                     // A new session (first poll, or the server restarted): it starts with hello and a full view. The
                     // server made that session, and read the hello's clock, after this request went out.
                     session = data.session;
+                    // A replacement poll session can arrive without a change from closed to open.
+                    lastVisible = null;
                     ack = 0;
                     helloAsked = asked;
                     // It named the session shown when it was asked: a switch still on its way went to the old one.
@@ -1378,7 +1397,8 @@ let lastVisible = null;
 function reportVisibility() {
     const visible = pageVisible();
 
-    if (visible === lastVisible || !collab()) {
+    // While connecting, a report can reach only the old stream. Read the page again on open.
+    if (store.state.connection !== "open" || visible === lastVisible || !collab()) {
         return;
     }
 
@@ -1388,10 +1408,9 @@ function reportVisibility() {
 
 onPageVisibility(reportVisibility);
 store.subscribe((state) => {
-    // Report again after each (re)connect: the server starts every new connection as visible.
     if (state.connection !== "open") {
         lastVisible = null;
-    } else if (lastVisible === null && !pageVisible()) {
+    } else if (lastVisible === null) {
         reportVisibility();
     }
 });

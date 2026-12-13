@@ -49,3 +49,9 @@ export function modelText(agent, { thinking = true } = {}) {
 
     return `${model.other ? "↗ " : ""}${shortModelName(model.name)}${level ? ` · ${level}` : ""}`;
 }
+
+// `MAX_STEP` in `linked-sessions.ts`: the server cuts a longer step.
+const MAX_STEP = 80;
+
+export const stepText = (text) =>
+    Array.from(text).length >= MAX_STEP && !/[.!?…]$/.test(text) ? `${text}…` : text;

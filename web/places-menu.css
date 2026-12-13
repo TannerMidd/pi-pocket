@@ -48,8 +48,9 @@
 
 .grouped-menu .sheet-head > .sheet-back {
     grid-area: 3 / 1;
+    display: inline-flex;
     justify-self: start;
-    justify-content: start;
+    align-items: center;
     gap: 3px;
     width: auto;
     padding: 0 8px;
@@ -221,7 +222,7 @@
         padding-block: 8px 12px;
     }
 
-    .grouped-menu .sheet-head > .icon-button {
+    .grouped-menu .sheet-head > .icon-button:not(.sheet-back) {
         width: 40px;
         height: 40px;
     }

@@ -82,6 +82,8 @@ const sheetKey = (sheet) =>
 const trail = [];
 /** The conversation the trail's sheets were opened in: another one (a notice's link, with its sheet) starts afresh. */
 let trailIn = store.state.conversationId;
+// Opening again during the exit must mount a fresh sheet, even when both changes render together.
+let opening = 0;
 
 store.subscribe(({ sheet, conversationId }) => {
     if (
@@ -112,6 +114,10 @@ store.subscribe(({ sheet, conversationId }) => {
         trail[at].sheet = sheet;
 
         return;
+    }
+
+    if (trail.length === 0) {
+        opening++;
     }
 
     const step = { key, sheet, layer: null };
@@ -230,16 +236,19 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
     const activeSheet =
         sidebarOpen && isRailNavigation(store.state.sheet) ? null : store.state.sheet;
     const [sheet, leaving] = usePresence(activeSheet, 200);
+    const shown = useRef(null);
     const lastNavSide = useRef(undefined);
     const auth = store.state.auth && sheet?.type !== "providers" ? html`<${AuthDialog} />` : null;
 
     if (!sheet) {
+        shown.current = null;
+
         return auth;
     }
 
     const key = isExtensionHub(sheet)
-        ? "extension-hub"
-        : `${sheet.type}:${sheet.section ?? sheet.entryId ?? sheet.id ?? sheet.pipId ?? ""}`;
+        ? `${opening}:extension-hub`
+        : `${opening}:${sheet.type}:${sheet.section ?? sheet.entryId ?? sheet.id ?? sheet.pipId ?? ""}`;
     const navigationTrail = trail.some((step) => isNavigation(step.sheet));
     const navigation = isNavigation(sheet)
         ? NAV_BESIDE.matches && !sideOccupied
@@ -255,12 +264,18 @@ export function Sheets({ sideOccupied, sidebarOpen = false }) {
               : "right"
         : undefined;
 
+    // Keep the entrance decision for this mounted body. Back to the first step is a swap too.
+    if (shown.current?.key !== key) {
+        shown.current = { key, opening, swapped: shown.current?.opening === opening };
+    }
+
     if (navigationSide !== undefined && !leaving) {
         lastNavSide.current = navigationSide;
     }
 
     return html`<div
         class=${`sheet-host ${leaving ? "leaving" : ""}`}
+        data-swapped=${shown.current.swapped || undefined}
         data-navigation=${navigation}
         data-navigation-side=${navigationSide}
         data-navigation-trail=${navigationTrail || undefined}
@@ -432,6 +447,7 @@ function sheetBody(sheet) {
                 renamed &&
                 html`<${TextSheet}
                 title="Rename"
+                size="small"
                 label="Session title"
                 initial=${renamed.title ?? ""}
                 submit=${(value) => actions.updateSession(renamed.id, { title: value })}
@@ -471,11 +487,21 @@ function sheetBody(sheet) {
         case "spend":
             body = html`<${SpendSheet} />`;
             break;
-        case "background":
-            body = view.conversation
-                ? html`<${BackgroundSheet} key=${`${view.conversation.id}:${sheet.task ?? ""}`} task=${sheet.task} />`
+
+        case "background": {
+            const id = sheet.job?.conversationId ?? view.conversation?.id;
+
+            body = id
+                ? html`<${BackgroundSheet}
+                      key=${`${id}:${sheet.job?.id ?? sheet.task ?? ""}`}
+                      conversationId=${id}
+                      job=${sheet.job}
+                      task=${sheet.task}
+                  />`
                 : null;
             break;
+        }
+
         case "schedules":
             body = view.conversation ? html`<${SchedulesSheet} />` : null;
             break;
@@ -535,6 +561,7 @@ function sheetBody(sheet) {
         case "name":
             body = html`<${TextSheet}
                 title="Your name"
+                size="small"
                 label="Shown on your messages to others"
                 initial=${me?.name ?? ""}
                 header=${html`<${MyPhoto} />`}

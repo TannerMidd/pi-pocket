@@ -64,6 +64,14 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+.family-index-link span:has(small) {
+    white-space: normal;
+    padding-block: 4px;
+}
+.family-index-link small {
+    display: block;
+    font-size: 12px;
+}
 .session-row:has(.session-title.with-hit) > .session {
     min-height: 44px;
 }
@@ -85,6 +93,9 @@
     font: 12px var(--mono);
 }
 .family-heading {
+    /* As wide as its words: its focus box (it takes the focus as the index opens) is not the page's width. */
+    width: fit-content;
+    max-width: 100%;
     margin: 0;
     color: var(--text);
     font-weight: 600;
@@ -179,6 +190,53 @@
     }
 }
 
+@media (min-width: 520px) and (max-height: 440px) {
+    .home-list .family-routes + .sessions-empty {
+        padding-block: 0;
+        gap: 0;
+    }
+    .sessions.family-explorer {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+        grid-template-rows: auto auto minmax(0, 1fr) auto;
+        column-gap: 8px;
+        padding-block: 4px 0;
+    }
+    .family-explorer > :is(.family-head, .session-items, .select-bar) {
+        grid-column: 1 / -1;
+    }
+    .family-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0;
+        border: 0;
+    }
+    .family-head p {
+        display: none;
+    }
+    .family-heading {
+        font-size: 16px;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+    .family-explorer .search {
+        margin: 0;
+    }
+    .family-filters {
+        align-items: end;
+    }
+    .family-range {
+        grid-area: 4 / 1;
+    }
+    .family-range,
+    .family-pager {
+        padding-block: 0;
+        border: 0;
+    }
+}
+
 /*
  * The Team bar (team-bar.js): the subagents bar's look (`.agents-bar`, `.agent-row`), with a lead's workers. A row holds
  * its line, then what can be done there: answer a call, open a card, dismiss a failure, or confirm a stop.
@@ -199,15 +257,15 @@
     font-family: var(--mono);
     white-space: nowrap;
 }
+.team-spend,
 .team-time {
     flex: none;
-    display: inline-flex;
-    color: var(--muted);
+    font: 12px var(--mono);
+    font-variant-numeric: tabular-nums;
 }
 .team-time {
     margin-left: auto;
-    font: 12px var(--mono);
-    font-variant-numeric: tabular-nums;
+    color: var(--muted);
 }
 .team-time + .agents-chevron {
     margin-left: 0;
@@ -324,7 +382,11 @@
     white-space: nowrap;
 }
 .team-tag.mono {
+    max-width: 100%;
+    border-radius: var(--r-control);
     font-family: var(--mono);
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 .team-acts,
 .team-confirm {
@@ -377,11 +439,15 @@
  * a heavy background job's mark and its wait for a turn.
  */
 .rb-row.rb-kid > .rb-who {
-    padding-left: calc(14px + var(--rb-depth, 1) * 18px);
-    background-image: linear-gradient(var(--hair-2), var(--hair-2));
-    background-size: 1px 100%;
-    background-position: calc(var(--rb-depth, 1) * 18px) 0;
-    background-repeat: no-repeat;
+    position: relative;
+    padding-inline-start: calc(14px + var(--rb-depth, 1) * 18px);
+}
+.rb-row.rb-kid > .rb-who::before {
+    content: "";
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: calc(var(--rb-depth, 1) * 18px);
+    border-inline-start: 1px solid var(--hair-2);
 }
 .rb-heavy {
     flex: none;
@@ -402,13 +468,15 @@
     font-size: 12px;
     overflow-wrap: anywhere;
 }
-@media (max-width: 699px) {
+@container running-board (max-width: 699px) {
     .rb-row.rb-kid {
-        margin-left: calc(var(--rb-depth, 1) * 14px);
+        margin-inline-start: calc(var(--rb-depth, 1) * 14px);
     }
     .rb-row.rb-kid > .rb-who {
-        padding-left: 14px;
-        background-image: none;
+        padding-inline-start: 14px;
+    }
+    .rb-row.rb-kid > .rb-who::before {
+        display: none;
     }
 }
 

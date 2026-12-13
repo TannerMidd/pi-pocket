@@ -1,8 +1,12 @@
-.places-rail {
+:root {
     --place-rail-width: 64px;
+}
+
+.places-rail {
+    --rail-gutter: calc(6px * var(--space-x));
     width: var(--place-rail-width);
     gap: calc(4px * var(--space-y));
-    padding-inline: calc(6px * var(--space-x));
+    padding-inline: var(--rail-gutter);
     background: var(--bg);
 }
 
@@ -45,7 +49,7 @@
 .places-rail .rail-place.on::before {
     content: "";
     position: absolute;
-    left: calc(-6px * var(--space-x));
+    left: calc(-1 * var(--rail-gutter));
     height: 16px;
     width: 3px;
     border-radius: 0 var(--r-pill) var(--r-pill) 0;
@@ -74,20 +78,22 @@
 
 @media (min-width: 960px) {
     .sidebar {
+        --folded-width: calc(var(--place-rail-width) + 1px + env(safe-area-inset-left));
         width: min(var(--sidebar-w, 432px), max(432px, 40vw));
     }
 
-    /* A saved narrower width still gives the list all of the room next to the new rail. */
+    /* With tiling, the layout already clears the inset. */
+    :root[data-tiling="on"] .sidebar {
+        --folded-width: calc(var(--place-rail-width) + 2 * var(--border));
+    }
+
     .sidebar-clip > .sessions {
-        min-width: min(204px, calc(var(--sidebar-w, 432px) - 64px - 2 * var(--border)));
+        min-width: min(204px, calc(var(--sidebar-w, 432px) - var(--folded-width)));
     }
 
-    :root[data-rail="on"] .sidebar {
-        width: calc(65px + env(safe-area-inset-left));
-    }
-
+    :root[data-rail="on"] .sidebar,
     :root[data-tiling="on"][data-rail="on"] .sidebar {
-        width: calc(64px + 2 * var(--border));
+        width: var(--folded-width);
     }
 }
 
@@ -187,23 +193,39 @@
         -webkit-touch-callout: none;
         transition:
             background-color var(--t-hover) var(--ease-out),
-            color var(--t-hover) var(--ease-out),
-            transform var(--t-hover) var(--ease-out);
+            color var(--t-hover) var(--ease-out);
     }
 
     .mobile-rail .rail-assistant:active,
     .mobile-rail .rail-assistant.holding {
         color: var(--accent);
         background: var(--accent-soft);
-        transform: scale(0.95);
+        transition: none;
     }
 
     .mobile-rail .rail-assistant:focus-visible {
         outline-offset: -2px;
     }
 
+    .mobile-rail .rail-label {
+        font-size: clamp(11px, 3.2vw, 12px);
+        line-height: 1.2;
+    }
     .mobile-rail .rail-place.on::before {
         display: none;
+    }
+    .mobile-rail .rail-place.on::after {
+        content: "";
+        position: absolute;
+        top: 0;
+        width: 20px;
+        height: 2px;
+        border-radius: var(--r-mark);
+        background: var(--accent);
+    }
+    .mobile-rail .rail-place:not(.rail-assistant):active {
+        background: var(--pressed);
+        transition: none;
     }
 
     .drawer > .sessions,
@@ -228,15 +250,27 @@
     }
 }
 
+/* Keep the focused button out of the scroller's edge fade. */
+:is(.desktop-rail, .desktop-rail .rail-items)[data-more] {
+    scroll-padding-block: var(--more-fade);
+}
+
+@media (pointer: coarse) {
+    .desktop-rail .ws {
+        width: 44px;
+        height: 44px;
+    }
+}
+
 /* User-pinned shortcuts in the desktop rail: scroll independently so primary destinations and Account stay reachable. */
 .places-rail .rail-pins {
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: inherit;
-    width: calc(100% + 12px * var(--space-x));
-    margin: calc(4px * var(--space-y)) calc(-6px * var(--space-x)) 0;
-    padding: calc(8px * var(--space-y)) calc(6px * var(--space-x)) 0;
+    width: calc(100% + 2 * var(--rail-gutter));
+    margin: calc(4px * var(--space-y)) calc(-1 * var(--rail-gutter)) 0;
+    padding: calc(8px * var(--space-y)) var(--rail-gutter) 0;
     border-top: 1px solid var(--hair);
     flex: 0 1 auto;
     min-height: 0;
@@ -255,9 +289,9 @@
     flex: none;
 }
 
-.places-rail .rail-pinned .rail-label {
+.desktop-rail .rail-label {
     max-width: 100%;
-    padding-inline: 2px;
+    padding-inline: 1px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -450,6 +484,21 @@
     margin: 0;
 }
 
+.grouped-menu .pinnable-row > .tool-place-row {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.grouped-menu .pinnable-row > .tool-place-row .place {
+    width: 100%;
+    margin: 0;
+}
+
+.grouped-menu .rail-pin-spacer {
+    flex: none;
+    width: 32px;
+}
+
 .grouped-menu .rail-pin-toggle {
     flex: none;
     width: 32px;
@@ -480,6 +529,10 @@
         min-width: 44px;
         min-height: 44px;
         opacity: 0.85;
+    }
+
+    .grouped-menu .rail-pin-spacer {
+        width: 44px;
     }
 }
 
