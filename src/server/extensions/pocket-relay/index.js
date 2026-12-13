@@ -335,7 +335,7 @@ export default function setup(pocket) {
                     (connector) => html`<${Row} key=${connector.id} connector=${connector} />`,
                 )}
             </ul>
-            <div class="relay-buttons">
+            <div class="relay-buttons dialog-bar">
                 <button class="button primary" onClick=${add}>Add connector</button>
             </div>
         </div>`;
@@ -949,7 +949,7 @@ export default function setup(pocket) {
                 />
             </div>
             ${error && html`<div class="error-box">${error}</div>`}
-            <div class="relay-buttons">
+            <div class="relay-buttons dialog-bar">
                 ${
                     connector &&
                     html`<button
@@ -1015,8 +1015,8 @@ export default function setup(pocket) {
     }
 
     pocket.style("style.css");
-    pocket.sheet({ id: "relay", title: "Relay", component: List });
-    pocket.sheet({ id: "relay-kind", title: "Add connector", component: Kinds });
-    pocket.sheet({ id: "relay-add", title: "New connector", component: FormSheet });
-    pocket.sheet({ id: "relay-edit", title: "Edit connector", component: FormSheet });
+    pocket.sheet({ id: "relay", title: "Relay", component: List, size: "list" });
+    pocket.sheet({ id: "relay-kind", title: "Add connector", component: Kinds, size: "form" });
+    pocket.sheet({ id: "relay-add", title: "New connector", component: FormSheet, size: "list" });
+    pocket.sheet({ id: "relay-edit", title: "Edit connector", component: FormSheet, size: "list" });
 }

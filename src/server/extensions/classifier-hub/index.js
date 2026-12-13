@@ -210,6 +210,7 @@ export default function setup(pocket) {
         title: "Classifier Hub",
         component: ClassifierHub,
         wide: true,
+        size: "list",
     });
     pocket.style("style.css");
 }

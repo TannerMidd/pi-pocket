@@ -10114,7 +10114,10 @@ div.group-head {
         width: auto;
         flex: none;
     }
-    .sheet.dialog > .sheet-body:has(> .dialog-bar:last-child) {
+    .sheet.dialog > .sheet-body > :has(> .dialog-bar:last-child) {
+        background: inherit;
+    }
+    .sheet.dialog > .sheet-body:has(> .dialog-bar:last-child, > * > .dialog-bar:last-child) {
         scroll-padding-bottom: 72px;
     }
     .sheet.dialog .dialog-bar:not(:last-child) {

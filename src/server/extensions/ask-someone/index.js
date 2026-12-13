@@ -487,7 +487,12 @@ export default function setup(pocket) {
     }
 
     pocket.style("style.css");
-    pocket.sheet({ id: "questions", title: "Questions for others", component: QuestionsSheet });
+    pocket.sheet({
+        id: "questions",
+        title: "Questions for others",
+        component: QuestionsSheet,
+        size: "list",
+    });
     pocket.menu({
         id: "questions",
         label: "Questions for others",
