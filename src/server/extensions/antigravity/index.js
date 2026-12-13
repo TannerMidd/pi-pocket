@@ -1117,25 +1117,6 @@ export default function setup(pocket) {
             return () => stop.abort();
         }, [attempt]);
 
-        // A keyboard or rotation can make the sheet shorter without moving the focused field.
-        useEffect(() => {
-            const node = fields.current;
-
-            if (!node) {
-                return;
-            }
-
-            const observer = new ResizeObserver(() => {
-                if (node.contains(document.activeElement)) {
-                    document.activeElement.scrollIntoView({ block: "nearest" });
-                }
-            });
-
-            observer.observe(node);
-
-            return () => observer.disconnect();
-        }, [settings !== null]);
-
         useEffect(() => {
             if (invalid) {
                 const field = fields.current.querySelector("[aria-invalid=true]");
@@ -1602,7 +1583,6 @@ export default function setup(pocket) {
                         </label>
                         <input
                             id="agy-limit-input"
-                            class="agy-number"
                             aria-invalid=${invalid?.field === "limit" || undefined}
                             aria-describedby=${invalid?.field === "limit" ? "agy-field-error" : undefined}
                             type="text"
@@ -1717,6 +1697,10 @@ export default function setup(pocket) {
 
     addEventListener("pointerdown", noteControl, true);
     addEventListener("focusin", noteControl, true);
+    pocket.onDispose(() => {
+        removeEventListener("pointerdown", noteControl, true);
+        removeEventListener("focusin", noteControl, true);
+    });
 
     // The run viewer: opened from the status pill, session runs sheet, tool card, end card, or Background sheet.
     function RunSheet({ session, id, focus }) {
@@ -1735,7 +1719,6 @@ export default function setup(pocket) {
             };
         }, []);
 
-        // When the last sheet closes, the app gives focus back itself.
         useEffect(
             () => () => {
                 if (opener === null) {

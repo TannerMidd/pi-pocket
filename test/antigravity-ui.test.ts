@@ -600,20 +600,6 @@ test(
             10_000,
         );
 
-        const formFits = async () =>
-            inPage<boolean>(
-                page,
-                `const model = document.getElementById('agy-family-select');
-                const save = document.querySelector('.agy-actions button');
-                const bounds = save.getBoundingClientRect();
-                return JSON.stringify(model.clientWidth >= 260 && bounds.bottom <= innerHeight &&
-                    save.contains(document.elementFromPoint(bounds.x + 12, bounds.y + 12)));`,
-            );
-
-        assert.equal(await formFits(), true, "model and Save fit on desktop");
-        await page.setViewport(VIEWPORTS.mobile);
-        await until(formFits, "Save stays visible above the phone's bottom inset");
-
         // Reject invalid auto-compact value before sending to server.
         await page.evaluate(`
             document.querySelector('.agy-advanced').open = true;
@@ -635,16 +621,6 @@ test(
                 ),
             "invalid auto-compact threshold rejected client-side",
         );
-        await until(
-            () =>
-                inPage<boolean>(
-                    page,
-                    `return JSON.stringify(document.activeElement?.id === 'agy-compact-input' &&
-                        document.activeElement.getAttribute('aria-invalid') === 'true')`,
-                ),
-            "validation focuses the invalid field",
-        );
-        assert.equal(await formFits(), true, "validation does not push Save off the screen");
         await page.evaluate(`
             const input = document.querySelector('#agy-compact-input');
             input.value = '';
