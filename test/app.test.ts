@@ -3247,6 +3247,15 @@ test("an invite lasts as long as asked (an owner's always 15 minutes), outlives 
         assert.equal(auth.invite(left.code), undefined);
         assert.ok(!(await live(left.code)));
 
+        // Someone made view only may no longer invite: the join page no longer offers what they made.
+        const demoted = app.config.addUser("Dee", "guest").user;
+        const stale = auth.createInvite(demoted, { role: "guest" }, 60);
+
+        app.config.updateUser(demoted.id, { role: "viewer" });
+        assert.equal(auth.invite(stale.code), undefined);
+        assert.ok(!(await live(stale.code)));
+        app.config.removeUser(demoted.id);
+
         // A new owner token ends owner invites not yet used, which would hand it out; others stay.
         const mine = auth.createInvite(owner(), { role: "owner" });
         const theirs = auth.createInvite(owner(), { role: "guest" }, 24 * 60);

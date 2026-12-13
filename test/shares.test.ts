@@ -61,13 +61,17 @@ async function publish(content: string, title = "Demo"): Promise<ConversationId>
     return id;
 }
 
-async function get(path: string): Promise<{ status: number; body: string; type: string }> {
-    const response = await fetch(`http://127.0.0.1:${port}${path}`);
+async function get(
+    path: string,
+    headers: Record<string, string> = {},
+): Promise<{ status: number; body: string; type: string; csp: string }> {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, { headers });
 
     return {
         status: response.status,
         body: await response.text(),
         type: response.headers.get("content-type") ?? "",
+        csp: response.headers.get("content-security-policy") ?? "",
     };
 }
 
@@ -135,6 +139,32 @@ test("a share shows the artifact's body as it was written, and only at its own a
     assert.equal((await get(`/pub/${share.token}/`)).status, 200);
     assert.equal((await get(`/pub/${share.token}/x`)).status, 404);
     assert.equal((await get(`/pub/${share.token}/x/y`)).status, 404);
+
+    // A browser that opens an unavailable artifact or share link gets a sandboxed HTML page; non-HTML clients get JSON.
+    const html = { accept: "text/html,application/xhtml+xml,*/*;q=0.8" };
+    const missingHtml = await get(`/pub/${share.token}x`, html);
+
+    assert.equal(missingHtml.status, 404);
+    assert.match(missingHtml.type, /^text\/html/);
+    assert.match(missingHtml.csp, /\bsandbox\b/);
+    assert.match(missingHtml.body, /<h1>This page is not available<\/h1><p>No such page<\/p>/);
+
+    const missingJson = await get(`/pub/${share.token}x`);
+
+    assert.equal(missingJson.status, 404);
+    assert.match(missingJson.type, /^application\/json/);
+
+    const signedOutHtml = await get(`/a/${id}/demo/1`, html);
+
+    assert.equal(signedOutHtml.status, 401);
+    assert.match(signedOutHtml.type, /^text\/html/);
+    assert.match(signedOutHtml.csp, /\bsandbox\b/);
+    assert.match(signedOutHtml.body, /<p>Sign in first<\/p>/);
+
+    const signedOutJson = await get(`/a/${id}/demo/1`);
+
+    assert.equal(signedOutJson.status, 401);
+    assert.match(signedOutJson.type, /^application\/json/);
 });
 
 test("a share closes at its time, and when it is ended", async () => {

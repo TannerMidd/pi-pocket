@@ -200,19 +200,19 @@ export async function setupGuardModel(
     app.notice(
         "info",
         needsInstall
-            ? `${user.name} started setting up LANCET Guard.`
+            ? `${user.name} started setting up Lancet Guard.`
             : `${user.name} started the LANCET model download.`,
     );
     refresh();
     run.then(
         () => {
-            app.notice("info", "LANCET Guard is installed and ready.");
+            app.notice("info", "Lancet Guard is installed and ready.");
 
             if (app.guardOn()) {
                 void app.guard.warm().catch(() => {});
             }
         },
-        (error: unknown) => app.notice("warning", `LANCET Guard setup failed: ${describe(error)}`),
+        (error: unknown) => app.notice("warning", `Lancet Guard setup failed: ${describe(error)}`),
     ).finally(refresh);
 }
 
