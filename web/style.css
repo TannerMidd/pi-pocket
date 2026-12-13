@@ -427,7 +427,6 @@ button[aria-disabled="true"] {
         font-size: 16px !important;
     }
 
-    /* Room between a field brought back above the keyboard and the sheet's edge. */
     .sheet :is(input, textarea) {
         scroll-margin-block: 12px;
     }
@@ -1645,7 +1644,6 @@ kbd {
     max-width: min(34%, 100% - 122px);
 }
 
-/* Without branch actions the folder (or a subagent's parent) can use all remaining space. */
 .title-sub:not(:has(.title-branch, .title-worktree)) > .title-folder {
     flex: 0 1 auto;
     max-width: none;
@@ -1764,8 +1762,7 @@ kbd {
     display: none;
 }
 
-/* With room, it names its source. It gives way only when the line is full: a share of the line shrink-wrapped to its
-   own words would cut it with room to spare. */
+/* A percentage of a shrink-wrapped line would cut the source name with room to spare. */
 @container session-title (min-width: 540px) {
     .title-sub > .title-worktree {
         flex: 0 1 auto;
@@ -1810,7 +1807,6 @@ kbd {
     }
 }
 
-/* Keep the same two lines at every width. Only raise the type where the pane has room. */
 @container topbar (min-width: 700px) {
     .title-main {
         font-size: 16px;
@@ -1825,7 +1821,6 @@ kbd {
     }
 }
 
-/* In a narrow title, show the branch as plain mono text. */
 @container topbar (max-width: 699px) {
     .title-sub > .title-branch {
         padding: 0;
@@ -1930,7 +1925,6 @@ kbd {
     }
 }
 
-/* Stack large counts inside their button before they can push the menu off the edge. */
 @container topbar (max-width: 557px) {
     .changes-button {
         flex-shrink: 4;
@@ -2097,7 +2091,6 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-/* A new row comes into focus without moving the rows around it. */
 .enter:not([data-arrived]) {
     animation: arrive var(--t-fade) var(--ease-out);
 }
@@ -2195,8 +2188,6 @@ button.pop-menu-row.on[data-touch-press] {
     transition: background-color var(--t-hover) var(--ease-out);
 }
 
-/* The prompt picks up the message box's edge as it lifts into its place. Keep its
- * width, line breaks, and type at reading size, including on a long send. */
 .user-row.sent > .prompt:not([data-arrived]) {
     animation: sent var(--t-in) var(--ease-out);
 }
@@ -3190,8 +3181,7 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-/* Resolve currentColor on the text's own element, not the highlight: a link or a syntax
- * token keeps its own ink. The range paints no box, not even at a line break. */
+/* Resolve currentColor on the text, not the highlight, to preserve link and syntax colors. */
 @property --reply-ink {
     syntax: "<color>";
     inherits: false;
@@ -3253,7 +3243,6 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-/* Under Pi's answers: keep the controls close to the words they act on. */
 .answer-actions {
     display: flex;
     flex-wrap: wrap;
@@ -3552,7 +3541,6 @@ button.pop-menu-row.on[data-touch-press] {
         position: relative;
     }
 
-    /* Fit the actions beside a clock first. Let the date share its line only when there is room. */
     .answer-actions > time {
         flex: 1 1 4.75em;
         max-width: max-content;
@@ -3718,7 +3706,6 @@ button.pop-menu-row.on[data-touch-press] {
     padding: calc(10px * var(--space-y)) calc(12px * var(--space-x)) calc(12px * var(--space-y));
 }
 
-/* Open in place, including long timelines. No clip over buttons or stagger between calls. */
 :is(.timeline, .activity-thought, .step-body).unrolling {
     animation: work-in var(--t-fade) var(--ease-out);
 }
@@ -3770,7 +3757,6 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-/* Results land on the rule and at the end of the line, leaving the reader's place alone. */
 .step.changed:is(
         [data-state="ok"],
         [data-state="failed"],
@@ -4092,8 +4078,7 @@ pre.diff .del {
     line-height: 1.5;
 }
 
-/* A command breaks between its words, never after the dashes of a flag (`--production`); a
- * word longer than the line still breaks inside itself. */
+/* An inline block keeps flags such as --production from breaking after the dashes. */
 .approval .cmd-word {
     display: inline-block;
     max-width: 100%;
@@ -4433,7 +4418,6 @@ pre.diff .del {
         font-size: 14px;
     }
 
-    /* On a short phone, fit the question above the answers without shrinking the tap targets. */
     @media (max-height: 600px) {
         .approval.ask:has(.ask-question) {
             gap: 6px;
@@ -5013,9 +4997,7 @@ pre.diff .del {
     }
 }
 
-/* The lists and text share a ceiling. Leave space for the top bar, rail, status and a few
- * lines of conversation. On the shortest screens, keep one row per list and one line of
- * text above the toolbar. Let the lists and the text scroll, not the whole footer. */
+/* Leave room for the top bar, status and chat, but keep one line of text and one row per list. */
 .composer-edit {
     /* As the field top and both toolbar edges regain padding, reserve it here too.
      * Otherwise the buttons can stick out below the box, under the status line. */
@@ -5063,16 +5045,13 @@ pre.diff .del {
     min-height: var(--minimum-box);
 }
 
-/* A landscape keyboard may leave less room than the top bar and one line of text. Only
- * while editing, let the top bar go above the screen rather than put Send under the rail.
- * With room left, the transcript fills it as usual. */
+/* A landscape keyboard can leave too little room for both the top bar and Send. Keep Send in view. */
 @media (pointer: coarse) {
     .pane:not([data-short-dock]):has(> .composer-wrap > .composer-edit:focus-within) {
         justify-content: flex-end;
     }
 
-    /* Spend less on padding when only a line fits. A visual keyboard need not resize the
-     * layout viewport, so a max-height media query alone would miss this case. */
+    /* The keyboard can shrink only the visual viewport, so a height query alone is not enough. */
     .composer-wrap:has(> .composer-edit) {
         --spare: max(0px, var(--compose-height) - 220px);
         padding-top: min(4px, var(--spare));
@@ -5086,8 +5065,7 @@ pre.diff .del {
         --file-row: clamp(36px, var(--compose-height) - 199px, 50px);
     }
 
-    /* A full option cannot fit above the field. Keep the field and Send on the right,
-     * and give the list the left of the same row until the keyboard goes away. */
+    /* With the keyboard open, even one option may not fit above the field. */
     .composer-edit[data-side-options]:focus-within:has(> .commands:first-child + .composer) {
         display: grid;
         grid-template-columns: minmax(112px, 1fr) minmax(0, max(310px, 60%));
@@ -5129,9 +5107,7 @@ pre.diff .del {
     }
 }
 
-/* On a short phone without lists or attachments, cap the box itself. Leave room for
- * the rail, compact status, top bar and 6rem of conversation. A hint can use some of
- * that 6rem at its natural height, without moving Back or covering the toolbar. */
+/* Reserve the rail, status, top bar and 6rem for chat. A hint can use part of that 6rem. */
 @media (pointer: coarse) and (300px <= height <= 360px) {
     .layout:has(> .mobile-rail)
         .pane:has(> .composer-wrap > .dock:empty + .composer-edit):not(
@@ -5157,8 +5133,7 @@ pre.diff .del {
     }
 }
 
-/* Start a short window at the message box. Unlike justify-content: flex-end, reverse flow lets
- * the reader scroll back to the top bar. Keep the same visual and tab order as a full window. */
+/* Unlike flex-end, reverse flow lets the reader scroll back from the message box to the top bar. */
 .pane[data-short-dock] {
     flex-direction: column-reverse;
     overflow-y: auto;
@@ -5166,8 +5141,7 @@ pre.diff .del {
     overscroll-behavior: contain;
 }
 
-/* Tiled windows clip their corners with overflow: hidden. A very short desktop pane must
- * still let the reader scroll from the message box back to the session title. */
+/* Tiled panes normally clip their corners with overflow: hidden, which also blocks scrolling. */
 @media not (pointer: coarse) {
     :root[data-tiling="on"] .pane[data-short-dock] {
         overflow-y: auto;
@@ -5189,8 +5163,7 @@ pre.diff .del {
     min-height: calc(6rem + 44px);
 }
 
-/* The shortcut measures the question before paint. Even a 1ms transition of order
- * would put the shortcut above the scroller for that measurement. */
+/* Even a 1ms transition of order puts the shortcut above the scroller during measurement. */
 .pane[data-short-dock] > .scroller:has(> .transcript > .ask) {
     transition-property: none;
 }
@@ -5456,8 +5429,7 @@ pre.diff .del {
     field-sizing: content;
 }
 
-/* Keep the draft in place until the server takes it. The spinner comes up gently
- * so a short send does not flash it between the two states of the arrow. */
+/* Delay the spinner to avoid a flash between arrow states on a short send. */
 .composer.sending textarea,
 .composer.sending .files {
     opacity: 0.65;
@@ -5920,8 +5892,7 @@ pre.diff .del {
     max-height: max(80px, calc(var(--compose-height) - 152px - env(safe-area-inset-bottom)));
 }
 
-/* The right edge of the mode button can be too close to the left edge of the screen.
- * Use the row instead, so the menu and its tips stay inside the composer. */
+/* The mode button can sit too far left to anchor the menu and its tips inside the composer. */
 @container composer (max-width: 400px) {
     .composer-row {
         position: relative;
@@ -6279,7 +6250,6 @@ pre.diff .del {
     column-gap: 1ch;
 }
 
-/* Keep a name for the count before falling back to the dot and number alone. */
 .status-line:not([data-short~="words"]) .background-now .short,
 .status-line[data-short~="words"]:not([data-short~="guard"]) .background-now .dot,
 .status-line[data-short~="words"] .background-now .long,
@@ -7227,7 +7197,6 @@ pre.diff .del {
     flex: 1;
 }
 
-/* The accent label on the current place needs less tint behind it. */
 .rail-place.on {
     --press-tint: var(--hover);
 }
@@ -8531,7 +8500,6 @@ pre.diff .del {
     font: 500 11px var(--sans);
 }
 
-/* A state takes priority over the age on narrow or busy rows. */
 .session-status {
     white-space: nowrap;
     text-align: right;
@@ -8599,7 +8567,6 @@ pre.diff .del {
     }
 }
 
-/* Leave the title room beside Review or Dismiss. */
 @container sessions (min-width: 336px) {
     .needs-you .session-side:has(.session-status + .session-time),
     .needs-you .session-status + .session-time {
@@ -8623,10 +8590,8 @@ pre.diff .del {
     display: none;
 }
 
-/* At narrow sidebar widths, put the state under the title. Both tracks stay in place
-   when work starts or ends, or when actions replace the state. */
+/* Keep both tracks stable when work starts or ends or actions replace the state. */
 @container sessions (max-width: 224px) {
-    /* With a project below the title, put the status alongside the project instead. */
     @supports (grid-template-columns: subgrid) and selector(&) {
         .sidebar
             .session-row:not(.with-chips, .with-fold, .needs-you)
@@ -9685,7 +9650,6 @@ div.group-head {
     border-radius: var(--r-mark);
 }
 
-/* Keep launch and resume ready immediately, including the first time Home opens. */
 .splash-actions {
     display: flex;
     flex-wrap: wrap;
@@ -9992,7 +9956,6 @@ div.group-head {
     .overlay:has(> .sheet, > .pop-menu.free) {
         padding-top: env(safe-area-inset-top);
     }
-    /* Center the bottom sheet within the safe width before applying its own max-width. */
     .overlay[data-for="sheet"] {
         padding-left: var(--inset-l);
         padding-right: var(--inset-r);
@@ -10199,7 +10162,6 @@ div.group-head {
     }
 }
 
-/* A new level replaces the sheet in place. Only the first sheet and the final exit move the surface and scrim. */
 .sheet-host[data-swapped]:not(.leaving) .overlay[data-for="sheet"],
 .sheet-host[data-swapped]:not(.leaving) .overlay[data-for="sheet"] > .sheet {
     animation: none;
@@ -10482,7 +10444,6 @@ div.group-head {
     overflow-wrap: anywhere;
 }
 
-/* On short screens, keep usable rows. Extra header or footer content scrolls with the picker. */
 .model-menu,
 .branch-picker {
     overflow-y: auto;
@@ -11873,7 +11834,6 @@ div.group-head {
     min-width: 0;
 }
 
-/* Narrow: the owner's settings come after the providers, and a row at the top leads to each. */
 .providers-jumps {
     display: flex;
     flex-wrap: wrap;
@@ -13008,7 +12968,6 @@ div.group-head {
     pointer-events: none;
 }
 
-/* Over a modal the row leaves the pane for the strip above or below the sheet. */
 #app > .notices,
 .notices[data-modal] {
     position: fixed;
@@ -14435,7 +14394,6 @@ textarea.notes {
     background: var(--card);
 }
 
-/* Put the message beside the timing controls only when both have room. */
 .sched-fields {
     display: flex;
     flex-wrap: wrap;
@@ -14497,7 +14455,6 @@ textarea.notes {
     flex: 1;
 }
 
-/* Let the native pickers wrap before the date or the time gets cut off. */
 .sched-row:has(input[type="time"]) {
     flex-wrap: wrap;
 }
@@ -15780,7 +15737,6 @@ textarea.notes {
     min-width: 0;
 }
 
-/* Leave room for the part after a common session prefix or a subagent name. */
 .rb-task-label,
 .rb-step,
 .rb-who-title .rb-ellipsis,
@@ -16110,7 +16066,6 @@ textarea.notes {
     color: var(--err);
 }
 
-/* Put decisions before the rows when they cannot sit beside them. Keep upcoming schedules after. */
 @container running-board (max-width: 1023px) {
     .rb-body {
         flex-direction: column;
@@ -16275,7 +16230,6 @@ textarea.notes {
     }
 }
 
-/* A phone's picked schedule: its title and its buttons stay put, and only the message and its facts scroll. */
 @media (max-width: 699px) {
     .rb-bar {
         max-height: 70dvh;
@@ -17236,8 +17190,7 @@ textarea.notes {
     overflow-wrap: anywhere;
 }
 
-/* Layout stays on the sheet's scroll track, so changing Density keeps the button in place.
-   The themes alongside it can scroll independently. */
+/* Keep Layout on the sheet's scroll track so the Density button stays put when pressed. */
 @media (min-width: 1000px) {
     .sheet.appearance-sheet {
         max-width: 1220px;
@@ -17532,7 +17485,6 @@ textarea.notes {
     }
 }
 
-/* Keep each reference group together, including when extensions add shortcuts. */
 .shortcut-groups {
     columns: 2 420px;
     column-gap: 40px;
@@ -18911,8 +18863,7 @@ textarea.notes {
     margin-right: calc(4px + var(--inset-r));
 }
 
-/* On short screens keep the tile heads reachable without pushing the composer under the rail.
- * The row scrolls as a whole, so a tile still lays out the full command before its actions. */
+/* Scroll whole tiles so their actions stay below the command without pushing Send under the rail. */
 @media (max-height: 600px) {
     .peek-strip-list {
         display: grid;
@@ -19439,7 +19390,6 @@ textarea.notes {
     background: var(--hover);
 }
 
-/* Keep the controls over the visible code even when a long line scrolls sideways. */
 .dv-gap-tools {
     position: sticky;
     left: 0;
@@ -19890,8 +19840,7 @@ button.ft-row:active {
 }
 
 @media (min-width: 1100px) {
-    /* Shrink a wide dock before it crowds out chat. At the breakpoint leave the sidebar its
-     * maximum 40vw, the two window gaps and the Files minimum, even with a saved width. */
+    /* At the breakpoint allow 40vw for the sidebar, two gaps and the Files minimum, even after a resize. */
     .layout.filing > .pane {
         min-width: min(368px, 100% - 40vw - 4 * var(--gap-in) - 320px);
     }
@@ -22165,7 +22114,6 @@ button.ft-row:active {
             left: -10px;
         }
     }
-    /* Keep the row height stable. Short titles stay centered; longer ones use the second line. */
     :root[data-density="comfortable"]
         .session-row:not(.with-chips)
         .session-title:not(.with-hit, .with-crumb) {
@@ -22181,7 +22129,6 @@ button.ft-row:active {
             --session-side-width: 92px;
         }
     }
-    /* Keep a two-line title still as work starts or ends. Counts share the second line. */
     :root[data-density="comfortable"]
         .session-row:not(.with-chips, .with-fold, .needs-you)
         .session-side:not(:has(.session-limit)) {
@@ -22737,7 +22684,6 @@ button.ft-row:active {
     color: var(--body);
 }
 
-/* Keep Continue in sight unless it would cover most of the preview. */
 @media (min-height: 500px) {
     .pi-continue {
         position: sticky;
@@ -23321,7 +23267,6 @@ button.ft-row:active {
     transition: background-color var(--t-hover) var(--ease-out);
 }
 
-/* Put counts under their labels so all six filters fit in one thumb-tall row. */
 .board.phone .board-summary-bar {
     gap: 0;
     padding: 12px 0 0;
@@ -24815,7 +24760,6 @@ button.ft-row:active {
     padding: 4px 12px 12px;
 }
 
-/* On a short panel, scroll the files and quote together. Keep Send and the latest reply in reach. */
 .pip-panel .pip-composer-wrap {
     display: flex;
     flex-direction: column;
@@ -26538,7 +26482,6 @@ button.ft-row:active {
     border-radius: var(--r-tag);
     background: var(--accent-soft);
 }
-/* Leave room for results in landscape or above the keyboard. */
 @container library-list (height < 260px) {
     .library-tools {
         display: flex;
@@ -27353,7 +27296,6 @@ pre.gallery-code {
     animation: drawer-out 190ms var(--ease-exit) forwards;
 }
 
-/* Notices stay sharp as they come down from the top edge and leave again. */
 :root[data-motion="fluid"] .notice {
     animation:
         fluid-fade var(--t-fade) var(--ease-glide),
@@ -27384,7 +27326,6 @@ pre.gallery-code {
     animation: fluid-rise var(--t-glide) var(--ease-glide);
 }
 
-/* A little more sustain on a sent message, without scaling the text. */
 :root[data-motion="fluid"] .user-row.sent > .prompt {
     animation-duration: var(--t-spring);
     animation-timing-function: var(--ease-spring);
@@ -28722,8 +28663,7 @@ textarea.surf-input {
 }
 
 @media (pointer: coarse) {
-    /* More room above than below. Stay clear of the toolbar's tap extensions as its padding
-     * shrinks in denser layouts, and of both neighbours when the keyboard leaves little room. */
+    /* At tight densities or above a keyboard, avoid overlap with adjacent tap targets. */
     .status-line:not([data-short~="bare"]) button.context {
         --above: calc(3px + min(11px * var(--space-y), var(--spare, 5px)));
         --below: min(10px, 3px + var(--spare, 5px));
@@ -28864,7 +28804,6 @@ button.live-why.open {
 }
 
 @media (pointer: coarse) {
-    /* The header, each wrapped row of actions, and the selectable output keep separate hit areas. */
     .step-toolbar {
         row-gap: 0;
         margin-bottom: 0;
@@ -28889,8 +28828,7 @@ button.live-why.open {
     gap: 0.3rem;
 }
 
-/* The same button stays at the same edge. Reserve a row and a 4px gap only next to an
- * approval, where a floating button can cover an answer or a field. */
+/* A floating jump button could cover an answer or field beside an approval. */
 .jump-row {
     display: flex;
     flex: none;

@@ -683,9 +683,8 @@ canvas.assistant-line {
     }
 }
 
-/* Give setup its natural height before the spacer takes the remaining room. If it still overflows,
-   start at the action, not the top of the notice. */
 @media (max-height: 540px) {
+    /* Reverse flow keeps the setup action in view when the notice overflows. */
     .assistant-overlay[data-state="no-hush"] .assistant-question {
         font-size: clamp(20px, 10dvh, var(--text-display));
     }

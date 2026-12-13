@@ -190,7 +190,6 @@
     }
 }
 
-/* On a short screen, share a row for search and filters, and another for counts and paging. */
 @media (min-width: 520px) and (max-height: 440px) {
     .home-list .family-routes + .sessions-empty {
         padding-block: 0;
