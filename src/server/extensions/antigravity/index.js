@@ -1719,7 +1719,6 @@ export default function setup(pocket) {
             };
         }, []);
 
-        // When the last sheet closes, the app gives focus back itself.
         useEffect(
             () => () => {
                 if (opener === null) {
