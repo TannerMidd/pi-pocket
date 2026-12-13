@@ -356,14 +356,6 @@ if (ink) {
     CSS.highlights.set("reply-ink", ink);
 }
 
-function arrive(element) {
-    // Markdown changes its class when it stops streaming. Keep the entrance independent of that.
-    element.toggleAttribute("data-reply-arrive", true);
-    element.addEventListener("animationend", () => element.removeAttribute("data-reply-arrive"), {
-        once: true,
-    });
-}
-
 /** Only the appended text. Walk back from the end, bounded even for a burst of syntax-colored code. */
 function reveal(md, count) {
     const walker = document.createTreeWalker(md, NodeFilter.SHOW_TEXT);
@@ -398,6 +390,7 @@ function reveal(md, count) {
 
     const clear = () => {
         first.removeEventListener("animationend", clear);
+        first.removeEventListener("animationcancel", clear);
 
         for (const range of ranges) {
             ink.delete(range);
@@ -406,6 +399,7 @@ function reveal(md, count) {
     };
 
     first.addEventListener("animationend", clear);
+    first.addEventListener("animationcancel", clear);
 
     return clear;
 }
@@ -434,7 +428,7 @@ export function Reply({ item, conversationId, latest = false, busy = false }) {
         // A new run of words can arrive whole. Its actions can also arrive later, on their own.
         for (let i = before?.count ?? 0; i < children.length; i++) {
             if (children[i].matches(".md, .answer-actions")) {
-                arrive(children[i]);
+                children[i].toggleAttribute("data-reply-arrive", true);
             }
         }
 

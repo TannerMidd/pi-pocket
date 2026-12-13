@@ -890,7 +890,7 @@ function ToolStep({
                 <span class="step-subject">${subject}</span>
                 ${
                     said &&
-                    html`<span class=${`step-meta ${said.tone}`}>
+                    html`<span key=${status} class=${`step-meta ${said.tone}`}>
                         ${
                             said.counts
                                 ? html`<span class="ok">+${said.counts.added}</span>${" "}<span class="err">−${said.counts.removed}</span>`

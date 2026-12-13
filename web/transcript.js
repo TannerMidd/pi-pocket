@@ -684,9 +684,14 @@ function openingQuestion(element, column) {
 
 // A panel can hide and then show the same DOM. CSS would play every past entrance again.
 function landed({ target, animationName }) {
-    if (
+    if (animationName === "reply-arrive") {
+        target.removeAttribute("data-reply-arrive");
+    } else if (
         animationName === "sent" ||
         animationName === "arrive" ||
+        animationName === "mark-in" ||
+        animationName === "work-rise" ||
+        animationName === "work-in" ||
         target.matches(".transcript.rising")
     ) {
         target.dataset.arrived = "";
@@ -699,6 +704,7 @@ export function Transcript() {
     // A kept session that changed while the tab was away, behind the loading screen until its changes come.
     const held = holding !== null && holding === store.state.conversationId;
     const scroller = useRef(null);
+    const hiddenPane = useRef(false);
     /** The column of rows in the scroller, whose growth keeps it at the bottom (below). */
     const column = useRef(null);
     // A kept session opens where the reader was in it (`transcriptPlace`), or at the bottom.
@@ -1274,6 +1280,12 @@ export function Transcript() {
             performance.now() - pressed < OPENED_MS &&
             changes.every((change) => change.target !== element);
         const observer = new ResizeObserver((changes) => {
+            const pane = changes.find((change) => change.target === element);
+
+            if (pane) {
+                hiddenPane.current = pane.contentRect.height === 0;
+            }
+
             if (keep.current !== null) {
                 restore(element);
             } else if (stick.current && !gliding() && !opened(changes)) {
@@ -1372,6 +1384,7 @@ export function Transcript() {
         (!previous.first || previous.first === rows[start]?.id) &&
         open &&
         viewSynced(conversationId) &&
+        !hiddenPane.current &&
         !document.hidden &&
         !isAssistantOpen() &&
         motionLevel() !== "reduced";

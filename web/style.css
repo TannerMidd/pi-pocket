@@ -3576,8 +3576,8 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-:is(.live-line, .live-thought, .approval, .step).arriving,
-.step.changed .ask-answers {
+:is(.live-line, .live-thought, .approval, .step).arriving:not([data-arrived]),
+.step.changed .ask-answers:not([data-arrived]) {
     animation: work-in var(--t-fade) var(--ease-out);
 }
 
@@ -3741,7 +3741,7 @@ button.pop-menu-row.on[data-touch-press] {
 }
 
 /* Results land on the rule and at the end of the line, leaving the reader's place alone. */
-.step.changed:not([data-state="waiting"], [data-state="running"]) .step-mark {
+.step.changed:not([data-state="waiting"], [data-state="running"]) .step-mark:not([data-arrived]) {
     animation: mark-in var(--t-fade) var(--ease-out);
 }
 
@@ -3751,7 +3751,7 @@ button.pop-menu-row.on[data-touch-press] {
     }
 }
 
-.step.changed :is(.step-meta, .step-decision) {
+.step.changed :is(.step-meta, .step-decision):not([data-arrived]) {
     animation: work-rise var(--t-hover) var(--ease-out);
 }
 
