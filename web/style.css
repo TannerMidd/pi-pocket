@@ -4139,6 +4139,8 @@ pre.diff .del {
 }
 
 .ask-option-label {
+    position: relative;
+    padding-left: 24px;
     font-size: 14px;
     font-weight: 500;
     line-height: 1.35;
@@ -4146,6 +4148,7 @@ pre.diff .del {
 }
 
 .ask-option-text {
+    padding-left: 24px;
     font-size: 12.5px;
     line-height: 1.4;
     color: var(--muted);
@@ -4160,11 +4163,6 @@ pre.diff .del {
 
 /* Each option has a mark before its label: a ring where one answer is asked for, a box where several can be. Chosen
  * shows in the mark too, not by color alone. */
-.ask-option-label {
-    position: relative;
-    padding-left: 24px;
-}
-
 .ask-option-label::before {
     content: "";
     position: absolute;
@@ -4179,10 +4177,6 @@ pre.diff .del {
 
 .ask-choices[data-multiple] .ask-option-label::before {
     border-radius: 3px;
-}
-
-.ask-option-text {
-    padding-left: 24px;
 }
 
 .ask-option[aria-pressed="true"] .ask-option-label::before {
@@ -8490,7 +8484,6 @@ pre.diff .del {
     border: 1px solid var(--warn-line);
     border-radius: var(--r-pill);
     background: var(--warn-soft);
-    color: var(--warn);
     font: 600 12px var(--sans);
 }
 
@@ -8853,12 +8846,6 @@ button.session-chip {
 @media (hover: hover) {
     .filter-note-item:hover {
         background: var(--hover);
-    }
-}
-
-@media (pointer: coarse) {
-    .filter-note-item {
-        min-height: 40px;
     }
 }
 
@@ -13873,13 +13860,6 @@ textarea.notes {
     display: block;
 }
 
-@media (pointer: coarse) {
-    .invite-code-copy {
-        min-width: 44px;
-        min-height: 44px;
-    }
-}
-
 /* Notes changed meanwhile: what happened, then the 2 ways out as buttons, not links in the text. */
 .notes-conflict {
     display: flex;
@@ -14680,7 +14660,6 @@ textarea.notes {
     margin: 0;
 }
 
-.lesson-change dt:first-of-type,
 .lesson-change dd:first-of-type {
     color: var(--muted);
 }
@@ -14950,12 +14929,6 @@ textarea.notes {
 .rb-stale .button {
     flex: none;
     min-height: 36px;
-}
-
-@media (pointer: coarse) {
-    .rb-stale .button {
-        min-height: 44px;
-    }
 }
 
 .rb-scroll {
@@ -18625,12 +18598,6 @@ textarea.notes {
     order: -1;
 }
 
-@media (pointer: coarse) {
-    .peeks-jump {
-        min-height: 40px;
-    }
-}
-
 .peek-strip {
     position: relative;
     flex: none;
@@ -20825,12 +20792,6 @@ button.ft-row:active {
     animation: none;
 }
 
-@media (pointer: coarse) {
-    .browser-bar .icon-button.badge-host:has(.badge) {
-        min-width: 40px;
-    }
-}
-
 /* Phones: Done leads the first row, beside the address. */
 @media (max-width: 700px) {
     .browser-bar > .browser-leave {
@@ -20840,10 +20801,7 @@ button.ft-row:active {
     .browser-bar:has(> .browser-leave) > .browser-address {
         flex-basis: calc(100% - 80px);
     }
-}
-
-/* Phones: the field to type into the page takes the whole width, its keys under it; the console has room to read. */
-@media (max-width: 700px) {
+    /* Phones: the field to type into the page takes the whole width, its keys under it; the console has room to read. */
     .browser-type {
         flex-wrap: wrap;
     }
@@ -22120,6 +22078,21 @@ button.ft-row:active {
     .pop-menu-link {
         padding-block: 11px;
         margin-block: -11px;
+    }
+    .filter-note-item,
+    .peeks-jump,
+    .quote-strips-clear {
+        min-height: 40px;
+    }
+    .invite-code-copy,
+    .rb-stale .button {
+        min-height: 44px;
+    }
+    .invite-code-copy {
+        min-width: 44px;
+    }
+    .browser-bar .icon-button.badge-host:has(.badge) {
+        min-width: 40px;
     }
 }
 
@@ -27443,10 +27416,6 @@ pre.gallery-code {
 /* Clear quotes and Remove quote: small words, a thumb's room around them. The strips scroll and would cut a room that
    reaches past the button, so there the button is that tall. */
 @media (pointer: coarse) {
-    .quote-strips-clear {
-        min-height: 40px;
-    }
-
     .quote-count .link {
         position: relative;
         z-index: 2;

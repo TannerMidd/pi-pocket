@@ -747,7 +747,6 @@
 }
 
 .agt-hdr:focus-visible,
-.agt-key:focus-visible,
 .agt-fold:focus-visible,
 .agt-more:focus-visible {
     outline: 2px solid var(--focus-ring);
@@ -1168,6 +1167,7 @@
 }
 
 .agt-key:focus-visible {
+    outline: 2px solid var(--focus-ring);
     outline-offset: -3px;
 }
 
