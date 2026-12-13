@@ -11,7 +11,6 @@ const FOLD_LINES = 10;
 const FOLD_CHARS = 900;
 const OUTPUT_LINES = 8;
 
-/** The pieces of a card's body that run longer than it folds to. */
 function folding(body) {
     const lines = body.text.split("\n").length;
 
@@ -90,7 +89,10 @@ export function AgentCard({ card, id, time, who, unknown, go, extras, onRaw, ren
             <span class="acard-who">
                 <span class="acard-kicker" data-part="acard-kicker">
                     <span class="acard-state" data-part="acard-state">${card.state}</span>
-                    <span class="acard-source">· ${card.source}</span>
+                    ${
+                        String(card.source).toLowerCase() !== String(card.state).toLowerCase() &&
+                        html`<span class="acard-source">· ${card.source}</span>`
+                    }
                     ${
                         time &&
                         html`<span class="acard-time" data-part="acard-time">· ${time}</span>`
@@ -151,7 +153,7 @@ export function AgentCard({ card, id, time, who, unknown, go, extras, onRaw, ren
                 aria-controls=${bodyId}
                 onClick=${() => setOpen(!open)}
             >
-                ${open ? "Show less" : `Show all · ${folded} lines`}
+                ${open ? "Show less" : tail ? `Show all · ${folded} lines` : "Show all"}
             </button>`
         }
         <footer class="acard-foot" data-part="acard-foot">

@@ -582,10 +582,22 @@ function ButtonView({ id, component, ctx }) {
               </a>`;
     }
 
+    const control = html`<button
+        type="button"
+        class=${classes}
+        ref=${main}
+        disabled=${disabled}
+        aria-busy=${busy ? "true" : undefined}
+        aria-expanded=${showAsk ? "true" : undefined}
+        onClick=${() => ctx.act(id)}
+    >
+        ${label}
+    </button>`;
+
     if (showAsk) {
         const close = () => ctx.setAsking(null);
 
-        return html`<div
+        return html`${control}<div
             class="surf-confirm"
             role="group"
             aria-label=${label}
@@ -614,17 +626,6 @@ function ButtonView({ id, component, ctx }) {
             </span>
         </div>`;
     }
-
-    const control = html`<button
-        type="button"
-        class=${classes}
-        ref=${main}
-        disabled=${disabled}
-        aria-busy=${busy ? "true" : undefined}
-        onClick=${() => ctx.act(id)}
-    >
-        ${label}
-    </button>`;
 
     return why === ""
         ? control

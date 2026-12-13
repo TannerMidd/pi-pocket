@@ -103,7 +103,15 @@ export function HtmlPreview({ source, title = "Preview" }) {
         range.selectNodeContents(body);
         const bottom = Math.max(
             range.getBoundingClientRect().bottom,
-            ...[...body.children].map((each) => each.getBoundingClientRect().bottom),
+            // A box's bottom margin stays inside a body with padding: the last paragraph's would scroll otherwise.
+            ...[...body.children].map(
+                (each) =>
+                    each.getBoundingClientRect().bottom +
+                    Math.max(
+                        0,
+                        parseFloat(shown.defaultView.getComputedStyle(each).marginBottom) || 0,
+                    ),
+            ),
         );
         const fills = body.getBoundingClientRect().height >= frame.clientHeight - 1;
         const tail =
