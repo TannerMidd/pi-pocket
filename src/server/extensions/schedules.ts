@@ -109,7 +109,7 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
         // Safe to run again: an add finds the schedule this very call made, list only reads, and a cancel of a schedule
         // that is gone changes nothing.
         replay: "safe",
-        execute: async (args, api) => {
+        execute: async (args, api, context) => {
             const reply = (text: string) => ({ output: [{ type: "text" as const, text }] });
             const line = (item: Schedule) =>
                 `${item.id}: ${item.paused !== undefined ? `paused by a person (only they or another person can resume it) · ${item.every === undefined ? "once" : describeRepeat(item.every)}` : item.every === undefined ? describeMoment(item.next, item.zone) : `${describeRepeat(item.every)}, next ${describeMoment(item.next, item.zone)}`}${item.compactBefore === true ? ", compacts first" : ""}${(item.skipped ?? 0) > 0 ? `, skipped ${String(item.skipped)}× (last ${describeMoment(item.skippedAt ?? item.next, item.zone)}): its last message still waits in the queue` : ""} · ${item.text}`;
@@ -147,7 +147,10 @@ export default function createSchedules(host: PocketHost, web: ExtensionWeb) {
                 ...(requestedBy === undefined ? {} : { requestedBy }),
                 ...(args.compact_before === true ? { compactBefore: true } : {}),
             };
-            const make = () => host.schedules.add(api.conversationId, request);
+
+            // A stopped call saves no schedule: checked now, and again by the commit, which takes the call's context.
+            context.abortSignal?.throwIfAborted();
+            const make = () => host.schedules.add(api.conversationId, request, context);
             // PiP's own schedules count toward its hourly actions. A server started before PiP counted them has no
             // countSchedule: it schedules as before until its restart.
             const pip = host.pip as Partial<Pick<Pip, "countSchedule">>;
