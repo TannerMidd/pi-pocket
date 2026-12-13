@@ -6,13 +6,13 @@ import { personStorage } from "./person-storage.js";
 /**
  * Put text into the message box in the session's place (after what is there: on a new paragraph, or with `inline`,
  * after a space), and files to attach, and close any sheet so it shows. The box of the conversation in that place
- * then takes it (`takeInsert`), also when it waits for a send.
+ * then takes it (`takeInsert`), also when it waits for a send. Only the file viewer's Mention may use the caret.
  */
-export function insertIntoComposer(text, files = [], { inline = false } = {}) {
-    waitingInserts.push({ text, files, inline, for: store.state.conversationId });
+export function insertIntoComposer(text, files = [], { inline = false, fileMention = false } = {}) {
+    waitingInserts.push({ text, files, inline, fileMention, for: store.state.conversationId });
     store.set((state) => ({
         sheet: null,
-        composerInsert: { n: (state.composerInsert?.n ?? 0) + 1 },
+        composerInsert: { n: (state.composerInsert?.n ?? 0) + 1, fileMention },
     }));
 }
 
@@ -55,6 +55,8 @@ export function takeInsert(current, conversationId, underQuote = false) {
     }
 
     return {
+        // Keep batches in their original order. Other boxes and delayed inserts use the appended text.
+        mention: mine.length === 1 && mine[0].fileMention ? mine[0].text : null,
         files: mine.flatMap((insert) => insert.files ?? []),
         text: mine.some((insert) => insert.text !== "") ? text : null,
     };
@@ -108,8 +110,18 @@ export function giveBackQuote(quote) {
  */
 export const onItsWay = (going, part) => Boolean(part) && going?.includes(part) === true;
 
+// Storage events only reach other tabs. Notify this tab's visible rows by id, never with draft text.
+export const draftListeners = new Set();
+export const draftChanged = (id) => draftListeners.forEach((listener) => listener(id));
+
 // Per-person, per-conversation drafts survive reloads, including the automatic ones after a live edit.
 export const drafts = {
     get: (id) => personStorage.get(`draft.${id ?? "home"}`) ?? "",
-    set: (id, text) => personStorage.set(`draft.${id ?? "home"}`, text || null),
+    set(id, text) {
+        const saved = personStorage.set(`draft.${id ?? "home"}`, text || null);
+
+        draftChanged(id);
+
+        return saved;
+    },
 };

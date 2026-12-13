@@ -220,7 +220,7 @@ test("a background task's end is a Task ended card with its exit code and time",
     assert.equal(card.state, "Task ended");
     assert.equal(card.name, "Task a1b2c3");
     assert.equal(card.tone, "ok");
-    assert.equal(card.command, "`seq 1 3`");
+    assert.equal(card.command, "seq 1 3");
     assert.deepEqual(card.body, { type: "code", text: "1\n2\n3" });
     assert.deepEqual(card.meta, ["Exit code 0", "Took 2m 04s"]);
     assert.equal(only(task("a1b2c3 exited with code 2 after 4s", "x")).tone, "err");

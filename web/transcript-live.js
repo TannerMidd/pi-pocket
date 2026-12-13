@@ -4,7 +4,7 @@ import { fromServer } from "./seen.js";
 import { actions, attempt, canSteer, notify, openSheet, store } from "./store.js";
 import { prefs } from "./theme.js";
 import { formatDuration, html, Icon } from "./ui.js";
-import { clock, COARSE, keep, Memo } from "./transcript-shared.js";
+import { clock, COARSE, keep, Memo, settledFor } from "./transcript-shared.js";
 
 /** When the runs this tab saw started, per conversation: the newest message then, and the time. */
 const runsSeen = new Map();
@@ -53,24 +53,32 @@ export function runStart(conversationId, entries, busy) {
     return seen.at;
 }
 
-/** Whether this person can answer one of the approvals waiting: one who can steer, and for a call not of their own asking where that needs someone else. */
-function canAnswer(approvals) {
+/** A question can be yours to answer without the call beside it being yours to allow. */
+function pendingText(approvals) {
     const { me, server, users } = store.state;
-    const owner = users?.find?.((each) => each.role === "owner")?.id;
+    const questions = approvals.some((each) => each.form);
 
-    return (
+    if (questions && approvals.some((each) => !each.form)) {
+        return "Question and approval pending";
+    }
+
+    if (questions) {
+        const yours = me && canSteer() && approvals.some((each) => each.requestedBy === me.id);
+
+        return yours ? "Waiting for your answer" : "Waiting for an answer";
+    }
+
+    const yours =
+        me &&
         canSteer() &&
-        approvals.some((approval) =>
-            // An ask (`host.ask`) is for the person Pi works for, or the owner when nobody is known.
-            approval.form
-                ? (approval.requestedBy ?? owner) === me?.id
-                : !(
-                      server?.approvalRule === "others" &&
-                      me?.role !== "owner" &&
-                      approval.requestedBy === me?.id
-                  ),
-        )
-    );
+        approvals.some(
+            ({ requestedBy, ownerOnly }) =>
+                users?.some((user) => user.id === requestedBy && user.role !== "viewer") &&
+                (me.role === "owner" ||
+                    (!ownerOnly && (server?.approvalRule !== "others" || requestedBy !== me.id))),
+        );
+
+    return yours ? "Waiting for your approval" : "Waiting for approval";
 }
 
 /**
@@ -124,7 +132,6 @@ function newestThought(generation, entries) {
             key: `live:${previous}:${generation.attempt}:${index}`,
             handoff: `${previous}:${index}`,
             writing: true,
-            streaming: index === blocks.length - 1,
         };
     }
 
@@ -151,7 +158,6 @@ function newestThought(generation, entries) {
                   key: `entry:${entry.id}:${at}`,
                   handoff: `${previous}:${at}`,
                   writing: false,
-                  streaming: false,
               };
     }
 
@@ -163,7 +169,8 @@ function newestThought(generation, entries) {
  * reader scrolls up; follow again for a new thought, but not when the current response is saved for the tool phase.
  * Mounted only when open, and memoized away from the live timer: no selection, text diff, or layout work while hidden.
  */
-function LiveThought({ generation, entries, id }) {
+function LiveThought({ generation, entries, id, arriving }) {
+    const [fresh] = useState(arriving);
     const box = useRef(null);
     const follow = useRef(true);
     const previous = useRef(null);
@@ -194,7 +201,6 @@ function LiveThought({ generation, entries, id }) {
     };
 
     const empty = text === "";
-    const streaming = thought?.streaming && !empty;
     const label = empty ? "Thinking" : thought.writing ? "Current thought" : "Latest thought";
     const shown = !empty
         ? text
@@ -204,10 +210,14 @@ function LiveThought({ generation, entries, id }) {
             ? "Waiting for thinking text…"
             : "No thinking text shared for this response.";
 
-    return html`<section class="live-thought" id=${id} aria-label="Pi's thinking">
+    return html`<section
+        class=${`live-thought ${fresh ? "arriving" : ""}`}
+        id=${id}
+        aria-label="Pi's thinking"
+    >
         <div class="live-thought-label">${label}</div>
         <div
-            class=${`live-thought-text ${empty ? "is-empty" : ""} ${streaming ? "streaming" : ""}`}
+            class=${`live-thought-text ${empty ? "is-empty" : ""}`}
             ref=${box}
             onScroll=${onScroll}
             tabindex="0"
@@ -223,7 +233,8 @@ function LiveThought({ generation, entries, id }) {
  * seconds counting. With Show thinking on (Open or Folded), Pi's newest thought shows above the line, and a chevron
  * before the line's dot folds it; folded, nothing of the thought is drawn or looked for.
  */
-export function LiveLine({ live, approvals, start, entries, conversationId }) {
+export function LiveLine({ live, approvals, cardWaiting = "", start, entries, conversationId }) {
+    const [fresh] = useState(() => settledFor === conversationId);
     const [, tick] = useState(0);
     const [whyOpen, setWhyOpen] = useState(false);
     const line = useRef(null);
@@ -274,21 +285,14 @@ export function LiveLine({ live, approvals, start, entries, conversationId }) {
     // The request waits to retry (`limit-gate.ts`), with a fixed reason from the server.
     const limit = live.limit;
     const working = (live.tools ?? []).some((slot) => slot.status !== "done");
-    const waiting = approvals.length > 0;
+    const waiting = approvals.length > 0 || cardWaiting !== "";
     const seconds = retry ? Math.ceil((fromServer(retry.at) - Date.now()) / 1000) : 0;
     let state;
 
-    if (waiting) {
-        // Questions from extensions (`host.ask`) wait for an answer, not an approval.
-        const asks = approvals.every((approval) => approval.form);
-
-        state = canAnswer(approvals)
-            ? asks
-                ? "Waiting for your answer"
-                : "Waiting for your approval"
-            : asks
-              ? "Waiting for an answer"
-              : "Waiting for approval";
+    if (approvals.length > 0) {
+        state = pendingText(approvals);
+    } else if (cardWaiting) {
+        state = cardWaiting;
     } else if (limit) {
         state = "Waiting to retry";
     } else if (retry) {
@@ -306,10 +310,19 @@ export function LiveLine({ live, approvals, start, entries, conversationId }) {
     return html`${
         open &&
         html`<${Memo} deps=${[live.generation, entries, conversationId]}>
-            <${LiveThought} generation=${live.generation} entries=${entries} id=${thoughtId} />
+            <${LiveThought}
+                generation=${live.generation}
+                entries=${entries}
+                id=${thoughtId}
+                arriving=${fresh || was.current !== null}
+            />
         <//>`
     }
-        <div class=${`live-line ${waiting ? "waiting" : ""}`} data-part="live-line" ref=${line}>
+        <div
+            class=${`live-line ${waiting ? "waiting" : ""} ${fresh ? "arriving" : ""}`}
+            data-part="live-line"
+            ref=${line}
+        >
         ${
             thinking &&
             html`<button
@@ -334,7 +347,7 @@ export function LiveLine({ live, approvals, start, entries, conversationId }) {
                 }
             </span>`
         }
-        ${start !== undefined && html`<span class="live-time" aria-hidden="true">${formatDuration(Date.now() - start)}</span>`}
+        ${start !== undefined && html`<span class="live-time" aria-hidden="true">${limit && !waiting ? "run time " : ""}${formatDuration(Date.now() - start)}</span>`}
         ${
             limit &&
             !waiting &&

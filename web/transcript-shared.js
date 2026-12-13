@@ -1,17 +1,13 @@
-// What the transcript's parts share: when a session's first rows settled, the message clock, the unrolling of what a
+// What the transcript's parts share: when new rows can move, the message clock, the unrolling of what a
 // person opened, a kept map's bound, the subagents' key, and `Memo`. It imports no part of the transcript.
 import { Component } from "preact";
 import { fromServer } from "./seen.js";
 import { stateOf } from "./subagents.js";
 import { clockTime } from "./ui.js";
 
-/**
- * The conversation whose first rows have rendered: rows that mount after that are new (a message sent, a report
- * arriving) and slide into place. Rows already there when a session opens just appear.
- */
+/** The conversation drawing a live update, or null for history, a catch-up, or reduced motion. */
 export let settledFor = null;
 
-/** Set `settledFor`, which only this module can write: `Transcript` does as a session's rows settle. */
 export function settle(conversationId) {
     settledFor = conversationId;
 }

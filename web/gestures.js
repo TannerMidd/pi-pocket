@@ -3,7 +3,7 @@
 // the Files tile; a swipe up from the message box opens the places. On an iPhone's home screen app, which has no back
 // gesture of its own, a swipe in from the left edge goes back (back.js). Each swipe shows a mark that follows the finger.
 
-import { useEffect, useRef } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { canGoBack, goBack } from "./back.js";
 
 /** How far a finger moves before a drag takes it, or leaves it to scrolling. */
@@ -62,8 +62,20 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
     const close = useRef(onClose);
 
     close.current = onClose;
+
+    // A ref is empty on the first draw, and listening again on a later draw would drop a drag under way.
+    const [nodes, setNodes] = useState(null);
+
+    useLayoutEffect(() => {
+        const element = ref.current ?? null;
+        const scrim = scrimRef?.current ?? null;
+
+        if (element !== (nodes?.element ?? null) || scrim !== (nodes?.scrim ?? null)) {
+            setNodes({ element, scrim });
+        }
+    });
     useEffect(() => {
-        const element = ref.current;
+        const element = nodes?.element;
 
         if (!element || !enabled) {
             return undefined;
@@ -71,7 +83,7 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
 
         const vertical = dir === "down" || dir === "up";
         // PiP's sheet has a scrim beside it, not around it: dimming its parent would dim the whole app.
-        const scrim = scrimRef?.current ?? element.parentElement;
+        const scrim = nodes.scrim ?? element.parentElement;
         // Around the element (a sheet's overlay), the scrim's color fades, so the sheet in it stays solid; beside it
         // (PiP's), or the element itself (a notice), the whole of it does.
         const around = scrim !== element && scrim.contains(element);
@@ -249,7 +261,7 @@ export function useDragToClose(ref, { dir, onClose, enabled = true, scrim: scrim
             scrim.style.backgroundColor = "";
             scrim.style.transition = "";
         };
-    }, [ref.current, dir, enabled, scrimRef?.current]);
+    }, [nodes, dir, enabled]);
 }
 
 // ─── Marks that follow a swipe ────────────────────────────────────────────────────
@@ -308,6 +320,21 @@ function hideMark() {
 const EDGE = 22;
 const ARM = 72;
 
+/** A rotation, a different window or Back can interrupt a swipe without a touchcancel.
+ * A change of height alone can just be a phone browser hiding its bars. */
+function onSwipeInterrupted(cancel) {
+    let width = innerWidth;
+
+    addEventListener("resize", () => {
+        if (width !== innerWidth) {
+            width = innerWidth;
+            cancel();
+        }
+    });
+    addEventListener("blur", cancel);
+    addEventListener("popstate", cancel);
+}
+
 /** An iPhone or iPad home screen app: no browser around it, and no back gesture of the system's. */
 const edgeBackWanted = () => navigator.standalone === true;
 
@@ -325,24 +352,34 @@ export function startEdgeBack() {
     let dragging = false;
     let offset = 0;
 
+    const reset = () => {
+        if (dragging) {
+            hideMark();
+        }
+
+        start = null;
+        dragging = false;
+        offset = 0;
+    };
+
+    onSwipeInterrupted(reset);
     document.addEventListener(
         "touchstart",
         (event) => {
             const touch = event.touches[0];
 
-            if (dragging) {
-                hideMark();
-            }
+            reset();
 
-            start =
+            if (
                 event.touches.length === 1 &&
                 touch.clientX <= EDGE &&
                 canGoBack() &&
-                !event.target.closest?.("[data-no-swipe]")
-                    ? { x: touch.clientX, y: touch.clientY, id: touch.identifier }
-                    : null;
-            dragging = false;
-            offset = 0;
+                !ownDrag(event.target) &&
+                !event.target.closest?.("[data-no-swipe]") &&
+                !getSelection()?.toString()
+            ) {
+                start = { x: touch.clientX, y: touch.clientY, id: touch.identifier };
+            }
         },
         { passive: true, capture: true },
     );
@@ -387,12 +424,7 @@ export function startEdgeBack() {
             goBack();
         }
 
-        if (dragging) {
-            hideMark();
-        }
-
-        start = null;
-        dragging = false;
+        reset();
     };
 
     document.addEventListener("touchend", (event) => end(event, true), { capture: true });
@@ -454,7 +486,7 @@ export function startSwipes(swipes) {
             hideMark();
             lean(0);
 
-            if (act && swipe.armed) {
+            if (act && swipe.armed && swipe.root.isConnected && !getSelection()?.toString()) {
                 swipe.acts[swipe.dir].run();
             }
         }
@@ -462,6 +494,7 @@ export function startSwipes(swipes) {
         swipe = null;
     };
 
+    onSwipeInterrupted(() => stop(false));
     document.addEventListener(
         "touchstart",
         (event) => {

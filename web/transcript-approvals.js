@@ -1,10 +1,63 @@
 // The cards that wait on a person: Pi asks (its picks and typed answers kept until sent) and a tool's approval.
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { personStorage } from "./person-storage.js";
-import { actions, attempt, canSteer, store, viewSynced } from "./store.js";
+import { actions, attempt, canSteer, navigate, store, viewSynced } from "./store.js";
+import { settledFor } from "./transcript-shared.js";
 import { html, Icon } from "./ui.js";
 
-function AskChoices({ field, chosen, busy, onChange }) {
+export function openApproval(approval, event) {
+    navigate(approval.conversationId);
+
+    if (approval.form && event.pointerType !== "touch" && matchMedia("(pointer: fine)").matches) {
+        store.set({ openingAsk: { approval } });
+    }
+}
+
+// Its card ends the opening (`AskCard`). With no card to come (answered already, or the session left), it ends here:
+// the session's message box takes the focus again on its next open.
+export function useOpeningAsk() {
+    const { openingAsk, conversationId, view } = store.state;
+    const here = openingAsk?.approval.conversationId === conversationId;
+    const gone =
+        openingAsk != null &&
+        (!here ||
+            (viewSynced(conversationId) &&
+                !view.approvals?.some((each) => each.id === openingAsk.approval.id)));
+
+    useEffect(() => {
+        if (gone) {
+            store.set({ openingAsk: null });
+        }
+    }, [gone]);
+
+    return here;
+}
+
+// A narrow card breaks a command between words, not after the dashes of a flag.
+function words(text) {
+    return String(text ?? "")
+        .split(/(\s+)/)
+        .map((part, index) =>
+            index % 2 === 1 || part === "" ? part : html`<span class="cmd-word">${part}</span>`,
+        );
+}
+
+/** The short label for the waiting cards, on an activity group or the jump to the cards. */
+export function pendingLabel(approvals) {
+    const questions = approvals.filter((each) => each.form).length;
+
+    if (questions && questions !== approvals.length) {
+        return "Decisions pending";
+    }
+
+    if (questions) {
+        return questions === 1 ? "Question pending" : "Questions pending";
+    }
+
+    return approvals.length === 1 ? "Approval pending" : "Approvals pending";
+}
+
+function AskChoices({ field, chosen, busy, onChange, target }) {
     const { picked, other } = chosen;
 
     const pick = (label) => {
@@ -18,7 +71,13 @@ function AskChoices({ field, chosen, busy, onChange }) {
         onChange({ picked: next, other: "" });
     };
 
-    return html`<fieldset class="ask-choices" disabled=${busy}>
+    return html`<fieldset
+        class="ask-choices"
+        data-multiple=${field.multiple ? "" : undefined}
+        tabindex="-1"
+        ref=${field.other ? null : target}
+        disabled=${busy}
+    >
         <legend class="ask-question">
             ${field.header && html`<span class="ask-header">${field.header}</span>`}
             <span>${field.label}</span>
@@ -42,6 +101,7 @@ function AskChoices({ field, chosen, busy, onChange }) {
             field.other &&
             html`<input
                 class="ask-other"
+                ref=${target}
                 type="text"
                 aria-label=${`Your own answer to: ${field.label}`}
                 placeholder=${field.placeholder ?? "Or type your own answer"}
@@ -155,28 +215,30 @@ function keptAsk(form, saved) {
     return values;
 }
 
-function savedAsk(form, approval) {
-    return keptAsk(form, keptAsks(approval)[askEntry(approval)] ?? null) ?? null;
+const emptyAnswers = (form) =>
+    Object.fromEntries(form.fields.map((field) => [field.name, emptyAsk(field)]));
+
+function initialAnswers(approval) {
+    const saved = keptAsk(approval.form, keptAsks(approval)[askEntry(approval)]);
+
+    // One that does not fit goes, or it would come back if the form fit it again.
+    if (saved === null) {
+        keptAsks(approval, null);
+    }
+
+    return saved ?? emptyAnswers(approval.form);
 }
 
 /** Sent only by that person, and declined by anyone who can steer. Only the `ask` tool passes what is typed on to Pi. */
-function AskCard({ approval }) {
+function AskCard({ approval, fresh }) {
     const { me, users } = store.state;
     const form = approval.form;
     const owner = users?.find?.((each) => each.role === "owner")?.id;
-    const mine = (approval.requestedBy ?? owner) === me?.id;
-    const [values, setValues] = useState(() => {
-        const saved = mine ? savedAsk(form, approval) : null;
-
-        // One that does not fit goes, or it would come back if the form fit it again.
-        if (mine && saved === null) {
-            keptAsks(approval, null);
-        }
-
-        return (
-            saved ?? Object.fromEntries(form.fields.map((field) => [field.name, emptyAsk(field)]))
-        );
-    });
+    const mine = me != null && (approval.requestedBy ?? owner) === me.id;
+    // A device copy can draw before /api/me unlocks this person's drafts. Only an untouched
+    // card stays null: even clearing a field by hand counts as a newer edit.
+    const [draft, setValues] = useState(() => (mine ? initialAnswers(approval) : null));
+    const values = draft ?? emptyAnswers(form);
     const [busy, setBusy] = useState(false);
     const who =
         users?.find?.((each) => each.id === approval.requestedBy)?.name ??
@@ -207,12 +269,43 @@ function AskCard({ approval }) {
 
     // As the server's view of its session comes (also after one this tab kept), asks that ended there go.
     const synced = viewSynced(approval.conversationId);
+    const opening = store.state.openingAsk?.approval.id === approval.id;
+    const target = useRef(null);
+    const first = form.fields.find((field) => !typed[field.name]) ?? form.fields[0];
 
     useEffect(() => {
-        if (mine && synced) {
-            keptAsks(approval);
+        if (opening && synced) {
+            store.set({ openingAsk: null });
+
+            const { board, page, sheet, launcher } = store.state;
+
+            // Not from what opened over the session meanwhile.
+            if (
+                mine &&
+                !busy &&
+                canSteer() &&
+                !board &&
+                !page &&
+                !sheet &&
+                !launcher &&
+                !document.querySelector('.layout > [aria-modal="true"]:not(.leaving)')
+            ) {
+                target.current?.focus();
+            }
         }
-    }, [mine, synced]);
+    }, [opening, synced]);
+
+    useLayoutEffect(() => {
+        if (mine && synced && !busy) {
+            if (draft === null) {
+                const restored = initialAnswers(approval);
+
+                setValues((current) => current ?? restored);
+            } else {
+                keptAsks(approval);
+            }
+        }
+    }, [mine, synced, busy]);
     // The card is shown only while its approval waits. It leaving the server's view of its session (answered elsewhere,
     // cancelled, or the run stopped) drops what was typed. A switch to another session keeps it.
     useEffect(
@@ -239,7 +332,7 @@ function AskCard({ approval }) {
     };
 
     return html`<form
-        class="approval ask"
+        class=${`approval ask ${fresh ? "arriving" : ""}`}
         data-part="approval"
         onSubmit=${(event) => {
             event.preventDefault();
@@ -263,6 +356,7 @@ function AskCard({ approval }) {
                           ? html`<${AskChoices}
                                 key=${field.name}
                                 field=${field}
+                                target=${first === field ? target : null}
                                 chosen=${values[field.name]}
                                 busy=${busy}
                                 onChange=${(chosen) => change({ ...values, [field.name]: chosen })}
@@ -272,6 +366,7 @@ function AskCard({ approval }) {
                                 <input
                                     type=${field.secret ? "password" : "text"}
                                     name=${field.name}
+                                    ref=${first === field ? target : null}
                                     value=${values[field.name]}
                                     placeholder=${field.placeholder ?? ""}
                                     autocomplete=${field.autocomplete ?? "off"}
@@ -295,6 +390,7 @@ function AskCard({ approval }) {
                 : html`<div class="muted small">Waiting for ${who} to answer.</div>`
         }
         ${
+            me &&
             canSteer() &&
             html`<div class="approval-actions">
                 <button type="button" class="button deny" disabled=${busy} onClick=${() => answer(false)}>
@@ -335,9 +431,13 @@ export function decided(decision) {
 }
 
 export function ApprovalCard({ approval }) {
+    const [fresh] = useState(() => settledFor === approval.conversationId);
+
     if (approval.form) {
         // One card for each ask: a later one with the same id starts anew.
-        return html`<${AskCard} key=${askEntry(approval)} approval=${approval} />`;
+        const key = `${approval.conversationId}:${askEntry(approval)}`;
+
+        return html`<${AskCard} key=${key} approval=${approval} fresh=${fresh} />`;
     }
 
     const { me, server } = store.state;
@@ -354,7 +454,7 @@ export function ApprovalCard({ approval }) {
         me?.role !== "owner" &&
         approval.requestedBy === me?.id;
 
-    return html`<div class="approval" data-part="approval">
+    return html`<div class=${`approval ${fresh ? "arriving" : ""}`} data-part="approval">
         <div class="approval-head">
             <span class="approval-shield" aria-hidden="true"><${Icon} name="shield" size=${16} /></span>
             <div class="approval-title">
@@ -362,7 +462,7 @@ export function ApprovalCard({ approval }) {
                 <span class="approval-reason">${approval.reason}</span>
             </div>
         </div>
-        <pre class="cmd">${approval.tool === "bash" && html`<span class="cmd-sign">$ </span>`}${approval.subject}</pre>
+        <pre class="cmd">${approval.tool === "bash" && html`<span class="cmd-sign">$ </span>`}${words(approval.subject)}</pre>
         ${
             !canSteer()
                 ? html`<div class="muted small">Waiting for someone who can steer to answer.</div>`

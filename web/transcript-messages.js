@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import { AgentCard } from "./agent-card.js";
 import { agyViewer, openAgyRun } from "./agy-links.js";
 import { parseAgentMessage } from "./agent-messages.js";
+import { previewSize } from "./composer-drafts.js";
 import {
     onPresentationMode,
     onRevealed,
@@ -137,7 +138,13 @@ function MessageExtras({ entry, attachments }) {
         ${
             pictures.length > 0 &&
             html`<div class="thumbs">
-                ${pictures.map(({ file, src }) => html`<${Thumb} src=${src} alt=${file.name} />`)}
+                ${pictures.map(
+                    ({ file, src }) => html`<${Thumb}
+                        src=${src}
+                        alt=${file.name}
+                        size=${previewSize(file.path)}
+                    />`,
+                )}
             </div>`
         }
         ${
@@ -482,9 +489,15 @@ function AgentMessage({ entry, view, cards, attachments, fresh }) {
 
 /** A person's message, including one a module presents when this browser shows it open. */
 function UserMessage({ entry, view, users }) {
-    const [fresh] = useState(() => settledFor !== null && settledFor === view.conversation?.id);
-
     const authorId = view.authors?.[entry.id];
+    // A late author lookup must not start a second entrance.
+    const [arrival] = useState(() => {
+        if (!settledFor || settledFor !== view.conversation?.id) {
+            return "";
+        }
+
+        return authorId && authorId === store.state.me?.id ? "sent" : "enter";
+    });
     const author =
         authorName(entry.id, view, users) ??
         entry.from ??
@@ -505,7 +518,7 @@ function UserMessage({ entry, view, users }) {
             view=${view}
             cards=${cards}
             attachments=${attachments}
-            fresh=${fresh}
+            fresh=${arrival !== ""}
         />`;
     }
 
@@ -526,6 +539,8 @@ function UserMessage({ entry, view, users }) {
               : personColor(authorId);
 
     const picture = avatarSrc({ id: authorId });
+    const singleLine =
+        !body.includes("\n") && !attachments && !entry.images && !entry.files?.length;
 
     // Who it is from, for themes: you, someone else, or no one the app knows (Pi's schedule, the main agent, a watch or a
     // webhook). A linked session's message is `linked` (`LinkedMessage`).
@@ -533,13 +548,13 @@ function UserMessage({ entry, view, users }) {
         authorId === undefined ? "other" : authorId === store.state.me?.id ? "me" : "person";
 
     return html`<div
-        class=${`user-row ${fresh ? "enter" : ""}`}
+        class=${`user-row ${arrival}`}
         data-part="prompt-row"
         data-entry-kind=${entry.presentation?.entryKind}
         id=${`entry-${entry.id}`}
     >
         <div
-            class="prompt tappable"
+            class=${`prompt tappable ${singleLine ? "single-line" : ""}`}
             data-part="prompt"
             data-from=${from}
             title="Edit, send again, or copy"

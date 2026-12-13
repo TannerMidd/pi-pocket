@@ -540,6 +540,15 @@ export function parseCommand(text) {
     return command ? { command, arg: (match[2] ?? "").trim() } : null;
 }
 
+export function templatesKnown() {
+    const cached = store.state.templates;
+
+    return (
+        cached?.conversationId === store.state.conversationId &&
+        cached.cwd === store.state.view.agent?.cwd
+    );
+}
+
 /** The prompt template a message to Pi starts with, or null. The app's own commands come first. */
 export function parseTemplate(text) {
     const match = /^\/(\S+)(?:\s|$)/.exec(text.trim());
