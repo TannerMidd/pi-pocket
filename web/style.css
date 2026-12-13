@@ -3178,6 +3178,11 @@ button.pop-menu-row.on[data-touch-press] {
     animation: reply-arrive var(--t-fade) var(--ease-out);
 }
 
+.md[data-reply-arrive] {
+    animation-duration: 280ms;
+    animation-timing-function: cubic-bezier(0.25, 0.42, 0.34, 1);
+}
+
 @keyframes reply-arrive {
     from {
         opacity: 0.35;
@@ -3193,22 +3198,38 @@ button.pop-menu-row.on[data-touch-press] {
     initial-value: currentColor;
 }
 
-[data-reply-ink] {
-    --reply-ink: var(--body);
-    animation: reply-ink var(--t-fade) var(--ease-out) both;
-}
-
-[data-reply-ink]::highlight(reply-ink) {
+::highlight(reply-ink) {
     color: var(--reply-ink);
 }
 
-@keyframes reply-ink {
-    from {
-        --reply-ink: color-mix(in srgb, currentColor 28%, transparent);
-    }
-    to {
-        --reply-ink: currentColor;
-    }
+@property --reply-ink-1 {
+    syntax: "<color>";
+    inherits: false;
+    initial-value: currentColor;
+}
+
+::highlight(reply-ink-1) {
+    color: var(--reply-ink-1);
+}
+
+@property --reply-ink-2 {
+    syntax: "<color>";
+    inherits: false;
+    initial-value: currentColor;
+}
+
+::highlight(reply-ink-2) {
+    color: var(--reply-ink-2);
+}
+
+@property --reply-ink-3 {
+    syntax: "<color>";
+    inherits: false;
+    initial-value: currentColor;
+}
+
+::highlight(reply-ink-3) {
+    color: var(--reply-ink-3);
 }
 
 /* Chevrons turn instead of swapping: closed points right, open points down. */
