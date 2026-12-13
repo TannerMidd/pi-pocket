@@ -12301,8 +12301,11 @@ div.group-head {
     .invite-details .qr {
         width: auto;
     }
-    .sheet[data-sheet="invite"] > .sheet-body > .dialog-bar {
+    .sheet[data-sheet="invite"] > .sheet-body > :is(.dialog-bar, .group) {
         grid-column: 1 / -1;
+    }
+    .sheet[data-sheet="invite"] > .sheet-body > .dialog-bar {
+        order: 1;
     }
 }
 
