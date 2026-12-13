@@ -1,7 +1,6 @@
 // The cards that wait on a person: Pi asks (its picks and typed answers kept until sent) and a tool's approval.
-import { createRef } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { skipCoveringFiles } from "./panel-state.js";
+import { filesShown, panelsBeside } from "./panel-state.js";
 import { personStorage } from "./person-storage.js";
 import { actions, attempt, canSteer, navigate, store, viewSynced } from "./store.js";
 import { html, Icon } from "./ui.js";
@@ -10,66 +9,16 @@ import { html, Icon } from "./ui.js";
 export function openApproval(approval, event) {
     navigate(approval.conversationId);
 
-    if (approval.form && matchMedia("(pointer: fine)").matches) {
-        const target = event.pointerType === "touch" ? null : createRef();
-        const { me } = store.state;
-
-        if (target && approval.at != null && me && canSteer() && approval.requestedBy === me.id) {
-            skipCoveringFiles();
-        }
-
-        store.set({ openingAsk: { approval, target } });
+    if (approval.form && event.pointerType !== "touch" && matchMedia("(pointer: fine)").matches) {
+        store.set({ openingAsk: { approval } });
     }
 }
 
-// Reserve focus instead of letting Steer take it, even if a cached view mounts the
-// composer first. Only the first live view can give it to this particular card.
+/** A question opens in this session: its card takes the focus, not the message box. */
 export function useOpeningAsk() {
-    const { openingAsk, conversationId, missing, me, board, page, sheet, launcher } = store.state;
-    const moved = useRef(null);
-    const here = openingAsk?.approval.conversationId === conversationId;
-    const waiting = here && !missing && me !== null && (!me || !viewSynced(conversationId));
+    const { openingAsk, conversationId } = store.state;
 
-    useLayoutEffect(() => {
-        if (!openingAsk) {
-            return;
-        }
-
-        if (waiting) {
-            const cancel = (event) => {
-                // Folding Priority's preview returns focus to Review, not a new destination.
-                if (event.type !== "focusin" || !event.target.matches("[data-review]")) {
-                    moved.current = openingAsk;
-                }
-            };
-
-            addEventListener("focusin", cancel, true);
-            addEventListener("pointerdown", cancel, true);
-            addEventListener("keydown", cancel, true);
-
-            return () => {
-                removeEventListener("focusin", cancel, true);
-                removeEventListener("pointerdown", cancel, true);
-                removeEventListener("keydown", cancel, true);
-            };
-        }
-
-        store.set({ openingAsk: null });
-
-        if (
-            here &&
-            !board &&
-            !page &&
-            !sheet &&
-            !launcher &&
-            moved.current !== openingAsk &&
-            !document.querySelector('.layout > [aria-modal="true"]:not(.leaving)')
-        ) {
-            openingAsk.target?.current?.focus();
-        }
-    }, [openingAsk, waiting]);
-
-    return here;
+    return openingAsk?.approval.conversationId === conversationId;
 }
 
 /**
@@ -311,18 +260,19 @@ function AskCard({ approval }) {
 
     // As the server's view of its session comes (also after one this tab kept), asks that ended there go.
     const synced = viewSynced(approval.conversationId);
-    const opening = store.state.openingAsk?.approval;
-    const target =
-        mine &&
-        !busy &&
-        synced &&
-        canSteer() &&
-        opening?.id === approval.id &&
-        opening.conversationId === approval.conversationId &&
-        opening.at === approval.createdAt
-            ? store.state.openingAsk.target
-            : null;
+    const opening = store.state.openingAsk?.approval.id === approval.id;
+    const target = useRef(null);
     const first = form.fields.find((field) => !typed[field.name]) ?? form.fields[0];
+
+    useEffect(() => {
+        if (opening && synced) {
+            store.set({ openingAsk: null });
+
+            if (mine && !busy && canSteer() && (panelsBeside() || !filesShown())) {
+                target.current?.focus();
+            }
+        }
+    }, [opening, synced]);
 
     useLayoutEffect(() => {
         if (mine && synced && !busy) {

@@ -239,19 +239,6 @@ export function filesShown(state = store.state) {
     );
 }
 
-/** Show the conversation for this visit without changing the Files layout that normal navigation restores. */
-export function skipCoveringFiles() {
-    const state = store.state;
-
-    if (!panelsBeside() && filesShown(state)) {
-        const patch = { filesOpen: false };
-
-        // Mark the temporary layout as seen so followLayout does not save it over the person's choice.
-        layoutShown = { id: state.conversationId, layout: layoutOf({ ...state, ...patch }) };
-        store.set(patch);
-    }
-}
-
 /** Hide the People panel. Showing it is `openSheet({ type: "chat" })`, which docks it on wide screens. */
 export function closePeople() {
     // Its active border goes to the conversation, not nowhere.
