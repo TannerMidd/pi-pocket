@@ -90,7 +90,6 @@ function ResumeRow({ session, digit }) {
     </button>`;
 }
 
-/** Shortcuts to work, then the fastfetch summary for this Pi Pocket. */
 export function Splash() {
     const { me, sessions, sessionsLoaded, models, server, guard } = store.state;
     const p = prefs();

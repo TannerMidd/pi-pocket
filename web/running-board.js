@@ -111,7 +111,6 @@ function boardTask(run, task, listed) {
     const approval = task.conversationId === run.approval?.approvalConversationId;
     const card = !approval && task.conversationId === run.card?.conversationId;
     const unknown = run.approvals > (run.approval ? 1 : 0);
-    // "running bash": the tool's name.
     const tool = answer ? undefined : task.label.replace(/^running /, "");
 
     if (approval || card) {
@@ -131,10 +130,7 @@ function boardTask(run, task, listed) {
     };
 }
 
-/**
- * A conversation's model call and the tool call it made are one piece of work: the tool's line stands for both, so a
- * subagent shows once. Its time counts from the model call.
- */
+// A model call and the tool call it made are one piece of work: a subagent shows once, timed from the model call.
 function oneLineEach(tasks) {
     const of = (kind) =>
         new Map(
@@ -219,10 +215,6 @@ function span(ms) {
 
 const relative = (at, now) => (at >= now ? `in ${span(at - now)}` : `${span(now - at)} ago`);
 
-/**
- * A moment in a schedule's own zone, in this device's clock format as `formatWhen` words it: "6:50 PM" or "18:50",
- * with its day ("Mon 8:00 AM", "Nov 12 9:00 AM") when not today.
- */
 function clock(at, zone, now, { day = "auto" } = {}) {
     const time = formatClock(
         formatter("en-GB", {
@@ -278,15 +270,10 @@ function setBy(schedule) {
     return schedule.requestedBy === undefined ? "Pi" : `Pi, for ${name(schedule.requestedBy)}`;
 }
 
-/**
- * Why a schedule is held, as the server says it, with "they" named: the person who set it up
- * (`#stopped` in `schedules.ts`). A person who can no longer steer here is never the one who reads it.
- */
 function heldWhy(schedule) {
     const { held } = schedule;
 
     if (held?.startsWith("they ") && schedule.by !== undefined) {
-        // Someone removed since is not in the list: said by what they did.
         const who = store.state.users.find((user) => user.id === schedule.by)?.name;
 
         return `${who ?? "The person who set it up"} ${held.slice("they ".length)}`;
@@ -309,17 +296,12 @@ function useMatches(query) {
     return matches;
 }
 
-/** The tags the app fences an agent's or a task's words in (`agent-messages.js`). */
 const FENCE_TAGS = /<\/?(?:subagent-report|linked-session-message|background-output)>\n?/g;
 const VIA_HEAD = /^\[via ([^\]\n]{1,300})\] /;
 const REPORT_HEAD = /(?:^|\n\n)\[subagent (\S+) (answered|failed|stopped|stalled)[^\]\n]*\]\s?/g;
 const LINKED_OPEN = "<linked-session-message>\n";
 
-/**
- * A run's last message as a person reads it: who or what sent it, and its words without the app's wrapper (the
- * notes around a linked session's message, a report's head and tags). The board gets the message cut at 2000
- * characters, so a closing tag may be gone: this reads what is there.
- */
+// The board cuts the message at 2000 characters, so a closing tag may be gone.
 export function messageGist(message) {
     let rest = splitAttachments(message).at(0).trim();
     let source;
@@ -380,10 +362,6 @@ const capital = (text) => text.charAt(0).toUpperCase() + text.slice(1);
 /** The timeline's width when it last showed: 0 until it has been measured once. */
 let lastWidth = 0;
 
-/**
- * The board's data, asked for again every `EVERY_MS` while it shows; `reload` asks now, after an action. `at` is when
- * the board shown came; `error` says why the newest ask failed, and stays until one answers.
- */
 function useBoard() {
     const [board, setBoard] = useState(lastRunningBoard);
     const [at, setAt] = useState(lastRunningBoardAt);
@@ -395,7 +373,6 @@ function useBoard() {
 
     const load = (first = false) => {
         const n = ++asked.current;
-        // The answer ahead keeps itself; an ask of its own is numbered.
         const { ask, answer } = askBoard(first);
 
         busy.current = Date.now();
@@ -550,8 +527,6 @@ export function RunningBoard() {
         offset.current = board.now - Date.now();
     }
 
-    // A board that could not update (its newest ask failed, or none answered for `STALE_MS`) shows what it was when it
-    // came: its timers stop there, and a mark says so, with Retry.
     const stale = board !== null && (error !== null || Date.now() - boardAt > STALE_MS);
     const now = (stale ? boardAt : Date.now()) + offset.current;
     const staleWords =
@@ -613,8 +588,6 @@ export function RunningBoard() {
             const ask = session?.approval;
 
             each.cwd = session?.cwd;
-            // Working or waiting as every count of sessions says it (`workState`); the board's own run without a
-            // listed session (a moment before the list has it) counts by its run.
             each.work = session
                 ? workState(session)
                 : each.run && (waiting(each) ? "waiting" : "working");
@@ -684,7 +657,6 @@ export function RunningBoard() {
     const schedules = board?.schedules ?? [];
     const chosen = schedules.find((each) => scheduleKey(each) === selected) ?? null;
 
-    // Back closes a schedule's detail first, as Escape does, and the board only after it.
     useBack(chosen !== null, () => setSelected(null));
     const colorOf = (id) =>
         folderColor(
@@ -1156,8 +1128,7 @@ function Timeline({
             .flatMap((schedule) => schedule.upcoming.filter((t) => t <= t1).map(x))
             .sort((a, b) => a - b);
 
-        // A label starts 12px after its pin, about 6.5px a character in its font, padded: the next mark (half of it
-        // before its time) must start after it.
+        // A label starts 12px after its pin, at about 6.5px a character, padded.
         const room = (at, text) => {
             const end = 12 + text.length * 6.5 + 6 + 10;
 
@@ -1228,7 +1199,6 @@ function Timeline({
         return { id: each.id, title: each.title, marks };
     });
 
-    // What the marks mean: in the head when there is room, under the lanes on a phone.
     const legend = html`<span class="rb-legend" aria-hidden="true">
         <span><i class="rb-pin once"></i>once</span>
         <span><i class="rb-pin repeat"></i>repeats</span>
@@ -1420,7 +1390,6 @@ function Row({
 }) {
     const run = row.run;
     const [unfolded, setUnfolded] = useState(false);
-    // The Stop asked about, as the work bar asks: once, in the row, with Keep first.
     const [confirm, setConfirm] = useState(null);
     const tasks = run?.tasks ?? [];
     const shownTasks =
@@ -1473,7 +1442,6 @@ function Row({
                 html`<span class="rb-duration">Run ${elapsed(now - run.runAt)}</span>`
             }
             ${
-                // Not at work itself: its workers' state first, then its schedules'.
                 !run &&
                 !held &&
                 html`<span>
@@ -1655,7 +1623,6 @@ function Row({
             }
         </div>
         ${
-            // What it would stop ended meanwhile: the confirm goes.
             confirm &&
             (confirm.key === "run" ? run?.busy : tasks.some((task) => task.id === confirm.key)) &&
             html`<div class="rb-confirm" key=${confirm.key}>
@@ -1775,7 +1742,6 @@ function Detail({ schedule, now, steer, color, onClose, onOpen, onCancel, onPaus
     </div>`;
 }
 
-/** The rows Needs attention shows before "Show N more", as the session list's Needs you does. */
 const NEEDS_SHOWN = 6;
 
 function Needs({ needs, colorOf, onOpen, onPick }) {
@@ -1785,7 +1751,7 @@ function Needs({ needs, colorOf, onOpen, onPick }) {
         return null;
     }
 
-    // One more row costs the room of the button: past one more, the rest wait behind it.
+    // One more row costs the room of the button.
     const shown = all || needs.length <= NEEDS_SHOWN + 1 ? needs : needs.slice(0, NEEDS_SHOWN);
 
     const count = needs.reduce((sum, each) => sum + 1 + (each.more ?? 0), 0);
@@ -1858,7 +1824,6 @@ function NextUp({ schedules, now, colorOf, onPick }) {
         return null;
     }
 
-    // The times' column is as wide as its longest, so the list stays in line in a 12-hour clock too ("Sun 1:14 AM").
     const longest = Math.max(...times.map(({ label }) => label.length));
 
     return html`<div

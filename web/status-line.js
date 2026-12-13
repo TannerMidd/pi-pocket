@@ -38,18 +38,13 @@ const coarse = matchMedia("(pointer: coarse)").matches;
 
 /**
  * The status line's shorter forms, in the order a narrow line takes them until it fits on one row: shorter words and
- * gaps, no "1 here" while you are alone, then the cache, the wait for the first token, extensions' items' short forms,
- * the usage's window ("7d"), the context's label, the usage's "used" and word, the guard's and the counts' nouns, and
- * last the usage's meter ("41%" alone).
+ * gaps first, then the others in order.
  */
 const SHORTER = [
     ...["words", "here", "cache", "wait", "ext", "window", "context"],
     ...["used", "guard", "bare"],
 ];
-/**
- * A line that fits on no row even so keeps the nouns ("2 jobs", "guard failed") on two rows: a bare "2" or "failed"
- * says too little.
- */
+/** A line that fits on no row even so keeps the nouns: a bare "2" or "failed" says too little. */
 const KEEP_NOUNS = SHORTER.slice(0, SHORTER.indexOf("guard"));
 /** What each status line was last fitted for: its text. Its width is the observer's to watch. */
 const fitted = new WeakMap();
@@ -845,8 +840,6 @@ export function StatusLine() {
 
     useStatusFit(line);
 
-    // A tap on the line says what it shows (the guard's pill has its own); with a mouse, the tooltips do. A tap on a
-    // control, or inside a popover an item opened (the context's threshold field), is that control's, not the line's.
     const explain = (event) => {
         if (
             coarse &&

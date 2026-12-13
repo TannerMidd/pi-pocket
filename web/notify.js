@@ -195,7 +195,6 @@ export function NotificationsSheet() {
     const [info, setInfo] = useState(null);
     const [subscription, setSubscription] = useState(undefined);
     const [busy, setBusy] = useState(false);
-    // Why turning notifications on failed here, said beside the switch; cleared by the next try.
     const [failed, setFailed] = useState(null);
     const problem = blocker();
 
@@ -325,7 +324,6 @@ export function NotificationsSheet() {
                 }
                 <div class="group-title">Notify me about</div>
                 ${
-                    // The kinds are the person's, for every device: with none on, they wait for one.
                     !on &&
                     !(info.devices > 0) &&
                     html`<p class="muted small notify-kinds-idle">
