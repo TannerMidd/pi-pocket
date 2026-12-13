@@ -1717,6 +1717,10 @@ export default function setup(pocket) {
 
     addEventListener("pointerdown", noteControl, true);
     addEventListener("focusin", noteControl, true);
+    pocket.onDispose(() => {
+        removeEventListener("pointerdown", noteControl, true);
+        removeEventListener("focusin", noteControl, true);
+    });
 
     // The run viewer: opened from the status pill, session runs sheet, tool card, end card, or Background sheet.
     function RunSheet({ session, id, focus }) {
