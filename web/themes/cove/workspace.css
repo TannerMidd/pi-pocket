@@ -1,0 +1,468 @@
+/* The list sits directly on the desk. Only the rail and the reading pane lift off it. */
+[data-part~="sidebar"] {
+    --window-border: transparent;
+    --window-ring: none;
+}
+
+[data-part~="rail"] {
+    --rail-gutter: 4px;
+    background: var(--panel);
+    border: 0;
+}
+
+[data-part~="rail"] [data-part~="brand-mark"] {
+    font: 650 26px/1 var(--sans);
+}
+
+[data-part~="rail-button"][aria-current="page"] {
+    background: var(--accent-soft);
+    color: var(--accent);
+    font-weight: 650;
+}
+
+[data-part~="rail-button"][aria-current="page"]::before,
+[data-part~="rail-button"][aria-current="page"]::after {
+    content: none;
+}
+
+[data-part~="rail"] .rail-count {
+    min-width: 16px;
+    height: 16px;
+    font: 600 10px/1 var(--sans);
+}
+
+@media (min-width: 960px) {
+    [data-part~="rail"] {
+        background: var(--bg);
+        border-radius: var(--r-window);
+        box-shadow: inset 0 0 0 1px var(--hair);
+    }
+
+    [data-part~="rail-button"].rail-place {
+        min-height: calc(44px + 12px * var(--space-y));
+        gap: 5px;
+    }
+
+    [data-part~="rail"] .rail-count {
+        inset-block-start: 3px;
+    }
+}
+
+@media (max-width: 959px) {
+    [data-part~="rail"] .rail-count {
+        inset-inline-end: max(0px, 50% - 30px);
+        box-shadow: 0 0 0 2px var(--panel);
+    }
+}
+
+@media (max-width: 959px) and (min-height: 501px) {
+    [data-part~="rail"] {
+        width: auto;
+        margin: 4px calc(12px + var(--inset-r)) max(8px, env(safe-area-inset-bottom))
+            calc(12px + var(--inset-l));
+        padding: 4px;
+        border-radius: var(--r-window);
+        box-shadow: inset 0 0 0 1px var(--hair);
+    }
+
+    [data-part~="rail-button"] {
+        min-height: 48px;
+        border-radius: var(--r-card);
+    }
+}
+
+/* Sessions */
+[data-part~="session-list-title"],
+[data-part~="topbar-title"],
+[data-part~="home-heading"] {
+    letter-spacing: -0.025em;
+    font-weight: 620;
+}
+
+[data-part~="session-list-title"] {
+    font-size: 20px;
+}
+
+[data-part~="session-list"] .new-button {
+    height: 32px;
+    border-radius: var(--r-pill);
+}
+
+[data-part~="session-search"] {
+    background: var(--bg);
+    min-height: 38px;
+}
+
+[data-part~="session-search"]:not(.filled, :hover, :focus-within) {
+    border-color: var(--hair-2);
+}
+
+[data-part~="session-search"]:focus-within {
+    border-color: var(--focus-ring);
+    box-shadow: 0 0 0 2px var(--accent-soft);
+}
+
+[data-part~="session-tabs"],
+[data-part~="files-panel"] > header [role="tablist"] {
+    background: var(--hover);
+}
+
+[data-part~="session-tab"][aria-selected="true"],
+[data-part~="files-panel"] > header [aria-selected="true"] {
+    font-weight: 650;
+    color: var(--accent);
+}
+
+[data-part~="session-tabs"] [data-part~="segment-thumb"],
+[data-part~="files-panel"] > header [aria-selected="true"] {
+    background: var(--cove-surface);
+    box-shadow:
+        var(--press-shadow, 0 0 transparent),
+        inset 0 0 0 1px var(--accent-line),
+        0 2px 4px var(--hair);
+}
+
+[data-part~="session-list"] .family-index-link:not([data-family-open="attention"]) {
+    color: var(--body);
+}
+
+[data-part~="session-group-head"] {
+    font-weight: 600;
+    padding-block: calc(16px * var(--space-y)) calc(8px * var(--space-y));
+}
+
+[data-part~="session-group-count"] {
+    background: none;
+    color: var(--faint);
+    padding: 0;
+}
+
+[data-part~="session-button"] .session-title {
+    font-size: 14px;
+    letter-spacing: -0.01em;
+}
+
+[data-part~="session-button"] .session-title.with-hit {
+    line-height: 1.3;
+}
+
+[data-part~="session-row"][data-state="idle"] .session-title {
+    color: var(--body);
+}
+
+[data-part~="session-row"][data-state="done"] .session-status:not(.failed) {
+    color: var(--muted);
+}
+
+[data-part~="session-row"][data-state="working"] .session-status:not(.failed),
+[data-part~="session-button"][aria-current="page"] .session-title {
+    color: var(--accent);
+}
+
+/* Rows clip outside shadows. Keep the polished edge inside the button and leave selection alone. */
+[data-part~="session-row"]:not(.pressing, .selected)
+    [data-part~="session-button"][aria-current="page"] {
+    background: var(--cove-surface);
+    border-color: var(--accent-line);
+    box-shadow:
+        var(--press-shadow, 0 0 transparent),
+        inset 0 1px var(--cove-rim);
+}
+
+[data-part~="session-mark"]:is(.working, .waiting, .failed) {
+    border-radius: 1px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+    [data-part~="session-list"] .family-index-link {
+        min-height: calc(24px + 12px * var(--space-y));
+    }
+
+    [data-part~="session-tab"] {
+        height: calc(24px + 6px * var(--space-y));
+    }
+}
+
+@media (pointer: coarse) {
+    [data-part~="session-search"],
+    [data-part~="session-group-head"],
+    [data-part~="files-panel"] > header [role="tab"] {
+        min-height: 44px;
+    }
+}
+
+@media (max-width: 959px) and (min-height: 501px) {
+    [data-part~="home-list"] .sessions-head {
+        height: 44px;
+    }
+
+    [data-part~="home-list"] [data-part~="session-list-title"] {
+        font-size: 26px;
+    }
+
+    [data-part~="home-list"] [data-part~="session-search"] {
+        background: var(--panel);
+    }
+
+    [data-part~="home-list"] .session-title {
+        font-size: 15px;
+    }
+}
+
+@media (max-width: 959px) and (min-height: 501px) and (pointer: coarse) {
+    /* The branch connectors and quick actions use this same line height. */
+    :root[data-density="comfortable"] [data-part~="session-row"] {
+        --row-line: 52px;
+    }
+}
+
+/* Share the second line just below the app's 600px breakpoint, even with a notch. */
+@media (min-width: 540px) and (max-width: 599px) and (max-height: 500px) {
+    [data-part~="home-list"] > [data-part~="session-list"] {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) max(240px, 50%);
+        grid-template-rows: auto auto minmax(0, 1fr);
+        column-gap: 8px;
+    }
+
+    [data-part~="home-list"] .sessions > :not(.search, .session-tabs) {
+        grid-column: 1 / -1;
+    }
+
+    [data-part~="home-list"] [data-part~="session-tabs"] {
+        margin-block-start: 12px;
+    }
+}
+
+/* Sideways, the index shortcuts share a line so the list starts in view. */
+@media (max-width: 959px) and (max-height: 500px) {
+    @container sessions (min-width: 404px) {
+        [data-part~="home-list"] .family-routes {
+            display: flex;
+            margin-block-end: 0;
+        }
+
+        [data-part~="home-list"] .family-index-link {
+            justify-content: center;
+            gap: 4px;
+            padding-inline: 4px;
+            font-size: 12px;
+        }
+
+        [data-part~="home-list"] .family-index-link span {
+            flex: 0 1 auto;
+            white-space: normal;
+            line-height: 1.25;
+            text-wrap: balance;
+        }
+    }
+}
+
+@container sessions (max-width: 224px) {
+    [data-part~="sidebar"] [data-part~="session-list-title"] {
+        font-size: 15px;
+    }
+}
+
+/* The heading shares the reading measure. Keep the back arrow and its touch area on phones. */
+[data-part~="topbar"]:has(+ .family-context) {
+    border-bottom: 0;
+}
+
+[data-part~="topbar-sub"] {
+    font-family: var(--mono);
+}
+
+@media (min-width: 960px) {
+    [data-part~="pane"] {
+        --cove-inset: calc(
+            max(0px, 100% - var(--transcript-width)) / 2 + min(5%, 24px * var(--space-x))
+        );
+    }
+
+    [data-part~="topbar"] .title {
+        margin-inline-start: calc(var(--cove-inset) - 4px);
+    }
+
+    [data-part~="topbar"] > :last-child {
+        margin-inline-end: var(--cove-inset);
+    }
+
+    [data-part~="pane"] > .family-context {
+        margin-inline: max(var(--inset-l), var(--cove-inset) - 2px)
+            max(var(--inset-r), var(--cove-inset) - 2px);
+        padding-inline: 0;
+    }
+}
+
+@media (min-width: 960px) and (min-height: 700px) {
+    [data-part~="topbar"]:first-child {
+        min-height: calc(52px + 20px * var(--space-y) + env(safe-area-inset-top));
+    }
+}
+
+@container topbar (min-width: 700px) {
+    [data-part~="topbar-title"] {
+        font-size: 18px;
+    }
+}
+
+[data-part~="tabstrip-tab"] {
+    border-radius: var(--r-seg);
+    overflow: hidden;
+}
+
+[data-part~="tabstrip-name"] {
+    padding-inline: 6px;
+}
+
+@media (min-height: 540px) and (pointer: fine) {
+    [data-part~="tabstrip-tab"] {
+        min-height: 34px;
+        justify-content: center;
+    }
+}
+
+[data-part~="tabstrip-tab"][aria-current="page"] {
+    background: var(--accent-soft);
+    font-weight: 600;
+}
+
+/* Home: a command column beside the recent sessions when there is room for both. */
+[data-part~="home-heading"] {
+    font-size: 26px;
+}
+
+[data-part~="home-title"] {
+    font: 600 20px/1.25 var(--sans);
+    letter-spacing: -0.025em;
+    color: var(--accent);
+}
+
+[data-part~="home-title"] b {
+    font-weight: inherit;
+    color: var(--text);
+}
+
+[data-part~="home-colors"] {
+    gap: 2px;
+    margin-block-start: 4px;
+}
+
+[data-part~="home-color"] {
+    border-radius: var(--r-pill);
+}
+
+[data-part~="home-recent-key"] {
+    background: var(--card);
+    border-color: transparent;
+    color: var(--muted);
+}
+
+@container splash (max-width: 539px) {
+    [data-part~="home-actions"] .button {
+        flex-grow: 1;
+    }
+}
+
+@container splash (min-width: 640px) {
+    [data-part~="home-recent-row"] {
+        grid-template-columns: 10px minmax(0, 1fr) 16% 136px 52px;
+    }
+
+    [data-part~="home-recent-row"] .splash-name {
+        grid-area: 1 / 2;
+    }
+
+    [data-part~="home-recent-key"] {
+        grid-area: 1 / 5;
+    }
+}
+
+@media (min-width: 960px) {
+    [data-part~="home"]:has([data-part~="home-recent"]) {
+        display: grid;
+        grid-template-columns: minmax(0, 304px) minmax(0, 736px);
+        align-content: safe center;
+        column-gap: clamp(32px, 4vw, 72px);
+    }
+
+    [data-part~="home"] > :not([data-part~="home-menu"]) {
+        grid-column: 1 / -1;
+    }
+}
+
+@container splash (max-width: 1023px) {
+    [data-part~="home-facts"] {
+        gap: 20px;
+    }
+
+    [data-part~="home-logo"] {
+        font-size: 8px;
+    }
+}
+
+@container splash (min-width: 660px) and (max-width: 1023px) {
+    [data-part~="home-title"],
+    [data-part~="home-colors"] {
+        grid-area: 1 / 1 / 2 / -1;
+    }
+
+    [data-part~="home-title"] {
+        margin-bottom: 0;
+        padding-inline-end: 116px;
+    }
+
+    [data-part~="home-colors"] {
+        justify-self: end;
+        margin-block-start: 0;
+    }
+}
+
+@container splash (min-width: 1024px) {
+    [data-part~="home-recent"] + [data-part~="home-facts"] {
+        grid-area: 1 / 1;
+        gap: 20px;
+        flex-direction: column;
+        align-items: start;
+        align-self: end;
+        border: 0;
+        padding: 0;
+    }
+
+    [data-part~="home-facts"] .fetch-info {
+        width: 100%;
+        row-gap: 6px;
+    }
+
+    [data-part~="home-actions"]:has(+ [data-part~="home-recent"]) {
+        grid-area: 2 / 1;
+        margin-block-start: 8px;
+        align-self: start;
+        flex-direction: column;
+    }
+
+    [data-part~="home-actions"] .button {
+        justify-content: start;
+        text-align: start;
+    }
+
+    [data-part~="home-actions"] kbd:first-of-type {
+        margin-inline-start: auto;
+    }
+
+    [data-part~="home"] > [data-part~="home-recent"] {
+        grid-area: 1 / 2 / 3 / 3;
+    }
+
+    [data-part~="home-recent"] .splash-heading {
+        flex-direction: column;
+        align-items: start;
+        gap: 8px;
+    }
+
+    [data-part~="home-recent"] .splash-links {
+        gap: 4px;
+        flex-wrap: wrap;
+    }
+}

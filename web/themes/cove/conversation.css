@@ -1,0 +1,360 @@
+/* One measure for reading and writing. Wide and Full set both widths inline. */
+:root {
+    --transcript-width: clamp(704px, 76%, 832px);
+    --composer-width: var(--transcript-width);
+    --timeline-x: 16px;
+    --step-mark-size: 20px;
+    --step-gap: 8px;
+}
+
+@media (min-width: 960px) and (min-height: 640px) {
+    /* The transcript observer measures the content, not the transcript padding. */
+    [data-part~="transcript"] > :first-child {
+        margin-block-start: calc(clamp(0px, 18dvh - 108px, 100px) * var(--space-y));
+    }
+}
+
+[data-part~="transcript"] > .empty.hint {
+    padding-block-start: clamp(8px, 30dvh - 80px, 320px);
+    gap: 16px;
+}
+
+[data-part~="transcript"] > .empty.hint .pi {
+    border-radius: var(--r-sheet);
+    border-end-end-radius: var(--r-tag);
+    width: 64px;
+    font: 650 32px/64px var(--sans);
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+/* A short turn tucks into its own corner. The byline stays part of the tap target. */
+[data-part~="prompt"] {
+    width: fit-content;
+    max-width: calc(100% - clamp(12px, 14% - 20px, 112px));
+    padding: calc(10px * var(--space-y)) calc(16px * var(--space-x)) calc(12px * var(--space-y));
+    border-radius: var(--r-window);
+    border-end-start-radius: var(--r-tag);
+    border-color: transparent;
+}
+
+[data-part~="prompt"][data-from="me"] {
+    margin-inline-start: auto;
+    border-end-start-radius: var(--r-window);
+    border-end-end-radius: var(--r-tag);
+    background: color-mix(in oklab, var(--accent) 13%, var(--bg));
+    border-block-start-color: var(--cove-rim);
+}
+
+@media (hover: hover) {
+    [data-part~="prompt"][data-from="me"]:hover:where(:not([data-touch-hover])) {
+        background: color-mix(in oklab, var(--accent) 20%, var(--bg));
+    }
+}
+
+[data-part~="prompt-head"] {
+    gap: 2px 6px;
+    line-height: 20px;
+}
+
+[data-part~="author-mark"] {
+    width: 20px;
+    height: 20px;
+    color: color-mix(in oklab, var(--who) 56%, var(--text));
+}
+
+[data-part~="prompt-author"] {
+    max-width: calc(100% - 26px);
+}
+
+[data-part~="prompt"] > [data-part~="prompt-text"] {
+    padding-inline-start: 0;
+}
+
+[data-part~="prompt"] .prompt-time {
+    margin-inline-start: 2px;
+    color: color-mix(in oklab, var(--muted) 72%, var(--body));
+}
+
+/* The prose has a shorter line than the code. Streaming and finished blocks share it. */
+:root[data-width="comfortable"]
+    [data-part~="reply"]
+    :is(.md, .md-part)
+    > :is(p, blockquote, ol, ul) {
+    max-inline-size: 43em;
+}
+
+[data-part~="reply"],
+[data-part~="reply"] > .md {
+    gap: calc(14px * var(--space-y));
+}
+
+[data-part~="reply-actions"] > button.answer-pin {
+    justify-content: center;
+}
+
+@media (any-pointer: coarse) {
+    [data-part~="reply-actions"] > button.answer-tool {
+        padding-inline: 3px;
+    }
+}
+
+[data-part~="reply"] .md :is(h1, h2, h3) {
+    letter-spacing: -0.025em;
+}
+
+[data-part~="reply"] .md h1 {
+    font-size: 1.5em;
+}
+
+[data-part~="reply"] .md h2 {
+    font-size: 1.28em;
+}
+
+[data-part~="reply"] .md :is(ul, ol) {
+    padding-inline-start: 1.55em;
+}
+
+[data-part~="reply"] .md li {
+    padding-inline-start: 0.25em;
+}
+
+[data-part~="reply"] .md a {
+    text-decoration: underline;
+    text-decoration-color: var(--accent-line);
+    text-underline-offset: 0.18em;
+}
+
+[data-part~="reply"] .md a:hover {
+    text-decoration-color: currentColor;
+}
+
+[data-part~="reply"] .md blockquote,
+[data-part~="reply-quote"] {
+    padding-inline-start: 1em;
+    border-inline-start-color: var(--accent-line);
+    color: color-mix(in oklab, var(--muted), var(--body));
+}
+
+[data-part~="reply"] .md table:not(.dv-table) {
+    border-inline: none;
+    border-radius: 0;
+}
+
+[data-part~="reply"] .md table:not(.dv-table) :is(td, th) {
+    border-inline: none;
+    padding: calc(8px * var(--space-y)) clamp(8px, 2cqi, 12px);
+    min-inline-size: clamp(8ch, 20cqi, 12ch);
+}
+
+[data-part~="reply"] .md table:not(.dv-table) th {
+    background: transparent;
+    border-block-end: 1px solid var(--hair-2);
+}
+
+[data-part~="reply"] [data-part~="code-block"] {
+    border-color: transparent;
+}
+
+[data-part~="reply"] [data-part~="code-head"] {
+    padding-inline-start: 16px;
+}
+
+[data-part~="reply"] [data-part~="code-head"] .code-lang {
+    color: var(--accent);
+}
+
+[data-part~="reply"] [data-part~="code-block"]:not([data-kind]) > pre {
+    padding: calc(16px * var(--space-y)) 16px;
+    font-size: calc(var(--text-size) * 0.9);
+}
+
+[data-part~="reply"] [data-part~="code-block"]:not([data-kind]) > pre code {
+    font-size: inherit;
+}
+
+[data-part~="reply"] [data-part~="inline-code"],
+[data-part~="prompt-text"] .user-text > code {
+    background: color-mix(in oklab, var(--body) 8%, transparent);
+    padding: 0.1em 0.32em;
+    font-size: 0.9em;
+    font-weight: 500;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
+}
+
+/* The disclosure and the results share one spine. Keep the head and its clock together. */
+[data-part~="activity"] {
+    margin-block: calc(-4px * var(--space-y));
+    border: none;
+    border-radius: var(--r-control);
+}
+
+[data-part~="activity-head"] {
+    width: fit-content;
+    max-width: 100%;
+    gap: 8px;
+    padding-inline-start: calc(var(--timeline-x) - 7px);
+    border-radius: var(--r-control);
+    border: none;
+    font-weight: 500;
+}
+
+[data-part~="activity-head"][aria-expanded="true"] {
+    color: var(--body);
+}
+
+[data-part~="timeline"] {
+    padding-block: 0;
+}
+
+[data-part~="step-head"] {
+    border-radius: var(--r-row);
+}
+
+[data-part~="step-label"] {
+    font: 550 13px var(--sans);
+}
+
+[data-part~="step-head"] .step-subject {
+    flex: 0 1 auto;
+}
+
+[data-part~="step-head"] .step-subject:not(:empty) + .step-meta {
+    padding-inline-start: 8px;
+    border-inline-start: 1px solid var(--hair-2);
+}
+
+[data-part~="activity"] .thought-body {
+    border: none;
+    background: none;
+    padding: 0;
+    border-radius: 0;
+}
+
+[data-part~="step-detail"] :is(pre.cmd, pre.output, pre.diff),
+[data-part~="transcript"] [data-part~="diff"] .dv {
+    border-radius: var(--r-control);
+    border-color: transparent;
+}
+
+[data-part~="tool-call"][data-state="failed"] [data-part~="step-label"] {
+    color: var(--err);
+}
+
+@media (any-pointer: coarse) {
+    [data-part~="activity-head"],
+    [data-part~="step-head"] {
+        min-height: 44px;
+    }
+}
+
+[data-part~="approval"] {
+    border-radius: var(--r-window);
+}
+
+[data-part~="approval"] .approval-reason {
+    color: var(--body);
+}
+
+[data-part~="approval"] pre.cmd {
+    color: var(--text);
+}
+
+/* Keep the dock's measured rows intact, including on short screens. */
+[data-part~="dock"] .queued {
+    background: color-mix(in oklab, var(--accent) 9%, var(--bg));
+    border-color: transparent;
+    border-radius: var(--r-card);
+    border-end-end-radius: var(--r-tag);
+}
+
+[data-part~="subagents-bar"] .agents-lead {
+    font-family: var(--sans);
+}
+
+/* The writer floats over the paper. */
+[data-part~="message-box"] {
+    background: var(--cove-surface);
+    border-color: var(--cove-key);
+}
+
+[data-part~="message-box"]:focus-within {
+    border-color: var(--focus-ring);
+}
+
+[data-part~="message-box"]:has(textarea:focus) {
+    box-shadow:
+        var(--shadow),
+        0 0 0 3px var(--accent-soft);
+}
+
+/* Keep the inset above a scrolling draft. The fallback measures scrollHeight without borders. */
+@supports (field-sizing: content) {
+    [data-part~="message-box"] textarea {
+        border-block-start: var(--box-top) solid transparent;
+        padding-block-start: 0;
+    }
+}
+
+[data-part~="message-box"] textarea::placeholder {
+    color: var(--muted);
+}
+
+[data-part~="message-box"] .files .chip {
+    border-radius: var(--r-row);
+    background: var(--bg);
+}
+
+[data-part~="composer-tools"] :is([data-part~="model-chip"], [data-part~="plan-chip"]) {
+    font-weight: 500;
+    border-radius: var(--r-row);
+    height: 34px;
+}
+
+[data-part~="model-chip"] .model-name {
+    font-weight: 600;
+}
+
+[data-part~="plan-chip"][aria-pressed="false"] {
+    border-color: transparent;
+}
+
+@media (hover: hover) {
+    [data-part~="plan-chip"][aria-pressed="false"]:hover:where(:not([data-touch-hover])) {
+        background: var(--hover);
+    }
+}
+
+[data-part~="send-button"]:not([data-state="ready"]) {
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+[data-part~="send-button"] .icon {
+    width: 20px;
+    height: 20px;
+}
+
+@media (min-width: 960px) and (min-height: 640px) and (pointer: fine) {
+    [data-part~="message-box"] textarea {
+        --box-top: calc(16px * var(--space-y));
+    }
+
+    @container composer (min-width: 640px) {
+        [data-part~="composer-tools"] {
+            padding: calc(12px * var(--space-y)) calc(12px * var(--space-x));
+            gap: 8px;
+        }
+
+        [data-part~="send-button"],
+        [data-part~="stop-button"] {
+            width: 40px;
+            height: 40px;
+        }
+    }
+}
+
+[data-part~="status-line"] :is(.schedules-now, .background-now, .guard) {
+    border-radius: var(--r-seg);
+}
