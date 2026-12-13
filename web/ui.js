@@ -2105,7 +2105,14 @@ export const scrimPress = (close) => (event) =>
     event.target === event.currentTarget &&
     close();
 
-/** Some keyboards shrink only the visual viewport. Fit the overlay there, but leave pinch zoom to the browser. */
+/** A field that a phone's keyboard types into. */
+const TEXT_FIELD =
+    "textarea, [contenteditable], input:not([type=checkbox], [type=radio], [type=range], [type=button])";
+
+/**
+ * Some keyboards shrink only the visual viewport. Fit the overlay there, but leave pinch zoom to the browser. On a touch
+ * screen, a keyboard or a turn shortens the layer without moving its focused field: bring the field back into view.
+ */
 export function useLayerViewport(ref) {
     useLayoutEffect(() => {
         const overlay = ref.current?.closest(".overlay, .launcher-overlay");
@@ -2114,6 +2121,8 @@ export function useLayerViewport(ref) {
         if (!overlay || !viewport) {
             return;
         }
+
+        let frame = 0;
 
         const fit = () => {
             const inset = viewport.scale === 1 && viewport.height < innerHeight - 1;
@@ -2124,12 +2133,29 @@ export function useLayerViewport(ref) {
                 : "";
         };
 
+        const resize = () => {
+            fit();
+            cancelAnimationFrame(frame);
+            frame = requestAnimationFrame(() => {
+                const field = document.activeElement;
+
+                if (
+                    overlay.contains(field) &&
+                    field.matches(TEXT_FIELD) &&
+                    matchMedia("(pointer: coarse)").matches
+                ) {
+                    field.scrollIntoView({ block: "nearest" });
+                }
+            });
+        };
+
         fit();
-        viewport.addEventListener("resize", fit);
+        viewport.addEventListener("resize", resize);
         viewport.addEventListener("scroll", fit);
 
         return () => {
-            viewport.removeEventListener("resize", fit);
+            cancelAnimationFrame(frame);
+            viewport.removeEventListener("resize", resize);
             viewport.removeEventListener("scroll", fit);
         };
     }, [ref]);
