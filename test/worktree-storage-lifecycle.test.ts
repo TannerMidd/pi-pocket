@@ -11,7 +11,7 @@ import {
     writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { test, type TestContext } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { DeletedDoc } from "../src/server/docs.ts";
@@ -31,7 +31,9 @@ import {
     findSeparateDeviceParent,
     gitIn,
     initWorktreeRepo,
+    makeFakeDevLstat,
     makeTempDir,
+    rawLstat,
 } from "./worktree-helpers.ts";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -49,6 +51,23 @@ function makeStorageDir(t: TestContext, prefix: string) {
     mkdirSync(dataDir, { recursive: true, mode: 0o700 });
 
     return { base, dataDir, storage: new ManagedStorage(dataDir) };
+}
+
+function crossVolumePreviewFs(extParent: string, dataDir: string) {
+    const extDev = rawLstat(extParent)!.dev;
+    const dataDev = rawLstat(dataDir)!.dev;
+
+    if (extDev !== dataDev) {
+        return undefined;
+    }
+
+    const prefix = `${extParent}${sep}`;
+
+    return {
+        lstatSync: makeFakeDevLstat((target) =>
+            target === extParent || target.startsWith(prefix) ? extDev : dataDev + 1n,
+        ),
+    };
 }
 
 function pinChild(storage: ManagedStorage, rootPath: string, name = "wt-a") {
@@ -435,13 +454,17 @@ test("ManagedStorage revalidates marker removal live, reconciles returning offli
 
     assert.equal(storage2.worktreeRootState(wtA)?.state, "unavailable");
     renameSync(aside, rootA);
+    const previewFs = crossVolumePreviewFs(extParentA, dataDir);
     const previewReturned = await previewWorktreePlacement({
         cwd: repo,
         dataDir,
         registry: storage2.worktreeRootRegistry(),
+        ...(previewFs === undefined ? {} : { fsOps: previewFs }),
     });
 
     assert.equal(previewReturned.status, "ready");
+    assert.equal(previewReturned.placement?.mode, "project-volume");
+    assert.equal(previewReturned.placement?.rootPath, rootA);
     assert.equal(storage2.worktreeRootState(wtA)?.state, "verified");
     assert.equal(
         storage2.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" }),
@@ -500,6 +523,18 @@ test("ManagedStorage rejects changed, malformed, missing, or unreadable live reg
     assert.deepEqual(storage.worktreeRootRegistry()?.roots, []);
     storage.ensureExternalWorktreeRoot({ rootPath: rootA, kind: "project-volume" });
     const { child: wtA, proof: oldProof } = pinChild(storage, rootA);
+    const previewFs = crossVolumePreviewFs(extParentA, dataDir);
+    const healthyExtPreview = await previewWorktreePlacement({
+        cwd: extRepo,
+        dataDir,
+        registry: storage.worktreeRootRegistry(),
+        ...(previewFs === undefined ? {} : { fsOps: previewFs }),
+    });
+
+    assert.equal(healthyExtPreview.status, "ready");
+    assert.equal(healthyExtPreview.placement?.mode, "project-volume");
+    assert.equal(healthyExtPreview.placement?.rootPath, rootA);
+
     const parsedGood = JSON.parse(readFileSync(registryFile, "utf8")) as {
         version: number;
         profileId: string;
@@ -518,6 +553,7 @@ test("ManagedStorage rejects changed, malformed, missing, or unreadable live reg
             cwd: extRepo,
             dataDir,
             registry: storage.worktreeRootRegistry(),
+            ...(previewFs === undefined ? {} : { fsOps: previewFs }),
         });
 
         assert.equal(extPreview.ok, false, `${label}: preview must block`);
@@ -532,9 +568,15 @@ test("ManagedStorage rejects changed, malformed, missing, or unreadable live reg
             cwd: sameVolRepo,
             dataDir,
             registry: storage.worktreeRootRegistry(),
+            ...(previewFs === undefined ? {} : { fsOps: previewFs }),
         });
 
         assert.equal(localPreview.status, "ready", `${label}: built-in root preview stays ready`);
+        assert.equal(
+            localPreview.placement?.mode,
+            "data-dir",
+            `${label}: built-in root stays data-dir`,
+        );
 
         assert.throws(() =>
             storage.ensureExternalWorktreeRoot({ rootPath: rootB, kind: "override" }),
